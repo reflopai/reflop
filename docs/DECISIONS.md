@@ -2771,7 +2771,8 @@ drop the stage if GPU steps stay slower.
   CUDA device only with it; reflopd drops them from a GPU slot's enabled
   ops when the Owner turns it off (`filterOps`). CPU sessions keep the ops.
 - Client (replaces ADR-070's rule of always recording the op where it
-  fits): an eager call records `reflop.sdpa` wherever it fits, on every
+  fits; the captured half was replaced in turn by ADR-072's measured
+  choice): an eager call records `reflop.sdpa` wherever it fits, on every
   session, because recording 2 ops instead of ~49 outweighs any kernel
   (CPU worker, one layer, batch 32: 0.21–0.82× of the decomposition,
   deterministic sessions included). Inside `reflop.capture`'s recording
@@ -2827,3 +2828,95 @@ the rule should not depend on it. cuDNN attention: still not sizable.
   may cross over elsewhere.
 - Tests: `tests/security/corpus/test_sdpa_cuda.py`, the CPU tests of
   ADR-070, `capabilities_test.go` (the switch), and the fuzzer above.
+
+## ADR-072: reflop.capture measures whether attention replays faster as reflop.sdpa or decomposed
+
+**Context.** ADR-071 chose, for a captured step, between recording
+`reflop.sdpa` and PyTorch's decomposition with fixed thresholds measured on
+one GPU and one CPU (float32 from 128 tokens on a GPU, and so on). The
+2026-11-29 live run (report 2026-11-29-fused-attention) found captured
+float32 GPT at batch 32 8 % slower with the op, at 128 tokens, inside the
+threshold; batch 8 and 128 were faster. Where the op wins depends on batch,
+heads, tokens, dtype and the device, and other GPUs cross over elsewhere. The
+user rejected tuning the thresholds and asked for the choice to be measured
+(2026-11-30).
+
+**Decision.**
+
+- `Execute.timed` (new field 4) and capability `timed_execute`: the worker
+  synchronizes the device before and after running the graph, so
+  `duration_us` is that graph's device time alone. Untimed executes are
+  unchanged and stay asynchronous.
+- `reflop.capture` runs a trial when a plan it accepts calls attention with
+  a signature (dtype, q, k and v shapes, `is_causal`) this session has not
+  measured. Over the Guest's next calls, never extra steps: 5 timed replays
+  of the plan recorded with `reflop.sdpa`; the step recorded again (2 calls)
+  with those calls decomposed; 5 timed replays of that. The decomposition
+  wins only if the median of its last 4 replays is at least 3 % below the
+  op's (the first replay after a graph switch runs up to 13 % slower, so it
+  is not counted): a near tie, or a trial blurred by another Guest on the
+  GPU, keeps the op, which every eager measurement favoured. If the decomposed
+  plan won, it stays; if the op won, the step is recorded again with it (2
+  calls): the trial's steps rebound the model's state, so the earlier plan
+  is never revived. The choice is cached per signature in the session
+  (`Session.attention_choice`), and a later capture with the same shapes
+  records with it directly. A signature already measured keeps its choice
+  while another one is tried.
+- The decomposed trial is skipped, and the op kept, when the op plan's V5
+  peak plus the decomposition's saved scores (four float32 (B, H, L, S)
+  copies per call) would pass 80 % of the device's memory or the Guest's
+  quota: a trial that ran out of memory would fail the Guest's step.
+- `reflop.capture(fn, attention="op" | "decomp")`, or
+  `REFLOP_CAPTURE_ATTENTION` for every capture, pins the variant: no trial,
+  no cached choice, the same graph on every run (reproducible runs, or ruling
+  the trial out). `"auto"`, the default, runs the trial; another value is
+  refused with a `ValueError`.
+- Eager calls still always record the op (ADR-071). A daemon without
+  `timed_execute` gets the op without a trial. ADR-071's captured-step
+  thresholds are removed, deterministic sessions included: their math path
+  is measured like any other.
+
+**Alternatives.** Tuning ADR-071's thresholds on a finer grid (the user's
+option 1): still a guess on other hardware. Removing the backward's
+recomputed forward inside captured graphs (option 3): makes the op cheaper
+but still needs a rule where the fused kernels do not win (float32 at 64
+tokens). Timing replays on the client: one sync per replay over the
+network adds jitter (±2.4 ms on the Guest's link) far above the 0.5 ms
+differences measured. Alternating the two variants step by step: the first
+replay after each switch is slower, which made a 5-sample choice a coin flip
+for GPT batch 32 (20/40) where blocks chose right 30/30. Reviving the losing
+trial's earlier plan when the op wins: its recorded handles and owners
+predate the decomposed steps, so it could replay stale state.
+
+**Consequences.**
+
+- Choice (RTX 5070, in-process CUDA worker, steady captured step after the
+  trial, against the two variants fixed): GPT float32 batch 8 2.874 ms, op
+  (fixed op 2.880, decomposition 3.175); batch 32 5.940 ms, decomposition
+  (5.918 / op 6.453); batch 128 24.24 ms, op (24.29 / 26.93); bfloat16
+  batch 32 and 128 op (3.286 / 3.278, 9.099 / 9.081); transformer (64
+  tokens) float32 batch 32 1.581 ms, op (1.579 / 1.741), batch 128 2.817
+  ms, decomposition (2.828 / 3.222). Every trial matched the faster fixed
+  variant within 0.5 %, and at transformer batch 32 it found the op 9 %
+  faster where ADR-071's threshold kept the decomposition.
+- Cost, once per signature and session: 5 timed replays per variant (each
+  waits for the device on the worker; the Guest waits once, after the fifth,
+  to read their times) and 2–4 steps recorded eagerly. Warm-up was 15–17 calls instead of 5,
+  about 0–230 ms more in total for GPT.
+- The trial's steps alternate kernels, so the first steps of a capture
+  round differently (fused against math), and two runs can pick different
+  variants and round differently from then on; results stay correct, and
+  `attention="op"` or `"decomp"` makes runs repeat.
+- On a shared GPU, another Guest's work during the trial adds noise; the
+  margin keeps the op unless the decomposition clearly wins, and the cost of
+  a wrong pick is the few percent between two correct variants.
+- A Guest learns its own graphs' device time, which it could already
+  measure by syncing; nothing else changes for other Guests. Timed
+  executes give up overlap with the Guest's next request, only for those
+  replays.
+- Tests: `tests/client/test_capture_attention.py` (both outcomes with fixed
+  timings, the 3 % margin, the fixed policies and the environment
+  variable, caching, new shapes, no `timed_execute`, the memory guard, a
+  failed timing, steps without attention, the flag reaching the worker,
+  eager calls), `test_sdpa_cuda.py` (the worker waits for the device only
+  when timed; a real trial on the GPU trains like eager steps).

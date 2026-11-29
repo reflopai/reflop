@@ -166,6 +166,10 @@ message Execute {
   bytes graph_hash = 1;
   repeated Binding bindings = 2;   // one per graph input (GENERATOR inputs: empty Binding)
   repeated OutputSpec outputs = 3; // one per graph output
+  // Wait for the device before and after running, so that duration_us is the
+  // device time of this graph alone (capability "timed_execute", ADR-072).
+  // reflop.capture times a few replays to choose between two graphs.
+  bool timed = 4;
 }
 
 message TensorData {

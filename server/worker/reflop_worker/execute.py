@@ -420,9 +420,13 @@ class Executor:
                               f"{self.flops_quota}", cpb.STAGE_V5_SAFETY)
         plans, nslots, out_slots = self.compile(prog)
         env, scalars = self.bind(prog, ex, nslots)
-        t0 = time.perf_counter()
         dev = self.device
         cuda = dev.type == "cuda"
+        # A timed execute (ADR-072) measures this graph's device time alone:
+        # earlier work is finished first, and this graph's before the clock stops.
+        if ex.timed and cuda:
+            torch.cuda.synchronize(dev)
+        t0 = time.perf_counter()
         node = None
         moved: dict = {}  # tensors written by a kernel: their copies (writes.py)
         Tensor = torch.Tensor
@@ -556,6 +560,8 @@ class Executor:
                 res.returned.append(cpb.TensorData(
                     meta=gpb.TensorMeta(dtype=dtypes.TORCH_TO_PB[t.dtype], shape=list(t.shape)),
                     data=tensor_bytes(t)))
+        if ex.timed and cuda:
+            torch.cuda.synchronize(dev)
         res.duration_us = int((time.perf_counter() - t0) * 1e6)
         res.flops = prog.flops
         res.peak_memory_bytes = prog.peak_bytes

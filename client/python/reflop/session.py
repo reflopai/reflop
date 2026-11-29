@@ -7,6 +7,7 @@ One Session ↔ one server session (one worker) ↔ one reflop device index.
 from __future__ import annotations
 
 import atexit
+import collections
 import os
 import secrets
 import threading
@@ -166,6 +167,14 @@ class Session:
         self._sending_frees = False
         self.upload_log: list | None = None  # set by reflop.capture while it records a step
         self.capture_split = ""  # "long" when a recorded step outgrew one graph (maybe_flush)
+        # Attention inside reflop.capture (ADR-072): which graph each attention
+        # call signature replays faster with, "op" (reflop.sdpa) or "decomp",
+        # as measured by timed replays; and, while a step is recorded, the
+        # signatures it called and the variant a trial forces.
+        self.attention_choice: dict = {}
+        self.attention_seen: collections.Counter | None = None
+        self.attention_mode: str | None = None
+        self.attention_force: str | None = None  # reflop.capture(attention="op"|"decomp")
         self.async_error: BaseException | None = None
         self.async_what = ""  # the request kind async_error came from (see _ASYNC_WHAT)
         self.inflight: list = []

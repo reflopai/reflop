@@ -211,36 +211,59 @@ def test_client_records_one_node_each_way(gpu_devs, dt):
         assert float((x.cpu().double() - w).abs().max() / w.abs().max()) < TOL[dt]
 
 
-def _recorded(dev_fn):
-    """The ops recorded while reflop.capture records a call of dev_fn."""
+def test_capture_trial_picks_a_variant_and_trains_like_eager(gpu_devs):
+    """reflop.capture times reflop.sdpa against the decomposition on the GPU
+    (ADR-072): the trial finishes, caches a choice, and every step of it,
+    timed or recorded, trains like eager steps."""
     import reflop
+    from reflop.tensor import _session_for
 
-    ops = _Ops()
-    with ops:
-        reflop.capture(dev_fn)()
-    return ops.n
-
-
-@pytest.mark.parametrize("case", ["deterministic", "head dim 12", "float64", "short float32"])
-def test_captured_steps_keep_the_decomposition_where_it_is_faster(gpu_devs, case):
-    """Inside reflop.capture a GPU session records reflop.sdpa only where a
-    fused kernel beats the decomposition's replay (ADR-071); an eager call
-    records it anyway (2 ops instead of ~49)."""
-    fast, det = gpu_devs
-    dev = det if case == "deterministic" else fast
-    E = 12 if case == "head dim 12" else 64
-    dt = torch.float64 if case == "float64" else torch.float32
-    T = 64 if case == "short float32" else 128
-    q = torch.randn(2, 3, T, E, dtype=dt).to(dev)
-    assert FWD not in _recorded(lambda: F.scaled_dot_product_attention(q, q, q))
-    ops = _Ops()
-    with ops:
-        F.scaled_dot_product_attention(q, q, q)
-    assert ops.n.get(FWD) == 1
-
-
-@pytest.mark.parametrize("dt,T", [(torch.float32, 128), (torch.bfloat16, 16), (torch.float16, 16)], ids=str)
-def test_captured_steps_use_it_from_their_lengths(gpu_devs, dt, T):
     fast, _ = gpu_devs
-    q = torch.randn(2, 3, T, 64, dtype=dt).to(fast)
-    assert _recorded(lambda: F.scaled_dot_product_attention(q, q, q)).get(FWD) == 1
+    sess = _session_for(fast)
+    assert "timed_execute" in sess.caps.capabilities
+    torch.manual_seed(0)
+    lin = torch.nn.Linear(64, 192).to(fast)
+    x = torch.randn(4, 128, 64).to(fast)
+
+    def step():
+        q, k, v = (t.view(4, 128, 4, 16).transpose(1, 2) for t in lin(x).split(64, dim=2))
+        y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        return torch.autograd.grad(y.pow(2).mean(), lin.weight)[0]
+
+    s = reflop.capture(step)
+    want = step().cpu()
+    for _ in range(30):
+        torch.testing.assert_close(s().cpu(), want, atol=1e-4, rtol=1e-4)
+    assert s.tune is None and s.plan is not None
+    assert set(sess.attention_choice.values()) <= {"op", "decomp"} and sess.attention_choice
+
+
+def test_timed_execute_waits_for_the_device(monkeypatch):
+    """Execute.timed (ADR-072): the worker synchronizes the device before and
+    after the run, so duration_us covers the graph's kernels; an untimed
+    execute stays asynchronous."""
+    from helpers import NAME, graph, make_session, register, tensor_binding, tin
+    from reflop_worker import execute
+    from reflop_worker._pb import compute_pb2 as cpb
+
+    s = make_session("cuda")
+    assert "timed_execute" in s.caps
+    g = graph(s, [(torch.float32, (128, 128))], [("aten.mm.default", [tin(0), tin(0)])],
+              [(torch.float32, (128, 128))])
+    h = register(s, g).graph_registered.graph_hash
+    syncs = []
+    real = execute.torch.cuda.synchronize
+    monkeypatch.setattr(execute.torch.cuda, "synchronize", lambda d=None: (syncs.append(d), real(d)))
+    x = torch.randn(128, 128)
+    for timed in (False, True):
+        syncs.clear()
+        ex = cpb.Execute(graph_hash=h, timed=timed)
+        ex.bindings.append(tensor_binding(x))
+        ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_DISCARD))
+        out = []
+        s.handle(cpb.Envelope(request_id=3, execute=ex), out.append)
+        assert out[0].WhichOneof("body") == "execute_result", out[0]
+        r = out[0].execute_result
+        assert len(syncs) == (2 if timed else 0), syncs
+        assert r.duration_us > 0
+    _ = NAME
