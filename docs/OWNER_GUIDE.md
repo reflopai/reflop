@@ -302,8 +302,10 @@ reflopd yield --auto --suspend   # ... and suspend them too (off by default)
 reflopd yield --off
 ```
 
-Guests see pause, resume and your messages printed in their terminal. These
-events are informational only: nothing in them makes a Guest's client do anything.
+Guests see pause, resume and your messages printed in their terminal. A Guest
+that connects while you are paused or yielding is told so when it connects.
+These events are informational only: nothing in them makes a Guest's client do
+anything.
 
 `reflopd pause --now` gives you the GPU back without ending sessions (ADR-030).
 The NVIDIA driver moves each GPU worker's memory into host RAM, inside that

@@ -30,11 +30,15 @@ func (b *broadcaster) unsubscribe(c *clientConn) {
 	b.mu.Unlock()
 }
 
-func (b *broadcaster) publish(kind pb.Event_Kind, text string) {
+func newEvent(kind pb.Event_Kind, text string) *pb.Event {
 	if len(text) > 1000 {
 		text = text[:1000]
 	}
-	ev := &pb.Event{Kind: kind, Text: text, TimeUnixMs: time.Now().UnixMilli()}
+	return &pb.Event{Kind: kind, Text: text, TimeUnixMs: time.Now().UnixMilli()}
+}
+
+func (b *broadcaster) publish(kind pb.Event_Kind, text string) {
+	ev := newEvent(kind, text)
 	b.mu.Lock()
 	subs := make([]*clientConn, 0, len(b.subs))
 	for c := range b.subs {
@@ -42,6 +46,36 @@ func (b *broadcaster) publish(kind pb.Event_Kind, text string) {
 	}
 	b.mu.Unlock()
 	for _, c := range subs {
-		_ = c.send(&pb.Envelope{RequestId: c.eventsRID.Load(), Body: &pb.Envelope_Event{Event: ev}})
+		c.sendEvent(ev)
+	}
+}
+
+func (c *clientConn) sendEvent(ev *pb.Event) {
+	_ = c.send(&pb.Envelope{RequestId: c.eventsRID.Load(), Body: &pb.Envelope_Event{Event: ev}})
+}
+
+// Texts of the events a connection gets when it subscribes while sharing is
+// paused (GH#84).
+const (
+	pausedNowText   = "the Owner has paused GPU sharing; your requests wait until the Owner resumes it"
+	yieldingNowText = "the Owner is using the GPU; Guest work waits until the Owner is done"
+)
+
+// sendPauseState tells a connection that just subscribed that sharing is
+// paused or yielding. The broadcast reaches only connections subscribed at
+// the time, so a Guest that connected later blocked on its first request
+// with no message until resume (GH#84). If a resume races with this, the
+// connection gets RESUMED after it, so the last event it sees is current.
+func (s *Server) sendPauseState(c *clientConn) {
+	if !s.paused.Load() {
+		return
+	}
+	if s.yielding.Load() {
+		c.sendEvent(newEvent(pb.Event_KIND_YIELDING, yieldingNowText))
+	} else {
+		c.sendEvent(newEvent(pb.Event_KIND_PAUSED, pausedNowText))
+	}
+	if !s.paused.Load() {
+		c.sendEvent(newEvent(pb.Event_KIND_RESUMED, "GPU sharing resumed"))
 	}
 }

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """a11 Owner controls (over SSH, guarded): say (+ control-sequence stripping), status/top/usage/audit agree with the
 Guest, pause/resume (work waits, nothing lost), pause --now suspends a GPU worker (2 GiB state survives, bit-identical
-losses, latency), pause --now freezes a server-CPU session and resume thaws it (0.4.0; identical losses), bounded pause queue (0.2.2:
+losses, latency), pause --now freezes a server-CPU session and resume thaws it (0.4.0; identical losses), a Guest that
+connects while paused is told so (0.4.6), bounded pause queue (0.2.2:
 >4096 held requests -> ERROR_PAUSED, session fine after), a session killed while paused gets SESSION_LOST (0.2.2),
 kill, auto-yield (+ --suspend) when the Owner uses the GPU."""
 
@@ -179,6 +180,34 @@ def pause_now_freezes_cpu_session(s):
     return f"owner: {po.strip()[:120]!r}; guest stalled {gap:.1f}s; resumed; {len(got)} steps, losses identical"
 
 
+def paused_before_connect():
+    """reflopd >= 0.4.6 (GH#84): a Guest that connects while sharing is paused is told so at once, and its work
+    waits for resume. Older daemons sent the PAUSED event only to Guests connected when the Owner paused."""
+    owner.wait_quiet()
+    lr, seen, early = None, None, []
+    try:
+        owner.pause()
+        lr = child("--mode", "train", "--steps", 5, "--sleep", 0.05)
+        t0 = time.time()
+        while time.time() - t0 < 60 and lr.p.poll() is None:
+            if "server paused" in lr.stderr_text():
+                seen = time.time() - t0
+                break
+            time.sleep(0.2)
+        time.sleep(2)
+        early = steps(lr)
+    finally:
+        owner.resume()
+    rc = lr.finish(300) if lr else None
+    err = lr.stderr_text() if lr else ""
+    check(seen is not None, f"no pause notice within 60 s of connecting while paused: {err[-400:]!r}")
+    check(not early, f"{len(early)} steps ran while sharing was paused")
+    check(rc == 0, f"child rc {rc}: {lr.stdout_text()[-300:]}")
+    check(len(steps(lr)) == 5, f"{len(steps(lr))} of 5 steps after resume")
+    note = next(l for l in err.splitlines() if "server paused" in l)
+    return f"notice {seen:.1f}s after start: {note.strip()[:120]!r}; 5 steps after resume"
+
+
 def bounded_pause_queue():
     owner.wait_quiet()
     go = SCRATCH / "flood.go"
@@ -297,6 +326,7 @@ def main():
         s.case("pause_resume", pause_resume, timeout=1200)
         s.case("pause_now_suspends_gpu", pause_now_suspends_gpu, s, timeout=1500)
         s.case("pause_now_freezes_cpu_session", pause_now_freezes_cpu_session, s, timeout=1200)
+        s.case("paused_before_connect", paused_before_connect, timeout=600)
         s.case("bounded_pause_queue", bounded_pause_queue, timeout=1200)
         s.case("killed_while_paused", killed_while_paused, timeout=1200)
         s.case("kill_session", kill_session, timeout=600)

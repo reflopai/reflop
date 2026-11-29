@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A Guest that connects while the Owner has paused sharing (`reflopd
+  pause`, `pause --now` or auto-yield) is told so at once: `reflop: server
+  paused: the Owner has paused GPU sharing; your requests wait until the
+  Owner resumes it`. reflopd sent the pause event only to Guests connected
+  when the Owner paused, so a Guest that connected later waited on its
+  first request with no message until `reflopd resume` (GH#84). Daemon
+  only: every client already prints these events (ADR-069).
 - Captured LSTM and GRU steps no longer switch between two speeds. The
   worker's Python garbage collector walked about 475k objects, most of
   them left by PyTorch and the session's start-up, which took ~100 ms

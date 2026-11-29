@@ -2575,3 +2575,40 @@ user chose the start-up freeze alone (2026-11-29).
   unconditionally, before the ready message and never after it, and that
   the freeze moves the start-up heap out while later cycles are still
   collected.
+
+## ADR-069: A connection that subscribes while sharing is paused gets the pause state
+
+**Context.** reflopd broadcasts PAUSED, SUSPENDED, YIELDING and RESUMED
+events to every connection subscribed at the time, and clients print them
+(`reflop: server paused: ...`). A Guest that connected while sharing was
+already paused got none of them. Its session opened, and its first request
+waited in the session's queue with no message until `reflopd resume`
+(GH#84).
+
+**Decision.** When a connection subscribes to events (every client does,
+right after it authenticates) and sharing is paused, reflopd sends that
+connection one event at once: YIELDING during auto-yield, PAUSED
+otherwise, with a text that says requests wait until the Owner resumes. If
+a resume lands between the check and the send, reflopd sends RESUMED
+after it, so the last event the connection sees matches the state.
+
+**Alternatives.** A paused field in the server's replies, or a status the
+client polls while a request waits: both change the protocol and need a new
+client, and the client would still need wording for the notice. The
+issue's proposal of a client-side notice is met by the event the client
+already prints. Repeating the notice while a request keeps waiting: the
+Guest already knows why, and it would fill the terminal during a long
+pause.
+
+**Consequences.**
+
+- Works with every client that subscribes to events, 0.4 and older; a new
+  client against an older daemon sees no change.
+- A connection opened during a pause gets one extra event; nothing else in
+  the protocol changes. Events stay informational: they never make the
+  client act (§6.2, §12).
+- A suspended session is always one opened before the pause, so a new
+  connection never needs SUSPENDED.
+- Tests: `events_test.go` (no event while running, PAUSED while paused,
+  YIELDING during auto-yield, the subscription's request id, RESUMED after
+  it) and the live case `a11/paused_before_connect`.
