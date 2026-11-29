@@ -10,7 +10,7 @@ import os
 
 import torch
 
-from . import dtypes
+from . import dtypes, natives
 from ._pb import capabilities_pb2 as kpb
 from ._pb import compute_pb2 as cpb
 from ._pb import graph_pb2 as gpb
@@ -27,7 +27,7 @@ from .ops_generated import OPS
 from .safetensors import MAX_HEADER, RESERVED, SafetensorsError, flat, parse_header, resolved
 
 # Tier 2 capability keys and how to detect them on a device.
-CAPABILITY_KEYS = ("linalg", "complex", "fp8", "rnn_fused", "ctc", "cdist_backward")
+CAPABILITY_KEYS = ("linalg", "complex", "fp8", "rnn_fused", "ctc", "cdist_backward", "fused_attention")
 
 
 def torch_device(d: gpb.Device) -> torch.device:
@@ -43,12 +43,30 @@ def detect_capabilities(device: torch.device, allowed: set[str] | None) -> list[
         major, minor = torch.cuda.get_device_capability(device)
         if (major, minor) >= (8, 9):
             caps.add("fp8")
+        if allowed is None or "fused_attention" in allowed:
+            natives.CUDA_FUSED.update(probe_fused_attention(device))
+            if any(natives.CUDA_FUSED.values()):
+                caps.add("fused_attention")
     keep = set()
     for c in caps:
         if c in CAPABILITY_KEYS and allowed is not None and c not in allowed:
             continue
         keep.add(c)
     return sorted(keep)
+
+
+def probe_fused_attention(device: torch.device) -> dict:
+    """Whether PyTorch's own checks let this GPU run the flash and efficient
+    attention kernels for reflop.sdpa (ADR-071), on tiny worker-made tensors
+    before any Guest input. Flash needs float16 and bfloat16."""
+    from torch.backends.cuda import SDPAParams, can_use_efficient_attention, can_use_flash_attention
+
+    def ok(fn, dt):
+        t = torch.zeros(1, 1, 8, 64, device=device, dtype=dt)
+        return bool(fn(SDPAParams(t, t, t, None, 0.0, False, False), False))
+
+    return {"flash": ok(can_use_flash_attention, torch.float16) and ok(can_use_flash_attention, torch.bfloat16),
+            "efficient": ok(can_use_efficient_attention, torch.float32)}
 
 
 _COMPOSITE_KEYS = None
@@ -76,6 +94,10 @@ def enabled_ops(device: torch.device, caps: list[str], requested: list[int]) -> 
         if op.fn is None or dev not in op.devices or not has_kernel(op, device):
             continue
         if op.capability and op.capability not in caps:
+            continue
+        # On a GPU, reflop.sdpa is worth it only with the fused kernels: its
+        # math path is slower than the decomposition (ADR-070).
+        if dev == "cuda" and op.name in natives.FUSED_OPS and "fused_attention" not in caps:
             continue
         if req is not None and i not in req:
             continue

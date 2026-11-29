@@ -345,6 +345,14 @@ def DIRECT():
             Call("reflop.amp_unscale_and_check.default", [gr, torch.zeros(1), T([0.5])]),
             Call("reflop.amp_update_scale.default", [T([1024.0]), T([0], dtype=torch.int32), T([0.0]), 2.0, 0.5,
                                                      2000])]
+    # reflop.sdpa(_backward) (ADR-070): no program records them on the CPU
+    # parity device, which takes the decomposition only with a mask.
+    q, k, v, go = _g(2, 3, 4, 8), _g(2, 3, 6, 8, seed=1), _g(2, 3, 6, 4, seed=2), _g(2, 3, 4, 4, seed=3)
+    for causal in (False, True):
+        out += [Call("reflop.sdpa.default", [q, k, v, causal, None]),
+                Call("reflop.sdpa.default", [q, k, k, causal, 0.5]),
+                Call("reflop.sdpa_backward.default", [go, q, k, v, causal, None]),
+                Call("reflop.sdpa_backward.default", [go.new_ones(2, 3, 4, 8), q, k, k, causal, 0.5])]
     # Calls the meta kernel refuses and the kernels run (outmeta.META).
     out += [Call("aten.affine_grid_generator.default", [_g(2, 2, 3), [2, 1, 0, 4], False]),
             Call("aten.affine_grid_generator.default", [_g(0, 3, 4), [0, 1, 2, 3, 4], True]),

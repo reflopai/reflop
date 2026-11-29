@@ -556,6 +556,38 @@ def fused_optim_static(node, a):
     foreach_lengths_static(node, a)
 
 
+SDPA_DTYPES = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+
+
+def sdpa_static(node, a):
+    """reflop.sdpa(_backward) (ADR-070): (B, H, L, E) queries, (B, H, S, E)
+    keys and (B, H, S, Ev) values of one floating dtype, with no
+    broadcasting; the backward's grad_out is (B, H, L, Ev). The worker picks
+    the kernel, so these are the only shapes any of them sees."""
+    q, k, v = a["query"], a["key"], a["value"]
+    ts = [("query", q), ("key", k), ("value", v)]
+    if "grad_out" in a:
+        ts.insert(0, ("grad_out", a["grad_out"]))
+    for n, t in ts:
+        if not _is_t(t):
+            raise _bad(node, f"{n} must be a tensor")
+        if t.dim() != 4:
+            raise _bad(node, f"{n} must have 4 dims (batch, heads, sequence, head dim), got {t.dim()}")
+        if t.dtype not in SDPA_DTYPES:
+            raise _bad(node, f"{n} must be float16, bfloat16, float32 or float64, got {t.dtype}")
+        if t.dtype != q.dtype:
+            raise _bad(node, f"{n} is {t.dtype}, query is {q.dtype}")
+    b, h, l_, e = q.shape
+    _, _, s, ev = v.shape
+    if tuple(k.shape) != (b, h, s, e):
+        raise _bad(node, f"key must be {[b, h, s, e]} for query {list(q.shape)} and value {list(v.shape)}, "
+                         f"got {list(k.shape)}")
+    if tuple(v.shape[:2]) != (b, h):
+        raise _bad(node, f"value {list(v.shape)} must have the batch and heads of query {list(q.shape)}")
+    if "grad_out" in a and tuple(a["grad_out"].shape) != (b, h, l_, ev):
+        raise _bad(node, f"grad_out must be {[b, h, l_, ev]}, got {list(a['grad_out'].shape)}")
+
+
 def dataset_gather_static(node, a):
     _check_index_dtype(node, a["indices"])
     if a["indices"].dim() != 1:
@@ -586,6 +618,7 @@ STATIC = {
     "int_mm": int_mm_static, "linalg": linalg_static, "scaled_mm": scaled_mm_static,
     "ctc": ctc_static, "foreach_lengths": foreach_lengths_static,
     "fused_optim": fused_optim_static, "dataset_gather": dataset_gather_static, "alloc": alloc_static,
+    "sdpa": sdpa_static,
 }
 
 RUNTIME = {

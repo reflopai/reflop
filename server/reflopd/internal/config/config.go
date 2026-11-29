@@ -275,6 +275,9 @@ func Defaults() Config {
 	c.Ops.Capabilities = map[string]bool{
 		"linalg": true, "complex": true, "fp8": true, "ctc": true, "cdist_backward": true,
 		"rnn_fused": true, // ADR-067; _cudnn_rnn itself is BANNED (ADR-051)
+		// ADR-071: reflop.sdpa may run the flash and efficient CUDA kernels on
+		// worker-built inputs; their direct ops stay BANNED (ADR-051).
+		"fused_attention": true,
 	}
 	c.Yield.Interval = Duration(2 * time.Second)
 	c.Checkpoints.Interval = Duration(DefaultCheckpointInterval)

@@ -27,6 +27,7 @@ from torch.utils._pytree import tree_flatten, tree_map, tree_unflatten
 from . import _backward
 from . import _opset_generated as opset
 from . import _outmeta_generated as outmeta
+from . import attention as _attention
 from ._pb import graph_pb2 as gpb
 from .errors import ReflopError
 from .trace import HANDLE, UnsupportedOperatorError, Value, _base, normalize
@@ -214,6 +215,10 @@ class RemoteTensor(torch.Tensor):
         sess = _call_session(func, args, kwargs)
         if sess is None:
             return torch._C._disabled_torch_function_impl(func, types, args, kwargs)
+        if func is _attention.SDPA:
+            r = _attention.sdpa(sess, args, kwargs)
+            if r is not NotImplemented:
+                return r
         prev = getattr(_active, "sess", None)
         _active.sess = sess
         try:

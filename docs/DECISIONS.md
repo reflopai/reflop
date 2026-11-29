@@ -2612,3 +2612,218 @@ pause.
 - Tests: `events_test.go` (no event while running, PAUSED while paused,
   YIELDING during auto-yield, the subscription's request id, RESUMED after
   it) and the live case `a11/paused_before_connect`.
+
+## ADR-070: Attention is one reflop.sdpa node, and the worker picks its kernel
+
+**Context.** PyTorch runs `F.scaled_dot_product_attention` on a
+PrivateUse1 device through its math decomposition: 23 recorded ops forward
+and 26 backward for a causal call (17 and 25 without `is_causal`),
+including a T × T causal mask built on the client, with the (B, H, L, S)
+scores and probabilities as node outputs. The fused CUDA kernels are BANNED
+because they crashed on Guest input (ADR-051), and PyTorch picks a fused
+backend for a PrivateUse1 device only through a C++ `_fused_sdp_choice`
+stub, which a Python backend cannot register (a Python `_fused_sdp_choice`
+kernel for PrivateUse1 is never called). GH#74 asks for the server to build
+the kernels' inputs and pick the backend. The user split it in two
+(2026-11-29): stage 1, this ADR, adds the node pair and runs only kernels
+already allowed; stage 2 adds the fused CUDA kernels under an allowlist.
+
+**Decision.**
+
+- Two reflop-native ops (ids 583 and 584, Tier 1, `FUNC RESTRICTED`,
+  validator `sdpa`, CPU only in stage 1, see below): `reflop.sdpa(query, key, value, is_causal, scale) ->
+  out` and `reflop.sdpa_backward(grad_out, query, key, value, is_causal,
+  scale) -> (dq, dk, dv)`. Inputs are (B, H, L, E), (B, H, S, E) and
+  (B, H, S, Ev) of one dtype among float16, bfloat16, float32 and float64,
+  with no broadcasting; grad_out is (B, H, L, Ev). Outputs are contiguous.
+  No mask, no dropout, no GQA.
+- The backward takes grad_out and the inputs only. A kernel that needs the
+  forward's out or logsumexp gets them from a forward the worker runs again
+  inside the node (the user's option B): nothing a Guest built reaches a
+  kernel argument the Guest could not already set, no state lives on the
+  server between executes, and recovery, snapshots and capture need
+  nothing extra. It costs one more forward per backward.
+- The worker picks the kernel per call. On a CPU session it takes
+  PyTorch's CPU flash kernel (`_scaled_dot_product_flash_attention_for_cpu`,
+  already enabled) when Q, K and V share a head dim, no dim is empty (an
+  empty sequence raises SIGFPE in that kernel, BUGS.md #37) and the scale
+  is unset or positive and finite (with `is_causal`, PyTorch 2.15's kernel
+  gives NaN for a scale <= 0; ADR-071 replaced this condition with a
+  rewrite to a positive scale). Everything else, and every session with
+  `deterministic` numerics, take the math path. The math path is `_scaled_dot_product_attention_math` and its
+  autograd formulas written out op for op (the worker has no autograd,
+  PLAN.md §9.3); forward and gradients equal PyTorch's math backend bit for
+  bit, which the tests check for every dtype, causal or not, negative
+  scales, L ≠ S and Ev ≠ E.
+- V5 counts the scores the node keeps inside it (`cost.WORKSPACE`), sized
+  for the math path whichever kernel runs: four (forward) or five
+  (backward) (B, H, L, S) score tensors in the compute dtype plus one bool,
+  the causal mask, float32 copies of float16/bfloat16 inputs and matmul's
+  input copies. The FLOP estimate counts the backward as three forwards.
+- The client records `reflop.sdpa` when every input is a reflop tensor of
+  one session, the call fits the op, the server enables both ops, and the
+  program has not limited SDPA to the math backend
+  (`sdpa_kernel(SDPBackend.MATH)`, or the matching `torch.backends.cuda`
+  switches). Otherwise it keeps the decomposition, unchanged; older
+  daemons do not enable the ops, so no capability key is needed. The call
+  is intercepted in `__torch_function__`, above autocast, so the client
+  applies the autocast cast itself (`aten.scaled_dot_product_attention` is
+  in the lower-precision list). An autograd Function records the backward;
+  with `create_graph=True` it records the math gradients as ordinary
+  differentiable ops instead, so double backward (a gradient penalty)
+  works as with the decomposition.
+
+**Alternatives.** Tagging the forward's logsumexp and keeping the backend,
+inputs and RNG state on the server until the backward (GH#74's first
+plan): no recomputation, but server state across executes that recovery
+and snapshots lose. Validating a Guest-sent out and logsumexp: what ADR-051
+rejected, since the kernels' crash conditions change between releases.
+PyTorch's `_scaled_dot_product_fused_attention_overrideable` path: needs
+the C++ stub. Running autograd on the worker for the math backward: equal
+results, but the worker would build autograd graphs, which it never does.
+A capability key for the ops: the enabled op ids already say it, and
+stage 1 adds no kernel.
+
+**Consequences.**
+
+- Speed, in-process CPU worker (16 threads), median of 3 × 10 steps,
+  decomposition (the path before) → reflop.sdpa: GPT (testzoo, b16, T 128)
+  eager 94.6 → 85.8 ms, captured 42.6 → 41.4 ms; transformer (b64, T 64)
+  eager 53.8 → 43.4 ms, captured 24.8 → 23.7 ms. One causal attention
+  layer forward and backward (B 8, H 6, E 32): T 128 5.6 → 1.9 ms, T 512
+  49.5 → 9.8 ms, T 1024 222 → 24 ms. On the math path the recomputed
+  forward costs a little where nothing else is saved: GPT captured on a
+  deterministic session 42.2 → 44.1 ms (eager still 94.7 → 85.9 ms).
+  On CUDA (RTX 5070, in-process worker, b128) the recompute costs more:
+  GPT captured 26.5 → 30.5 ms with peak memory 1219 → 944 MiB, eager
+  69.6 → 68.1 ms; transformer captured 2.82 → 3.07 ms, eager 28.0 →
+  25.9 ms. Captured steps are what Guests run, so the user chose
+  (2026-11-29) to enable the ops on CPU workers only (`devices: [cpu]`):
+  CUDA sessions keep the decomposition, unchanged, until stage 2. ADR-071
+  enables them on CUDA with the fused kernels.
+- Memory: the scores no longer live from the forward to the backward as
+  saved tensors; the backward recomputes them. CPU flash never builds them.
+- Results: on CPU sessions, rounding differs from the decomposition (CPU
+  flash against math, ~1e-6 relative in float32); `deterministic` sessions
+  keep the math backend's exact results, and CUDA sessions do not change.
+- Security: no new kernel. CPU flash was already enabled and Guest-
+  reachable through raw graphs; the op calls it only on the shapes above,
+  so the SIGFPE of BUGS.md #37 cannot be reached through it.
+- Not covered by the op, so still decomposed: masks, dropout, GQA, other
+  ranks and broadcast batch dims.
+- Tests: `tests/security/corpus/test_sdpa_native.py` (both kernels against
+  PyTorch's math, the kernel choice, V3/V4 rejections, V5 workspace, FLOPs,
+  raw graphs through a worker) and `tests/client/test_sdpa.py` (one node
+  each way, fallbacks, old server, autocast, capture, local placement,
+  double backward); parity seeds in `parity_programs.DIRECT`.
+- Stage 2 adds the fused CUDA kernels for the allowlisted calls, which
+  needs V5 sized per kernel, an Owner switch, and CUDA fuzz and parity runs.
+
+## ADR-071: reflop.sdpa runs the flash and efficient CUDA kernels on inputs the worker builds
+
+**Context.** ADR-070 gave attention one node pair and left CUDA sessions on
+the decomposition: on a GPU the node's math path, with the backward's
+recomputed forward, made captured steps 9–15 % slower. The fused CUDA
+kernels are BANNED as ops because they crashed on Guest input (ADR-051):
+cuDNN on q, k or v one element off or not contiguous, efficient's backward
+with dropout or an `out` with an empty last dim, efficient's forward on a
+`value` head dim one off, and flash's backward takes Philox state the wire
+cannot carry. GH#74 proposed that the server build their inputs instead.
+The user's decisions (2026-11-29): backward option B (ADR-070), fused on by
+default with deterministic sessions on math, both flash and efficient, and
+drop the stage if GPU steps stay slower.
+
+**Decision.**
+
+- The worker may call `_scaled_dot_product_flash_attention` and
+  `_scaled_dot_product_efficient_attention` (and their backwards) from
+  `reflop.sdpa(_backward)` only; the ops stay BANNED, cuDNN attention stays
+  out (its workspace size is known only to cuDNN). Every argument is the
+  worker's: contiguous copies of q, k, v and grad_out, dropout 0, no mask
+  or bias, and an out, logsumexp and Philox state from a forward the
+  worker just ran (option B). Outputs are returned contiguous.
+- The allowlist (`natives.kernel`): not deterministic; no empty dim; float16,
+  bfloat16 or float32; head dims of query and value multiples of 8 and at
+  most 256; every tensor under 2**31 elements. Flash for float16/bfloat16
+  when the head dims match, batch and heads are at most 65535 (flash puts
+  them in CUDA grid dims y and z: "invalid argument" at 65536) and, with
+  `is_causal`, L == S (flash aligns its causal mask bottom-right when
+  L != S); efficient otherwise. Anything else takes the math path. The rule
+  reads shapes, dtypes, `is_causal` (always a constant), the device and the
+  session's numerics only, so V4/V5 decide the same kernel the run does.
+  A test checks it against PyTorch's `can_use_flash_attention` /
+  `can_use_efficient_attention` over the allowlist's edges.
+- Scales: CUDA flash returns NaN for any scale <= 0, CPU flash for a causal
+  call with one. Because a scale may arrive at run time (V4 sees 1.0), it
+  does not choose the kernel; the worker rewrites the call instead:
+  softmax(s q kᵀ) = softmax(|s| (-q) kᵀ) for s < 0 and softmax(1 (0 q) kᵀ)
+  for s = 0, with dq multiplied back. Non-finite scales pass through.
+- V5 sizes the chosen kernel: 1.5 × (copies of the inputs and grad_out,
+  out before its copy, logsumexp per 128-row block, and for the backward
+  float32 dq/dk/dv accumulators, the gradients before their copies and the
+  row sums) + 32 MiB for the caching allocator's 2 MiB rounding. Over 85
+  measured shapes on an RTX 5070 the kernels used at most 0.75 of the
+  formula before the factor; a CUDA test asserts the estimate covers the
+  measured peak.
+- Owner switch: the Tier 2 capability `fused_attention` (on by default).
+  The worker reports it when PyTorch's checks accept flash or efficient on
+  its GPU (probed on tiny tensors at start), and enables the two ops on a
+  CUDA device only with it; reflopd drops them from a GPU slot's enabled
+  ops when the Owner turns it off (`filterOps`). CPU sessions keep the ops.
+- Client (replaces ADR-070's rule of always recording the op where it
+  fits): an eager call records `reflop.sdpa` wherever it fits, on every
+  session, because recording 2 ops instead of ~49 outweighs any kernel
+  (CPU worker, one layer, batch 32: 0.21–0.82× of the decomposition,
+  deterministic sessions included). Inside `reflop.capture`'s recording
+  (`sess.upload_log` set), only where the kernel beats the decomposition's
+  replay: never on deterministic sessions or calls no fused kernel takes
+  (the math path's recomputed forward lost everywhere, 1.04–1.95×); on a
+  GPU float16/bfloat16 (flash) always and float32 (efficient) from 128
+  tokens on; on a CPU session (CPU flash, matching head dims) bfloat16
+  from 128 tokens and other dtypes from 256. Measured on one captured
+  layer: GPU (batch 128, heads 4–8, head dims 32–64) float32 was 4–19 %
+  slower below 128 tokens and 5–27 % faster from 128, bfloat16 faster at
+  every length (0.26–0.77×) but a tie at 32 tokens with head dim 64; CPU
+  (batch 32) float32 was up to 1.62× slower below 256 tokens and 0.25–0.43×
+  at 256, bfloat16 up to 3× slower at 16–64 tokens and 0.20–0.83× from 128.
+
+**Alternatives.** Passing strided q, k, v when their last dim is dense and
+their strides aligned, as native PyTorch does, would save the copies, but
+means validating the layouts that crashed the kernels (ADR-051's rejected
+option); the copies stay. Choosing the kernel by the runtime scale: V5
+would size one kernel and the run use another. Trusting PyTorch's
+"stride overflows" check for 2**31-element tensors: it holds in 2.15, but
+the rule should not depend on it. cuDNN attention: still not sizable.
+
+**Consequences.**
+
+- Speed (RTX 5070, in-process CUDA worker, batch 128, median of 5 × 20
+  steps), decomposition → reflop.sdpa, captured / eager: GPT bfloat16
+  autocast 19.06 → 9.10 / 71.1 → 52.9 ms (native fused 7.75, native math
+  18.76), float32 26.51 → 24.33 / 70.2 → 62.2 ms (native 20.68);
+  transformer (64 tokens) bfloat16 2.22 → 1.86 / 32.7 → 28.0 ms (native
+  1.50), float32 2.82 → 2.83 (it keeps the decomposition when captured) /
+  27.9 → 26.1 ms. Peak memory, captured: GPT bfloat16 890 → 532 MiB,
+  float32 1219 → 883 MiB, transformer bfloat16 165 → 125 MiB. CPU worker
+  (GPT b16, transformer b64): eager 9–25 % faster; captured steps that
+  keep the decomposition differ only by run-to-run noise (about ±10 %).
+- Results: fused kernels round differently from math (float16/bfloat16
+  ~1e-2 relative, float32 ~1e-4 against float64); the efficient backward is
+  not deterministic, which is why deterministic sessions take math.
+- Security: two kernels re-admitted, reachable only with worker-built
+  arguments inside the allowlist. Verified on the Owner's RTX 5070: the
+  allowlist against `can_use_*`, results against float64 math for every
+  dtype, causal or not, L != S, Ev != E and odd scales, batch and heads at
+  65535/65536, 2**31-element tensors (refused by PyTorch, and now by the
+  rule), V5 against measured memory, and a structure-aware fuzzer for the
+  two ops (`graphgen.sdpa_case`, `REFLOP_FUZZ_GEN=sdpa`) run on CPU and
+  CUDA. CI has no GPU: the CUDA tests (`test_sdpa_cuda.py`) and the CUDA
+  fuzz run must be repeated locally on every PyTorch bump, as for the
+  other CUDA seeds.
+- Not covered, so decomposed: masks, dropout, GQA, other ranks and
+  broadcast batch dims; inside `reflop.capture` also deterministic
+  sessions, calls no fused kernel takes, and the short sequences above.
+  The thresholds come from one GPU (RTX 5070) and one CPU; other hardware
+  may cross over elsewhere.
+- Tests: `tests/security/corpus/test_sdpa_cuda.py`, the CPU tests of
+  ADR-070, `capabilities_test.go` (the switch), and the fuzzer above.

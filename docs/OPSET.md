@@ -2,7 +2,7 @@
 
 # reFLOP opset v1
 
-Pinned PyTorch: 2.15.0. 582 operators. Flags are explained in [PLAN.md §8.3](PLAN.md#83-security-flags).
+Pinned PyTorch: 2.15.0. 584 operators. Flags are explained in [PLAN.md §8.3](PLAN.md#83-security-flags).
 
 ## Tier 0: Core ATen (193)
 
@@ -202,7 +202,7 @@ Pinned PyTorch: 2.15.0. 582 operators. Flags are explained in [PLAN.md §8.3](PL
 | 192 | `aten._local_scalar_dense.default` | CLIENT |  |  |
 | 193 | `aten.resize_.default` | BANNED |  |  |
 
-## Tier 1: performance and training extensions (360)
+## Tier 1: performance and training extensions (362)
 
 | id | operator | flags | validator | capability |
 |---:|---|---|---|---|
@@ -566,6 +566,8 @@ Pinned PyTorch: 2.15.0. 582 operators. Flags are explained in [PLAN.md §8.3](PL
 | 580 | `reflop.fused_adagrad.default` | FUNC RESTRICTED | fused_optim |  |
 | 581 | `reflop.amp_unscale_and_check.default` | FUNC RESTRICTED | foreach_lengths |  |
 | 582 | `reflop.amp_update_scale.default` | FUNC |  |  |
+| 583 | `reflop.sdpa.default` | FUNC RESTRICTED | sdpa |  |
+| 584 | `reflop.sdpa_backward.default` | FUNC RESTRICTED | sdpa |  |
 
 ## Tier 2: capability-gated (29)
 

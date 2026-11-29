@@ -494,7 +494,10 @@ cpu = true        # also expose the server CPU as a device
 [ops]
 disabled = ["aten._scaled_mm.default"]
 capabilities = { fp8 = false }   # Tier 2 groups (linalg, complex, fp8, rnn_fused, ctc,
-                                 # cdist_backward) are on by default; false turns one off
+                                 # cdist_backward, fused_attention) are on by default;
+                                 # false turns one off. fused_attention: Guests' attention
+                                 # on a GPU may run PyTorch's flash and efficient kernels,
+                                 # on inputs the worker builds (ADR-071)
 
 [numerics]
 tf32_matmul = false

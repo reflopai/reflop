@@ -452,6 +452,9 @@ STRICT = {
     "aten.grid_sampler_2d_backward.default", "aten.grid_sampler_3d.default", "aten.grid_sampler_3d_backward.default",
     "reflop.fused_adam.default", "reflop.fused_adamw.default", "reflop.fused_sgd.default",
     "reflop.fused_adagrad.default", "reflop.amp_unscale_and_check.default", "reflop.amp_update_scale.default",
+    # ADR-070: one shape family for every kernel the worker may pick; the
+    # math path would broadcast batch dims.
+    "reflop.sdpa.default", "reflop.sdpa_backward.default",
     # ADR-049: given a scale far below output/input, the kernels index (or
     # size a host buffer) past the input; the worker takes the scales
     # F.interpolate passes.
