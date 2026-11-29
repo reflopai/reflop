@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.4.8 (2026-11-30)
+
+Fixes for the worker's input checks and for the Python client on machines
+without a GPU. Update the daemon for the worker fixes and the client for the
+client fix; every 0.4 client and daemon still work together.
+
+- The worker refuses CPU flash attention calls
+  (`_scaled_dot_product_flash_attention_for_cpu` and its backward) whose
+  shapes are not the ones the forward produces: query `(B, H, L, E)`, key
+  and value `(B, H, S, E)`, one dtype, a non-empty head count, non-empty
+  sequences in the forward, and in the backward `out`, `grad_out` and
+  `logsumexp` of the forward's shapes. PyTorch's kernels trust these shapes:
+  inconsistent ones made them read or write past an input, or end the
+  worker. Only a raw graph sends these ops (the client records
+  `reflop.sdpa`), and only to a CPU session.
+- On a GPU session, `embedding_renorm` with an empty embedding dim is
+  refused. PyTorch's CUDA kernel read through the empty weight's null data
+  pointer, which ended the session's CUDA context.
+- The worker refuses, at registration, calls PyTorch's kernels refuse only
+  after allocating their output: bitwise ops and shifts with a float or
+  complex result (shifts also on bool), `heaviside` with two dtypes,
+  `embedding_renorm` with a weight that is not 2-D, `adaptive_avg_pool1d`
+  with an empty length, and `avg_pool1d` with a size past int32.
+- On a machine without a GPU, a backward that ran before `reflop.device()`
+  (even one on CPU tensors) made every later backward on reFLOP tensors
+  fail with `device_ready_queues_.size() INTERNAL ASSERT FAILED`. `import
+  reflop` now registers the device when PyTorch sees no other accelerator
+  (about 4 ms, plus 10 ms to count CUDA GPUs without initializing CUDA).
+  With a GPU, registration still waits for `reflop.device()`, so a local
+  CUDA backward keeps working until then (GH#55). A backward that ran
+  before `import reflop` still cannot be repaired; reFLOP now raises a
+  `ReflopError` that says so (ADR-073).
+- The meta/kernel parity test covers 106 more operators (GH#87), about
+  91,000 cases on CPU and 93,500 on CUDA.
+
 ## 0.4.7 (2026-11-30)
 
 Attention runs as one server-chosen operation, with PyTorch's fused kernels
