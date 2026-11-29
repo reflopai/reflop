@@ -53,6 +53,10 @@ DELIBERATE = {
     "aten.randint_like.low_dtype": _INT64,
     "aten.randn.default": _EMPTY,
     "aten.randn_like.default": _EMPTY,
+    # The worker runs a written argument's kernel on a copy of the same
+    # shape (writes.py), so it refuses an out PyTorch would resize. The
+    # client sends atan2.default instead (client_rewrite).
+    "aten.atan2.out": ("the kernel would resize an argument it writes",),
     # Tensor lengths: the client sends int lists (ADR-032); no meta kernel.
     "aten._ctc_loss.Tensor": ("with Meta tensors",),
     # A tensor of scalars must be on the CPU in PyTorch; V4 sees it on meta.
@@ -99,6 +103,9 @@ DELIBERATE = {
 # ops (ADR-050). A float8 cast of a seed is checked on CUDA only.
 FP8 = ("does not take float8",)
 FP8_DELIBERATE = {"aten.abs.default", "aten.pow.Tensor_Scalar", "aten.native_dropout.default"}
+# float_power computes in float64, so its CUDA kernels take any float8
+# input; the worker still keeps float8 to the FP8 ops (ADR-050).
+FP8_DELIBERATE |= {f"aten.float_power.{ov}" for ov in ("Scalar", "Tensor_Scalar", "Tensor_Tensor")}
 # Refused on every op that takes it. PyTorch's CPU kernels pin host memory
 # only while CUDA is available, so this is a false rejection only then.
 ANY_OP = ("pin_memory=True is not supported",)
