@@ -6,12 +6,14 @@
    confined for every thread).
 2. Import the runtime, initialize the device, warm up kernels.
 3. Install the seccomp filter (all threads, TSYNC).
-4. Report ready, then serve requests on the inherited control socket.
+4. Freeze the start-up heap out of the cyclic GC (ADR-068).
+5. Report ready, then serve requests on the inherited control socket.
 """
 
 from __future__ import annotations
 
 import collections
+import gc
 import os
 import socket
 import sys
@@ -43,6 +45,25 @@ def warm_up(device) -> None:
         torch.randn(4, device=device)
         torch.cuda.synchronize(device)
     float(b)
+
+
+def freeze_startup_heap() -> None:
+    """Move every object alive now into the GC's permanent generation (ADR-068).
+
+    PyTorch, the session's imports and the session itself leave ~340k
+    objects that live as long as the worker. A full collection walked all of
+    them: ~100 ms on the Owner's workstation, about every 26 captured LSTM
+    steps, which put each 20-step repeat into a fast or a slow group (GH#83).
+    Objects created later (registered programs, tensors) are collected as
+    before.
+
+    No gc.collect() first: there is no cyclic garbage at this point
+    (measured 0), and a collection would add ~80 ms to every worker start.
+    Frozen objects are not freed at interpreter exit, and some extension
+    modules then print leak warnings; the worker always leaves through
+    os._exit, so that never happens.
+    """
+    gc.freeze()
 
 
 def wait_for_go(recv, on_go, pending, gate) -> None:
@@ -123,7 +144,9 @@ def main() -> None:
             _log("isolation probes are not part of this build")
             os._exit(2)
         os._exit(_probes.run(probe))
-    ch.send(wpb.WorkerEnvelope(ready=session.ready(rep)))
+    ready = session.ready(rep)
+    freeze_startup_heap()
+    ch.send(wpb.WorkerEnvelope(ready=ready))
 
     def send_client(env: cpb.Envelope) -> None:
         ch.send(wpb.WorkerEnvelope(client=env))
