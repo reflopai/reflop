@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.4.6 (2026-11-29)
+
+Captured LSTM and GRU steps run at one steady speed, and a Guest that
+connects while sharing is paused is told so. Update the daemon; the client
+has no changes besides its version number, and every 0.4 client and daemon
+work together.
 
 - A Guest that connects while the Owner has paused sharing (`reflopd
   pause`, `pause --now` or auto-yield) is told so at once: `reflop: server
@@ -18,6 +23,12 @@
   an RTX 5070: LSTM 17.7 → 15.1 ms and GRU 19.5 → 16.8 ms (median of 40
   repeats). Other workloads should lose the same occasional pause; that
   was not measured (ADR-068). Daemon only.
+- `benchmark/report/2026-11-28-0.4.5/` publishes the 0.4.5 live run against
+  0.4.4; the README and the Guest guide take their numbers from it. In the
+  live suite, the report now joins native and reFLOP matmul rows, and a04
+  compares optimizer parameters in float64, so Adamax on an x86 Guest no
+  longer fails when its float32 reference lands on the other side of a
+  ReLU tie.
 
 ## 0.4.5 (2026-11-28)
 
