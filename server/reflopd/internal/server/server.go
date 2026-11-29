@@ -543,6 +543,8 @@ func (s *Server) spawnWorker(ctx context.Context, sess *Session) (*supervisor.Wo
 	return w, nil
 }
 
+var fusedAttentionOps = map[string]bool{"reflop.sdpa.default": true, "reflop.sdpa_backward.default": true}
+
 func (s *Server) filterOps(slot *DeviceSlot) []uint32 {
 	cfg := s.cfg()
 	disabled := map[string]bool{}
@@ -558,6 +560,14 @@ func (s *Server) filterOps(slot *DeviceSlot) []uint32 {
 		}
 		if c := o.Capability; c != "" {
 			if on, ok := cfg.Ops.Capabilities[c]; ok && !on {
+				continue
+			}
+		}
+		// On a GPU, reflop.sdpa runs the flash and efficient attention
+		// kernels (ADR-071), so the Owner's fused_attention switch turns it
+		// off there; CPU sessions keep it (CPU flash was always allowed).
+		if fusedAttentionOps[name] && slot.PB != nil && slot.PB.Kind == pb.DeviceKind_DEVICE_CUDA {
+			if on, ok := cfg.Ops.Capabilities["fused_attention"]; ok && !on {
 				continue
 			}
 		}

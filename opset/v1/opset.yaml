@@ -14363,3 +14363,70 @@ ops:
   impl: reflop
   cost: elementwise
   since: 1
+- id: 583
+  name: reflop.sdpa.default
+  tier: 1
+  category: attention
+  flags:
+  - FUNC
+  - RESTRICTED
+  validator: sdpa
+  devices:
+  - cuda
+  - cpu
+  schema:
+    args:
+    - name: query
+      type: Tensor
+    - name: key
+      type: Tensor
+    - name: value
+      type: Tensor
+    - name: is_causal
+      type: bool
+      default: false
+    - name: scale
+      type: float?
+      default: null
+    returns:
+    - type: Tensor
+    text: reflop::sdpa(Tensor query, Tensor key, Tensor value, bool is_causal=False, float? scale=None) -> Tensor
+  impl: reflop
+  cost: attention
+  since: 1
+- id: 584
+  name: reflop.sdpa_backward.default
+  tier: 1
+  category: attention
+  flags:
+  - FUNC
+  - RESTRICTED
+  validator: sdpa
+  devices:
+  - cuda
+  - cpu
+  schema:
+    args:
+    - name: grad_out
+      type: Tensor
+    - name: query
+      type: Tensor
+    - name: key
+      type: Tensor
+    - name: value
+      type: Tensor
+    - name: is_causal
+      type: bool
+      default: false
+    - name: scale
+      type: float?
+      default: null
+    returns:
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    text: reflop::sdpa_backward(Tensor grad_out, Tensor query, Tensor key, Tensor value, bool is_causal=False, float?
+      scale=None) -> (Tensor, Tensor, Tensor)
+  impl: reflop
+  cost: attention
+  since: 1

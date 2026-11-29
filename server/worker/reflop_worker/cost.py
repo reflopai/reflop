@@ -53,10 +53,13 @@ def node_flops(node, ins: list, outs: list) -> int:
             return 2 * out0.numel() * (w.shape[1] if w.dim() > 1 else 1) * k
         return 2 * sum(_numel(t) for t in outs) * 9
     if kind == "attention":
-        q, k = ins[0], ins[1]
+        # reflop.sdpa_backward takes grad_out first and runs the forward
+        # again (ADR-070).
+        native_bwd = name == "reflop.sdpa_backward.default"
+        q, k = (ins[1], ins[2]) if native_bwd else (ins[0], ins[1])
         if isinstance(q, torch.Tensor) and isinstance(k, torch.Tensor) and q.dim() >= 2:
             f = 4 * q.shape[:-1].numel() * k.shape[-2] * q.shape[-1]
-            return f * (2 if "backward" in name else 1)
+            return f * (3 if native_bwd else 2 if "backward" in name else 1)
         return _numel(out0)
     if kind == "reduce":
         return sum(_numel(t) for t in ins if isinstance(t, torch.Tensor))
@@ -72,7 +75,7 @@ def node_flops(node, ins: list, outs: list) -> int:
     return sum(_numel(t) for t in outs)
 
 
-def _affine_grid_workspace(node, outs) -> int:
+def _affine_grid_workspace(node, ins, outs, device_type) -> int:
     # The kernels build a base grid with one more coordinate than the output
     # from one linspace per spatial size, and an empty grid still builds its
     # linspaces: [2, 1, 0, 2**31] asked for 8 GB past the quota.
@@ -82,14 +85,64 @@ def _affine_grid_workspace(node, outs) -> int:
     return n * out.element_size()
 
 
+def _up(x: int, m: int) -> int:
+    return -(-x // m) * m
+
+
+def _sdpa_workspace(backward):
+    """reflop.sdpa(_backward) (ADR-070, ADR-071) keeps everything it computes
+    inside the node, where the decomposition had the (B, H, L, S) scores as
+    node outputs, so V5 counts it here, for the kernel the worker will pick
+    (natives.kernel: shapes, dtypes, is_causal, device and numerics, never
+    the runtime scale)."""
+    def ws(node, ins, outs, device_type) -> int:
+        from . import natives
+
+        ts = [t for t in ins if isinstance(t, torch.Tensor)]
+        q, k, v = ts[-3], ts[-2], ts[-1]
+        causal = ins[len(ts)] if len(ins) > len(ts) and isinstance(ins[len(ts)], bool) else True
+        b, h, l_, e = q.shape
+        s = k.shape[2]
+        kind = natives.kernel(q, k, v, causal, device_type)
+        if kind in ("flash", "efficient"):
+            # Measured on an RTX 5070 over 85 shapes (ADR-071), at most 0.75
+            # of this: the worker's contiguous copies of q, k, v and grad_out,
+            # out before its contiguous copy, logsumexp per 128-row block, and
+            # for the backward float32 dq/dk/dv accumulators, the kernel's
+            # gradients before their copies, and the softmax row sums; plus
+            # PyTorch's caching allocator rounding each of ~12 temporaries up
+            # to 2 MiB.
+            el = q.element_size()
+            nq, nk, nv = (_numel(t) for t in (q, k, v))
+            no = b * h * l_ * v.shape[-1]
+            lse = b * h * _up(l_, 128) * 4
+            w = (nq + nk + nv + no) * el + lse
+            if backward:
+                w += no * el + b * h * _up(l_, 128) * _up(e, 64) * 4 + (nk + nv) * 4 + (nq + nk + nv) * el + 2 * lse
+            return int(w * 1.5) + (32 << 20)
+        # The math path (and CPU flash, sized the same): scores, the causal
+        # mask's add, _safe_softmax's result and masks (one bool), the
+        # backward's dP and dS, a float32 copy of each input for
+        # float16/bfloat16, and matmul's copies of the inputs.
+        ea = max(q.element_size(), 4)
+        scores = b * h * l_ * s
+        tensors = sum(_numel(t) for t in ts)
+        return (scores * ((5 if backward else 4) * ea + 1) + l_ * s * (2 + ea)
+                + tensors * ea * (3 if backward else 2) + sum(_numel(t) for t in outs) * ea)
+    return ws
+
+
 # Bytes a kernel allocates for the call's duration besides its outputs,
 # where they are not bounded by the outputs' size.
-WORKSPACE = {"aten.affine_grid_generator.default": _affine_grid_workspace}
+WORKSPACE = {"aten.affine_grid_generator.default": _affine_grid_workspace,
+             "reflop.sdpa.default": _sdpa_workspace(False),
+             "reflop.sdpa_backward.default": _sdpa_workspace(True)}
 
 
 def analyze(prog: Program, input_bytes: int = 0) -> None:
     """Fill prog.flops and prog.peak_bytes."""
     metas = prog.metas
+    device_type = "cuda" if prog.device.kind == gpb.DEVICE_CUDA else "cpu"
     flops = 0
     live = input_bytes
     peak = live
@@ -120,7 +173,7 @@ def analyze(prog: Program, input_bytes: int = 0) -> None:
         # execute commits.
         live += written_bytes(node, metas)
         w = WORKSPACE.get(node.op.name)
-        peak = max(peak, live + (w(node, outs) if w else 0))
+        peak = max(peak, live + (w(node, ins, outs, device_type) if w else 0))
         for r in expiring.get(node.index, []):
             if r.node >= 0:
                 live -= out_bytes.get(r, 0)

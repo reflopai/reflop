@@ -387,8 +387,93 @@ def bytes_case(r: random.Random, sess) -> Case:
     return Case("bytes", raw=bytes(data))
 
 
+# ------------------------------------------------------------------ reflop.sdpa
+
+_SEQ = (0, 1, 2, 7, 8, 9, 63, 64, 65, 127, 128, 129, 255, 256, 257, 1000)
+_HEAD = (0, 1, 7, 8, 12, 16, 24, 40, 64, 72, 128, 136, 248, 256, 257, 264)
+_SDPA_SCALES = (0.125, 1.0, 1e-30, 0.0, -0.5, 1e30, math.inf, -math.inf, math.nan)
+
+
+def sdpa_case(r: random.Random, sess) -> Case:
+    """reflop.sdpa and its backward (ADR-070, ADR-071) around the CUDA
+    allowlist's edges: head dims either side of a multiple of 8 and of 256,
+    sequences either side of the kernels' block sizes, batch or heads at the
+    65535 grid limit, every dtype, shapes one off, scales the kernels get
+    wrong, a scale as a runtime input (V4 sees 1.0), and NaN/inf values."""
+    dt = r.choice((torch.float16, torch.bfloat16, torch.float32, torch.float32, torch.float16, torch.bfloat16, torch.float64,
+                   torch.int64, torch.bool))
+    big = r.random() < 0.05
+    b = r.choice((65535, 65536)) if big and r.random() < 0.5 else r.choice((1, 1, 2, 3))
+    h = r.choice((65535, 65536)) if big and b < 4 else r.choice((1, 2, 3, 4))
+    L, S = (r.choice((1, 2, 8)), r.choice((1, 2, 8))) if big else (r.choice(_SEQ), r.choice(_SEQ))
+    if r.random() < 0.3:
+        S = L
+    E = r.choice((8, 16)) if big else r.choice(_HEAD)
+    Ev = E if r.random() < 0.6 else r.choice(_HEAD)
+    shapes = [[b, h, L, E], [b, h, S, E], [b, h, S, Ev]]
+    if r.random() < 0.1:  # one dim off, a dim missing or extra
+        t = r.choice(shapes)
+        roll = r.random()
+        if roll < 0.6:
+            d = r.randrange(4)
+            t[d] = max(t[d] + r.choice((-1, 1)), 0)
+        elif roll < 0.8:
+            t.pop(0)
+        else:
+            t.insert(0, 1)
+    backward = r.random() < 0.5
+    if backward:
+        shapes.insert(0, [b, h, L, Ev] if r.random() < 0.95 else [b, h, L, Ev + 1])
+    while sum(math.prod(t) for t in shapes) > (1 << 25):  # keep inline bindings small
+        t = max(shapes, key=math.prod)  # halve its largest dim; terminates, every step shrinks the total
+        d = max(range(len(t)), key=t.__getitem__)
+        t[d] //= 2
+    dts = [dt] * len(shapes)
+    if r.random() < 0.05:
+        dts[r.randrange(len(dts))] = r.choice((torch.float16, torch.float32, torch.float64))
+    g = gpb.Graph(opset_version=1, device=sess.gdevice)
+    K = gpb.GraphInput
+    sources = []
+    for d, shape in zip(dts, shapes):
+        g.inputs.append(K(kind=K.KIND_TENSOR, meta=gpb.TensorMeta(dtype=TORCH_TO_PB[d], shape=shape)))
+        roll = r.random()
+        if d.is_floating_point:
+            x = torch.randn(shape, generator=torch.Generator().manual_seed(r.randrange(1 << 30))).to(d)
+            if roll < 0.05:
+                x = x * 6e4
+            elif roll < 0.08:
+                x.view(-1)[: max(x.numel() // 7, 1) if x.numel() else 0] = r.choice((math.nan, math.inf, -math.inf))
+            elif roll < 0.1:
+                x.zero_()
+        else:
+            x = torch.zeros(shape, dtype=d)
+        sources.append(x)
+    roll = r.random()
+    if roll < 0.4:
+        scale = NONE_ARG
+    elif roll < 0.7:
+        scale = gpb.Arg(f=r.choice(_SDPA_SCALES))
+    else:  # a runtime scalar: V4 sees 1.0, the kernel the real value
+        g.inputs.append(K(kind=K.KIND_SCALAR, meta=gpb.TensorMeta(dtype=gpb.DTYPE_FLOAT64)))
+        sources.append(r.choice(_SDPA_SCALES))
+        scale = gpb.Arg(tensor=gpb.ValueRef(graph_input=len(g.inputs) - 1))
+    ins = [gpb.Arg(tensor=gpb.ValueRef(graph_input=i)) for i in range(len(shapes))]
+    name = "reflop.sdpa_backward.default" if backward else "reflop.sdpa.default"
+    g.nodes.append(gpb.Node(op_id=_OP_ID[name], args=[*ins, gpb.Arg(b=r.random() < 0.5), scale]))
+    for k in range(3 if backward else 1):
+        g.outputs.append(gpb.ValueRef(node_output=gpb.NodeOutput(node=0, output=k)))
+    _set_output_meta(r, sess, g)
+    return Case("sdpa", g, sources, _output_kinds(r, len(g.outputs)))
+
+
+NONE_ARG = gpb.Arg(none=True)
+_OP_ID = {o.name: i for i, o in OPS.items()}
+
+
 def case(seed: int, index: int, sess) -> Case:
     r = rng_for(seed, index)
+    if os.environ.get("REFLOP_FUZZ_GEN") == "sdpa":
+        return sdpa_case(r, sess)
     roll = r.random()
     if roll < 0.45:
         return random_case(r, sess)

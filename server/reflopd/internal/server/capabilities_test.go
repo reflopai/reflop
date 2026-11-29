@@ -45,3 +45,29 @@ func TestCapabilitiesFollowTheOwnersToggles(t *testing.T) {
 		}
 	}
 }
+
+// fused_attention off drops reflop.sdpa on GPU slots only (ADR-071).
+func TestFusedAttentionSwitchIsForGPUs(t *testing.T) {
+	var ids []uint32
+	for _, n := range []string{"reflop.sdpa.default", "reflop.sdpa_backward.default"} {
+		o, ok := opset.ByName(n)
+		if !ok {
+			t.Fatalf("%s missing from the opset", n)
+		}
+		ids = append(ids, o.ID)
+	}
+	for _, kind := range []pb.DeviceKind{pb.DeviceKind_DEVICE_CUDA, pb.DeviceKind_DEVICE_CPU} {
+		for _, on := range []bool{false, true} {
+			s := testServer(8)
+			s.config.Ops.Capabilities["fused_attention"] = on
+			slot := &DeviceSlot{PB: &pb.Device{Kind: kind}, Caps: []string{"fused_attention"}, Enabled: ids}
+			got := s.filterOps(slot)
+			want := on || kind == pb.DeviceKind_DEVICE_CPU
+			for _, id := range ids {
+				if slices.Contains(got, id) != want {
+					t.Errorf("%v, fused_attention %v: op %d enabled %v", kind, on, id, !want)
+				}
+			}
+		}
+	}
+}

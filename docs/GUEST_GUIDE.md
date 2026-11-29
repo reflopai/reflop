@@ -651,6 +651,36 @@ near it, because it soon waits on a result.
 autocast: matmuls and convolutions in the lower precision, reductions, norms and
 losses in float32. `GradScaler` works through its regular API.
 
+## Attention
+
+`F.scaled_dot_product_attention` on reFLOP tensors is sent to the server as one
+operation (one more for its backward), and the server picks the kernel.
+It applies when the call has no `attn_mask`, `dropout_p` is 0, `enable_gqa` is
+off, and query, key and value are 4-D (batch, heads, sequence, head dim) with
+the same batch and heads and one floating dtype. Other calls, and calls under
+`torch.nn.attention.sdpa_kernel(SDPBackend.MATH)`, run PyTorch's math
+decomposition as before.
+
+On a GPU the server runs PyTorch's fused kernels, flash attention for float16
+and bfloat16 and memory-efficient attention for float32, as native PyTorch
+does, when the head dims (of query and value) are multiples of 8 and at most
+256; otherwise PyTorch's math. On a server CPU session it uses PyTorch's CPU
+flash attention kernel. The Owner can turn the GPU kernels off
+(`fused_attention`).
+
+Inside `reflop.capture`, the one operation is used only where it was measured
+faster than replaying the decomposition: on a GPU for float16 and bfloat16,
+and for float32 from 128 tokens on; on a CPU session for bfloat16 from 128
+tokens and other dtypes from 256. Eager calls always use it. In the 29
+November run (RTX 5070, batch 128) the 4-layer GPT went from 19.1 to 9.1 ms
+per captured step under bfloat16 autocast (native: 7.8 ms) and from 26.5 to
+24.3 ms in float32, and eager steps took 11–26 % less time.
+
+Fused kernels round differently from the math path. A session opened with
+`numerics={"deterministic": True}` uses the math path, which gives PyTorch's
+math results exactly (and keeps the decomposition inside `reflop.capture`). Gradients of gradients (`create_graph=True`) work as
+before.
+
 ## What works and what does not
 
 Works, tested against local training: MLPs, CNNs (ResNet-18), transformers

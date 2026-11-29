@@ -46,6 +46,11 @@ r["after"] = str(m(x).dtype)
 r["enabled_after"] = torch.is_autocast_enabled("cuda")
 with torch.autocast("cpu", dtype=torch.bfloat16):
     r["cpu"] = str(nn.Linear(8, 4)(torch.randn(2, 8)).dtype)
+# Attention is one reflop.sdpa node (ADR-070), so it meets autocast in the
+# client, not in the dispatcher's autocast kernel.
+q = torch.randn(2, 3, 16, 8).cuda()
+with torch.autocast("cuda", dtype=torch.bfloat16):
+    r["sdpa"] = str(torch.nn.functional.scaled_dot_product_attention(q, q, q, is_causal=True).dtype)
 print(json.dumps(r))
 """
 
@@ -63,4 +68,5 @@ def test_cuda_autocast_runs_on_the_reflop_device():
         "cuda_amp": "torch.float16",
         "after": "torch.float32", "enabled_after": False,
         "cpu": "torch.bfloat16",  # other device types are left alone
+        "sdpa": "torch.bfloat16",
     }

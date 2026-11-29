@@ -40,6 +40,9 @@ _TEXT = {
                              "-> (Tensor[], Tensor)",
     "amp_update_scale": "amp_update_scale(Tensor scale, Tensor growth_tracker, Tensor found_inf, "
                         "float growth_factor, float backoff_factor, int growth_interval) -> (Tensor, Tensor)",
+    "sdpa": "sdpa(Tensor query, Tensor key, Tensor value, bool is_causal=False, float? scale=None) -> Tensor",
+    "sdpa_backward": "sdpa_backward(Tensor grad_out, Tensor query, Tensor key, Tensor value, bool is_causal=False, "
+                     "float? scale=None) -> (Tensor, Tensor, Tensor)",
 }
 
 
@@ -69,6 +72,12 @@ def _meta_impl(name):
             return _likes(a[0]), torch.empty_like(a[1])
         if name == "amp_update_scale":
             return torch.empty_like(a[0]), torch.empty_like(a[1])
+        # The worker returns contiguous results (natives.py there).
+        if name == "sdpa":
+            q, v = a[0], a[2]
+            return q.new_empty((*q.shape[:-1], v.shape[-1]))
+        if name == "sdpa_backward":
+            return tuple(t.new_empty(t.shape) for t in a[1:4])
         raise NotImplementedError(name)
     return f
 
@@ -111,6 +120,13 @@ def _cpu_impl(name):
             sc, tr = a[0].clone(), a[1].clone()
             torch._amp_update_scale_(sc, tr, a[2], a[3], a[4], a[5])
             return sc, tr
+        if name in ("sdpa", "sdpa_backward"):
+            from . import attention
+
+            n = 4 if name == "sdpa_backward" else 3
+            rest = list(a[n:]) + [k.get("is_causal", False), k.get("scale")][len(a) - n:]
+            f = attention.reference_backward if name == "sdpa_backward" else attention.reference
+            return f(*a[:n], *rest[:2])
         raise NotImplementedError(f"reflop::{name} has no CPU reference implementation")
     return f
 
