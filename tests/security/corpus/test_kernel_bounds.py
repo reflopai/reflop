@@ -267,6 +267,11 @@ def test_strict_ops_accept_what_autograd_passes(sess):
     from parity import STRICT, seeds
 
     deliberate = {"aten._ctc_loss_backward.Tensor"}  # lengths go as int lists (ADR-032)
+    # CPU kernels a CUDA session does not enable.
+    cpu_only = {"aten._scaled_dot_product_flash_attention_for_cpu.default",
+                "aten._scaled_dot_product_flash_attention_for_cpu_backward.default"}
+    if str(sess.device).startswith("cuda"):
+        deliberate |= cpu_only
     refused = []
     for c in seeds(refused=False):
         if c.op in STRICT and c.op not in deliberate:

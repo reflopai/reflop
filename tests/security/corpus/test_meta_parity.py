@@ -120,6 +120,10 @@ ONE_DEVICE = {
     "aten._embedding_bag_dense_backward.default": "cpu",
     "aten.nansum.default": "cpu",
 }
+# A CUDA session does not enable the CPU flash attention ops, so their rule
+# (which also refuses them on CUDA) is reached on the CPU only.
+ONE_DEVICE.update(dict.fromkeys(["aten._scaled_dot_product_flash_attention_for_cpu.default",
+                                 "aten._scaled_dot_product_flash_attention_for_cpu_backward.default"], "cpu"))
 # Their seeds exist only where CUDA does (CUDA_PROGRAMS).
 ONE_DEVICE.update(dict.fromkeys([f"aten.{n}.default" for n in (
     "_fused_rms_norm", "_fused_rms_norm_backward", "_thnn_fused_lstm_cell", "_thnn_fused_lstm_cell_backward_impl",

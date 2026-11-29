@@ -396,6 +396,53 @@ def _embedding_renorm(a, cuda):
         _fail(f"self {list(w.shape)} has an empty embedding dim; the CUDA kernel cannot take it")
 
 
+def _cpu_flash(forward):
+    # PyTorch 2.15's CPU flash attention kernels trust their inputs' shapes,
+    # and the meta kernels check none of them. The kernels index every input
+    # by the query's batch and heads and by the key's sequence: a smaller
+    # key, value, out, grad_out or logsumexp is read (forward, returned to
+    # the Guest) or written (backward, heap corruption) past its end. Both
+    # divide by the head count, and the forward by the sequence blocks: an
+    # empty H, or L or S in the forward, is a SIGFPE.
+    def check(a, cuda):
+        if cuda:
+            _fail("the CPU flash attention kernels have no CUDA kernel")
+        q, k, v = a["query"], a["key"], a["value"]
+        if (_dim(q), _dim(k), _dim(v)) != (4, 4, 4):
+            _fail(f"query, key and value must have 4 dims, got {_dim(q)}, {_dim(k)} and {_dim(v)}")
+        b, h, n, e = q.shape
+        s = k.shape[2]
+        if tuple(k.shape) != (b, h, s, e) or tuple(v.shape) != (b, h, s, e):
+            _fail(f"key {list(k.shape)} and value {list(v.shape)} must be (B, H, S, E) with the query's "
+                  f"B, H and E {list(q.shape)}")
+        if h == 0 or (forward and 0 in (n, s)):
+            _fail(f"query {list(q.shape)} and key {list(k.shape)} need non-empty heads"
+                  + (" and sequences" if forward else ""))
+        names = ("query", "key", "value") if forward else ("query", "key", "value", "grad_out", "out")
+        _same_dtype(a, *names)
+        dt = _dtype(q)
+        if not forward:
+            for name in ("grad_out", "out"):
+                if tuple(_shape(a[name])) != (b, h, n, e):
+                    _fail(f"{name} {list(_shape(a[name]))} must be the query's shape {list(q.shape)}")
+            lse, want = a["logsumexp"], torch.float32 if dt in _LOW else dt
+            if tuple(_shape(lse)) != (b, h, n) or _dtype(lse) != want:
+                _fail(f"logsumexp must be {want} of shape {[b, h, n]}, got {_dtype(lse)} {list(_shape(lse))}")
+        m = a.get("attn_mask")
+        if m is not None:
+            full = (b, h, n, s)
+            if _dim(m) not in (2, 4) or _dtype(m) != dt:
+                _fail(f"attn_mask must be a 2-D or 4-D {dt} tensor, got {_dtype(m)} with {_dim(m)} dims")
+            try:
+                fits = torch.broadcast_shapes(_shape(m), full) == full
+            except RuntimeError:
+                fits = False
+            if not fits:
+                _fail(f"attn_mask {list(_shape(m))} does not broadcast to {list(full)}")
+
+    return check
+
+
 def _threshold_backward(a, cuda):
     if torch.result_type(a["grad_output"], a["self"]) == torch.bool:
         _fail("threshold_backward is not implemented for bool")
@@ -1184,6 +1231,8 @@ CHECKS = {
     **{f"aten.bitwise_{op}_shift.{ov}": _bitwise(True) for op in ("left", "right")
        for ov in ("Tensor", "Tensor_Scalar")},
     "aten.heaviside.default": _same("self", "values"),
+    "aten._scaled_dot_product_flash_attention_for_cpu.default": _cpu_flash(True),
+    "aten._scaled_dot_product_flash_attention_for_cpu_backward.default": _cpu_flash(False),
     "aten.embedding_renorm.default": _embedding_renorm,
     "aten.threshold_backward.default": _threshold_backward,
     "aten.logsumexp.default": _logsumexp,
