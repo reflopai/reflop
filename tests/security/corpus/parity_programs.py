@@ -423,6 +423,20 @@ def DIRECT():
             Call("aten.embedding_renorm.default", [_g(6, 4) * 3, IDX, 1.0, 2.0]),
             Call("aten.embedding_renorm.default", [_g(6, 4) * 3, IDX[0], 2.0, 1.0]),
             Call("aten._foreach_zero.default", [[y, vv]])]
+    # CPU flash attention, which the client never sends (it records
+    # reflop.sdpa); a raw graph can.
+    fq, fk = _g(2, 3, 4, 8), _g(2, 3, 6, 8, seed=1)
+    for causal in (False, True):
+        fo, lse = A._scaled_dot_product_flash_attention_for_cpu.default(fq, fk, fk, 0.0, causal)
+        out += [Call("aten._scaled_dot_product_flash_attention_for_cpu.default", [fq, fk, fk, 0.0, causal, None, None]),
+                Call("aten._scaled_dot_product_flash_attention_for_cpu.default", [fq, fk, fk, 0.0, causal, None, 0.5]),
+                Call("aten._scaled_dot_product_flash_attention_for_cpu_backward.default",
+                     [torch.ones_like(fo), fq, fk, fk, fo, lse, 0.0, causal, None, None])]
+    for fm in (_g(2, 1, 4, 6, seed=2), _g(4, 6, seed=3)):
+        fo, lse = A._scaled_dot_product_flash_attention_for_cpu.default(fq, fk, fk, 0.0, False, attn_mask=fm)
+        out += [Call("aten._scaled_dot_product_flash_attention_for_cpu.default", [fq, fk, fk, 0.0, False, fm, None]),
+                Call("aten._scaled_dot_product_flash_attention_for_cpu_backward.default",
+                     [torch.ones_like(fo), fq, fk, fk, fo, lse, 0.0, False, fm, None])]
     # Calls the meta kernel refuses and the kernels run (outmeta.META).
     out += [Call("aten.affine_grid_generator.default", [_g(2, 2, 3), [2, 1, 0, 4], False]),
             Call("aten.affine_grid_generator.default", [_g(0, 3, 4), [0, 1, 2, 3, 4], True]),
@@ -475,7 +489,21 @@ def REFUSED():
     yes = torch.ones(3, dtype=torch.bool)
     shifts = [Call(f"aten.bitwise_{d}_shift.{ov}", [yes, other]) for d in ("left", "right")
               for ov, other in (("Tensor", yes), ("Tensor_Scalar", True))]
-    return shifts + [Call("aten.threshold_backward.default", [yes, yes, 0]),
+    # Each would crash the kernel or read or write past an input; the ops
+    # are STRICT, so the kernel never runs them.
+    fwd, bwd = ("aten._scaled_dot_product_flash_attention_for_cpu.default",
+                "aten._scaled_dot_product_flash_attention_for_cpu_backward.default")
+    o = torch.ones
+    flash = [Call(fwd, [o(q), o(k), o(k), 0.0, False, None, None]) for q, k in (
+        ((2, 0, 4, 8), (2, 0, 6, 8)), ((2, 3, 0, 8), (2, 3, 6, 8)), ((2, 3, 4, 8), (2, 3, 0, 8)),
+        ((2, 3, 4, 8), (1, 3, 6, 8)), ((2, 3, 4, 8), (2, 1, 6, 8)))]
+    flash += [Call(fwd, [o(2, 3, 4, 8), o(2, 3, 6, 8), o(2, 3, 5, 8), 0.0, False, None, None])]
+    flash += [Call(bwd, [o(*g), o(*q), o(2, 3, 6, 8), o(2, 3, 6, 8), o(*g), o(*l), 0.0, False, None, None])
+              for g, q, l in (((2, 3, 4, 8), (3, 3, 4, 8), (3, 3, 4)), ((2, 3, 0, 8), (2, 3, 4, 8), (2, 3, 4)),
+                              ((2, 3, 4, 8), (2, 3, 4, 8), (2, 3, 0)))]
+    flash += [Call(bwd, [o(2, 0, 4, 8), o(2, 0, 4, 8), o(2, 0, 6, 8), o(2, 0, 6, 8), o(2, 0, 4, 8), o(2, 0, 4),
+                         0.0, False, None, None])]
+    return flash + shifts + [Call("aten.threshold_backward.default", [yes, yes, 0]),
                      Call("aten.min.dim", [torch.zeros(2, 0), 1, False]),
                      Call("aten._embedding_bag_backward.default", [torch.ones_like(eb), ib, ob, o2b, per_offset, mi, 6,
                                                                    False, 2, False, None, -1]),

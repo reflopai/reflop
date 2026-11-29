@@ -455,6 +455,9 @@ STRICT = {
     # ADR-070: one shape family for every kernel the worker may pick; the
     # math path would broadcast batch dims.
     "reflop.sdpa.default", "reflop.sdpa_backward.default",
+    # An empty head count or sequence is a SIGFPE in the CPU flash forward.
+    "aten._scaled_dot_product_flash_attention_for_cpu.default",
+    "aten._scaled_dot_product_flash_attention_for_cpu_backward.default",
     # ADR-049: given a scale far below output/input, the kernels index (or
     # size a host buffer) past the input; the worker takes the scales
     # F.interpolate passes.
