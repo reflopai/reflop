@@ -272,6 +272,7 @@ func (c *clientConn) route(env *pb.Envelope) error {
 	case *pb.Envelope_SubscribeEvents:
 		c.eventsRID.Store(rid)
 		c.srv.events.subscribe(c)
+		c.srv.sendPauseState(c)
 		return nil
 	case *pb.Envelope_OpenSession:
 		return c.openSession(rid, b.OpenSession)

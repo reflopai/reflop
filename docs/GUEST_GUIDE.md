@@ -634,6 +634,11 @@ If the Owner runs `reflopd pause --now`, your session is usually suspended
 (a GPU session) or frozen (a CPU session) rather than ended: your program
 waits until the Owner resumes, and nothing is lost.
 
+reFLOP prints a line when the Owner pauses (`reflop: server paused: ...`),
+suspends or resumes. If you connect while sharing is already paused, you get
+the same notice as soon as you connect (reflopd 0.4.6 and later), and your
+work starts when the Owner resumes.
+
 While execution is paused, the server holds your requests until it resumes.
 It holds up to 4096 of them per session (and a limit in bytes); a request
 past that fails with "the Owner has paused execution and ... send this
