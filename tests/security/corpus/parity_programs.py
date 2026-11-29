@@ -291,6 +291,49 @@ PROGRAMS += [
 ]
 
 
+def _u(x):
+    """x squashed into (-1, 1), the domain of acos, asin, atanh and erfinv."""
+    return x.tanh() * 0.9
+
+
+def _bits():
+    gen = torch.Generator().manual_seed(0)
+    i, j = torch.randint(-50, 50, (3, 4), generator=gen), torch.randint(-50, 50, (3, 4), generator=gen)
+    s, b, c = j & 3, i > 0, j > 0
+    return (i & j, i & 3, i | j, i | 3, i ^ j, i ^ 3, b & c, b & True, b | c, b | True, b ^ c, b ^ True,
+            i << s, i << 2, i >> s, i >> 2,
+            torch.bitwise_left_shift(i, s), torch.bitwise_left_shift(i, 2),
+            torch.bitwise_right_shift(i, s), torch.bitwise_right_shift(i, 2))
+
+
+# Elementwise math and comparisons (GH#87): they broadcast like the ops
+# above, so these seeds are mostly for the dtype and shape mutations.
+PROGRAMS += [
+    _bk(lambda x: (_u(x).acos(), (x.abs() + 1).acosh(), _u(x).asin(), x.asinh(), x.atan(), _u(x).atanh(),
+                   x.ceil(), x.cos(), x.cosh(), x.deg2rad(), (x.abs() + 0.5).digamma(), x.erf(), x.erfc(),
+                   _u(x).erfinv(), x.exp2(), x.expm1(), x.floor(), x.frac(), x.i0(), x.lgamma(),
+                   (x.abs() + 0.5).log10(), x.abs().log1p(), (x.abs() + 0.5).log2(), x.rad2deg(),
+                   (x.abs() + 0.5).reciprocal(), x.round(), x.sin(), x.sinc(), x.sinh(), (x.abs() + 0.5).sqrt(),
+                   x.tan(), x.trunc(), torch.special.entr(x.abs()), torch.special.i0e(x),
+                   torch.special.i1(x), torch.special.i1e(x), torch.polygamma(1, x.abs() + 0.5),
+                   x.nan_to_num(0.0, 1.0, -1.0)), (3, 4)),
+    _fw(lambda x: (x.signbit(), x.isneginf(), x.isposinf()), (3, 4)),
+    _bk(lambda a, b: (torch.atan2(a, b), torch.copysign(a, b), torch.copysign(a, -1.5), torch.fmax(a, b),
+                      torch.fmin(a, b), torch.fmod(a, b), torch.fmod(a, 1.5), torch.hypot(a, b),
+                      torch.logaddexp(a, b), torch.logaddexp2(a, b), torch.maximum(a, b), torch.minimum(a, b),
+                      torch.remainder(a, b), torch.remainder(a, 1.5), torch.xlogy(a, b.abs() + 0.1),
+                      torch.special.xlog1py(a, b.abs()), torch.pow(2.0, a), torch.pow(a.abs() + 0.5, b),
+                      torch.div(a, b, rounding_mode="floor"), torch.rsub(a, b), torch.rsub(a, 2.0),
+                      torch.clamp_min(a, b), torch.clamp_max(a, b), torch.clamp_max(a, 0.5),
+                      torch.addcdiv(a, a, b.abs() + 0.5, value=0.5), torch.addcmul(a, a, b, value=2.0)),
+        (3, 4), (3, 4)),
+    _fw(lambda a, b: (torch.heaviside(a, b), torch.nextafter(a, b), torch.logical_xor(a, b), a.ge(b), a.ge(0.5),
+                      a.le(b), a.le(0.5), torch.floor_divide(a, b), torch.atan2(a, b, out=torch.empty(3, 4))),
+        (3, 4), (3, 4)),
+    _bits,
+]
+
+
 def _cells():
     for kind in (torch.nn.LSTMCell, torch.nn.GRUCell):
         for bias in (True, False):
@@ -353,6 +396,33 @@ def DIRECT():
                 Call("reflop.sdpa.default", [q, k, k, causal, 0.5]),
                 Call("reflop.sdpa_backward.default", [go, q, k, v, causal, None]),
                 Call("reflop.sdpa_backward.default", [go.new_ones(2, 3, 4, 8), q, k, k, causal, 0.5])]
+    # Composites the client sends whole (GH#87): PyTorch decomposes them
+    # before the dispatcher, so no program records them.
+    xp, y, y2, vv = _g(2, 3, 6), _g(3, 4), _g(3, 4, seed=1), _g(4, seed=2)
+    out += [Call("aten.adaptive_avg_pool1d.default", [xp, [3]]),
+            Call("aten.adaptive_avg_pool1d.default", [xp[0], [4]]),
+            Call("aten.avg_pool1d.default", [xp, [2], [2], [0], False, True]),
+            Call("aten.avg_pool1d.default", [xp, [3], [1], [1], True, False]),
+            Call("aten.var.dim", [xp, [1], True, False]),
+            Call("aten.var.dim", [xp, [0, 2], False, True]),
+            Call("aten.var.dim", [xp, None, True, False]),
+            Call("aten.norm.ScalarOpt_dim", [xp, 3, [1], False]),
+            Call("aten.norm.ScalarOpt_dim", [xp, None, [0, 2], True]),
+            Call("aten.outer.default", [vv, _g(5, seed=3)]),
+            Call("aten.div.Scalar_mode", [y, 1.5, "floor"]),
+            Call("aten.div.Scalar_mode", [y, -1.5, "trunc"]),
+            Call("aten.div.Tensor_mode", [y, y2, "trunc"]),
+            Call("aten.floor_divide.Scalar", [y, 2]),
+            Call("aten.true_divide.Tensor", [y, y2]),
+            Call("aten.float_power.Tensor_Tensor", [y.abs() + 0.5, y2]),
+            Call("aten.float_power.Tensor_Scalar", [y, 2]),
+            Call("aten.float_power.Scalar", [2.0, y]),
+            Call("aten.relu6.default", [y * 4]),
+            Call("aten.square.default", [y]),
+            Call("aten.imag.default", [torch.complex(y, y2)]),
+            Call("aten.embedding_renorm.default", [_g(6, 4) * 3, IDX, 1.0, 2.0]),
+            Call("aten.embedding_renorm.default", [_g(6, 4) * 3, IDX[0], 2.0, 1.0]),
+            Call("aten._foreach_zero.default", [[y, vv]])]
     # Calls the meta kernel refuses and the kernels run (outmeta.META).
     out += [Call("aten.affine_grid_generator.default", [_g(2, 2, 3), [2, 1, 0, 4], False]),
             Call("aten.affine_grid_generator.default", [_g(0, 3, 4), [0, 1, 2, 3, 4], True]),
@@ -403,10 +473,12 @@ def REFUSED():
     eb, o2b, bs, mi = A._embedding_bag.default(wb, ib, ob, False, 2)
     per_offset = torch.cat([bs, bs[:1]])  # as the CUDA forward gives bag_size
     yes = torch.ones(3, dtype=torch.bool)
-    return [Call("aten.threshold_backward.default", [yes, yes, 0]),
-            Call("aten.min.dim", [torch.zeros(2, 0), 1, False]),
-            Call("aten._embedding_bag_backward.default", [torch.ones_like(eb), ib, ob, o2b, per_offset, mi, 6, False,
-                                                          2, False, None, -1]),
-            Call("aten._embedding_bag_dense_backward.default", [torch.ones_like(eb), ib, o2b, per_offset, mi, 6, False,
-                                                                2, None, -1]),
-            Call("aten.affine_grid_generator.default", [_g(2, 2, 3).half(), [2, 1, 1, 4], False])]
+    shifts = [Call(f"aten.bitwise_{d}_shift.{ov}", [yes, other]) for d in ("left", "right")
+              for ov, other in (("Tensor", yes), ("Tensor_Scalar", True))]
+    return shifts + [Call("aten.threshold_backward.default", [yes, yes, 0]),
+                     Call("aten.min.dim", [torch.zeros(2, 0), 1, False]),
+                     Call("aten._embedding_bag_backward.default", [torch.ones_like(eb), ib, ob, o2b, per_offset, mi, 6,
+                                                                   False, 2, False, None, -1]),
+                     Call("aten._embedding_bag_dense_backward.default", [torch.ones_like(eb), ib, o2b, per_offset, mi, 6,
+                                                                         False, 2, None, -1]),
+                     Call("aten.affine_grid_generator.default", [_g(2, 2, 3).half(), [2, 1, 1, 4], False])]

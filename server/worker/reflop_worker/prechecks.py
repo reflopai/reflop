@@ -100,6 +100,14 @@ def _adaptive_backward(a, cuda):
         _fail(f"grad_output {list(_shape(g))} has an empty non-batch dimension")
 
 
+def _adaptive_avg_pool1d(a, cuda):
+    # The meta kernel takes an empty length; the kernel, which runs the 2d
+    # pool on (..., 1, L), refuses it.
+    x = a["self"]
+    if _dim(x) and x.shape[-1] == 0:
+        _fail(f"self {list(x.shape)} has an empty length")
+
+
 def _int32(*names):
     # The kernels store these in int; a larger value was truncated.
     def check(a, cuda):
@@ -364,6 +372,28 @@ def _bitwise_not(a, cuda):
     dt = _dtype(a["self"])
     if dt.is_floating_point or dt.is_complex:
         _fail(f"bitwise_not takes bool or integer tensors, got {dt}")
+
+
+def _bitwise(shift):
+    # The meta kernels take any dtype; the kernels have none for a float or
+    # complex result, and the shifts none for bool.
+    def check(a, cuda):
+        dt = torch.result_type(a["self"], a["other"])
+        if dt.is_floating_point or dt.is_complex or (shift and dt == torch.bool):
+            _fail(f"{'shifts' if shift else 'bitwise ops'} take {'' if shift else 'bool or '}integer tensors, "
+                  f"got {dt}")
+
+    return check
+
+
+def _embedding_renorm(a, cuda):
+    w = a["self"]
+    if _dim(w) != 2:
+        _fail(f"self must have 2 dims, got {_dim(w)}")
+    # The CUDA kernel reads the rows through a null data pointer when they
+    # are empty (an illegal memory access ends the CUDA context, GH#87).
+    if cuda and w.shape[1] == 0:
+        _fail(f"self {list(w.shape)} has an empty embedding dim; the CUDA kernel cannot take it")
 
 
 def _threshold_backward(a, cuda):
@@ -1105,6 +1135,8 @@ CHECKS = {
     "aten._adaptive_avg_pool3d.default": _output_size_len(3),
     "aten._adaptive_avg_pool2d_backward.default": _adaptive_backward,
     "aten._adaptive_avg_pool3d_backward.default": _adaptive_backward,
+    "aten.adaptive_avg_pool1d.default": _adaptive_avg_pool1d,
+    "aten.avg_pool1d.default": _int32("kernel_size", "stride", "padding"),
     "aten.avg_pool2d.default": _int32(*_POOL3),
     "aten.avg_pool2d_backward.default": _int32(*_POOL3),
     "aten.replication_pad2d.default": _rank("self", 3, 4),
@@ -1148,6 +1180,11 @@ CHECKS = {
     "aten.im2col.default": _im2col,
     "aten._fft_c2r.default": _fft_c2r,
     "aten.bitwise_not.default": _bitwise_not,
+    **{f"aten.bitwise_{op}.{ov}": _bitwise(False) for op in ("and", "or", "xor") for ov in ("Tensor", "Scalar")},
+    **{f"aten.bitwise_{op}_shift.{ov}": _bitwise(True) for op in ("left", "right")
+       for ov in ("Tensor", "Tensor_Scalar")},
+    "aten.heaviside.default": _same("self", "values"),
+    "aten.embedding_renorm.default": _embedding_renorm,
     "aten.threshold_backward.default": _threshold_backward,
     "aten.logsumexp.default": _logsumexp,
     "aten.max.default": _nonempty_reduce,
