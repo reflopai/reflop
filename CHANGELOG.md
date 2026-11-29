@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.4.7 (2026-11-30)
+
+Attention runs as one server-chosen operation, with PyTorch's fused kernels
+on the GPU, and `reflop.capture` measures which graph replays faster. Update
+both the client and the daemon to get it; every 0.4 client and daemon still
+work together (an older daemon keeps PyTorch's math decomposition, and an
+older client sends what it did before).
+
+- `F.scaled_dot_product_attention` on reFLOP tensors (no mask, no dropout,
+  no GQA, 4-D inputs of one floating dtype) records one `reflop.sdpa`
+  operation instead of PyTorch's math decomposition, about 25 recorded ops,
+  and its backward one more. The worker picks the kernel and builds every
+  argument it passes: on a GPU, flash attention for float16 and bfloat16 and
+  memory-efficient attention for float32, when head dims are multiples of 8
+  up to 256; on a server CPU session, PyTorch's CPU flash kernel; otherwise
+  PyTorch's math, written out to give the same results bit for bit. The
+  backward recomputes what a kernel needs, so nothing a Guest built reaches
+  a fused kernel, and the kernels stay banned as ops (ADR-070, ADR-071,
+  GH#74). On an RTX 5070 at batch 128, a captured step of the 4-layer GPT
+  takes 9.1 ms instead of 19.0 under bfloat16 autocast (native: 7.8 ms) and
+  24.2 ms instead of 26.9 in float32, with 24-40 % less peak memory; eager
+  attention steps take 8-25 % less time. Fused kernels round differently
+  from math; a session opened with `numerics={"deterministic": True}` keeps
+  PyTorch's math. Gradients of gradients still work.
+- Inside `reflop.capture`, the first steps of a new attention shape time
+  the one operation against the decomposition on the session's device and
+  keep the faster (the decomposition only if it is at least 3 % faster).
+  This takes about 10 more calls once per shape and session, during the
+  Guest's own steps. It replaces fixed thresholds that made captured
+  float32 GPT at batch 32 8 % slower (ADR-072).
+  `reflop.capture(step, attention="op" | "decomp")` or
+  `REFLOP_CAPTURE_ATTENTION` pins one graph for runs that must repeat.
+- Protocol: `Execute.timed` asks the worker to wait for the device around
+  a graph, so the reported time is that graph's own; daemons that support
+  it list `timed_execute`.
+- Owners: the new Tier 2 capability `fused_attention` (on by default) lets
+  Guests' attention run the fused CUDA kernels; `capabilities = {
+  fused_attention = false }` keeps it on the decomposition, on GPUs only.
+- `benchmark/report/2026-11-29-fused-attention/` publishes a b01/b02 live
+  run of this change against 0.4.5.
+
 ## 0.4.6 (2026-11-29)
 
 Captured LSTM and GRU steps run at one steady speed, and a Guest that

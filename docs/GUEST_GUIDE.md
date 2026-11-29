@@ -653,8 +653,10 @@ losses in float32. `GradScaler` works through its regular API.
 
 ## Attention
 
-`F.scaled_dot_product_attention` on reFLOP tensors is sent to the server as one
-operation (one more for its backward), and the server picks the kernel.
+With reflop and reflopd 0.4.7 or later, `F.scaled_dot_product_attention` on
+reFLOP tensors is sent to the server as one operation (one more for its
+backward), and the server picks the kernel. Older daemons keep PyTorch's math
+decomposition.
 It applies when the call has no `attn_mask`, `dropout_p` is 0, `enable_gqa` is
 off, and query, key and value are 4-D (batch, heads, sequence, head dim) with
 the same batch and heads and one floating dtype. Other calls, and calls under
