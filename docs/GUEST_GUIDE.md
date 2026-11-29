@@ -715,6 +715,11 @@ Does not work:
   registered, PyTorch treats it as the accelerator, and backward on a local CUDA
   tensor fails with `opt_ready_stream && opt_parent_stream INTERNAL ASSERT
   FAILED`. Train the local model in another process.
+- on a machine without a GPU, a backward that runs before `import reflop`.
+  PyTorch sets up its autograd threads at the first backward of the process,
+  and a device registered later gets none, so backward on reFLOP tensors
+  raises a `ReflopError` that says so. Import reflop before the first backward
+  (any backward after the import works, before or after `reflop.device()`).
 - an exception raised by a hook on a `grad_fn` (`y.grad_fn.register_hook`) or
   by a module backward hook (`register_full_backward_hook`,
   `register_full_backward_pre_hook`) during a reFLOP backward. It still ends the

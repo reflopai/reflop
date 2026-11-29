@@ -33,6 +33,11 @@ from .trace import UnsupportedOperatorError
 
 __version__ = "0.4.7"
 
+# Before any backward of the process can run (#38); see register_early.
+from .device import register_early as _register_early  # noqa: E402
+
+_register_early()
+
 __all__ = [
     "device", "numerics", "capture", "CaptureError", "fetch", "placement", "seed", "step_boundary", "synchronize", "close", "stats", "usage",
     "save", "load", "snapshots", "delete_snapshot", "checkpoint_tag", "recover",

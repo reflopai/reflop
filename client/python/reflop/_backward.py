@@ -24,6 +24,14 @@ import threading
 
 import torch
 
+from .errors import ReflopError
+
+# PyTorch's autograd engine sized its device queues at the process's first
+# backward, before the reflop device existed (#38; device.register_early).
+ENGINE_STARTED = ("backward on reflop tensors cannot run in this process: PyTorch's autograd engine started "
+                  "before the reflop device was registered (a backward ran before `import reflop`). "
+                  "Import reflop before the first backward.")
+
 _lock = threading.Lock()
 _active: list[Context] = []  # backward calls in progress, most recent last
 
@@ -92,10 +100,12 @@ def run(func, types, args, kwargs, sess):
     with carried(_placement.mode(), sess):
         try:
             out = torch._C._disabled_torch_function_impl(func, types, args, kwargs)
-        except Exception:
+        except Exception as raised:
             e = claim()
             if e is not None:
                 raise e from None
+            if "device_ready_queues_" in str(raised):
+                raise ReflopError(ENGINE_STARTED) from raised
             raise
     e = claim()
     if e is not None:
