@@ -668,17 +668,25 @@ does, when the head dims (of query and value) are multiples of 8 and at most
 flash attention kernel. The Owner can turn the GPU kernels off
 (`fused_attention`).
 
-Inside `reflop.capture`, the one operation is used only where it was measured
-faster than replaying the decomposition: on a GPU for float16 and bfloat16,
-and for float32 from 128 tokens on; on a CPU session for bfloat16 from 128
-tokens and other dtypes from 256. Eager calls always use it. In the 29
-November run (RTX 5070, batch 128) the 4-layer GPT went from 19.1 to 9.1 ms
-per captured step under bfloat16 autocast (native: 7.8 ms) and from 26.5 to
-24.3 ms in float32, and eager steps took 11–26 % less time.
+Eager calls always use the one operation. Inside `reflop.capture`, reFLOP
+measures which graph replays faster on your session's device: after a step is
+captured, it times a few replays with the one operation, records the step once
+more with the decomposition, times a few of those, and keeps the faster one.
+This happens during your own steps (no extra steps run), once per attention
+shape in a session: the first captured steps of a new shape take about 10
+more calls to settle, and the result is reused by every later capture with
+the same shapes. The decomposition is kept only if it is at least 3 % faster.
+To pin one graph, for runs that must repeat exactly, pass
+`reflop.capture(step, attention="op")` (the one operation) or
+`attention="decomp"`, or set `REFLOP_CAPTURE_ATTENTION` for every capture. In the 30 November measurements (RTX 5070) the 4-layer GPT
+ran captured steps at batch 128 in 9.1 ms instead of 19.0 under bfloat16
+autocast (native: 7.8 ms) and 24.2 ms instead of 26.9 in float32, and at
+batch 32 in float32 it kept the decomposition, which was faster there. Eager
+steps took 11–26 % less time.
 
 Fused kernels round differently from the math path. A session opened with
 `numerics={"deterministic": True}` uses the math path, which gives PyTorch's
-math results exactly (and keeps the decomposition inside `reflop.capture`). Gradients of gradients (`create_graph=True`) work as
+math results exactly. Gradients of gradients (`create_graph=True`) work as
 before.
 
 ## What works and what does not

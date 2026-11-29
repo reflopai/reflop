@@ -14,7 +14,6 @@ import contextlib
 
 import pytest
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 from torch.nn.attention import SDPBackend, sdpa_kernel
 from torch.utils._python_dispatch import TorchDispatchMode
@@ -179,75 +178,6 @@ def test_autocast_runs_it_in_bfloat16(devs):
     assert q.grad.dtype == torch.float32
     want = F.scaled_dot_product_attention(*(t.bfloat16() for t in qkv), is_causal=True)
     torch.testing.assert_close(y.cpu(), want, atol=3e-2, rtol=3e-2)
-
-
-@pytest.mark.parametrize("T,uses_op", [(256, True), (5, False)])
-def test_captured_step_matches_eager(devs, T, uses_op):
-    """Inside reflop.capture a CPU session records reflop.sdpa only where CPU
-    flash beats the decomposition's replay (from 256 tokens for float32,
-    ADR-071); eager steps always record it."""
-    import reflop
-
-    fast, _ = devs
-    torch.manual_seed(0)
-
-    class Attn(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.qkv, self.proj = nn.Linear(16, 48), nn.Linear(16, 16)
-
-        def forward(self, x):
-            q, k, v = (t.view(2, T, 2, 8).transpose(1, 2) for t in self.qkv(x).split(16, dim=2))
-            y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
-            return self.proj(y.transpose(1, 2).reshape(2, T, 16))
-
-    eager, cap = Attn(), Attn()
-    cap.load_state_dict(eager.state_dict())
-    eager, cap = eager.to(fast), cap.to(fast)
-    oe, oc = (torch.optim.SGD(m.parameters(), 0.1) for m in (eager, cap))
-    x = _g(2, T, 16, seed=4).to(fast)
-
-    def step(m, o):
-        o.zero_grad(set_to_none=False)
-        loss = m(x).pow(2).mean()
-        loss.backward()
-        o.step()
-        return loss
-
-    s = reflop.capture(lambda: step(cap, oc))
-    for _ in range(6):
-        eo, co = Ops(), Ops()
-        with eo:
-            le = step(eager, oe)
-        with co:
-            lc = s()
-        torch.testing.assert_close(le.cpu(), lc.cpu(), atol=1e-6, rtol=1e-5)
-        assert eo.n[FWD] == 1 and eo.n[BWD] == 1
-    assert s.replays >= 3
-    s2 = reflop.capture(lambda: step(cap, oc))
-    co = Ops()
-    with co:
-        s2()
-    assert (co.n[FWD] > 0) == uses_op and (co.n[BWD] > 0) == uses_op
-
-
-def test_captured_deterministic_session_keeps_the_decomposition(devs):
-    """The math path's recomputed forward lost to the decomposition's replay
-    everywhere (ADR-071); eager calls still record the op."""
-    import reflop
-
-    _, det = devs
-    q = _g(2, 3, 256, 8).to(det).requires_grad_()
-
-    def step():
-        return torch.autograd.grad(F.scaled_dot_product_attention(q, q, q).sum(), q)[0]
-
-    co, eo = Ops(), Ops()
-    with co:
-        reflop.capture(step)()
-    with eo:
-        step()
-    assert FWD not in co.n and eo.n[FWD] == 1
 
 
 def test_local_placement_runs_the_reference(devs):

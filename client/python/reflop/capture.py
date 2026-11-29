@@ -33,7 +33,10 @@ Execute that binds the new arguments. Requirements (checked, not assumed):
 
 from __future__ import annotations
 
+import collections
 import functools
+import os
+import statistics
 import warnings
 
 import torch
@@ -113,9 +116,10 @@ def _sig(args):
 
 
 class Captured:
-    def __init__(self, fn, sess=None) -> None:
+    def __init__(self, fn, sess=None, attention=None) -> None:
         self.fn = fn
         self.sess = sess
+        self.attention = _attention_policy(attention)
         self.prev = None
         self.plan = None
         self.sig = None
@@ -123,6 +127,12 @@ class Captured:
         self.replays = 0
         self.warned = False
         self.misses = 0  # consecutive same-signature calls that did not capture
+        # Attention trial (ADR-072): None, or the state of timing reflop.sdpa
+        # against the decomposition over the next calls; mode is the variant
+        # the step is being recorded with.
+        self.tune: dict | None = None
+        self.mode: str | None = None
+        self._last_fut = None
         functools.update_wrapper(self, fn)
 
     def _candidates(self, args) -> list:
@@ -165,15 +175,21 @@ class Captured:
         before = {i: _state(ts[i]) for i in cpu_args}
         logs = {}
         epochs = {}
+        seen = {}
         for c in cands:
             c.upload_log = []
             c.capture_split = ""
+            c.attention_seen = collections.Counter()
+            c.attention_mode = self.mode
+            c.attention_force = None if self.attention == "auto" else self.attention
             epochs[id(c)] = c.epoch
         try:
             out = self.fn(*args)
         finally:
             for c in cands:
                 logs[id(c)], c.upload_log = c.upload_log, None
+                seen[id(c)], c.attention_seen, c.attention_mode = c.attention_seen, None, None
+                c.attention_force = None
         split = [c for c in cands if c.epoch != epochs[id(c)]]
         if split:
             # A session flushed inside the step: a host read, or a trace past
@@ -245,7 +261,7 @@ class Captured:
             else:
                 specs.append(sp)
         return out, {"sess": sess, "hash": built.graph_hash, "graph": built.graph, "sources": sources, "specs": specs,
-                     "owners": [st for st, _ in plan["owners"]]}
+                     "owners": [st for st, _ in plan["owners"]], "attn": dict(seen[id(sess)])}
 
     @staticmethod
     def _same(a, b) -> bool:
@@ -286,11 +302,14 @@ class Captured:
     def _call(self, args):
         sig = _sig(args)
         if self.plan is not None and sig == self.sig:
+            if self.tune is not None:
+                return self._tune_replay(args)
             return self._replay(self.plan["sess"], args)
         if sig != self.sig:
             # New shapes or dtypes: the plan was built for the old ones (its
             # graph expects their shapes). Capture again from scratch.
             self.plan = self.out = None
+            self.tune = self.mode = None
         out, plan = self._record(args)
         if (sig == self.sig and plan is not None and plan.get("split") == "sync"
                 and self.prev is not None and self.prev.get("split") == "sync"):
@@ -300,6 +319,7 @@ class Captured:
             raise CaptureError(_SYNC)
         if sig == self.sig and self._same(self.prev, plan):
             self.plan, self.out = plan, out
+            self._accepted()
         elif (self.prev is not None and sig == self.sig and plan is not None and "hash" in self.prev
               and "hash" in plan and self.prev["hash"] == plan["hash"]):
             drift = [i for i, (x, y) in enumerate(zip(self.prev["sources"], plan["sources"]))
@@ -323,11 +343,11 @@ class Captured:
         self.prev, self.sig = plan, sig
         return out
 
-    def _replay(self, sess, args):
+    def _replay(self, sess, args, timed: bool = False):
         with sess.lock:
-            return self._replay_locked(sess, args)
+            return self._replay_locked(sess, args, timed)
 
-    def _replay_locked(self, sess, args):
+    def _replay_locked(self, sess, args, timed: bool = False):
         if len(sess.trace):
             sess.flush()
         sess.raise_async()
@@ -357,10 +377,11 @@ class Captured:
         if self.plan["hash"] not in sess.registered:
             # A new worker (after reflop.recover) has no graphs yet.
             sess.register_graph(self.plan["graph"], self.plan["hash"])
-        ex = cpb.Execute(graph_hash=self.plan["hash"])
+        ex = cpb.Execute(graph_hash=self.plan["hash"], timed=timed)
         temp = sess.bind_inputs(ex, values)
         ex.outputs.extend(self.plan["specs"])
         fut = sess.conn.request(cpb.Envelope(execute=ex))
+        self._last_fut = fut
         sess._track(fut, "execute")
         sess.stats["executes"] += 1
         sess.pending_free.extend(temp)
@@ -372,8 +393,133 @@ class Captured:
         return self.out
 
 
-def capture(fn=None):
-    """Decorator/wrapper: capture a step function for static replay."""
+    # ------------------------------------------------------------ attention trial (ADR-072)
+
+    def _accepted(self) -> None:
+        """A plan was just accepted. If its step calls attention whose faster
+        graph this session has not measured, time it against the other
+        variant over the next calls."""
+        plan, t = self.plan, self.tune
+        if t is not None:
+            if t.get("final"):  # the winner, recorded again: replay it plainly
+                self.tune = self.mode = None
+            else:
+                t["futs"] = []
+            return
+        if self.attention != "auto":  # a fixed variant: nothing to measure or cache
+            return
+        sess = plan["sess"]
+        keys = [k for k in plan.get("attn", {}) if k not in sess.attention_choice]
+        if not keys:
+            return
+        if "timed_execute" not in sess.caps.capabilities:
+            for k in keys:  # an older daemon: keep reflop.sdpa, measured faster eagerly (ADR-071)
+                sess.attention_choice[k] = "op"
+            return
+        self.tune = {"keys": keys, "counts": dict(plan["attn"]), "mode": "op", "times": {}, "futs": []}
+
+    def _tune_replay(self, args):
+        t = self.tune
+        sess = self.plan["sess"]
+        out = self._replay(sess, args, timed=True)
+        t["futs"].append(self._last_fut)
+        if len(t["futs"]) < TUNE_REPLAYS + 1:
+            return out
+        durations, peak = _timings(t["futs"])
+        if durations is None:  # an execute failed: its error surfaces as usual
+            return self._decide("op")
+        # The first replay after switching graphs runs up to 13 % slower (the
+        # 2026-11-30 measurement), so it is not counted.
+        t["times"][t["mode"]] = statistics.median(durations[1:])
+        if len(t["times"]) == 1:
+            if not _decomposition_fits(sess, t["counts"], peak):
+                return self._decide("op")
+            t["mode"] = self.mode = "decomp"
+            self.plan = self.prev = None  # record the step again, decomposed
+            return out
+        # The decomposition must win clearly: a near tie, or a trial blurred
+        # by another Guest on the GPU, keeps reflop.sdpa, which every eager
+        # measurement favoured (ADR-071).
+        times = t["times"]
+        return self._decide("decomp" if times["decomp"] < times["op"] * (1 - TUNE_MARGIN) else "op")
+
+    def _decide(self, winner: str):
+        t = self.tune
+        sess = self.plan["sess"]
+        for k in t["keys"]:
+            sess.attention_choice[k] = winner
+        if winner == t["mode"]:
+            self.tune = self.mode = None
+        else:
+            # The trial's steps rebound the model's state, so the loser's plan
+            # is not revived: the winner is recorded again from the cache.
+            t["final"] = True
+            self.mode = None
+            self.plan = self.prev = None
+        return self.out
+
+
+TUNE_REPLAYS = 4  # timed replays per variant after the first; 3 picked a 7 % difference 30/30 (ADR-072)
+DECOMP_MEMORY_SHARE = 0.8  # the decomposed trial runs only if it should stay this far under the device's memory
+TUNE_MARGIN = 0.03  # the decomposition is kept only if it replays at least this much faster
+# reflop.capture(attention=...) and REFLOP_CAPTURE_ATTENTION: "auto" runs the
+# trial; "op" or "decomp" records that variant for every attention call, with
+# no trial and no cached choice (reproducible runs, or ruling the trial out).
+ATTENTION_POLICIES = ("auto", "op", "decomp")
+
+
+def _attention_policy(value) -> str:
+    v = value if value is not None else os.environ.get("REFLOP_CAPTURE_ATTENTION", "auto")
+    v = (v or "auto").strip().lower()
+    if v not in ATTENTION_POLICIES:
+        src = "attention=" if value is not None else "REFLOP_CAPTURE_ATTENTION="
+        raise ValueError(f"reflop.capture: {src}{v!r} is not one of {', '.join(ATTENTION_POLICIES)}")
+    return v
+
+
+def _timings(futs):
+    """(device times in µs, the largest V5 peak) of timed replays, or
+    (None, 0) when one failed."""
+    durations, peak = [], 0
+    for f in futs:
+        try:
+            r = f.result()
+        except Exception:  # noqa: BLE001 - _track already keeps it for the next read
+            return None, 0
+        if r.WhichOneof("body") != "execute_result":
+            return None, 0
+        durations.append(r.execute_result.duration_us)
+        peak = max(peak, r.execute_result.peak_memory_bytes)
+    return durations, peak
+
+
+def _decomposition_fits(sess, counts: dict, peak: int) -> bool:
+    """Whether recording the step decomposed should fit: the decomposition
+    keeps each call's (B, H, L, S) scores and probabilities from forward to
+    backward (about four float32 copies), on top of the reflop.sdpa plan's
+    V5 peak. A trial that ran out of memory would fail the Guest's step."""
+    extra = 0
+    for (_dt, q, k, _v, _c), n in counts.items():
+        b, h, l_ = q[0], q[1], q[2]
+        extra += n * b * h * l_ * k[2] * 4 * 4
+    limit = 0
+    for d in sess.caps.devices:
+        if d.device.kind == sess.gdevice.kind and d.device.index == sess.gdevice.index:
+            limit = d.total_memory_bytes
+    quota = getattr(sess.caps.limits, "quota_device_memory_bytes", 0)
+    if quota and (not limit or quota < limit):
+        limit = quota
+    return bool(limit) and peak + extra <= DECOMP_MEMORY_SHARE * limit
+
+
+def capture(fn=None, *, attention: str | None = None):
+    """Decorator/wrapper: capture a step function for static replay.
+
+    attention: how a captured step records F.scaled_dot_product_attention
+    (ADR-072). "auto" (the default, or REFLOP_CAPTURE_ATTENTION) times
+    reflop.sdpa against PyTorch's decomposition on the first steps and keeps
+    the faster; "op" or "decomp" always records that one, without a trial."""
+    policy = _attention_policy(attention)
     if fn is None:
-        return capture
-    return Captured(fn)
+        return lambda f: Captured(f, attention=policy)
+    return Captured(fn, attention=policy)

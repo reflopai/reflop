@@ -37,7 +37,8 @@ def torch_device(d: gpb.Device) -> torch.device:
 
 
 def detect_capabilities(device: torch.device, allowed: set[str] | None) -> list[str]:
-    caps = {"linalg", "complex", "ctc", "cdist_backward"}
+    # timed_execute is not a Tier 2 group: Execute.timed is always understood.
+    caps = {"linalg", "complex", "ctc", "cdist_backward", "timed_execute"}
     if device.type == "cuda":
         caps.add("rnn_fused")  # the _thnn_fused_* cells have CUDA kernels only
         major, minor = torch.cuda.get_device_capability(device)

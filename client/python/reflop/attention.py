@@ -11,9 +11,8 @@ inputs only; the worker recomputes what its kernel needs.
 
 Anything else, a server without the ops, or a program that limited SDPA to
 the math backend (torch.nn.attention.sdpa_kernel(SDPBackend.MATH)) keeps the
-decomposition, as before. Inside reflop.capture's recording the op is used
-only where it was measured faster than the decomposition's replay
-(_worth_it, ADR-071).
+decomposition, as before. Inside reflop.capture, which of the two replays
+faster is measured on the session's device (capture.Captured, ADR-072).
 """
 
 from __future__ import annotations
@@ -55,42 +54,29 @@ def _fits(q, k, v) -> bool:
     return tuple(k.shape) == (b, h, s, e) and tuple(v.shape[:3]) == (b, h, s)
 
 
-def _worth_it(sess, q, k, v) -> bool:
-    """Whether recording reflop.sdpa beats the decomposition here (ADR-070,
-    ADR-071, measured on the Owner's workstation, 2026-11-29).
+def signature(q, k, v, causal) -> tuple:
+    """What a capture decision is cached under (ADR-072): the attention
+    call's dtype, shapes and is_causal; the scale does not change its speed."""
+    return (str(q.dtype), tuple(q.shape), tuple(k.shape), tuple(v.shape), bool(causal))
 
-    Eager: always, on every session: the client records 2 ops instead of
-    ~49, which outweighs any kernel (0.21-0.82x on a CPU session).
 
-    Captured (reflop.capture is recording the step): only where the kernel
-    the worker will pick beats the decomposition's replay. The worker's math
-    path recomputes the forward in the backward and lost everywhere (1.04-
-    1.95x), so deterministic sessions and calls no fused kernel takes keep
-    the decomposition. On a GPU: float16/bfloat16 (flash) always; float32
-    (efficient) from 128 tokens on. On a CPU session (CPU flash): bfloat16
-    from 128 tokens, other dtypes from 256."""
-    from ._pb import graph_pb2 as gpb
-
+def _use_op(sess, q, k, v, causal) -> bool:
+    """Eager calls always record reflop.sdpa: 2 ops instead of ~49 outweigh
+    any kernel (ADR-071). Inside reflop.capture's recording, the graph that
+    replays faster is measured instead of guessed (ADR-072): the call follows
+    the variant a trial is recording, else what an earlier trial found for
+    its signature, else reflop.sdpa, and its signature is counted so the
+    capture knows to run a trial. A signature already measured keeps its
+    result, even while a trial for another one forces a variant."""
     if sess.upload_log is None:  # not inside reflop.capture's recording
         return True
-    n = sess.conn.numerics
-    if n is not None and n.deterministic:
-        return False
-    if not all(x > 0 for x in (*q.shape, *k.shape, *v.shape)):
-        return False
-    e, ev = q.shape[-1], v.shape[-1]
-    seq = min(q.shape[-2], k.shape[-2])
-    if sess.gdevice.kind != gpb.DEVICE_CUDA:
-        return e == ev and seq >= (CPU_BF16_MIN_SEQ if q.dtype == torch.bfloat16 else CPU_MIN_SEQ)
-    if not (q.dtype in (torch.float16, torch.bfloat16, torch.float32) and not e % 8 and not ev % 8
-            and e <= 256 and ev <= 256):
-        return False
-    return q.dtype != torch.float32 or seq >= GPU_FP32_MIN_SEQ
-
-
-GPU_FP32_MIN_SEQ = 128
-CPU_BF16_MIN_SEQ = 128
-CPU_MIN_SEQ = 256
+    if sess.attention_force is not None:  # reflop.capture(attention="op"|"decomp")
+        return sess.attention_force == "op"
+    sig = signature(q, k, v, causal)
+    if sess.attention_seen is not None:
+        sess.attention_seen[sig] += 1
+    mode = sess.attention_choice.get(sig) or sess.attention_mode or "op"
+    return mode == "op"
 
 
 def _math_only() -> bool:
@@ -128,9 +114,9 @@ def sdpa(sess, args, kwargs):
 
         dt = torch.get_autocast_dtype("reflop")
         q, k, v = (_cast(t, dt) for t in (q, k, v))
-    if not _fits(q, k, v) or not _worth_it(sess, q, k, v):
-        return NotImplemented
     causal = bool(a["is_causal"])
+    if not _fits(q, k, v) or not _use_op(sess, q, k, v, causal):
+        return NotImplemented
     scale = None if scale is None else float(scale)
     if torch.is_grad_enabled() and any(t.requires_grad for t in (q, k, v)):
         return _Sdpa.apply(q, k, v, causal, scale)

@@ -1239,10 +1239,14 @@ func (x *OutputSpec) GetHandle() []byte {
 }
 
 type Execute struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	GraphHash     []byte                 `protobuf:"bytes,1,opt,name=graph_hash,json=graphHash,proto3" json:"graph_hash,omitempty"`
-	Bindings      []*Binding             `protobuf:"bytes,2,rep,name=bindings,proto3" json:"bindings,omitempty"` // one per graph input (GENERATOR inputs: empty Binding)
-	Outputs       []*OutputSpec          `protobuf:"bytes,3,rep,name=outputs,proto3" json:"outputs,omitempty"`   // one per graph output
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	GraphHash []byte                 `protobuf:"bytes,1,opt,name=graph_hash,json=graphHash,proto3" json:"graph_hash,omitempty"`
+	Bindings  []*Binding             `protobuf:"bytes,2,rep,name=bindings,proto3" json:"bindings,omitempty"` // one per graph input (GENERATOR inputs: empty Binding)
+	Outputs   []*OutputSpec          `protobuf:"bytes,3,rep,name=outputs,proto3" json:"outputs,omitempty"`   // one per graph output
+	// Wait for the device before and after running, so that duration_us is the
+	// device time of this graph alone (capability "timed_execute", ADR-072).
+	// reflop.capture times a few replays to choose between two graphs.
+	Timed         bool `protobuf:"varint,4,opt,name=timed,proto3" json:"timed,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1296,6 +1300,13 @@ func (x *Execute) GetOutputs() []*OutputSpec {
 		return x.Outputs
 	}
 	return nil
+}
+
+func (x *Execute) GetTimed() bool {
+	if x != nil {
+		return x.Timed
+	}
+	return false
 }
 
 type TensorData struct {
@@ -4327,12 +4338,13 @@ const file_reflop_v1_compute_proto_rawDesc = "" +
 	"KIND_STORE\x10\x01\x12\x0f\n" +
 	"\vKIND_REBIND\x10\x02\x12\x0f\n" +
 	"\vKIND_RETURN\x10\x03\x12\x10\n" +
-	"\fKIND_DISCARD\x10\x04\"\x89\x01\n" +
+	"\fKIND_DISCARD\x10\x04\"\x9f\x01\n" +
 	"\aExecute\x12\x1d\n" +
 	"\n" +
 	"graph_hash\x18\x01 \x01(\fR\tgraphHash\x12.\n" +
 	"\bbindings\x18\x02 \x03(\v2\x12.reflop.v1.BindingR\bbindings\x12/\n" +
-	"\aoutputs\x18\x03 \x03(\v2\x15.reflop.v1.OutputSpecR\aoutputs\"K\n" +
+	"\aoutputs\x18\x03 \x03(\v2\x15.reflop.v1.OutputSpecR\aoutputs\x12\x14\n" +
+	"\x05timed\x18\x04 \x01(\bR\x05timed\"K\n" +
 	"\n" +
 	"TensorData\x12)\n" +
 	"\x04meta\x18\x01 \x01(\v2\x15.reflop.v1.TensorMetaR\x04meta\x12\x12\n" +
