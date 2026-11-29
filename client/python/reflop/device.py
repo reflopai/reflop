@@ -95,6 +95,43 @@ def register() -> None:
         _registered = True
 
 
+def _another_accelerator() -> bool:
+    """Whether PyTorch sees a device of another accelerator (CUDA, MPS, ...),
+    without initializing CUDA (NVML counts the visible GPUs in about 10 ms;
+    torch.cuda.is_available() takes about 80)."""
+    acc = torch.accelerator.current_accelerator(check_available=False)
+    if acc is None:
+        return False
+    if acc.type == "cuda" and torch.version.hip is None:
+        try:
+            n = torch.cuda._device_count_nvml()
+        except Exception:  # noqa: BLE001 - a private API; fall back to the full check
+            n = -1
+        if n >= 0:
+            return n > 0
+    if acc.type == "mps":
+        return torch.backends.mps.is_available()
+    return torch.accelerator.is_available()
+
+
+def register_early() -> None:
+    """Register at `import reflop` when no other accelerator has a device.
+
+    PyTorch's autograd engine sizes its per-device queues once, at the first
+    backward of the process, by the largest device count it sees. Without
+    another accelerator that is 0 until this device is registered, so a CPU
+    backward before `reflop.device()` left no queue for reflop:0 and every
+    later reflop backward failed an internal assert (#38). With another
+    accelerator its count already covers reflop:0, and registering would make
+    reflop PyTorch's accelerator and break local CUDA backward (GH#55), so
+    that waits for `reflop.device()` as before. A PrivateUse1 backend that is
+    not reflop is left alone here; `reflop.device()` reports it."""
+    if _registered or torch._C._get_privateuse1_backend_name() not in ("privateuseone", BACKEND):
+        return
+    if not _another_accelerator():
+        register()
+
+
 def torch_device(index: int = 0) -> torch.device:
     register()
     return torch.device(BACKEND, index)

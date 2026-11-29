@@ -2920,3 +2920,45 @@ predate the decomposed steps, so it could replay stale state.
   failed timing, steps without attention, the flag reaching the worker,
   eager calls), `test_sdpa_cuda.py` (the worker waits for the device only
   when timed; a real trial on the GPU trains like eager steps).
+
+## ADR-073: `import reflop` registers the device when no other accelerator has one
+
+**Context.** PyTorch's autograd engine sizes its per-device ready queues
+once, at the first backward of the process, by the largest device count of
+the registered device types. The reflop device was registered at the first
+`reflop.device()`. On a client without a GPU every count was 0 until then,
+so a CPU backward before `reflop.device()` (even `torch.autograd.grad` on
+two CPU tensors) left no queue for reflop:0, and every later backward on
+reflop tensors failed `device_ready_queues_.size() INTERNAL ASSERT FAILED`
+in engine.cpp. With CUDA or MPS the count is at least 1 and covers reflop:0.
+The queues cannot be resized once the engine has started.
+
+**Decision.**
+
+- `import reflop` registers the device (`device.register_early`) when
+  PyTorch sees no device of another accelerator. For CUDA the check counts
+  visible GPUs through NVML (about 10 ms, CUDA stays uninitialized, it
+  honours `CUDA_VISIBLE_DEVICES`); MPS and other accelerators use their own
+  availability checks. Registering costs about 4 ms.
+- With another accelerator, registration still waits for `reflop.device()`:
+  once registered, reflop is PyTorch's accelerator and a local CUDA backward
+  in the process fails (GH#55), which must not start at a bare import.
+- A PrivateUse1 backend that is not reflop is left alone at import;
+  `reflop.device()` refuses it as before.
+- A backward that ran before `import reflop` on such a client cannot be
+  repaired: backward on reflop tensors then raises a `ReflopError` that
+  names the cause, instead of PyTorch's assert (`_backward.run`).
+
+**Alternatives.** Registering at every import: breaks local CUDA backward
+for anyone who imports reflop (GH#55). Probing the engine with a backward on
+a placeholder reflop tensor at import or at `reflop.device()`: it starts the
+engine's device threads early, and a process that forks afterwards cannot
+run autograd in the child. Only the clear error, keeping the late
+registration: leaves the common order (import, CPU work with autograd,
+`reflop.device()`) broken.
+
+**Consequences.** On clients without a GPU, `torch.accelerator` reports
+reflop from `import reflop` on, and PrivateUse1 is taken at import. The
+error path covers backward and `autograd.grad` with a reflop root; a
+backward from a CPU root through reflop nodes still shows PyTorch's assert.
+`reflop run` registers at start-up and was not affected.
