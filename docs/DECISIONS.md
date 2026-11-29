@@ -2513,3 +2513,65 @@ reason the tests found. A worker-side RNN loop or an IR loop construct
   change: they record the cells whenever the session offers the operators.
 - CPU sessions are unchanged: the cells have CUDA kernels only, so a CPU
   worker offers neither the operators nor, now, the `rnn_fused` capability.
+
+## ADR-068: The worker freezes its start-up heap out of the cyclic GC
+
+**Context.** In the 0.4.4 and 0.4.5 live runs, each 20-step repeat of a
+captured LSTM or GRU took either about 12–14 ms or 17–22 ms per step, with
+nothing in between (GH#83). A slow repeat holds one ~110 ms step: a full
+(generation 2) collection of CPython's cyclic garbage collector in the
+worker. The worker tracks about 475k objects: ~186k from `import torch`,
+~150k from what the session imports (PyTorch's meta kernels pull in
+dynamo, the decompositions and `torch.distributed.tensor`), and the rest
+from registered programs. A captured LSTM step allocates about 7,000
+container objects that live just long enough to reach the old generation,
+so CPython starts a full collection about every 26 steps. Each one walked
+every object, took 75–116 ms on the Owner's RTX 5070 workstation, and
+found nothing to free. The Guest process had no full collection during
+captured runs.
+
+**Decision.** The worker calls `gc.freeze()` once, after warm-up, the
+session and the sandbox are set up and just before it reports ready
+(`freeze_startup_heap` in `reflop_worker/main.py`). Everything alive then
+moves to the permanent generation, which collections skip. Objects created
+later, including registered programs and tensors, are collected as before.
+There is no `gc.collect()` before the freeze: no cyclic garbage exists at
+that point (measured 0), and a collection would add ~80 ms to each worker
+start.
+
+**Alternatives.** Also freezing after each new graph registration: full
+collections drop to ~0.5 ms and LSTM steps to 14.7 ms. But objects frozen
+later are never collected as cycles. Programs free cleanly today (0 cyclic
+objects after dropping them), yet a cycle added to them later would leak
+device memory until the worker exits. Turning the GC off in the worker and
+collecting at chosen points: the cleanest step times, but cyclic garbage,
+possibly holding GPU tensors, waits for the next collection, and that
+collection costs ~100 ms again unless the heap is also frozen. Raising the
+GC thresholds: full collections come less often but cost the same. The
+user chose the start-up freeze alone (2026-11-29).
+
+**Consequences.**
+
+- Speed, captured, batch 128, a throwaway reflopd with a Guest on the
+  Owner, 40 repeats of 20 steps: LSTM 17.7 → 15.1 ms and GRU 19.5 → 16.8 ms
+  median, and repeats no longer split into two groups. Full collections
+  now walk the ~159k objects of the registered programs: 4–12 ms about
+  every 6–8 steps instead of ~100 ms. Other workloads should lose the
+  same occasional ~100 ms pause, which means over many steps hide; that
+  was not measured.
+- Memory. The frozen objects live as long as the worker, which they did
+  anyway. A frozen object that later becomes part of a garbage cycle is
+  never freed; start-up objects do not churn, so this costs nothing
+  measurable.
+- Frozen objects are not finalized at interpreter exit, and some extension
+  modules (triton's nanobind bindings) print leak warnings when that
+  happens. Once ready, the worker always exits through `os._exit`, so they
+  never reach reflopd's log.
+- In-process sessions (`reflop.device(local=...)`) and the Guest's process
+  are unchanged: reFLOP does not change the GC of the user's program.
+- Security: none. The freeze changes when memory is reclaimed, not what
+  the worker accepts or runs (I1–I13).
+- Tests: `tests/e2e/test_worker_gc.py` checks that `main()` freezes once,
+  unconditionally, before the ready message and never after it, and that
+  the freeze moves the start-up heap out while later cycles are still
+  collected.

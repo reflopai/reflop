@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Captured LSTM and GRU steps no longer switch between two speeds. The
+  worker's Python garbage collector walked about 475k objects, most of
+  them left by PyTorch and the session's start-up, which took ~100 ms
+  about every 26 steps, so each 20-step repeat came out either fast or
+  slow (GH#83). The worker now freezes its start-up objects out of the
+  collector once, before it reports ready. Captured steps at batch 128 on
+  an RTX 5070: LSTM 17.7 → 15.1 ms and GRU 19.5 → 16.8 ms (median of 40
+  repeats). Other workloads should lose the same occasional pause; that
+  was not measured (ADR-068). Daemon only.
+
 ## 0.4.5 (2026-11-28)
 
 LSTM and GRU train 2.2–2.5× faster, and workers start in 1.4 s instead of
