@@ -7,8 +7,6 @@ values, stored handles and fetches must all carry the conjugated values."""
 
 from __future__ import annotations
 
-import os
-
 import pytest
 import torch
 from helpers import call, graph, make_session, run, tin, tnode
@@ -57,7 +55,7 @@ def _store(sess, g, inputs, handle):
 
 
 def test_stored_conj_holds_plain_values(sess):
-    h = os.urandom(16)
+    h = b"\x05" * 16  # not random: handles starting with 0xFF are reserved
     g = graph(sess, [(Z.dtype, Z.shape)], [("aten._conj.default", [tin(0)])], [(Z.dtype, Z.shape)])
     _store(sess, g, [Z], h)
     t = sess.handles.get(h)
