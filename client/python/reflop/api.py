@@ -248,12 +248,30 @@ def checkpoint_tag(obj, index: int | None = None) -> None:
     checkpoints.set_tag(_sess(index), obj)
 
 
+def checkpoint_state(objects: dict | None = None, *, rng: bool | None = None, index: int | None = None) -> None:
+    """Rewind state kept on this machine when reflop.recover() continues.
+
+    objects: name -> object with state_dict() and load_state_dict(), for
+        example {"model": model, "optimizer": opt, "loader": loader}. At each
+        checkpoint the client copies their state_dict()s (reflop tensors stay
+        on the server and are not copied), and recover() loads the copy of
+        the checkpoint it recovered. Replaces the objects given before.
+    rng: rewind the CPU RNGs (torch, Python's random, numpy's global one) as
+        well; on by default with checkpoints.
+    Arguments left out (None) keep their current setting."""
+    from . import checkpoints
+
+    checkpoints.set_state(_sess(index), objects, rng)
+
+
 def recover(index: int | None = None):
     """After SessionLostError: start a new session from the last checkpoint.
 
     Tensors that existed at the checkpoint have their values from then;
-    tensors created later raise SessionLostError when used. Returns the
-    reflop.checkpoint_tag() value of that checkpoint (None if none was set).
+    tensors created later raise SessionLostError when used. The objects
+    given to reflop.checkpoint_state() and the CPU RNGs are rewound to the
+    same checkpoint. Returns the reflop.checkpoint_tag() value of that
+    checkpoint (None if none was set).
     Raises ReflopError when there is no checkpoint (none was saved yet, or
     the Owner ended the session on purpose)."""
     from . import checkpoints

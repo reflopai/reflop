@@ -512,6 +512,7 @@ class LocalConnection(Connection):
             out.handles.append(bytes.fromhex(k))
             out.metas.add(dtype=dtypes.TORCH_TO_PB[dt], shape=list(shape))
         os.replace(path, self._ckpt_path(self.session_id))
+        self._gen = info["generation"]  # as reflopd: the next checkpoint is numbered from the recovered one
         self._deliver(cpb.Envelope(request_id=rid, end=True, session_recovered=out))
 
     def _header(self, path):

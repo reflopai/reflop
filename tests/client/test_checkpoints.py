@@ -3,6 +3,7 @@
 ADR-029), through the client API and the in-process worker."""
 
 import gc
+import random
 import time
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from reflop import session as S
+from reflop.tensor import is_remote as _is_remote
 from reflop_worker import checkpoint
 
 
@@ -38,6 +40,7 @@ def model_on(dev, capturable=False):
         loss.backward()
         opt.step()
         return loss
+    step.opt = opt
     return m, step, x, y
 
 
@@ -45,6 +48,8 @@ def take_checkpoint(sess):
     ck = sess.checkpoints
     n = ck.saved
     ck.start -= 10_000  # due now (tests do not wait an interval)
+    ck.last_ok = None
+    ck.last_try = 0.0
     reflop.step_boundary()
     reflop.synchronize()
     t0 = time.time()
@@ -352,3 +357,209 @@ def test_pause_and_skip_warnings_once(capsys):
     assert err.count("your state fills the GPU") == 1 and "(1.2 s; once every 10 min)" in err
     assert err.count("checkpoint skipped") == 1
     assert ck.saved == 3
+
+
+# ---------------------------------------------------------------- Guest-side state (ADR-074)
+
+
+def _train(step, x, y, n):
+    for _ in range(n):
+        step(x, y)
+        reflop.step_boundary()
+
+
+def test_plain_adamw_recovers_bit_identical_with_checkpoint_state(owner_interval):
+    """Regression (GH#2, idea 4): a plain AdamW counts its steps on the
+    Guest's machine. recover() rewound its moments on the server but not the
+    step count, so the bias correction no longer matched them and training
+    went on with slightly different numbers, silently. With the optimizer
+    given to reflop.checkpoint_state() the run matches one that never stopped."""
+    owner_interval(1)
+    dev = reflop.device(local="cpu", checkpoint=True)
+    sess = S.current()
+    m, step, x, y = model_on(dev, capturable=False)
+    opt = step.opt
+    reflop.checkpoint_state({"model": m, "optimizer": opt})
+    _train(step, x, y, 3)
+    take_checkpoint(sess)
+    _train(step, x, y, 3)
+    straight = {k: v.detach().cpu().clone() for k, v in m.state_dict().items()}
+    assert int(opt.state[next(m.parameters())]["step"]) == 6
+    sess.conn.kill_worker()
+    reflop.recover()
+    assert int(opt.state[next(m.parameters())]["step"]) == 3
+    _train(step, x, y, 3)
+    for k, v in m.state_dict().items():
+        assert torch.equal(v.detach().cpu(), straight[k]), k
+
+
+class Loader:
+    """A data loader that can report and restore its position."""
+
+    def __init__(self):
+        self.pos = 0
+        self.seen = []
+
+    def next(self):
+        self.pos += 1
+        return self.pos
+
+    def state_dict(self):
+        return {"pos": self.pos, "seen": self.seen}
+
+    def load_state_dict(self, sd):
+        self.pos, self.seen = sd["pos"], sd["seen"]
+
+
+def test_guest_objects_and_rngs_rewind_to_the_recovered_checkpoint(owner_interval):
+    import numpy as np
+
+    owner_interval(1)
+    dev = reflop.device(local="cpu", checkpoint=True)
+    sess = S.current()
+    loader = Loader()
+    local = nn.Linear(2, 2)  # a module kept on this machine
+    bn = nn.BatchNorm1d(3).to(dev)  # on the server: restored by the checkpoint, not copied
+    reflop.checkpoint_state({"loader": loader, "local": local, "bn": bn})
+    bn(torch.randn(4, 3).to(dev))
+    w = (torch.ones(3) * 2).to(dev)
+    loader.next()
+    loader.seen.append("a")
+    take_checkpoint(sess)
+    at_cut = (torch.rand(4), random.random(), np.random.rand(), local.weight.detach().clone(),
+              {k: v.cpu() for k, v in bn.state_dict().items()})
+    assert all(_is_remote(v) for v in sess.checkpoints.cuts[1].objects["bn"][1].values())
+    loader.next()
+    loader.seen.append("b")
+    torch.rand(10), random.random(), np.random.rand()
+    with torch.no_grad():
+        local.weight.add_(1)
+    w.mul_(3)
+    bn(torch.randn(4, 3).to(dev))
+    for _ in range(2):  # the same checkpoint can be recovered twice: its copy is not used up
+        sess.conn.kill_worker()
+        reflop.recover()
+        assert loader.pos == 1 and loader.seen == ["a"]
+        assert torch.equal(local.weight, at_cut[3])
+        assert torch.equal(torch.rand(4), at_cut[0]) and random.random() == at_cut[1] and np.random.rand() == at_cut[2]
+        assert w.cpu().tolist() == [2.0] * 3
+        assert all(torch.equal(v.cpu(), at_cut[4][k]) for k, v in bn.state_dict().items())
+        loader.next()
+        loader.seen.append("c")
+
+
+def test_rng_rewind_can_be_turned_off(owner_interval):
+    """Python's random and numpy: the in-process worker shares this
+    process's torch RNG and restores it itself, which a real worker does not."""
+    import numpy as np
+
+    owner_interval(1)
+    reflop.device(local="cpu", checkpoint=True)
+    sess = S.current()
+    reflop.checkpoint_state(rng=False)
+    take_checkpoint(sess)
+    random.seed(5)
+    np.random.seed(5)
+    expect = (random.random(), np.random.rand())
+    random.seed(5)
+    np.random.seed(5)
+    sess.conn.kill_worker()
+    reflop.recover()
+    assert (random.random(), np.random.rand()) == expect
+
+
+def test_torch_rng_rewind_without_a_server():
+    """The torch CPU RNG on its own (the in-process worker restores the same
+    generator, so the tests through it cannot tell)."""
+    from reflop import checkpoints as C
+
+    ck = C.AutoCheckpoint(SimpleNamespace(caps=_caps(60, 600)), 60)
+    ck._keep(1, ck.take_cut(), time.monotonic())
+    expect = torch.rand(5)
+    torch.rand(7)
+    ck.rewind(1)
+    assert torch.equal(torch.rand(5), expect)
+    ck.rng = False
+    assert ck.take_cut() is None  # nothing to keep
+
+
+def test_no_copy_for_the_recovered_checkpoint_fails_closed(owner_interval, capsys):
+    """The server can come back at an older checkpoint than the newest one
+    (a RAM checkpoint dropped, ADR-061). Without a matching copy recover()
+    must not go on with Guest state from another checkpoint."""
+    owner_interval(1)
+    reflop.device(local="cpu", checkpoint=True)
+    sess = S.current()
+    loader = Loader()
+    reflop.checkpoint_state({"loader": loader})
+    take_checkpoint(sess)
+    sess.checkpoints.cuts.clear()
+    loader.next()
+    sess.conn.kill_worker()
+    with pytest.raises(reflop.ReflopError, match=r"back to checkpoint 1, .*\(loader\).*server-side state is recovered"):
+        reflop.recover()
+    assert loader.pos == 1
+    # Only the RNGs to rewind: a warning, not an error.
+    reflop.checkpoint_state({})
+    take_checkpoint(sess)
+    sess.checkpoints.cuts.clear()
+    sess.conn.kill_worker()
+    reflop.recover()
+    assert "the CPU RNGs were not rewound" in capsys.readouterr().err
+
+
+def test_checkpoint_state_checks_its_arguments(owner_interval):
+    owner_interval(0)
+    reflop.device(local="cpu")
+    with pytest.raises(reflop.ReflopError, match="checkpoints are off"):
+        reflop.checkpoint_state({"loader": Loader()})
+    reflop.close()
+    owner_interval(1)
+    reflop.device(local="cpu", checkpoint=True)
+    with pytest.raises(TypeError, match="StatefulDataLoader"):
+        reflop.checkpoint_state({"loader": torch.utils.data.DataLoader([1, 2])})
+    with pytest.raises(TypeError, match="not a string"):
+        reflop.checkpoint_state({1: Loader()})
+    with pytest.raises(TypeError, match="dict of name"):
+        reflop.checkpoint_state([Loader()])
+    with pytest.raises(TypeError, match="True or False"):
+        reflop.checkpoint_state(rng=1)
+
+
+def test_copies_follow_the_checkpoints_they_belong_to():
+    """Unit: a skipped checkpoint drops its copy, a saved one keeps it under
+    the server's generation, a lost worker keeps the in-flight copy (the
+    server may have saved it), and copies older than a disk interval go,
+    but for the newest of them."""
+    from reflop import checkpoints as C
+    from reflop._pb import compute_pb2 as cpb
+
+    ck = C.AutoCheckpoint(SimpleNamespace(caps=_caps(60, 600)), 60)
+    assert ck._window() == 720
+    cut = C.Cut()
+    ck.pending = (1, cut)
+    ck._done(_fut(cpb.CheckpointSaved(skipped=True, reason="no room")))
+    assert ck.pending is None and not ck.cuts
+    ck.pending = (1, cut)
+    ck._done(_fut(cpb.CheckpointSaved(generation=1)))
+    assert ck.cuts == {1: cut} and ck.pending is None
+    lost = C.Cut()
+    ck.pending = (2, lost)
+    ck._done(_fut(exc=reflop.SessionLostError(cpb.ERROR_SESSION_LOST, "gone")))
+    assert ck.pending == (2, lost)
+    ck.rewind(2)
+    assert ck.cuts[2] is lost and ck.pending is None
+    # After a recovery to generation 1 the server numbers the next
+    # checkpoint 2 again: the old copy under 2 must not be loaded later.
+    ck.rewind(1)
+    assert list(ck.cuts) == [1]
+    ck.cuts.clear()
+    now = time.monotonic()
+    for g, age in ((3, 2000), (4, 1000), (5, 700), (6, 10)):
+        ck.cuts[g] = C.Cut(at=now - age)
+    ck._keep(7, C.Cut(), now)
+    assert sorted(ck.cuts) == [4, 5, 6, 7]
+    old = C.AutoCheckpoint(SimpleNamespace(caps=_caps(600, 0)), 600)  # every checkpoint on disk
+    for g in (1, 2, 3):
+        old._keep(g, C.Cut(), time.monotonic())
+    assert sorted(old.cuts) == [2, 3]

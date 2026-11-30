@@ -601,15 +601,17 @@ same process:
 
 ```python
 dev = reflop.device(checkpoint=True)
+model, opt = build_model(dev), build_optimizer()
+reflop.checkpoint_state({"model": model, "optimizer": opt, "loader": loader})
 step = 0
 while step < total_steps:
     try:
-        train_step(next_batch(step))
+        train_step(next(loader))
         step += 1
         reflop.checkpoint_tag({"step": step})   # saved with the next checkpoint
         reflop.step_boundary()
     except reflop.SessionLostError:
-        step = reflop.recover()["step"]          # values and RNG as at that checkpoint
+        step = reflop.recover()["step"]          # everything as at that checkpoint
 ```
 
 After `recover()`:
@@ -619,12 +621,43 @@ After `recover()`:
 - tensors created after the checkpoint raise `SessionLostError` when used;
   create them again;
 - the server's RNG is back where it was, so dropout repeats exactly;
-- whatever your program keeps on your machine is not rewound: Python
-  variables, the data loader's position, the CPU RNG. A plain Adam or AdamW
-  also counts its steps on your machine; use `capturable=True` (or
-  `fused=True`) so the step count is on the server and in the checkpoint;
+- the objects given to `reflop.checkpoint_state()` are back as they were at
+  that checkpoint (see below), and so are the CPU random number generators
+  of your process: `torch`'s, Python's `random` and numpy's global one;
 - `reflop.recover()` returns the `checkpoint_tag` value of that checkpoint,
   and raises `ReflopError` if there is none.
+
+#### State on your machine
+
+Some training state never reaches the server: a plain Adam or AdamW counts
+its steps on your machine, a data loader knows which batch comes next, a
+learning-rate scheduler counts epochs. If `recover()` rewinds the server but
+not these, training goes on with state from two different moments, and
+nothing reports it (for Adam, the bias correction no longer matches the
+restored moments). Give such objects to `reflop.checkpoint_state()`:
+
+```python
+reflop.checkpoint_state({"model": model, "optimizer": opt, "scheduler": sched, "loader": loader})
+reflop.checkpoint_state(rng=False)     # leave the CPU RNGs alone on recover()
+```
+
+Each object needs `state_dict()` and `load_state_dict()`. At every
+checkpoint, reFLOP copies their `state_dict()`s on your machine. reFLOP
+tensors in them are not copied: the server's checkpoint already holds
+them. `recover()` loads the copy that belongs to the checkpoint the server
+came back to. PyTorch's `DataLoader` cannot report its position; torchdata's
+`StatefulDataLoader` can, or wrap your loader in a small object with both
+methods. A new call replaces the objects given before.
+
+The copies stay in your process; nothing goes to the Owner. reFLOP keeps one
+for each checkpoint the server might come back to (about the Owner's disk
+interval, 10 minutes by default), because the server can return to an older
+checkpoint than its newest one if it had to drop one from its RAM. If
+`recover()` lands on a checkpoint whose copy this process no longer has, it
+raises `ReflopError` rather than mixing state; the server's side is then
+already recovered. reFLOP tensors in these objects stay alive until their
+copies are dropped. Keep large state on the server: local tensors in these
+objects are copied at every checkpoint, and reFLOP warns once if a copy passes 256 MiB.
 
 A session the Owner ended on purpose (`reflopd kill`, revoke, unpair) cannot
 be recovered: that deletes its checkpoint. Closing the session yourself does

@@ -2962,3 +2962,79 @@ reflop from `import reflop` on, and PrivateUse1 is taken at import. The
 error path covers backward and `autograd.grad` with a reflop root; a
 backward from a CPU root through reflop nodes still shows PyTorch's assert.
 `reflop run` registers at start-up and was not affected.
+
+## ADR-074: Guest-side state is copied at each checkpoint and rewound on recovery
+
+**Context.** `reflop.recover()` (ADR-029) brings the server back to a
+checkpoint: every server tensor and the server's RNG. What the Guest keeps
+on its own machine kept going: a plain Adam or AdamW's step count (a CPU
+tensor unless `capturable` or `fused`), the data loader's position, a
+learning-rate scheduler, the CPU RNGs. After a recovery the optimizer's
+moments were a checkpoint old and its step count was not, so the bias
+correction no longer matched them, and training went on with different
+numbers without an error (three steps after the cut moved a small model's
+weights by about 1e-3 against an uninterrupted run). The only workaround was
+`checkpoint_tag()`: at most 4 KiB, JSON, sent to the Owner. GH#2 idea 4.
+
+**Decision.**
+
+- `reflop.checkpoint_state({name: obj, ...}, rng=None)` names Guest-side
+  objects with `state_dict()` and `load_state_dict()`. A new call replaces
+  the set; `rng` (on by default when checkpoints are on) also covers the
+  CPU RNGs: torch's (and local CUDA's once initialized), Python's `random`
+  and numpy's global one.
+- The copy is taken on the training thread right before the checkpoint's
+  flush, in `AutoCheckpoint.maybe()`; nothing else runs in between, so it is
+  the server's cut. reflop tensors in a `state_dict()` are kept by reference
+  (the server restores them under their handles); local tensors are cloned,
+  dicts, lists and tuples walked, other values deep-copied.
+- The copy waits for the reply: a saved checkpoint keeps it under the
+  server's generation, a skipped or refused one drops it, and a lost worker
+  keeps it under the predicted generation (the last saved one + 1), since
+  the server may have saved it before the worker ended.
+- The client keeps every copy from the last disk interval plus two
+  checkpoint intervals, and the newest one older than that: the server
+  recovers from its disk copy, which can be older than its newest RAM
+  checkpoint if reflopd dropped one (ADR-061). Without RAM checkpoints that
+  is the newest copy and the one before it.
+- `recover()` loads the copy whose generation the server returned, and
+  drops newer ones (the server numbers the next checkpoint from the
+  recovered one). It loads into a fresh copy, so the same checkpoint can be
+  recovered twice. A module's reflop tensors that are the ones already
+  restored are left out of its `load_state_dict()` to save server work.
+- No copy for the recovered generation fails closed: with objects named,
+  `recover()` raises `ReflopError` after the server side is recovered,
+  instead of going on with state from another checkpoint. With only the
+  RNGs, it warns once.
+
+**Alternatives.** Rewinding through `checkpoint_tag()`: the state goes to
+the Owner and is capped at 4 KiB. Sending the Guest-side state with the
+checkpoint to the server: puts Guest data that never needed the Owner on the
+Owner's disk and in its quota. A redo log and replay (GH#2 idea 1): keeps
+every upload since the checkpoint on the Guest and needs deterministic
+replay; with RAM checkpoints the loss is under about a minute, and a rewound
+loader redoes those steps. Keeping only the newest copy: a recovery to an
+older disk checkpoint would then fail, or worse, load the wrong copy.
+State passed to `reflop.device(state=...)`, as first planned: the model and
+optimizer usually exist only after `reflop.device()` returned.
+Opt-in RNG rewinding: most programs would not turn it on, and shuffling
+and augmentation would not repeat after a recovery.
+
+**Consequences.** A Guest that names its optimizer, scheduler and loader
+recovers to exactly the checkpoint's state; with a plain AdamW and the
+in-process worker, the run matches an uninterrupted one bit for bit. The
+copies stay in the Guest's process and are never sent anywhere; the
+server and the protocol are unchanged. reflop tensors referenced by a
+copy stay alive until it is dropped. Local tensors are copied at every
+checkpoint, and several copies are kept, so large local state costs Guest
+memory (a warning past 256 MiB per copy). PyTorch's `DataLoader` has no
+`state_dict()`; torchdata's `StatefulDataLoader` or a small wrapper does.
+`state_dict()` leaves that are reflop tensors must sit in dicts, lists or
+tuples; one inside another object is deep-copied (a server clone). The
+copies name reflop tensors by their `state_dict()` keys, which recovery in a
+new process (GH#2 idea 5) can reuse. Tests:
+`test_plain_adamw_recovers_bit_identical_with_checkpoint_state`,
+`test_guest_objects_and_rngs_rewind_to_the_recovered_checkpoint`,
+`test_no_copy_for_the_recovered_checkpoint_fails_closed`,
+`test_copies_follow_the_checkpoints_they_belong_to` and the others in
+`tests/client/test_checkpoints.py`.
