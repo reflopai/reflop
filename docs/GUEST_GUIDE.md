@@ -661,7 +661,58 @@ objects are copied at every checkpoint, and reFLOP warns once if a copy passes 2
 
 A session the Owner ended on purpose (`reflopd kill`, revoke, unpair) cannot
 be recovered: that deletes its checkpoint. Closing the session yourself does
-too. When your process ends, use `reflop.save` for what you want to keep.
+too.
+
+#### Continuing in a new process
+
+`reflop.recover()` works inside the process that lost its worker. If the
+process itself ends (it crashed, you pressed Ctrl-C, the machine went down),
+`reflop.resume()` lets the next run of the program continue from the last
+checkpoint. It needs a reflopd newer than 0.4.8.
+
+```python
+dev = reflop.device(checkpoint=True)
+model, opt = build_model(dev), build_optimizer()          # as in every run
+tag = reflop.resume("runs/exp1", {"model": model, "optimizer": opt, "loader": loader})
+step = tag["step"] if tag else 0                           # None on the first run
+while step < total_steps:
+    train_step(next(loader))
+    step += 1
+    reflop.checkpoint_tag({"step": step})
+    reflop.step_boundary()
+```
+
+On the first run the directory does not exist yet: `resume()` creates it,
+turns on `reflop.checkpoint_state()` for the objects, and returns `None`.
+From then on, each checkpoint's Guest-side copy is also written there (a
+small JSON file names the server and the session; the copies are
+safetensors files; nothing is pickled).
+
+How the process ends decides what is kept:
+
+- an uncaught exception, Ctrl-C, a kill or a crash keeps the last
+  checkpoint on the Owner's machine for 24 hours, and the directory;
+- a normal end deletes both, as closing a session always did.
+
+Run the program again and `resume()` finds the directory. If the earlier
+run's session is still waiting for its process on the server (after a
+crash), it is ended without losing its checkpoint. The checkpoint is then
+recovered into this run's session, the restored tensors are put back into
+your model and optimizer by their `state_dict()` names, and their
+Guest-side state, the CPU RNGs and the `checkpoint_tag` come back as in
+`reflop.recover()`.
+
+- Build the objects first, with the same names and shapes as before, and
+  call `resume()` before creating other reFLOP tensors: those would be lost.
+- Every value in their `state_dict()`s must be a dict, list, tuple, str,
+  int, float, bool, None, bytes, tensor or numpy array; anything else is
+  refused when you call `resume()`.
+- `resume()` raises `ReflopError` instead of continuing inexactly: the
+  directory belongs to another server, identity or device kind; the names
+  differ; the run is still connected (stop it first); or there is no copy
+  for the checkpoint the server came back to. If it fails after the server
+  handed the checkpoint over, the checkpoint stays, so fix the cause and run
+  again. Delete the directory to start a run over.
 
 If the Owner runs `reflopd pause --now`, your session is usually suspended
 (a GPU session) or frozen (a CPU session) rather than ended: your program

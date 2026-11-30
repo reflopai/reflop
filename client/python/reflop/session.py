@@ -10,6 +10,7 @@ import atexit
 import collections
 import os
 import secrets
+import sys
 import threading
 import weakref
 from typing import Any
@@ -98,7 +99,13 @@ def _close_at_exit() -> None:
 
     Requests already sent get a few seconds to finish first, and an error none
     of them reported yet goes to stderr: otherwise a script whose last steps
-    failed on the server would end with no message at all (issue #8)."""
+    failed on the server would end with no message at all (issue #8).
+
+    With reflop.resume (ADR-075), a process ended by an uncaught exception or
+    Ctrl-C keeps its checkpoint for the next run; a normal end deletes it and
+    the resume files."""
+    from . import resuming
+
     with _glock:
         sessions = list(_sessions.values())
         _sessions.clear()
@@ -108,10 +115,22 @@ def _close_at_exit() -> None:
             s.report_at_exit(EXIT_WAIT_S)
         except Exception:  # noqa: BLE001 - best effort at exit
             pass
+        store = s.checkpoints.store if s.checkpoints is not None else None
+        keep = s.keep_checkpoint_on_close or (store is not None and resuming.keep_at_exit())
         try:
-            s.conn.close()
+            if store is not None:
+                store.flush()
+            if keep:
+                s.conn.close(keep_checkpoint=True)
+            else:
+                s.conn.close()
         except Exception:  # noqa: BLE001 - best effort at exit
             pass
+        if store is not None and not keep:
+            store.finish()
+        elif store is not None:
+            sys.stderr.write(f"reflop: the last checkpoint is kept for 24 hours: run again with reflop.resume("
+                             f"{store.path!r}) to continue\n")
 
 
 def _tensor_from_data(td: cpb.TensorData | None, meta: gpb.TensorMeta, data: bytes) -> torch.Tensor:
@@ -144,6 +163,7 @@ def tensor_bytes(t: torch.Tensor) -> bytes:
 class Session:
     unread_error: BaseException | None = None  # raised once but swallowed by repr (see keep_unread)
     backward_error: BaseException | None = None  # an op failed on the autograd thread (_backward.keep)
+    keep_checkpoint_on_close = False  # reflop.resume took over a checkpoint and has not finished (ADR-075)
 
     def __init__(self, conn, device_index: int | None, gdevice: gpb.Device, caps, *,
                  allow_local_fallback: bool = True, make_default: bool = True) -> None:
@@ -660,4 +680,10 @@ class Session:
                 _sessions.pop(self.device_index, None)
                 if self in _default:
                     _default.remove(self)
-            self.conn.close()
+            if self.keep_checkpoint_on_close:
+                self.conn.close(keep_checkpoint=True)
+            else:
+                self.conn.close()
+            store = self.checkpoints.store if self.checkpoints is not None else None
+            if store is not None and not self.keep_checkpoint_on_close:
+                store.finish()  # closed on purpose: the checkpoint is gone

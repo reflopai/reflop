@@ -3038,3 +3038,79 @@ new process (GH#2 idea 5) can reuse. Tests:
 `test_no_copy_for_the_recovered_checkpoint_fails_closed`,
 `test_copies_follow_the_checkpoints_they_belong_to` and the others in
 `tests/client/test_checkpoints.py`.
+
+## ADR-075: A new Guest process resumes from the checkpoint of an earlier one
+
+**Context.** `reflop.recover()` (ADR-029, ADR-074) works only in the process
+that lost its worker. When the Guest process itself ended, its checkpoint
+could not be used: a normal end, Ctrl-C or an uncaught exception sent
+`CloseSession`, which ends the session on purpose and deletes the
+checkpoint; after a crash or a kill the session stayed detached on the
+server, worker and GPU memory included, for the Owner's session TTL (30
+minutes by default), and `RecoverSession` refused it as still running.
+Resuming that detached session as it was would mix its newer server state
+with the Guest's older copy. A new process also had no client handle table
+and no Guest-side state. GH#2 idea 5.
+
+**Decision.**
+
+- `CloseSession` gets `keep_checkpoint`. With it, reflopd ends the session
+  the way a crash does (`Session.close`, not `closeFinal`): the checkpoint
+  stays for 24 hours and a RAM checkpoint is written to disk. Servers
+  advertise the `keep_checkpoint` capability; older ones reject the field
+  (strict decoding), so the client checks for it first. A Guest can already
+  get the same result by dropping its connection and waiting out the TTL, so
+  the field grants nothing new; it only frees the worker sooner.
+- `reflop.resume(path, objects)` keeps a resume directory: `reflop-resume.json`
+  names the server (key fingerprint), the identity, the device kind, the
+  session that owns the checkpoint and the object names; `cut-<generation>.
+  safetensors` holds ADR-074's Guest-side copy of each checkpoint a recovery
+  may land on. A copy is written when its checkpoint is sent (the process
+  may die before the reply), renamed or dropped by the reply, and pruned
+  with the in-memory copies. reflop tensors are recorded by handle, storage
+  shape and stride, and view; local tensors and numpy arrays as tensors;
+  everything else as JSON of plain types. Nothing is pickled; reading
+  rebuilds only those types.
+- The first `resume()` (no manifest) creates the directory, writes the
+  manifest at once (a directory that cannot be written fails there) and
+  turns on `checkpoint_state` for the objects. A directory with copies but no
+  manifest is refused rather than overwritten.
+- In a new process, `resume()` checks the server, identity, device kind and
+  names against the manifest, then on its own connection: ends its own fresh
+  session on purpose, resumes the old session if it is detached and closes it
+  with `keep_checkpoint`, opens a new session and recovers the old one into
+  it. An old session still attached to a live process is refused. The
+  restored tensors go into the given objects by `state_dict()` path: a
+  reflop tensor of the object with the same storage shape, stride and dtype
+  gets the restored handle in place (parameters keep their identity, so the
+  optimizer's references stay valid); otherwise a new tensor wraps the
+  handle. Then the Guest-side state is loaded as in ADR-074. Tensors made
+  before `resume()` are marked lost.
+- Once the server has handed the checkpoint over, the manifest is rewritten
+  to the new session at once, and until `resume()` succeeds the session is
+  closed with `keep_checkpoint`, so a failure after the takeover can be fixed
+  and retried. An in-process `recover()` also updates the manifest, since the
+  server moves the checkpoint to the recovering session.
+- At exit, a process with a resume directory keeps the checkpoint (and the
+  directory) only when an uncaught exception, Ctrl-C included, reached the
+  top (`sys.excepthook`); a normal end deletes both, as before. A killed
+  process never runs its exit code, and its session is taken over as above.
+
+**Alternatives.** Client only: a crashed run waits out the TTL, and Ctrl-C or
+an exception deletes the checkpoint. A `RecoverSession` flag that ends a
+detached session itself: one round trip less, but a second way to end a
+session; resume plus `CloseSession` reuses what exists. Resuming the live
+detached session without a rollback: its server state is newer than the
+Guest's copy. `torch.save` and `torch.load(weights_only=True)` for the files:
+more types, but pickle-based. Keeping the checkpoint at every exit: a
+finished run would hold the Owner's disk for a day.
+
+**Consequences.** A Guest that names its objects continues after a crash,
+a kill or Ctrl-C with the same values a run that never stopped would have
+(checked against a throwaway reflopd on an RTX 5070: plain AdamW, BatchNorm
+and dropout, five steps after the cut, bit for bit). Only programs that
+build the same objects can resume; `state_dict()`s with other value types
+are refused when `resume()` is called. A detached session is now freed when
+the next run starts, not after the TTL. The server change is one field and
+one branch; `RecoverSession`'s identity check (I7, I8) is unchanged. Tests:
+`TestCloseSessionKeepCheckpoint`, `tests/client/test_resume.py`.

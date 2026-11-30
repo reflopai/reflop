@@ -278,7 +278,14 @@ func (c *clientConn) route(env *pb.Envelope) error {
 		return c.openSession(rid, b.OpenSession)
 	case *pb.Envelope_CloseSession:
 		if c.session != nil {
-			c.session.closeFinal("closed by client")
+			if b.CloseSession.KeepCheckpoint {
+				// Not on purpose: a new Guest process takes over from the
+				// checkpoint (ADR-075). The Guest could get the same by
+				// dropping the connection and waiting out the session TTL.
+				c.session.close("closed by client; checkpoint kept")
+			} else {
+				c.session.closeFinal("closed by client")
+			}
 			c.session = nil
 		}
 		return c.send(&pb.Envelope{RequestId: rid, End: true, Body: &pb.Envelope_SessionClosed{SessionClosed: &pb.SessionClosed{}}})

@@ -110,7 +110,13 @@ message SessionOpened {
   repeated uint32 enabled_op_ids = 5;  // operators enabled on this session's device
 }
 
-message CloseSession {}
+// CloseSession ends this connection's session on purpose, which deletes its
+// checkpoint. With keep_checkpoint (servers that advertise the
+// "keep_checkpoint" capability, ADR-075) the end is not on purpose: the
+// checkpoint stays for RecoverSession, as after a crash.
+message CloseSession {
+  bool keep_checkpoint = 1;
+}
 message SessionClosed {}
 
 // ---------------------------------------------------------------- compute
