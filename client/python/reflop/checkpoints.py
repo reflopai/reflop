@@ -143,6 +143,28 @@ class Cut:
     objects: dict = field(default_factory=dict)  # name -> (object, copy of its state_dict())
     rng: dict | None = None
     at: float = 0.0  # monotonic time the checkpoint was saved
+    # With reflop.resume (ADR-075): id(reflop tensor) -> its storage's
+    # handle right after the cut's flush (None: never on the server).
+    handles: dict | None = None
+
+
+def _handles_of(cut: Cut) -> dict:
+    out: dict = {}
+
+    def walk(x):
+        if isinstance(x, torch.Tensor):
+            if _is_remote(x):
+                out[id(x)] = x._rf_storage.handle
+        elif isinstance(x, dict):
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, (list, tuple)):
+            for v in x:
+                walk(v)
+
+    for _obj, saved in cut.objects.values():
+        walk(saved)
+    return out
 
 
 def _check_objects(objects) -> dict:
@@ -185,6 +207,7 @@ class AutoCheckpoint:
         self.rng = True  # rewind the CPU RNGs (torch, random, numpy) on recover()
         self.cuts: dict[int, Cut] = {}  # generation -> Guest-side state at its cut
         self.pending: tuple[int, Cut] | None = None  # the cut of the checkpoint in flight
+        self.store = None  # resume.Store: the copies also go to files (reflop.resume, ADR-075)
 
     def take_cut(self) -> Cut | None:
         """Copy the Guest-side state, at the moment of a checkpoint's cut."""
@@ -214,8 +237,13 @@ class AutoCheckpoint:
         oldest = now - self._window()
         older = [g for g, c in self.cuts.items() if c.at < oldest]
         # The newest one before the window stays: the disk copy may be it.
-        for g in sorted(older)[:-1]:
+        self._drop(sorted(older)[:-1])
+
+    def _drop(self, gens) -> None:
+        for g in gens:
             del self.cuts[g]
+        if self.store is not None and gens:
+            self.store.drop_cuts(gens)
 
     def rewind(self, gen: int) -> None:
         """After recover() brought the server back to checkpoint gen: put
@@ -229,8 +257,7 @@ class AutoCheckpoint:
                 self._keep(gen, cut, time.monotonic())
             self.pending = None
             # The server numbers the next checkpoint gen + 1 again.
-            for g in [g for g in self.cuts if g > gen]:
-                del self.cuts[g]
+            self._drop([g for g in self.cuts if g > gen])
         if cut is None:
             if self.objects:
                 raise ReflopError(
@@ -272,12 +299,18 @@ class AutoCheckpoint:
                 # The server numbers saved checkpoints 1, 2, ... (a skipped
                 # one keeps the number free).
                 self.pending = (self.generation + 1, cut) if cut is not None else None
+            if cut is not None and self.store is not None:
+                cut.handles = _handles_of(cut)  # after the flush: every tensor has its handle
             try:
                 fut = sess.conn.request(cpb.Envelope(checkpoint=cpb.Checkpoint(tag=self.tag)))
             except SessionLostError:
                 with self.lock:
                     self.pending = None  # never sent
                 return  # the program finds out on its next request
+            if cut is not None and self.store is not None:
+                # Written now: if this process dies before the reply, the
+                # server may still have saved it.
+                self.store.write_cut(self.generation + 1, cut)
         self.inflight = fut
         fut.add_done_callback(self._done)
 
@@ -286,13 +319,19 @@ class AutoCheckpoint:
             self.warned.add(key)
             sys.stderr.write(f"reflop: {msg}\n")
 
+    def _forget_pending(self) -> None:
+        """The checkpoint in flight was not saved: its cut goes."""
+        with self.lock:
+            if self.pending is not None and self.store is not None:
+                self.store.drop_cuts([self.pending[0]])
+            self.pending = None
+
     def _done(self, fut) -> None:
         e = fut.exception()
         if e is None:
             r = fut.result().checkpoint_saved
             if r.skipped:
-                with self.lock:
-                    self.pending = None
+                self._forget_pending()
                 # Once per kind of reason: the free memory in it changes every time.
                 self._warn("skip:" + re.sub(r"[0-9]+", "#", r.reason[:60]), f"checkpoint skipped: {sanitize(r.reason, 300)} "
                            f"(trying again in {_minutes(min(RETRY_S, self.interval))})")
@@ -302,6 +341,8 @@ class AutoCheckpoint:
                 self.saved += 1
                 self.generation = r.generation
                 if self.pending is not None:
+                    if self.store is not None and self.pending[0] != r.generation:
+                        self.store.rename_cut(self.pending[0], r.generation)
                     self._keep(r.generation, self.pending[1], self.last_ok)
                     self.pending = None
             if r.paused_ms:
@@ -311,8 +352,7 @@ class AutoCheckpoint:
             return
         if isinstance(e, SessionLostError):
             return  # the server may have saved it before the worker was lost: keep the pending cut
-        with self.lock:
-            self.pending = None
+        self._forget_pending()
         if isinstance(e, ReflopRemoteError) and e.code == cpb.ERROR_PERMISSION_DENIED:
             self.disabled = True
             self._warn("denied", f"checkpoints turned off: {e.message}")
@@ -400,6 +440,9 @@ def recover(sess):
             sess.gdevice = conn.gdevice
         _adopt(sess, rec)
     if sess.checkpoints is not None:
+        if sess.checkpoints.store is not None:
+            # The server moved the checkpoint to this session (ADR-075).
+            sess.checkpoints.store.set_session(conn.session_id)
         sess.checkpoints.rewind(rec.generation)
     tag = bytes(rec.tag)
     if not tag:

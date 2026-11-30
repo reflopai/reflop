@@ -688,10 +688,30 @@ class RemoteConnection(Connection):
             except Exception:  # noqa: BLE001
                 return
 
-    def close(self) -> None:
+    def take_over(self, old: bytes) -> None:
+        """reflop.resume (ADR-075): end this connection's session, which
+        holds nothing yet; end the session old if it still waits for its
+        client, keeping its checkpoint; then open a new session to recover
+        old into."""
+        self.call(cpb.Envelope(close_session=cpb.CloseSession()), timeout=60)
+        self.session_id = b""
+        try:
+            r = self.call(cpb.Envelope(open_session=cpb.OpenSession(device=self.gdevice, resume_session_id=old)),
+                          timeout=60)
+        except ReflopRemoteError as e:
+            if "attached" in e.message:
+                self.open_session()
+                raise ReflopError("the earlier run's session is still connected to its process: stop that process "
+                                  "first (if it has just died, try again in a minute)") from None
+            r = None  # it ended already; its checkpoint, if any, is on the Owner's disk
+        if r is not None and r.session_opened.resumed:
+            self.call(cpb.Envelope(close_session=cpb.CloseSession(keep_checkpoint=True)), timeout=60)
+        self.open_session()
+
+    def close(self, keep_checkpoint: bool = False) -> None:
         try:
             if not self.closed and self.session_id:
-                self.request(cpb.Envelope(close_session=cpb.CloseSession())).result(10)
+                self.request(cpb.Envelope(close_session=cpb.CloseSession(keep_checkpoint=keep_checkpoint))).result(10)
         except Exception:  # noqa: BLE001
             pass
         self.closed = True

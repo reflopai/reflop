@@ -264,6 +264,35 @@ def checkpoint_state(objects: dict | None = None, *, rng: bool | None = None, in
     checkpoints.set_state(_sess(index), objects, rng)
 
 
+def resume(path, objects: dict, *, rng: bool | None = None, index: int | None = None):
+    """Continue an earlier run of this program from its last checkpoint, in
+    this new process; or, on the first run, get ready for that.
+
+    path: a directory for this run's resume files (created if missing).
+    objects: as for reflop.checkpoint_state(): name -> object with
+        state_dict() and load_state_dict(), for example {"model": model,
+        "optimizer": opt, "loader": loader}. Build them first, with the same
+        names and shapes as in the earlier run, and call this before making
+        other reflop tensors: they would be lost.
+
+    The first time (no resume files in path): turns on reflop.checkpoint_state
+    for objects, writes the Guest-side copy of each checkpoint to path, and
+    returns None. A process that ends with an uncaught exception or Ctrl-C (or
+    is killed) leaves the last checkpoint on the Owner's machine for 24 hours;
+    a normal end deletes it and the resume files.
+
+    In a new process (resume files in path): ends the earlier run's session if
+    it still waits for its process, recovers its last checkpoint into this
+    session, puts the restored tensors into objects and loads their
+    Guest-side state (and the CPU RNGs, unless rng=False). Returns the
+    reflop.checkpoint_tag() value of that checkpoint ({} if none was set).
+    Raises ReflopError if that cannot be done exactly; delete path to start
+    again. Needs checkpoints on (reflop.device(checkpoint=True))."""
+    from . import resuming
+
+    return resuming.resume(_sess(index), path, objects, rng)
+
+
 def recover(index: int | None = None):
     """After SessionLostError: start a new session from the last checkpoint.
 

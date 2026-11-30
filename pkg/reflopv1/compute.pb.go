@@ -714,10 +714,15 @@ func (x *SessionOpened) GetEnabledOpIds() []uint32 {
 	return nil
 }
 
+// CloseSession ends this connection's session on purpose, which deletes its
+// checkpoint. With keep_checkpoint (servers that advertise the
+// "keep_checkpoint" capability, ADR-075) the end is not on purpose: the
+// checkpoint stays for RecoverSession, as after a crash.
 type CloseSession struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	KeepCheckpoint bool                   `protobuf:"varint,1,opt,name=keep_checkpoint,json=keepCheckpoint,proto3" json:"keep_checkpoint,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *CloseSession) Reset() {
@@ -748,6 +753,13 @@ func (x *CloseSession) ProtoReflect() protoreflect.Message {
 // Deprecated: Use CloseSession.ProtoReflect.Descriptor instead.
 func (*CloseSession) Descriptor() ([]byte, []int) {
 	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *CloseSession) GetKeepCheckpoint() bool {
+	if x != nil {
+		return x.KeepCheckpoint
+	}
+	return false
 }
 
 type SessionClosed struct {
@@ -4299,8 +4311,9 @@ const file_reflop_v1_compute_proto_rawDesc = "" +
 	"\aresumed\x18\x02 \x01(\bR\aresumed\x12/\n" +
 	"\bnumerics\x18\x03 \x01(\v2\x13.reflop.v1.NumericsR\bnumerics\x12\x12\n" +
 	"\x04seed\x18\x04 \x01(\x04R\x04seed\x12$\n" +
-	"\x0eenabled_op_ids\x18\x05 \x03(\rR\fenabledOpIds\"\x0e\n" +
-	"\fCloseSession\"\x0f\n" +
+	"\x0eenabled_op_ids\x18\x05 \x03(\rR\fenabledOpIds\"7\n" +
+	"\fCloseSession\x12'\n" +
+	"\x0fkeep_checkpoint\x18\x01 \x01(\bR\x0ekeepCheckpoint\"\x0f\n" +
 	"\rSessionClosed\"7\n" +
 	"\rRegisterGraph\x12&\n" +
 	"\x05graph\x18\x01 \x01(\v2\x10.reflop.v1.GraphR\x05graph\"\xc2\x01\n" +

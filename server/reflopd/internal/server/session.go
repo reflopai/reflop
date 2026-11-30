@@ -470,8 +470,10 @@ func (s *Session) lost(why string) {
 // (a crash, the watchdog, a rail, eviction, TTL, pause --now). Use
 // closeFinal for an end on purpose.
 func (s *Session) close(why string) {
-	s.worker.Kill(why)
-	<-s.worker.Done()
+	if s.worker != nil { // nil only in tests
+		s.worker.Kill(why)
+		<-s.worker.Done()
+	}
 	s.lost(why)
 }
 

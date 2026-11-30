@@ -290,3 +290,46 @@ func TestSweepCheckpoints(t *testing.T) {
 		}
 	}
 }
+
+// CloseSession ends a session on purpose and deletes its checkpoint;
+// with keep_checkpoint the end is not on purpose: the checkpoint, also one
+// still in RAM, reaches the disk for RecoverSession (ADR-075).
+func TestCloseSessionKeepCheckpoint(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		_, sess, c, out := snapFixture(t)
+		c.session = sess
+		disk := checkpointPath(sess.checkpointDir(), sess.ID[:])
+		if err := os.MkdirAll(filepath.Dir(disk), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(disk, []byte("generation 6"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !sess.adoptRAM(memCheckpoint(t, 7, []byte("state at generation 7")), 0) {
+			t.Fatal("not adopted")
+		}
+		env := &pb.Envelope{RequestId: 9, Body: &pb.Envelope_CloseSession{CloseSession: &pb.CloseSession{KeepCheckpoint: keep}}}
+		if err := c.route(env); err != nil {
+			t.Fatal(err)
+		}
+		sess.srv.waitPersist(sess.hex(), 10*time.Second)
+		if c.session != nil || !sess.isClosed() || sess.srv.sessions[sess.hex()] != nil {
+			t.Fatalf("keep=%v: session still open", keep)
+		}
+		got, err := os.ReadFile(disk)
+		if keep && string(got) != "state at generation 7" {
+			t.Fatalf("keep: disk checkpoint %q, %v; want the RAM one", got, err)
+		}
+		if !keep && !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("closed on purpose, but the checkpoint is still there: %v", err)
+		}
+		if !sess.srv.waitAllPersists(10*time.Second) || sess.srv.ramHeld != 0 {
+			t.Fatalf("keep=%v: %d bytes of RAM checkpoints still held", keep, sess.srv.ramHeld)
+		}
+		r := wire.NewReader(bytes.NewReader(out.Bytes()), 64<<20)
+		env = &pb.Envelope{}
+		if err := r.Read(env); err != nil || env.GetSessionClosed() == nil {
+			t.Fatalf("keep=%v: reply %v, %v", keep, env, err)
+		}
+	}
+}

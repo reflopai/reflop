@@ -624,7 +624,7 @@ func (s *Server) capabilitiesFor(id *auth.Identity) *pb.ServerCapabilities {
 			}
 		}
 	}
-	c.Capabilities = append(c.Capabilities, "usage", "snapshots", "checkpoints", "native_baseline")
+	c.Capabilities = append(c.Capabilities, "usage", "snapshots", "checkpoints", "native_baseline", "keep_checkpoint")
 	if ck := s.cfg().Checkpoints; ck.Enabled {
 		c.CheckpointIntervalS = uint64(ck.GuestInterval() / time.Second)
 		c.CheckpointDiskIntervalS = uint64(time.Duration(ck.Interval) / time.Second)

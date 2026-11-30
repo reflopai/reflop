@@ -226,7 +226,7 @@ class Connection:
     def reseed(self, seed: int) -> None:
         self.call(cpb.Envelope(reseed=cpb.Reseed(seed=seed)))
 
-    def close(self) -> None:
+    def close(self, keep_checkpoint: bool = False) -> None:
         self.closed = True
 
 
@@ -260,6 +260,11 @@ def _as_worker_process():
     stack.enter_context(_disable_current_modes())
     stack.enter_context(torch._C.DisableTorchFunction())
     return stack
+
+
+# Open in-process sessions by id: what reflopd's session table is to
+# reflop.resume (LocalConnection.take_over).
+_LOCAL_LIVE: dict = {}
 
 
 class LocalConnection(Connection):
@@ -303,13 +308,19 @@ class LocalConnection(Connection):
         self._dead = False
         self._last_ckpt: float | None = None
         self._gen = 0
+        # Tests of reflop.resume (ADR-075): a directory shared by the
+        # connections of this process stands in for reflopd's state, and
+        # detach() for a Guest process that went away without closing.
+        self._shared = os.environ.get("REFLOP_LOCAL_STATE_DIR") or None
+        self.attached = True
+        _LOCAL_LIVE[self.session_id] = self
 
     def capabilities(self):
         from ._pb import capabilities_pb2 as kpb
 
         c = kpb.ServerCapabilities(protocol_versions=[1], opset_versions=[1],
                                    enabled_op_ids=self.ready.enabled_op_ids, capabilities=self.ready.capabilities)
-        c.capabilities.extend(["snapshots", "checkpoints", "native_baseline"])
+        c.capabilities.extend(["snapshots", "checkpoints", "native_baseline", "keep_checkpoint"])
         c.checkpoint_interval_s = self.checkpoint_interval_s
         c.devices.extend(self.ready.devices)
         c.limits.CopyFrom(self.worker.limits)
@@ -365,17 +376,45 @@ class LocalConnection(Connection):
                 raise SessionLostError(cpb.ERROR_SESSION_LOST, "connection is closed")
             self.worker.writer.close()
             self.worker = self._new_worker()
+            _LOCAL_LIVE.pop(self.session_id, None)
             self.session_id = os.urandom(16)
+            _LOCAL_LIVE[self.session_id] = self
             self._dead = False
             self._last_ckpt = None
 
-    def close(self) -> None:
+    def detach(self) -> None:
+        """Tests: the Guest process is gone without closing; the session waits."""
+        self.attached = False
+
+    def take_over(self, old: bytes) -> None:
+        """As RemoteConnection.take_over, against this process's connections."""
+        with self._wlock:
+            self._drop_checkpoint()  # this session ends on purpose
+        prev = _LOCAL_LIVE.get(old)
+        if prev is not None and not prev.closed:
+            if prev.attached:
+                raise ReflopError("the earlier run's session is still connected to its process: stop that process "
+                                  "first (if it has just died, try again in a minute)")
+            prev.close(keep_checkpoint=True)
+        self.new_session()
+
+    def _drop_checkpoint(self) -> None:
+        try:
+            os.remove(self._ckpt_path(self.session_id))
+        except FileNotFoundError:
+            pass
+
+    def close(self, keep_checkpoint: bool = False) -> None:
         with self._wlock:
             super().close()
+            _LOCAL_LIVE.pop(self.session_id, None)
             try:
                 self.worker.writer.close()
             finally:
-                if self._dir is not None:
+                if self._shared is not None:
+                    if not keep_checkpoint:
+                        self._drop_checkpoint()
+                elif self._dir is not None:
                     import shutil
 
                     shutil.rmtree(self._dir, ignore_errors=True)
@@ -404,7 +443,7 @@ class LocalConnection(Connection):
         if self._dir is None:
             import tempfile
 
-            self._dir = tempfile.mkdtemp(prefix="reflop-local-snapshots-")
+            self._dir = self._shared or tempfile.mkdtemp(prefix="reflop-local-snapshots-")
         os.makedirs(os.path.join(self._dir, ".checkpoints"), mode=0o700, exist_ok=True)
         return self._dir
 

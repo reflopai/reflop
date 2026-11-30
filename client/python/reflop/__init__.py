@@ -20,6 +20,7 @@ from .api import (
     numerics,
     placement,
     recover,
+    resume,
     save,
     seed,
     snapshots,
@@ -41,7 +42,7 @@ _register_early()
 
 __all__ = [
     "device", "numerics", "capture", "CaptureError", "fetch", "placement", "seed", "step_boundary", "synchronize", "close", "stats", "usage",
-    "save", "load", "snapshots", "delete_snapshot", "checkpoint_tag", "checkpoint_state", "recover",
+    "save", "load", "snapshots", "delete_snapshot", "checkpoint_tag", "checkpoint_state", "recover", "resume",
     "ReflopError", "ReflopRemoteError", "OutOfMemoryError", "SessionLostError", "UnsupportedOperatorError",
     "dataset", "__version__",
 ]

@@ -208,7 +208,9 @@ session per interval: on disk never more often than every 5 minutes
    With checkpoints, which the Owner must allow, a Guest loses only the work
    since the last one and recovers in the same process; what the Guest keeps
    on its own machine is rewound only for the objects it names
-   (`reflop.checkpoint_state`, ADR-074), from copies that never leave it. Long jobs can also `reflop.save`
+   (`reflop.checkpoint_state`, ADR-074), from copies that never leave it.
+   `reflop.resume` (ADR-075) continues in a new process of the same identity;
+   its local files are JSON and safetensors, never unpickled. Long jobs can also `reflop.save`
    periodically. `reflopd pause --now` suspends GPU workers instead of killing
    them when host RAM allows, and freezes CPU workers.
 7. At Level 0 a sandbox escape would land in the Owner's account. Level 1 is stronger.
