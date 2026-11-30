@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.5.0 (2026-11-30)
+
+Recovery that puts back everything, also in a new process. Update the
+client for both; update the daemon for `reflop.resume`. Every 0.4 client and
+daemon still work together, and a 0.5.0 client works with a 0.4 daemon
+except for `reflop.resume`.
+
+- `reflop.checkpoint_state({"model": ..., "optimizer": ..., "loader": ...})`
+  rewinds state the Guest keeps on its own machine when `reflop.recover()`
+  continues from a checkpoint. Before, only the server was rewound: a plain
+  Adam or AdamW kept its newer step count against the restored moments, so
+  training went on with slightly wrong numbers and no error, and the data
+  loader and schedulers kept going. At each checkpoint the client copies
+  the objects' `state_dict()`s (reFLOP tensors stay on the server), keeps
+  one copy per checkpoint the server might come back to, and loads the
+  matching one; without a match `recover()` raises instead of mixing state.
+  The CPU random number generators (torch, Python's `random`, numpy's
+  global one) are rewound too, unless `rng=False`. Client only (ADR-074).
+- `reflop.resume("runs/exp1", {...})` continues a run in a new process
+  after a crash, a kill or Ctrl-C. The first run writes each checkpoint's
+  Guest-side copy to the directory (JSON and safetensors, nothing pickled);
+  the next run ends the earlier session if it still waits on the server,
+  recovers its checkpoint, puts the restored tensors back into the model and
+  optimizer by their `state_dict()` names and loads the rest. An uncaught
+  exception or Ctrl-C keeps the checkpoint for 24 hours; a normal end
+  deletes it as before. Needs reflopd 0.5.0: `CloseSession` can now keep the
+  session's checkpoint (`keep_checkpoint` capability, ADR-075).
+- Replaying the steps after a checkpoint is on hold (#98): the rewound loop
+  redoes them.
+
 ## 0.4.8 (2026-11-30)
 
 Fixes for the worker's input checks and for the Python client on machines

@@ -393,7 +393,7 @@ def resume(sess, path, objects, rng: bool | None = None):
     if "keep_checkpoint" not in sess.caps.capabilities:
         ver = sanitize(sess.caps.runtime_info.reflopd_version, 40) or "unknown"
         raise ReflopError(f"this server (reflopd {ver}) cannot hand a checkpoint to a new process; reflop.resume "
-                          "needs a newer reflopd (reflop.recover() works in the same process)")
+                          "needs reflopd 0.5.0 or newer (reflop.recover() works in the same process)")
     if ck.store is not None:
         raise ReflopError(f"reflop.resume was already called for this session (with {ck.store.path})")
     objs = checkpoints._check_objects(objects)

@@ -264,7 +264,7 @@ def test_old_servers_are_told(owner, monkeypatch):
     reflop.device(local="cpu", checkpoint=True)
     caps = S.current().caps
     caps.capabilities.remove("keep_checkpoint")
-    with pytest.raises(reflop.ReflopError, match="needs a newer reflopd"):
+    with pytest.raises(reflop.ReflopError, match="needs reflopd 0.5.0 or newer"):
         reflop.resume(owner / "run", {"loader": Loader()})
 
 

@@ -668,7 +668,7 @@ too.
 `reflop.recover()` works inside the process that lost its worker. If the
 process itself ends (it crashed, you pressed Ctrl-C, the machine went down),
 `reflop.resume()` lets the next run of the program continue from the last
-checkpoint. It needs a reflopd newer than 0.4.8.
+checkpoint. It needs reflopd 0.5.0 or newer.
 
 ```python
 dev = reflop.device(checkpoint=True)
