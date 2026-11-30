@@ -39,7 +39,7 @@ The install script does the same from the GitHub release and checks the
 signature on your machine:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/reflopai/reflop/main/install.sh | sh
+curl -fsSL https://reflop.ai/install.sh | sh
 ```
 
 It installs into the active virtual environment if one is active. Otherwise it

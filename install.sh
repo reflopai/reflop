@@ -6,12 +6,12 @@
 # (ADR-007).
 #
 #   Guest machine (macOS or Linux), the reflop client:
-#     curl -fsSL https://raw.githubusercontent.com/reflopai/reflop/main/install.sh | sh
+#     curl -fsSL https://reflop.ai/install.sh | sh
 #   (The client is also on PyPI: `uv add reflop` or `pip install reflop` in your
 #   project, `uv tool install reflop` for the command alone.)
 #
 #   Owner machine (Linux, the one with the GPU), reflopd:
-#     curl -fsSL https://raw.githubusercontent.com/reflopai/reflop/main/install.sh | sh -s -- --server
+#     curl -fsSL https://reflop.ai/install.sh | sh -s -- --server
 #
 # Options:
 #   --server            install reflopd instead of the client

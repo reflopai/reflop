@@ -33,7 +33,7 @@ import (
 const DefaultBaseURL = "https://github.com/reflopai/reflop/releases"
 
 // InstallScript is the documented installer, for error messages.
-const InstallScript = "curl -fsSL https://raw.githubusercontent.com/reflopai/reflop/main/install.sh | sh -s -- --server"
+const InstallScript = "curl -fsSL https://reflop.ai/install.sh | sh -s -- --server"
 
 const maxDownload = 256 << 20
 

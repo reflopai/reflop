@@ -85,7 +85,7 @@ This installs both the Python library (`import reflop`) and the `reflop` command
 - **Install script**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/reflopai/reflop/main/install.sh | sh
+curl -fsSL https://reflop.ai/install.sh | sh
 ```
 
 The script installs into the active virtual environment if there is one, otherwise
@@ -100,7 +100,7 @@ into an environment of its own.
 - **Install script**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/reflopai/reflop/main/install.sh | sh -s -- --server
+curl -fsSL https://reflop.ai/install.sh | sh -s -- --server
 ```
 
 `reflopd` goes to `~/.local/bin`. 
