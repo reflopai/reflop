@@ -1,11 +1,10 @@
 <div align="center">
 
-# reFLOP
+# [reFLOP](https://runtime.reflop.ai)
 
 [![CI](https://github.com/reflopai/reflop/actions/workflows/ci.yml/badge.svg)](https://github.com/reflopai/reflop/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/reflopai/reflop?include_prereleases)](https://github.com/reflopai/reflop/releases)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Docs](https://img.shields.io/badge/docs-runtime.reflop.ai-FF5A1F)](https://runtime.reflop.ai)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-red.svg)](LICENSE)
 
 [![PyTorch](https://img.shields.io/badge/PyTorch-EE4C2C?logo=pytorch&logoColor=white)](docs/GUEST_GUIDE.md)
 [![C](https://img.shields.io/badge/C-A8B9CC?logo=c&logoColor=black)](clib/README.md)
@@ -19,7 +18,7 @@
 
 Guests send tensor math. Never code execution, never shell access.
 
-[Install](#install) · [Quick Start](#quick-start) · [How it works](#how-it-works) · [Security](#what-the-owner-is-protected-from) · [Docs](https://runtime.reflop.ai)
+[Install](#install) · [Quick Start](#quick-start) · [How it works](#how-it-works) · [Security](#what-the-owner-is-protected-from) · [Website](https://runtime.reflop.ai)
 
 </div>
 
@@ -27,17 +26,19 @@ Guests send tensor math. Never code execution, never shell access.
 
 | | **Owner** | **Guest** |
 |---|---|---|
-| **Has** | the GPU workstation (Linux) | a laptop (macOS or Linux, no CUDA needed) |
-| **Runs** | `reflopd` | their own PyTorch code, unchanged except for the device |
-| **Gets** | a GPU that stays busy, and a machine that stays theirs | the GPU's FLOPs, and nothing else |
+| **Has** | the GPU (Linux) | a laptop (macOS or Linux) |
+| **Runs** | `reflopd` | their unchanged PyTorch code |
+| **Gets** | a GPU that stays busy, and a machine that stays theirs | the GPU's FLOPs, nothing else |
 
-Run your PyTorch code with a simple prefix.
+---
+
+**Run your existing PyTorch code with a simple prefix.**
 
 ```sh
 reflop run python train.py    # device="cuda"
 ```
 
-Or embed `reflop` in your code, and simply run `python3 train.py`.
+**Or embed `reflop` in your code, and simply run `python train.py`.**
 
 ```python
 import torch, reflop
@@ -60,28 +61,25 @@ for x, y in loader:
 
 ## Install
 
-| Side | Platform | Needs |
-|---|---|---|
-| **Owner** installs `reflopd` | Linux x86_64 or aarch64, glibc ≥ 2.28 | nothing: no root, no Docker, no Python. NVIDIA driver ≥ 525 is optional (without a GPU, reflopd serves the CPU) |
-| **Guest** installs `reflop` | macOS (Apple Silicon or Intel) or Linux | Python ≥ 3.10, PyTorch ≥ 2.6 |
+| Side | Install | Platform | Needs |
+|---|--- | ---|---|
+| **Guest** | `reflop` | macOS or Linux | Python ≥ 3.10, PyTorch ≥ 2.6 |
+| **Owner** | `reflopd` | Linux x86_64 or aarch64, glibc ≥ 2.28 | NVIDIA driver ≥ 525 |
 
 ---
 
 ### Guest : `reflop`
 
-> Add the client to the environment your training code runs in
-
-- **uv or pip**
+- **PyPI package**
 
 ```sh
-# Recommended
-uv add reflop
+pip install reflop
 
 # or
-pip install reflop
+uv add reflop
 ```
 
-This installs both the Python library (`import reflop`) and the `reflop` command in that environment.
+This installs both the **Python library** (`import reflop`) and the **`reflop` command** in that environment.
 
 - **Install script**
 
@@ -94,9 +92,7 @@ into an environment of its own.
 
 ---
 
-### Owner : `reflopd` 
-
-> On the GPU workstation
+### Owner : `reflopd`
 
 - **Install script**
 
@@ -104,12 +100,7 @@ into an environment of its own.
 curl -fsSL https://reflop.ai/install.sh | sh -s -- --server
 ```
 
-`reflopd` goes to `~/.local/bin`. 
-
-The download is checked against the
-release's SHA-256 sums, and the sums against a signature made with the
-project's offline release key (the check uses `ssh-keygen`, OpenSSH 8.1 or
-newer).
+`reflopd` goes to `~/.local/bin`.
 
 ---
 
@@ -121,7 +112,7 @@ reflopd update     # Owner
 ```
 
 Each one updates only its own program to the newest release, after checking
-the release signature. 
+the release signature.
 
 > [!WARNING]
 > On 0.2.0 or earlier, plain `update` can fail because the repository moved.
