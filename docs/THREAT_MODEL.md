@@ -207,7 +207,8 @@ session per interval: on disk never more often than every 5 minutes
 6. Killing a worker (watchdog, rail, or the Owner) loses that session's state.
    With checkpoints, which the Owner must allow, a Guest loses only the work
    since the last one and recovers in the same process; what the Guest keeps
-   on its own machine is not rewound. Long jobs can also `reflop.save`
+   on its own machine is rewound only for the objects it names
+   (`reflop.checkpoint_state`, ADR-074), from copies that never leave it. Long jobs can also `reflop.save`
    periodically. `reflopd pause --now` suspends GPU workers instead of killing
    them when host RAM allows, and freezes CPU workers.
 7. At Level 0 a sandbox escape would land in the Owner's account. Level 1 is stronger.

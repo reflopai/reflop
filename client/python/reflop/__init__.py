@@ -10,6 +10,7 @@ and tensor data go to the server.
 """
 
 from .api import (
+    checkpoint_state,
     checkpoint_tag,
     close,
     delete_snapshot,
@@ -40,7 +41,7 @@ _register_early()
 
 __all__ = [
     "device", "numerics", "capture", "CaptureError", "fetch", "placement", "seed", "step_boundary", "synchronize", "close", "stats", "usage",
-    "save", "load", "snapshots", "delete_snapshot", "checkpoint_tag", "recover",
+    "save", "load", "snapshots", "delete_snapshot", "checkpoint_tag", "checkpoint_state", "recover",
     "ReflopError", "ReflopRemoteError", "OutOfMemoryError", "SessionLostError", "UnsupportedOperatorError",
     "dataset", "__version__",
 ]
