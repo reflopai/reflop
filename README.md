@@ -5,6 +5,7 @@
 [![CI](https://github.com/reflopai/reflop/actions/workflows/ci.yml/badge.svg)](https://github.com/reflopai/reflop/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/reflopai/reflop?include_prereleases)](https://github.com/reflopai/reflop/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Docs](https://img.shields.io/badge/docs-runtime.reflop.ai-FF5A1F)](https://runtime.reflop.ai)
 
 [![PyTorch](https://img.shields.io/badge/PyTorch-EE4C2C?logo=pytorch&logoColor=white)](docs/GUEST_GUIDE.md)
 [![C](https://img.shields.io/badge/C-A8B9CC?logo=c&logoColor=black)](clib/README.md)
@@ -18,7 +19,7 @@
 
 Guests send tensor math. Never code execution, never shell access.
 
-[Install](#install) · [Quick Start](#quick-start) · [How it works](#how-it-works) · [Security](#what-the-owner-is-protected-from) · [Docs](#more-information)
+[Install](#install) · [Quick Start](#quick-start) · [How it works](#how-it-works) · [Security](#what-the-owner-is-protected-from) · [Docs](https://runtime.reflop.ai)
 
 </div>
 
@@ -371,6 +372,9 @@ correction, a Python learning-rate schedule) are detected and refused; use
 | `reflop verify` | cross-check small graphs against your CPU |
 | `reflop test --transformer` · `--unet` · `--all` | your training speed over this connection, as a share of the same model's native speed on the server's GPU (about 10 s per architecture) |
 | `with reflop.placement("local"):` | run part of the program on the client |
+
+**Documentation:** [runtime.reflop.ai](https://runtime.reflop.ai) has these guides as a searchable site, with the Python API,
+the operator set and the changelog.
 
 **Guides:** [Owner guide](docs/OWNER_GUIDE.md) (setup, exposure, Level 1, SSH mode, rails, quotas, troubleshooting)
 · [Guest guide](docs/GUEST_GUIDE.md) (API, capture, datasets, placement, what works and what doesn't)
