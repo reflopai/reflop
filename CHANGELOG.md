@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.0 (unreleased)
+## 0.6.0 (2026-12-02)
 
 Captured steps replay as CUDA graphs on the GPU. Update the daemon; every
 0.5 and 0.4 client works with it, and the client changes only for
