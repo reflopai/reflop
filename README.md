@@ -323,41 +323,40 @@ Guest on another machine over the network.
 | LSTM | 34% |
 | GRU | 21% |
 
-- **The server replays captured steps as CUDA graphs when that is faster.**
-  Since 0.6.0 a GPU worker records the kernels of a captured step once and
+- **The server replays captured steps as *CUDA graphs* when that is faster**
+  
+  Since **0.6.0** a GPU worker records the kernels of a captured step once and
   launches them together, after timing both ways, so a step of many small
   operations no longer waits on the server launching each one (ADR-076).
-  Every check on the Guest's inputs still runs before each replay, and the
-  results are the same bit for bit. Smaller batches gain the most: at
-  batch 8 and 32, captured attention steps keep 65–66% of native speed and
-  the CNN 61–65% (39–44% in 0.4.5).
-- **LSTM and GRU are still the slowest.** They run one timestep at a time.
-  The CUDA graph halves their step on the server (an LSTM step at batch 128
-  takes 5.0 ms instead of 10.5 ms there), and with the fused cells (0.4.5)
-  and a shorter executor loop (0.5.1), a captured step takes 2.7–6.1× less
-  time than in 0.4.5. The rest of the gap is mostly GPU time: one fused cell
+
+- **LSTM and GRU are the slowest**
+
+  The gap is mostly GPU time: one fused cell
   per timestep, where native PyTorch runs cuDNN's kernel over the whole
   sequence.
-- **Very short steps are bound by the request, not the GPU.** An MLP step
-  runs on the server in 0.15–0.19 ms but takes 0.5–0.6 ms on the Guest.
-- **Uploading inputs every step is bound by the network** (about 10 MiB/s
-  and a 4.0 ms round trip in this run; reFLOP moves data as fast as plain
-  ssh over the same link). Those cases keep 0.2–76% of native speed,
-  depending on how much a step uploads. Keep the data on the server: a
-  [dataset](docs/GUEST_GUIDE.md#datasets) needs 8 bytes per sample, and took
-  the CNN from 142 ms to 2.3 ms per step.
-- **The GPU itself runs at native speed.** Matmul measured on the GPU reaches
-  the same TFLOP/s as native CUDA.
-- **Several Guests share the GPU.** Eight processes at once reached 1.81× the
-  throughput of one, with the GPU split evenly between them.
-- **Long runs are stable.** A 20-minute soak ran 83,400 steps at a constant
-  14.1 ms/step, with flat memory use.
-- **Opening a session takes about 1.4 s.** Almost all of it is the Owner
-  starting the sandboxed worker (3.5 s before 0.4.5, which ships the
-  runtime with compiled bytecode).
 
-These numbers come from a LAN connection with a 4.0 ms round trip. Yours
-depend on your connection: `reflop test --<architecture>` (for example
+- **Very short steps are bound by the request**
+
+  An MLP step
+  runs on the server in **0.15–0.19 ms** but takes **0.5–0.6 ms** on the Guest.
+
+- **Uploading inputs every step is bound by the network**
+
+  > About 10 MiB/s and a 4.0 ms round trip in this run.
+
+  Those cases keep **0.2–76%** of native speed,
+  depending on how much a step uploads.
+  
+  Keep the data on the server: a
+  [dataset](docs/GUEST_GUIDE.md#datasets) needs 8 bytes per sample, and took
+  the CNN from **142 ms** to **2.3 ms** per step.
+
+- **Long runs are stable.**
+  
+  A 20-minute soak ran 83,400 steps at a constant
+  14.1 ms/step, with flat memory use.
+
+Test yourself, `reflop test --<architecture>` (for example
 `reflop test --transformer`) measures them in about 10 seconds. See
 [`benchmark/`](benchmark/README.md) to reproduce the full run, and the
 [report](benchmark/report/2026-12-02-0.6.0/README.md) for this run with its data.
@@ -368,30 +367,22 @@ correction, a Python learning-rate schedule) are detected and refused; use
 
 ## More Information
 
-| | |
-|---|---|
-| `reflopd status` · `top` · `audit` | who is connected, live memory and FLOPs, the audit log |
-| `reflopd pause` · `resume` · `kill alice` · `say "…"` | Owner controls |
-| `reflopd revoke alice` · `users delete alice` | cut a Guest off; then remove them and their data |
-| `reflopd unpair alice` · `reflop unpair` | both of those in one step; the Guest's side, so they can pair again |
-| `reflopd yield --auto` | pause Guests while you use the GPU yourself |
-| `reflopd quota set alice --device-memory 6GiB` | optional quotas (none by default) |
-| `reflopd rails show` · `rails set --ram 8GiB` | safety rails (always on) |
-| `reflopd invite --name bob --via ssh --key "ssh-ed25519 …"` | use a key from `reflop key --ssh --new` over an SSH forced command |
-| `sudo reflopd install --system` | move reflopd into a dedicated system account |
-| `reflop data build` · `push` · `ls` · `rm` | datasets |
-| `reflop verify` | cross-check small graphs against your CPU |
-| `reflop test --transformer` · `--unet` · `--all` | your training speed over this connection, as a share of the same model's native speed on the server's GPU (about 10 s per architecture) |
-| `with reflop.placement("local"):` | run part of the program on the client |
+### Documentation
 
-**Documentation:** [runtime.reflop.ai](https://runtime.reflop.ai) has these guides as a searchable site, with the Python API,
+[https://runtime.reflop.ai](https://runtime.reflop.ai) has these guides as a searchable site, with the Python API,
 the operator set and the changelog.
 
-**Guides:** [Owner guide](docs/OWNER_GUIDE.md) (setup, exposure, Level 1, SSH mode, rails, quotas, troubleshooting)
-· [Guest guide](docs/GUEST_GUIDE.md) (API, capture, datasets, placement, what works and what doesn't)
-· [C and C++ API](clib/README.md) (`libreflop` for non-Python programs)
+### Guides
 
-**Design:** [Threat model](docs/THREAT_MODEL.md) · [Design decisions](docs/DECISIONS.md) · [Spike report](docs/SPIKE_REPORT.md) · [Operator set](docs/OPSET.md)
+- [Owner guide](docs/OWNER_GUIDE.md) - setup, exposure, Level 1, SSH mode, rails, quotas, troubleshooting
+
+- [Guest guide](docs/GUEST_GUIDE.md) - API, capture, datasets, placement, what works and what doesn't
+
+- [C and C++ API](clib/README.md) - `libreflop` for non-Python programs
+
+### Design
+
+- [Threat model](docs/THREAT_MODEL.md) · [Design decisions](docs/DECISIONS.md) · [Spike report](docs/SPIKE_REPORT.md) · [Operator set](docs/OPSET.md)
 
 > [!WARNING]
 > **Limitations**
@@ -401,13 +392,6 @@ the operator set and the changelog.
 > - Killing a worker loses its session state, unless the Guest uses [checkpoints](docs/GUEST_GUIDE.md#automatic-checkpoints), which the Owner must allow.
 >
 > [All limitations](docs/THREAT_MODEL.md#known-limitations)
-
-## reFLOP vs recom
-
-| | Use it for | Access |
-|---|---|---|
-| [recom](https://github.com/chaseungjoon/recom) | your own remote machine | full shell over SSH |
-| **reFLOP** | a GPU shared with people you don't fully trust | whitelisted tensor operators only |
 
 ## Development
 
