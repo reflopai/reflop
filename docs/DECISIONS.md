@@ -3205,7 +3205,20 @@ for bit the normal path's wherever that path is deterministic, dropout
 included. A worker that records a graph holds ~78 MiB more (LSTM b128 356
 -> 434 MiB): 68 MiB is the stream pool, kept for the worker's life; the
 graph's pool is about the normal path's cached memory. The worker's
-seccomp filter needed no change. Tests:
+seccomp filter needed no change. In the live suite (benchmark/report/
+2026-12-02-0.6.0, Guest on a MacBook over Tailscale, 4.0 ms round trip,
+all 698 cases pass or fail as expected), workers made 103 captures and
+kept 74 graphs. They dropped 15 that were not faster (among them ResNet-18 and
+GPT at batch 8 and the soak's GPT) and left 32 GPU-paced programs unrecorded. Per
+execute on the server: LSTM 9.7-10.5 -> 3.9-5.0 ms, GRU 10.5-11.1 ->
+3.3-5.2 ms, attention at batch 8 1.34 -> 0.81 ms, MLP 0.34 -> 0.15-0.19 ms.
+Captured LSTM at batch 128 keeps 34.5 % of native speed on the Guest (0.4.5:
+9.0 %), GRU 20.6 % (7.7 %). Steps under about 0.5 ms gain little on the
+Guest, where the request path sets the step time. Kept graphs held 4-114
+MiB; a dropped capture cost one slow 20-step repeat (GPT b8: 11 ms against
+3.5) and, in the soak, 556 MiB until its trial ended and the stream pool
+for the worker's life. Final losses of every LSTM, GRU, MLP and LoRA row are
+bit for bit 0.4.5's. Tests:
 `tests/security/corpus/test_cuda_graphs.py` (every replay checks its
 indices, scalars, value checks, freed inputs, training bit for bit with
 dropout, device-bound programs), the arange cases in

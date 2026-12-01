@@ -916,7 +916,12 @@ The [15 November 2026 report](../benchmark/report/historical/README.md)
 compares local native execution on the Owner's RTX 5070 with a MacBook Pro
 Guest over Tailscale TLS. Its 156 matched cases quantify retained throughput;
 unrecorded RTT/bandwidth and unresolved correctness checks limit conclusions
-about the LAN target above.
+about the LAN target above. The newest full run,
+[0.6.0 on 2 December 2026](../benchmark/report/2026-12-02-0.6.0/README.md)
+(same Owner and Guest, direct LAN path), records the round trip (4.0 ms) and
+the link's bandwidth (about 10.4 MiB/s), and every case passes or fails as
+expected. Captured ResNet-18 with resident inputs keeps 88.6 % of native
+speed at batch 128 and 83.4 % at batch 32.
 
 Targets are revisited after M0 and recorded in an ADR (revised in [SPIKE_REPORT.md](SPIKE_REPORT.md) and ADR-014).
 

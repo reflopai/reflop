@@ -347,17 +347,54 @@ your Python function is not run. Rules (checked, not assumed):
 When a step still runs eagerly after warm-up, `reflop.capture` warns once with
 the reason. `step.replays` counts the calls that were replayed.
 
+### CUDA graphs on the server
+
+Since reflopd 0.6.0, a GPU worker may replay a captured step as a CUDA graph:
+it records the kernels the step launches once, then launches them all at
+once on each replay. That removes most of the server's cost per operation,
+which sets the pace of steps made of many small operations (LSTM and GRU, and
+small batches of most models). You do not change anything and cannot ask for
+it; the worker decides for each step by measuring:
+
+- After a few replays with the same Python numbers, it times five replays the
+  usual way. If the GPU, not the server, set their pace (large convolutions,
+  large batches), the step is left as it is.
+- Otherwise it records the graph and times five graph replays, and keeps the
+  graph only if it is at least 3 % faster. These first 15 or so calls are
+  your own steps; no extra steps run. If the graph is dropped, those steps paid one
+  recording (in the benchmark run, one 20-step repeat of GPT at batch 8 took
+  11 ms per step instead of 3.5).
+- The results are the same bit for bit, dropout's random numbers included.
+  Every check on your inputs still runs before every replay: an index out of
+  range is refused with the same error as without a graph. A step whose checks
+  must read values on the GPU (such as `binary_cross_entropy`, which checks
+  that its inputs are between 0 and 1) is never recorded.
+- A graph keeps its own memory on the GPU (4–114 MiB per graph in the
+  benchmark run, at most two per session), plus about 70 MiB for the worker's
+  first graph. The worker records one only when that fits in half the GPU's
+  free memory and in your device memory quota.
+- If a Python number you pass changes, or a tensor the graph reads directly
+  (such as a dataset) is freed, that call runs the usual way and the graph is
+  dropped; it may be recorded again later.
+
+In the 0.6.0 benchmark run (RTX 5070, data on the server), the server ran a
+captured LSTM step in 3.9–5.0 ms instead of 9.7–10.5 ms, and GRU in 3.3–5.2 ms
+instead of 10.5–11.1 ms; the Guest's step times followed. A step that takes
+under about 0.5 ms gets faster on the server but gains little on your side:
+below that, the request itself sets the step time. The Owner can turn graphs off
+(`cuda_graphs`).
+
 ### When capture does not help
 
 Capture removes the client's per-operation cost. It does not make uploads
-faster. A step that uploads its batch every call is bound by the upload: in a
-live test, ResNet-18 at batch 128 took 143 ms per step both eagerly and with
-capture, because the batch dominated. With the data already on the server, the
-same step took 18 ms eagerly and 4.8 ms with capture. Keep the data on the
+faster. A step that uploads its batch every call is bound by the upload: in the
+0.6.0 benchmark run, ResNet-18 at batch 128 took 143 ms per step both eagerly
+and with capture, because the batch dominated. With the data already on the
+server, the same step took 18 ms eagerly and 4.5 ms with capture. Keep the data on the
 server: use a [dataset](#datasets), or upload the tensors once before the loop
 and index them inside the step. A dataset batch costs 8 bytes per sample on
-the wire; in the 0.4.5 benchmark run it took a CNN step from 142 ms to
-2.2 ms.
+the wire; in the 0.6.0 benchmark run it took a CNN step from 142 ms to
+2.3 ms.
 
 `torch.compile` does not work with reFLOP tensors (TorchDynamo cannot trace this
 kind of tensor subclass). `reflop.capture` gives the same benefit.
@@ -388,8 +425,8 @@ speed it measured, and a short tip where one way of training costs much more
 than another. With the Guest on the Owner's own machine (a
 0.3 ms round trip), a transformer at batch 32 kept 53% with capture and data on
 the server. With reflopd 0.4.4, an LSTM kept 1.6%, slowed down by reFLOP's cost
-per operation, not by the network; 0.4.5's fused LSTM and GRU cells cut that
-cost (see [Measuring throughput](#measuring-throughput)).
+per operation, not by the network; 0.4.5's fused LSTM and GRU cells and 0.6.0's
+CUDA graphs cut that cost (see [Measuring throughput](#measuring-throughput)).
 
 The native time comes from the Owner's reflopd, which trains its own copy of
 the same model on the GPU, so nothing runs on your machine's GPU (you need
@@ -414,19 +451,24 @@ step. Capture/eager speedup alone does not tell you how much native performance
 you retain. Check correctness failures and missing cases before choosing a
 workload. The suite records the round trip and network path with each run.
 
-In the 0.4.5 run of 28 November 2026 (Owner RTX 5070, batch 128, data
+In the 0.6.0 run of 2 December 2026 (Owner RTX 5070, batch 128, data
 resident, capture on, Guest on another machine), reFLOP kept this share of
-native CUDA speed: attention 94%, UNet 93%, ResNet-18 83%, CNN 79%, GPT 79%,
-MLP 31%, and LSTM/GRU 7.7–9.0%. LSTM and GRU run one timestep at a time; since
-0.4.5 each cell is one fused kernel (ADR-067), so a captured step takes
-1.6–3.2× less time than on 0.4.4 and an eager step 2.4–2.5× less. Uploading
-inputs every step was bound by the network (about 10 MiB/s, 4.1 ms round trip;
-reFLOP moved data as fast as plain ssh over the same link) and kept 0.2–72%.
-Matmul on the GPU reached the same TFLOP/s as native CUDA, and eight processes
-at once reached 1.84× the throughput of one, sharing the GPU evenly. Opening a
-session took 1.4 s. These are synthetic steady-state measurements. The
-[report](../benchmark/report/2026-11-28-0.4.5/README.md) has this run with its
-data.
+native CUDA speed: UNet 93%, ResNet-18 89%, attention 88%, GPT 84%, CNN 77%,
+autoencoder 64%, MLP 44%, LoRA 43%, LSTM 34% and GRU 21%. At batch 8 and 32,
+where the server's cost per operation weighs more, the
+[CUDA graphs](#cuda-graphs-on-the-server) of 0.6.0 count most: captured
+attention kept 65–66% (0.4.5: 39%) and the CNN 61–65% (0.4.5: 41–44%).
+LSTM and GRU run one timestep at a time; a captured step takes 2.7–6.1× less
+time than in 0.4.5 (LSTM at batch 128: 19.2 → 5.0 ms), from the CUDA graphs
+together with 0.4.6's and 0.5.1's changes. Steps under about 0.5 ms
+(MLP, LoRA) are bound by the request rather than the GPU. Uploading inputs
+every step was bound by the network (about 10 MiB/s, 4.0 ms round trip;
+reFLOP moved data as fast as plain ssh over the same link) and kept 0.2–76%.
+Matmul on the GPU reached the same TFLOP/s as native CUDA, and eight
+processes at once reached 1.81× the throughput of one, sharing the GPU
+evenly. Opening a session took 1.4 s. These are synthetic steady-state
+measurements. The [report](../benchmark/report/2026-12-02-0.6.0/README.md)
+has this run with its data.
 
 ## Unmodified CUDA scripts
 

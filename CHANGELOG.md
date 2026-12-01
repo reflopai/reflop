@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.6.0 (unreleased)
+
+Captured steps replay as CUDA graphs on the GPU. Update the daemon; every
+0.5 and 0.4 client works with it, and the client changes only for
+in-process sessions.
+
+- A GPU worker may record a Guest's captured step (`reflop.capture`) as a
+  CUDA graph and replay it with one launch, instead of launching each of
+  its kernels from Python (ADR-076). Guests cannot ask for it and send only
+  FlopIR as before; the opset still has no CUDA graph ops. The worker
+  records only programs it has validated, and only those whose runtime
+  checks are index-range checks. Before every replay it runs those checks
+  on stand-in tensors that carry the current inputs' shapes and value
+  ranges, so an out-of-range index is refused with the same error as
+  without a graph. A program with any other runtime check is never
+  recorded. Inputs that change between steps are copied into the graph's
+  buffers and outputs are copied out of it, so server tensors are still
+  never written in place. Results are bit-identical to the usual path,
+  dropout included.
+- The worker decides per program by measuring: after 3 executes with the
+  same Python numbers, it times 5 executes the usual way and skips programs
+  the GPU paces; otherwise it records the graph, times 5 replays and keeps
+  the graph only if it is at least 3 % faster. Each decision is a `cuda
+  graph:` line in the daemon log.
+- Measured live (RTX 5070, Guest on a MacBook over Tailscale, batch 128,
+  data on the server) against 0.4.5: a captured LSTM step takes 5.02 ms
+  instead of 19.16 and keeps 34.5 % of native speed instead of 9.0 %; GRU
+  5.23 ms instead of 14.05 (20.6 % instead of 7.7 %). The worker's log puts
+  a factor of about 2 of that on the graphs (LSTM 10.47 → 5.03 ms per
+  execute on the server), the rest on 0.4.6 and 0.5.1. At batch 8 and 32,
+  captured attention steps take 40 % less time and the CNN 23–31 % less.
+  GPU-bound steps (GPT, ResNet-18, the U-Net, and large batches) are not
+  recorded and are unchanged. Steps under about 0.5 ms (MLP, LoRA) get
+  faster on the server but gain little on the Guest, where the request
+  sets the step time.
+- GPU memory: a kept graph held 4–114 MiB in that run, at most two per
+  session, and a worker's first graph adds 68 MiB for PyTorch's stream
+  pool until the worker exits. A graph is recorded only if it fits in half
+  the GPU's free memory and in the Guest's device memory quota.
+- Owners: the new capability `cuda_graphs` (on by default, GPU sessions
+  only) turns this off with `capabilities = { cuda_graphs = false }` in
+  `[ops]`. reflopd passes it to the worker in `WorkerInit.cuda_graphs`
+  (field 12). In-process sessions (`reflop.device(local="cuda")`) record
+  graphs only with `REFLOP_LOCAL_CUDA_GRAPHS=1`.
+- `aten.arange` with integer arguments gives its output an exact value
+  range, as argmax and randperm do (ADR-065). An embedding indexed by
+  position ids from `arange`, as in GPT, no longer waits for the GPU to
+  measure them before its bounds check.
+- `benchmark/report/2026-12-02-0.6.0/` publishes the live run of this
+  change against 0.4.5; the README and the Guest and Owner guides take
+  their numbers from it.
+
 ## 0.5.1 (2026-12-01)
 
 Faster captured steps for recurrent models. Update both the client and the

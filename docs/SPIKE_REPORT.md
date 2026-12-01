@@ -151,3 +151,10 @@ MacBook Pro Guest over Tailscale TLS to the same RTX 5070. ResNet-18 batch 128
 with resident inputs retains 70.1% with capture and 21.7% eagerly. The report
 includes all ten workloads and the unresolved ResNet-18 correctness findings;
 it does not replace or share the baseline of the spike measurements above.
+
+The newest full live-suite run,
+[0.6.0 on 2 December 2026](../benchmark/report/2026-12-02-0.6.0/README.md),
+uses the same Owner GPU and MacBook Guest with the round trip recorded (4.0
+ms, direct LAN path). Captured ResNet-18 at batch 128 with resident inputs
+keeps 88.6 % of native speed and 22.7 % eagerly. Captured UNet keeps 92.8 %,
+attention 87.9 %, GPT 83.8 % and the CNN 77.1 %. Every b01 case passes.
