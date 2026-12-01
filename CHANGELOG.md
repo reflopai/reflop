@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.5.1 (2026-12-01)
+
+Faster captured steps for recurrent models. Update both the client and the
+daemon for the whole gain; every 0.5 and 0.4 client and daemon still work
+together.
+
+- The client records fewer views. Each output of `unbind`, `split` and
+  `split_with_sizes` is recorded as the one view it is (`select` or
+  `slice`); before, the whole op was recorded again for every output read,
+  so an LSTM step ran 128 `unbind`s of 64 views each to use one view of
+  each. `t(t(x))` and a transpose undone by the next one, which autograd
+  makes for every linear layer's weight gradient, are no longer recorded at
+  all. A captured LSTM step at batch 128 goes from 2,550 to 2,032 operations
+  (#101).
+- The worker's executor spends less time per operation: it calls PyTorch's
+  C++ entry point directly, runs operations with several outputs on its
+  short path, and leaves out keyword arguments equal to their defaults
+  there. Every per-execute check still runs (#101).
+- Worker time per captured step at batch 128 (RTX 5070): LSTM and GRU about
+  30 % shorter, LoRA 9 %, MLP 7 %; models whose steps are bound by the GPU
+  (GPT, ResNet-18, the U-Net) are unchanged. Results are bit-identical to
+  0.5.0.
+- README: a picture of the Owner and the Guest replaces the table at the
+  top, and the opening sections are reworded (#100).
+
 ## 0.5.0 (2026-11-30)
 
 Recovery that puts back everything, also in a new process. Update the
