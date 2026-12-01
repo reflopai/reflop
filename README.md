@@ -1,6 +1,6 @@
 <div align="center">
 
-# [reFLOP](https://runtime.reflop.ai)
+# reFLOP
 
 [![CI](https://github.com/reflopai/reflop/actions/workflows/ci.yml/badge.svg)](https://github.com/reflopai/reflop/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/reflopai/reflop?include_prereleases)](https://github.com/reflopai/reflop/releases)
@@ -11,57 +11,62 @@
 [![C++](https://img.shields.io/badge/C%2B%2B-00599C?logo=cplusplus&logoColor=white)](clib/README.md)
 [![Go](https://img.shields.io/badge/Go-00ADD8?logo=go&logoColor=white)](server/reflopd)
 
-[![Linux](https://img.shields.io/badge/server-Linux-FCC624?logo=linux&logoColor=black)](docs/OWNER_GUIDE.md)
-[![macOS](https://img.shields.io/badge/client-macOS%20%7C%20Linux-000000?logoColor=white)](docs/GUEST_GUIDE.md)
+[![Linux](https://img.shields.io/badge/Server-Linux-FCC624?logo=linux&logoColor=black)](docs/OWNER_GUIDE.md)
+[![macOS](https://img.shields.io/badge/Client-macOS%20%7C%20Linux-000000?logoColor=white)](docs/GUEST_GUIDE.md)
 
 ### Lend your GPU as a calculator.
 
 Guests send tensor math. Never code execution, never shell access.
 
-[Install](#install) · [Quick Start](#quick-start) · [How it works](#how-it-works) · [Security](#what-the-owner-is-protected-from) · [Website](https://runtime.reflop.ai)
+[Install](#install) · [Quick Start](#quick-start) · [How it works](#how-it-works) · [Security](#what-the-owner-is-protected-from) · [Docs Website](https://runtime.reflop.ai)
 
 </div>
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
+    <img alt="The Owner has the GPU, on Linux, and runs reflopd: the GPU stays busy and the machine stays theirs. The Guest has a laptop, macOS or Linux, and runs their unchanged PyTorch code: tensor operations go to the Owner's GPU and only results such as the loss come back." src="docs/images/overview-light.png" width="840">
+  </picture>
+</p>
+
 ---
 
-| | **Owner** | **Guest** |
-|---|---|---|
-| **Has** | the GPU (Linux) | a laptop (macOS or Linux) |
-| **Runs** | `reflopd` | their unchanged PyTorch code |
-| **Gets** | a GPU that stays busy, and a machine that stays theirs | the GPU's FLOPs, nothing else |
-
----
-
-**Run your existing PyTorch code with a simple prefix.**
+- Run your existing **PyTorch code** with a **simple prefix.**
 
 ```sh
 reflop run python train.py    # device="cuda"
 ```
 
-**Or embed `reflop` in your code, and simply run `python train.py`.**
+- Or use the **`reflop` library**, and simply **run the script.**
 
 ```python
 import torch, reflop
 
-dev = reflop.device()          # the GPU on the Owner's workstation
-model = MyModel().to(dev)      # weights live on the server
+dev = reflop.device()         # The connected GPU
+model = MyModel().to(dev)     # Weights live on the server
 
 for x, y in loader:
     loss = loss_fn(model(x.to(dev)), y.to(dev))
     loss.backward()
     opt.step(); opt.zero_grad()
-    print(loss.item())         # only this number comes back
+    print(loss.item())        # only this number comes back
+```
+
+```sh
+python3 train.py
 ```
 
 > [!IMPORTANT]
 > **The server never runs Guest code.** It accepts graphs over a closed set of
 > 582 operators (571 PyTorch overloads, 11 reFLOP-native), validates them, and
-> runs them in a sandboxed worker. No request can say "delete a file", "open a
+> runs them in a sandboxed worker.
+>
+> No request can say "delete a file", "open a
 > socket" or "start a process", so a Guest can't do any of those.
 
 ## Install
 
-| Side | Install | Platform | Needs |
+| Side | Install | Platform | Requires |
 |---|--- | ---|---|
 | **Guest** | `reflop` | macOS or Linux | Python ≥ 3.10, PyTorch ≥ 2.6 |
 | **Owner** | `reflopd` | Linux x86_64 or aarch64, glibc ≥ 2.28 | NVIDIA driver ≥ 525 |
@@ -73,10 +78,11 @@ for x, y in loader:
 - **PyPI package**
 
 ```sh
-pip install reflop
-
-# or
+# Recommended
 uv add reflop
+
+# Or
+pip install reflop
 ```
 
 This installs both the **Python library** (`import reflop`) and the **`reflop` command** in that environment.
@@ -116,12 +122,12 @@ the release signature.
 
 > [!WARNING]
 > On 0.2.0 or earlier, plain `update` can fail because the repository moved.
-> Run 
-> `reflop update --version v0.2.1` (Guest) or
+>
+> Run `reflop update --version v0.2.1` (Guest) or
 > `reflopd update --version v0.2.1` (Owner) once, then use plain `update`.
 
 In a uv project, `reflop update` upgrades `reflop` in
-`uv.lock` and syncs, so `uv run` keeps the new version. 
+`uv.lock` and syncs, so `uv run` keeps the new version.
 
 In a pip environment
 it installs the release's wheel. `pip install -U reflop` and
