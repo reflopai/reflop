@@ -34,6 +34,10 @@ message WorkerInit {
   bytes seccomp_filter = 9;
   bool require_seccomp = 10;
   uint64 execute_flops_quota = 11;
+  // The worker may replay a captured program as a CUDA graph it records
+  // itself from the validated plan, with every per-execute check still run
+  // before each replay (ADR-076). The Owner's cuda_graphs switch.
+  bool cuda_graphs = 12;
 }
 
 message SandboxReport {

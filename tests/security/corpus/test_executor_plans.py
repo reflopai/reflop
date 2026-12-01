@@ -336,3 +336,62 @@ def test_a_bound_that_does_not_fit_is_measured(sess):
     assert decode(r.returned[0]).tolist() == [[6.0, 7.0]]
     x[3], x[12] = 0.0, 1.0
     expect(run(sess, g, [x, table]), cpb.ERROR_INDEX_OUT_OF_BOUNDS, cpb.STAGE_E2_RUNTIME)
+
+
+# ------------------------------------------------- arange ranges
+
+def _arange_embedding(sess, args, n, rows):
+    """aten.arange (args as given), then an embedding into a (rows, 2) table."""
+    name = {1: "aten.arange.default", 2: "aten.arange.start", 3: "aten.arange.start_step"}[len(args)]
+    return graph(sess, [(F32, (rows, 2))],
+                 [(name, [I(v) for v in args] + [NONE, NONE, NONE, NONE]),
+                  ("aten.embedding.default", [tin(0), tnode(0), I(-1), B(False), B(False)])],
+                 [(F32, (n, 2))])
+
+
+@pytest.mark.parametrize("args,n", [((10,), 10), ((3, 10), 7), ((9, -1, -2), 5)])
+def test_arange_indices_need_no_measurement(sess, monkeypatch, args, n):
+    # GPT's position ids: arange(T) indexes the position table. Its values
+    # follow from its integer arguments, so the check needs no device sync.
+    g = _arange_embedding(sess, args, n, 10)
+    calls = _counting_measure(monkeypatch)
+    table = torch.arange(20.0).reshape(10, 2)
+    r = run(sess, g, [table])
+    assert isinstance(r, cpb.ExecuteResult), r
+    assert calls == []
+    assert torch.equal(decode(r.returned[0]), table[torch.arange(*args)])
+
+
+def test_arange_past_the_table_is_refused(sess):
+    expect(run(sess, _arange_embedding(sess, (11,), 11, 10), [torch.zeros(10, 2)]),
+           cpb.ERROR_INDEX_OUT_OF_BOUNDS, cpb.STAGE_E2_RUNTIME)
+    expect(run(sess, _arange_embedding(sess, (-1, 3), 4, 10), [torch.zeros(10, 2)]),
+           cpb.ERROR_INDEX_OUT_OF_BOUNDS, cpb.STAGE_E2_RUNTIME)
+    ok_after(sess)
+
+
+def test_arange_range_matches_the_values():
+    import itertools
+
+    from reflop_worker.execute import arange_range
+
+    for start, end, step in itertools.product(range(-4, 5), range(-4, 5), (-3, -2, -1, 1, 2, 3)):
+        for args in ((start, end, step), (start, end)) if step == 1 else ((start, end, step),):
+            try:
+                out = torch.arange(*args)
+            except RuntimeError:  # bounds inconsistent with the step's sign: the kernel refuses
+                continue
+            got = arange_range(list(args), out)
+            if out.numel() == 0:
+                assert got is None
+            else:
+                assert got == (int(out.min()), int(out.max())), args
+    assert arange_range([5], torch.arange(5)) == (0, 4)
+    # Not provable from the arguments: floats, bools, a float or bool output,
+    # a count that differs, values past a narrow dtype.
+    assert arange_range([5.0], torch.arange(5)) is None
+    assert arange_range([True], torch.arange(1)) is None
+    assert arange_range([5], torch.arange(5.0)) is None
+    assert arange_range([5], torch.arange(4)) is None
+    assert arange_range([200], torch.zeros(200, dtype=torch.int8)) is None
+    assert arange_range([100], torch.arange(100, dtype=torch.int8)) == (0, 99)

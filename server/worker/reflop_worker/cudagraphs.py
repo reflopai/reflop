@@ -1,0 +1,456 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Replay a captured program as a CUDA graph (ADR-076).
+
+A Guest's captured step (reflop.capture) sends the same validated program
+again and again. Run normally, the worker launches every kernel from Python,
+one node at a time; for programs of many small kernels (LSTM and GRU steps,
+small batches) that launch cost, not the GPU, sets the step time. Here the
+worker records its own node loop (Executor.nodes) for such a program into a
+CUDA graph once and replays it.
+
+Nothing about what runs changes. The Guest still sends only FlopIR; the
+graph holds the same PyTorch kernels the plan would launch, recorded by the
+worker from a program that passed V1-V5. Guests cannot ask for capture
+(PLAN.md §8.7 keeps CUDA graph ops out of the opset).
+
+Every per-execute check still runs before every replay (R7, I4). A capture
+runs no kernel and cannot read device values, so only programs whose runtime
+checks are index-range checks (GRAPH_CHECKS) are recorded. Before each
+replay, check_pass runs those checks with the real check functions on
+data-free stand-ins (meta tensors) that carry the shapes and the known value
+ranges of the current inputs; a check that would need to read device values
+fails there, and that execute takes the normal path, which measures. A
+program with any other runtime check is never recorded.
+
+Server tensors are never changed in place (writes.py): inputs that change
+between executes are copied into the graph's own input buffers, outputs are
+copied out of the graph's memory pool, and inputs that are the same tensor
+every time (frozen weights, datasets) are read where they are.
+
+Whether a graph is used is measured per program, as ADR-072 does for
+attention: after the capture, TRIAL executes of each kind, timed with a
+device sync (the normal path's first, then its cached memory is released
+and the graph recorded), and the graph is kept only if it is faster by
+MARGIN.
+"""
+
+from __future__ import annotations
+
+import collections
+import statistics
+import sys
+import time
+
+import torch
+
+from . import validators
+from .execute import FULL, SIMPLE
+
+# Runtime validators that only compare index ranges against shapes and
+# arguments (validators.bounds): decidable without reading device values when
+# the ranges are known.
+GRAPH_CHECKS = frozenset({
+    "dim_index", "advanced_index", "embedding", "embedding_backward", "embedding_renorm", "pool_indices",
+    "max_unpool", "nll_loss", "take", "dataset_gather", "bounds_check",
+})
+
+MIN_NODES = 32    # smaller programs (eager steps) gain little and would each cost a capture
+WARM = 3          # identical executes (same scalars) before a capture
+TRIAL = 5         # timed executes of each kind after a capture
+MARGIN = 0.97     # the graph must be at least 3 % faster
+MAX_GRAPHS = 2    # graphs held per session
+MAX_TRIES = 2     # captures per program
+MAX_MISSES = 8    # executes the check pass could not decide before a program is given up
+BUSY = 0.95       # min share of an execute's time the host spends queueing it, for a capture
+# PyTorch's stream pool, made by the worker's first capture stream and kept
+# for the worker's lifetime (measured 68 MiB on an RTX 5070, outside the
+# allocator).
+STREAM_POOL = 68 << 20
+
+COUNT, TRIAL_PLAN, CAPTURE, TRIAL_GRAPH, GRAPH, OFF = range(6)
+
+
+def _nbytes(t: torch.Tensor) -> int:
+    return t.numel() * t.element_size()
+
+
+def _log(msg: str) -> None:
+    sys.stderr.write(f"reflop-worker: cuda graph: {msg}\n")
+    sys.stderr.flush()
+
+
+class Entry:
+    __slots__ = ("state", "count", "scalars", "inputs", "same", "tries", "misses", "graph", "static", "stable",
+                 "outs", "moved", "times", "held", "ranges", "queued")
+
+    def __init__(self) -> None:
+        self.state = COUNT
+        self.count = 0
+        self.scalars = None
+        self.inputs: list | None = None   # ids of the tensors bound last time
+        self.same: list | None = None     # per tensor input: the same tensor every time so far
+        self.tries = 0
+        self.misses = 0
+        self.graph = None
+        self.static: dict = {}            # input index -> the graph's buffer
+        self.stable: dict = {}            # input index -> the tensor the graph reads in place
+        self.outs: list = []              # per program output: the graph's tensor
+        self.moved: list = []             # (input index, graph tensor) for written copies (writes.py)
+        self.times = {TRIAL_GRAPH: [], TRIAL_PLAN: []}
+        self.held = 0
+        self.ranges: dict = {}
+        self.queued: list = []            # per timed normal execute: host time to queue it / its time
+
+    def release(self) -> None:
+        self.graph = None
+        self.static, self.stable, self.outs, self.moved = {}, {}, [], []
+
+
+class GraphCache:
+    def __init__(self, executor) -> None:
+        self.x = executor
+        self.dev = executor.device
+        self.e: collections.OrderedDict[bytes, Entry] = collections.OrderedDict()
+        self.busy = None  # callable: True while a checkpoint is being written
+        # One stream for every warm-up and capture: each stream that runs a
+        # cuBLAS kernel keeps ~34 MiB outside PyTorch's allocator for good.
+        self.stream = None
+
+    # ------------------------------------------------------------ bookkeeping
+
+    def drop(self, key: bytes, why: str = "", retry: bool = True) -> None:
+        e = self.e.get(key)
+        if e is None:
+            return
+        had = e.graph is not None
+        e.release()
+        if retry and e.tries < MAX_TRIES:
+            e.state, e.count, e.inputs, e.same = COUNT, 0, None, None
+            e.times = {TRIAL_GRAPH: [], TRIAL_PLAN: []}
+            e.queued = []
+        else:
+            e.state = OFF
+        if had:
+            torch.cuda.empty_cache()
+            if why:
+                _log(f"{key[:4].hex()}: dropped ({why})")
+
+    def forget(self, key: bytes) -> None:
+        """The program left the session."""
+        self.drop(key, retry=False)
+        self.e.pop(key, None)
+
+    def drop_all(self) -> None:
+        for k in list(self.e):
+            self.drop(k)
+
+    def released(self, tensors) -> None:
+        """Tensors are leaving their handles or datasets: drop the graphs that
+        read them in place, so their memory is not kept alive."""
+        ids = {id(t) for t in tensors if t is not None}
+        if not ids:
+            return
+        for k, e in list(self.e.items()):
+            if e.graph is not None and any(id(t) in ids for t in e.stable.values()):
+                self.drop(k, "an input it reads in place was freed")
+
+    @staticmethod
+    def eligible(prog) -> bool:
+        ok = getattr(prog, "_cg_ok", None)
+        if ok is None:
+            plans = prog._compiled[0]
+            ok = len(plans) >= MIN_NODES and all(
+                not (p[0] == FULL and p[8]) or p[1].op.validator in GRAPH_CHECKS for p in plans)
+            prog._cg_ok = ok
+        return ok
+
+    # ------------------------------------------------------------ the check pass
+
+    def check_pass(self, prog, env: list, scalars: list, measure: bool):
+        """Every runtime check of the program, run before a replay on meta
+        tensors with the current inputs' shapes, strides and known value
+        ranges, propagating ranges as the plan does. Returns {slot: range}
+        for the program's integer outputs, or None if some check cannot be
+        decided without reading device values (the normal path then runs
+        and measures). measure: measure integer inputs whose range is not
+        known yet (a device sync, outside any capture)."""
+        cp = getattr(prog, "_cg_checks", None)
+        if cp is None:
+            plans = prog._compiled[0]
+            cp = [p for p in plans if p[0] == FULL and (p[8] or p[14])]
+            meta = {}
+            for p in plans:
+                outs = (p[7],) if p[0] == SIMPLE else p[7]
+                for s, dt, shape, _used in outs:
+                    meta[s] = (dt, shape)
+            prog._cg_checks, prog._cg_meta = cp, meta
+        if not cp:
+            return {}
+        meta = prog._cg_meta
+        n_in = len(prog.inputs)
+        shadow: dict = {}
+
+        def get(s):
+            m = shadow.get(s)
+            if m is None:
+                if s < n_in:
+                    real = env[s]
+                    m = torch.empty_strided(real.shape, real.stride(), dtype=real.dtype, device="meta")
+                    r = validators.known_range(real)
+                    if r is None and measure and real.dtype in validators.INT_DTYPES:
+                        r = validators.measure(real)
+                        validators.set_range(real, r)
+                    validators.set_range(m, r)
+                else:
+                    dt, shape = meta[s]
+                    m = torch.empty(shape, dtype=dt, device="meta")
+                shadow[s] = m
+            return m
+
+        from .execute import propagate_range
+
+        dev = self.dev
+        try:
+            for p in cp:
+                (_, node, _fn, _native, ptmpl, ktmpl, dyn, outs, check, _u, _f, _pre, _post, _w, ranged) = p
+                pos = ptmpl.copy()
+                kw = ktmpl.copy() if ktmpl else {}
+                for is_kw, key, kind, val in dyn:
+                    if kind == 0:
+                        v = get(val)
+                    elif kind == 1:
+                        v = scalars[val]
+                    elif kind == 3:
+                        v = dev
+                    else:
+                        v = [None if x is None else get(x) for x in val]
+                    if is_kw:
+                        kw[key] = v
+                    else:
+                        pos[key] = v
+                if check:
+                    validators.check_runtime(node, pos, kw)
+                if ranged:
+                    propagate_range(node, pos, [get(o[0]) for o in outs])
+        except Exception:  # noqa: BLE001 - undecidable here: the normal path checks with the data
+            return None
+        return {s: r for s, m in shadow.items() if s >= n_in and (r := validators.known_range(m)) is not None}
+
+    # ------------------------------------------------------------ execute
+
+    def run(self, x, prog, ex, env: list, scalars: list):
+        """The execute's result through a graph, or None for the normal path."""
+        if not self.eligible(prog):
+            return None
+        key = prog.graph_hash
+        e = self.e.get(key)
+        if e is None:
+            e = self.e[key] = Entry()
+        if e.state == OFF:
+            return None
+        n_in = len(prog.inputs)
+        sc = tuple(scalars)
+        if e.state != COUNT and (sc != e.scalars or any(env[i] is not t for i, t in e.stable.items())):
+            self.drop(key, "inputs or scalars changed")
+            return None
+        if e.state in (COUNT, TRIAL_PLAN):
+            # Which inputs are the same tensor every time: those are read in place.
+            ids = [id(env[i]) if isinstance(env[i], torch.Tensor) else None for i in range(n_in)]
+            if e.state == COUNT and (e.scalars != sc or e.inputs is None):
+                e.scalars, e.count, e.same = sc, 0, [True] * n_in
+            else:
+                e.same = [s and a == b for s, a, b in zip(e.same, e.inputs, ids)]
+            e.inputs = ids
+        if e.state == COUNT:
+            e.count += 1
+            if e.count < WARM:
+                return None
+            e.state = TRIAL_PLAN
+        self.e.move_to_end(key)
+        if e.state == TRIAL_PLAN:
+            # The normal path is timed first; its cached memory is released
+            # before the capture, so the two are never held together.
+            torch.cuda.synchronize(self.dev)
+            t0 = time.perf_counter()
+            res = x.run_plan(prog, ex, env, scalars)
+            queued = time.perf_counter() - t0
+            torch.cuda.synchronize(self.dev)
+            dt = time.perf_counter() - t0
+            e.queued.append(queued / dt if dt > 0 else 1.0)
+            self.trial(key, e, TRIAL_PLAN, dt)
+            return res
+        if e.state == CAPTURE:
+            if self.busy is not None and self.busy():
+                return None
+            if not self.capture(prog, env, scalars, e):
+                return None
+            e.state = TRIAL_GRAPH
+        timed = e.state == TRIAL_GRAPH
+        if timed:
+            torch.cuda.synchronize(self.dev)
+        t0 = time.perf_counter()
+        res = self.replay(x, prog, ex, env, scalars, e)
+        if res is None:
+            e.misses += 1
+            if e.misses > MAX_MISSES:
+                e.tries = MAX_TRIES
+                self.drop(key, "its checks need device values")
+            return None
+        if timed:
+            torch.cuda.synchronize(self.dev)
+            self.trial(key, e, TRIAL_GRAPH, time.perf_counter() - t0)
+        return res
+
+    def trial(self, key: bytes, e: Entry, kind: int, dt: float) -> None:
+        e.times[kind].append(dt)
+        if len(e.times[kind]) < TRIAL:
+            return
+        if kind == TRIAL_PLAN:
+            # A graph saves only the host's time to launch the kernels. If the
+            # host had queued them long before the device finished, the
+            # device sets the pace: no capture (and no capture stream, whose
+            # pool costs ~68 MiB per worker).
+            q = statistics.median(e.queued[1:])
+            if q < BUSY:
+                _log(f"{key[:4].hex()}: not recorded, device-bound (queued in {q:.0%} of "
+                     f"{statistics.median(e.times[TRIAL_PLAN][1:]) * 1e3:.3f} ms)")
+                e.tries = MAX_TRIES
+                self.drop(key, retry=False)
+                return
+            e.state = CAPTURE
+            return
+        # The first execute of each kind is often slower (ADR-072): skip it.
+        g = statistics.median(e.times[TRIAL_GRAPH][1:])
+        p = statistics.median(e.times[TRIAL_PLAN][1:])
+        if g < p * MARGIN:
+            e.state = GRAPH
+            _log(f"{key[:4].hex()}: kept, {g * 1e3:.3f} ms vs {p * 1e3:.3f} ms per execute, "
+                 f"holds {e.held / (1 << 20):.1f} MiB")
+        else:
+            _log(f"{key[:4].hex()}: not faster, {g * 1e3:.3f} ms vs {p * 1e3:.3f} ms per execute")
+            e.tries = MAX_TRIES
+            self.drop(key, retry=False)
+
+    def capture(self, prog, env: list, scalars: list, e: Entry) -> bool:
+        x, dev = self.x, self.dev
+        plans, nslots, out_slots = prog._compiled
+        n_in = len(prog.inputs)
+        tensors = [i for i in range(n_in) if isinstance(env[i], torch.Tensor)]
+        stable = {i: env[i] for i in tensors if e.same[i]}
+        changing = [i for i in tensors if not e.same[i]]
+        e.tries += 1
+        # Every check must be decidable on the host before this graph can be
+        # used; measure the integer inputs now, outside the capture.
+        if self.check_pass(prog, env, scalars, measure=True) is None:
+            e.tries = MAX_TRIES
+            self.drop(prog.graph_hash, "its checks need device values", retry=False)
+            return False
+        # Room for the graph: its input buffers, its pool (about the
+        # program's peak) and the copies of its outputs.
+        out_bytes = sum(dtype_size(dt, shape) for dt, shape in prog.output_meta)
+        need = sum(_nbytes(env[i]) for i in changing) + prog.peak_bytes + out_bytes
+        if self.stream is None:
+            need += STREAM_POOL
+        free, _total = torch.cuda.mem_get_info(dev)
+        quota = x.device_memory_quota
+        if need > free // 2 or (quota and torch.cuda.memory_allocated(dev) + need > quota):
+            e.tries = MAX_TRIES
+            self.drop(prog.graph_hash, retry=False)
+            _log(f"{prog.graph_hash[:4].hex()}: not recorded, needs ~{need >> 20} MiB")
+            return False
+        while sum(1 for v in self.e.values() if v.graph is not None) >= MAX_GRAPHS:
+            lru = next(k for k, v in self.e.items() if v.graph is not None)
+            self.drop(lru, "least recently used")
+        torch.cuda.synchronize(dev)
+        torch.cuda.empty_cache()
+        before = torch.cuda.memory_reserved(dev)
+        cpu_rng, cuda_rng = torch.get_rng_state(), torch.cuda.get_rng_state(dev)
+        try:
+            with torch.inference_mode():
+                static = {}
+                for i in changing:
+                    st = env[i].clone()
+                    validators.set_range(st, validators.known_range(env[i]))
+                    static[i] = st
+                base = [None] * nslots
+                for i, t in stable.items():
+                    base[i] = t
+                for i, t in static.items():
+                    base[i] = t
+                if self.stream is None:
+                    self.stream = torch.cuda.Stream(dev)
+                side = self.stream
+                side.wait_stream(torch.cuda.current_stream(dev))
+                with torch.cuda.stream(side):
+                    for _ in range(2):  # warm-up: lazy initialization must not happen inside the capture
+                        x.nodes(plans, list(base), scalars, {})
+                torch.cuda.current_stream(dev).wait_stream(side)
+                torch.cuda.synchronize(dev)
+                graph = torch.cuda.CUDAGraph()
+                genv, moved = list(base), {}
+                with torch.cuda.graph(graph, stream=side, capture_error_mode="thread_local"):
+                    x.nodes(plans, genv, scalars, moved)
+                torch.cuda.synchronize(dev)
+        except Exception as err:  # noqa: BLE001 - any failure: this program keeps the normal path
+            e.release()
+            e.tries = MAX_TRIES
+            e.state = OFF
+            torch.cuda.synchronize(dev)
+            torch.cuda.empty_cache()
+            _log(f"{prog.graph_hash[:4].hex()}: not recorded ({type(err).__name__}: {str(err)[:200]})")
+            return False
+        finally:
+            # Warm-up and capture must not advance the Guest's random streams.
+            torch.set_rng_state(cpu_rng)
+            torch.cuda.set_rng_state(cuda_rng, dev)
+        where = {}
+        for i, t in list(static.items()) + list(stable.items()):
+            where[id(t)] = i
+        e.graph, e.static, e.stable = graph, static, stable
+        e.outs = [genv[s] for s in out_slots]
+        e.moved = [(where[id(root)], c) for root, c in moved.values()]
+        torch.cuda.empty_cache()
+        e.held = torch.cuda.memory_reserved(dev) - before
+        _log(f"{prog.graph_hash[:4].hex()}: recorded {len(plans)} nodes, {len(changing)} inputs copied, "
+             f"{len(stable)} read in place, holds {e.held / (1 << 20):.1f} MiB")
+        return True
+
+    def replay(self, x, prog, ex, env: list, scalars: list, e: Entry):
+        # Measuring an input here is the sync the normal path's check would make.
+        ranges = self.check_pass(prog, env, scalars, measure=True)
+        if ranges is None:
+            return None
+        t0 = time.perf_counter()
+        with torch.inference_mode():
+            for i, st in e.static.items():
+                st.copy_(env[i])
+            e.graph.replay()
+            copies: dict = {}
+            stable_ids = {id(t) for t in e.stable.values()}
+
+            def out(t):
+                if id(t) in stable_ids:
+                    return t  # an input passed through: immutable, no copy
+                c = copies.get(id(t))
+                if c is None:
+                    c = copies[id(t)] = t.clone()
+                return c
+
+            outs = [out(t) for t in e.outs]
+            moved = {}
+            for i, t in e.moved:
+                c = out(t)
+                moved[id(c)] = [env[i], c]
+        _plans, _nslots, out_slots = prog._compiled
+        for k, s in enumerate(out_slots):
+            r = ranges.get(s)
+            if r is not None:
+                validators.set_range(outs[k], r)
+        return x.finish(prog, ex, outs, moved, t0)
+
+
+def dtype_size(dt: torch.dtype, shape) -> int:
+    n = 1
+    for d in shape:
+        n *= int(d)
+    return n * torch.empty((), dtype=dt).element_size()

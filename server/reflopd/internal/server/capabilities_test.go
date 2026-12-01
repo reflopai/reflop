@@ -71,3 +71,22 @@ func TestFusedAttentionSwitchIsForGPUs(t *testing.T) {
 		}
 	}
 }
+
+// cuda_graphs (ADR-076) reaches GPU workers only, on unless turned off.
+func TestCUDAGraphsSwitch(t *testing.T) {
+	for _, kind := range []pb.DeviceKind{pb.DeviceKind_DEVICE_CUDA, pb.DeviceKind_DEVICE_CPU} {
+		for _, set := range []string{"default", "on", "off"} {
+			s := testServer(8)
+			switch set {
+			case "default":
+				delete(s.config.Ops.Capabilities, "cuda_graphs")
+			case "on", "off":
+				s.config.Ops.Capabilities["cuda_graphs"] = set == "on"
+			}
+			got := s.cudaGraphs(&DeviceSlot{PB: &pb.Device{Kind: kind}})
+			if want := kind == pb.DeviceKind_DEVICE_CUDA && set != "off"; got != want {
+				t.Errorf("%v, cuda_graphs %s: %v, want %v", kind, set, got, want)
+			}
+		}
+	}
+}

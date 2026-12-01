@@ -164,10 +164,14 @@ class Session:
         self.dev_info = device_info(self.device, self.gdevice)
         self.executor = Executor(self.device, self.handles, self.datasets, self.limits,
                                  flops_quota=init.execute_flops_quota,
-                                 device_memory_quota=init.device_memory_quota_bytes)
+                                 device_memory_quota=init.device_memory_quota_bytes,
+                                 cuda_graphs=init.cuda_graphs)
         self._apply_numerics(init.numerics)
         torch.manual_seed(init.seed)
         self.writer = Writer(self)
+        self.graphs = self.executor.graphs  # cudagraphs.GraphCache, or None (ADR-076)
+        if self.graphs is not None:
+            self.graphs.busy = self.writer.busy  # no capture while a checkpoint is copied out
 
     def _apply_numerics(self, n: kpb.Numerics) -> None:
         if self.device.type == "cuda":
@@ -208,6 +212,8 @@ class Session:
             elif which == "fetch":
                 self.fetch(rid, env.fetch, send)
             elif which == "free":
+                if self.graphs is not None:
+                    self.graphs.released([self.handles.t.get(h) for h in env.free.handles])
                 for h in env.free.handles:
                     self.handles.free(h)
                 send(cpb.Envelope(request_id=rid, end=True, freed=cpb.Freed()))
@@ -258,7 +264,9 @@ class Session:
             prog.graph_hash = h
             self.programs[h] = prog
             while len(self.programs) > self.max_programs:
-                self.programs.popitem(last=False)
+                old, _ = self.programs.popitem(last=False)
+                if self.graphs is not None:
+                    self.graphs.forget(old)
         else:
             self.programs.move_to_end(h)
         r = cpb.GraphRegistered(graph_hash=h, peak_memory_bytes=prog.peak_bytes, flops=prog.flops, cached=cached)
@@ -353,6 +361,8 @@ class Session:
     def open_dataset(self, msg: wpb.DatasetOpen, fds: list[int]) -> None:
         old = self.datasets.pop(msg.dataset_id, None)
         if old is not None:
+            if self.graphs is not None:
+                self.graphs.released(old.tensors.values())
             old.close()
         budget = 0
         if self.device.type == "cuda":
@@ -363,6 +373,8 @@ class Session:
     def close_dataset(self, dataset_id: bytes) -> None:
         ds = self.datasets.pop(dataset_id, None)
         if ds is not None:
+            if self.graphs is not None:
+                self.graphs.released(ds.tensors.values())
             ds.close()
 
     def snapshot_write(self, msg: wpb.SnapshotWrite, fds, cut, done, wait_go=None) -> None:

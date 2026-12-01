@@ -293,6 +293,8 @@ class LocalConnection(Connection):
             init.device.index = int(device.split(":")[1]) if ":" in device else 0
         init.limits.CopyFrom(limits or default_limits(kpb))
         init.numerics.tf32_cudnn = os.environ.get("REFLOP_LOCAL_TF32", "1") == "1"
+        # reflopd turns CUDA graphs on by default (ADR-076); in-process, on request.
+        init.cuda_graphs = os.environ.get("REFLOP_LOCAL_CUDA_GRAPHS") == "1"
         for k, v in (numerics or {}).items():
             setattr(init.numerics, k, v)
         self._init = init
