@@ -66,9 +66,13 @@ RANGE_PRESERVING = {
 MAX_POOL = {"aten.max_pool2d_with_indices.default": 2, "aten.max_pool3d_with_indices.default": 3}
 ADAPTIVE_MAX_POOL = {"aten.adaptive_max_pool2d.default": 2, "aten.adaptive_max_pool3d.default": 3}
 
+# arange with integer arguments: its values follow from the arguments alone.
+ARANGE = {"aten.arange.default", "aten.arange.start", "aten.arange.start_step"}
+
 # Every op propagate_range can give a range to; it is not called for others.
 RANGE_SOURCES = RANGE_PRESERVING | {"aten._to_copy.default", "aten.randperm.default", "reflop.randperm_seeded.default",
-                                    "aten.argmax.default", "aten.argmin.default"} | set(MAX_POOL) | set(ADAPTIVE_MAX_POOL)
+                                    "aten.argmax.default", "aten.argmin.default"} | set(MAX_POOL) | set(ADAPTIVE_MAX_POOL) \
+    | ARANGE
 
 
 def _spatial(v, n: int, default=None) -> list | None:
@@ -133,6 +137,27 @@ def pool_index_range(node, pos: list, outs: list):
     return 0, n - 1
 
 
+def arange_range(pos: list, out: torch.Tensor):
+    """(min, max) of an integer arange output, from its arguments: end, or
+    start and end, or start, end and step. None unless every argument is a
+    Python int, the output holds exactly the values range(start, end, step)
+    gives, and they all fit its dtype (an explicit narrow dtype could wrap)."""
+    args = list(pos[:3])
+    if not args or not all(type(v) is int for v in args):
+        return None
+    start, end, step = (0, args[0], 1) if len(args) == 1 else (args[0], args[1], args[2] if len(args) == 3 else 1)
+    if step == 0 or out.dtype not in validators.INT_DTYPES or out.dtype == torch.bool:
+        return None
+    r = range(start, end, step)
+    if len(r) == 0 or len(r) != out.numel():
+        return None
+    lo, hi = min(r[0], r[-1]), max(r[0], r[-1])
+    info = torch.iinfo(out.dtype)
+    if lo < info.min or hi > info.max:
+        return None
+    return lo, hi
+
+
 def propagate_range(node, pos: list, outs: list) -> None:
     name = node.op.name
     src = None
@@ -157,6 +182,8 @@ def propagate_range(node, pos: list, outs: list) -> None:
         src = (0, max(int(pos[0]) - 1, 0))
     elif name in ("aten.argmax.default", "aten.argmin.default") and pos:
         src = (0, max(pos[0].numel() - 1, 0))
+    elif name in ARANGE and outs:
+        src = arange_range(pos, outs[0])
     elif name in MAX_POOL or name in ADAPTIVE_MAX_POOL:
         # Only the indices: the values output is the input's dtype, which
         # can be an integer type with any values.
@@ -262,13 +289,18 @@ def is_cuda_fatal(e: BaseException) -> bool:
 
 class Executor:
     def __init__(self, device: torch.device, handles, datasets: dict, limits: cpb.Limits,
-                 flops_quota: int = 0, device_memory_quota: int = 0) -> None:
+                 flops_quota: int = 0, device_memory_quota: int = 0, cuda_graphs: bool = False) -> None:
         self.device = device
         self.handles = handles
         self.datasets = datasets
         self.limits = limits
         self.flops_quota = flops_quota
         self.device_memory_quota = device_memory_quota
+        self.graphs = None  # cudagraphs.GraphCache (ADR-076)
+        if cuda_graphs and device.type == "cuda":
+            from .cudagraphs import GraphCache
+
+            self.graphs = GraphCache(self)
 
     # -------------------------------------------------------------- E1
 
@@ -465,15 +497,32 @@ class Executor:
                               f"{self.flops_quota}", cpb.STAGE_V5_SAFETY)
         plans, nslots, out_slots = self.compile(prog)
         env, scalars = self.bind(prog, ex, nslots)
-        dev = self.device
-        cuda = dev.type == "cuda"
+        # A timed execute (ADR-072) measures the plan itself, never a graph.
+        if self.graphs is not None and not ex.timed:
+            res = self.graphs.run(self, prog, ex, env, scalars)
+            if res is not None:
+                return res
+        return self.run_plan(prog, ex, env, scalars)
+
+    def run_plan(self, prog: Program, ex: cpb.Execute, env: list, scalars: list) -> cpb.ExecuteResult:
+        """E2 + E3 on bound inputs, then the commit."""
+        plans, _nslots, out_slots = prog._compiled
         # A timed execute (ADR-072) measures this graph's device time alone:
         # earlier work is finished first, and this graph's before the clock stops.
-        if ex.timed and cuda:
-            torch.cuda.synchronize(dev)
+        if ex.timed and self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
         t0 = time.perf_counter()
-        node = None
         moved: dict = {}  # tensors written by a kernel: their copies (writes.py)
+        self.nodes(plans, env, scalars, moved)
+        return self.finish(prog, ex, [env[s] for s in out_slots], moved, t0)
+
+    def nodes(self, plans: list, env: list, scalars: list, moved: dict) -> None:
+        """Run every node of a compiled plan on env (in place). Kernel errors
+        become structured errors; the CUDA graph path (cudagraphs.py) records
+        this same loop."""
+        dev = self.device
+        cuda = dev.type == "cuda"
+        node = None
         Tensor = torch.Tensor
         try:
             with torch.inference_mode():
@@ -593,6 +642,10 @@ class Executor:
             idx = node.index if node is not None else None
             op_id = node.op.id if node is not None else 0
             raise ReflopError(cpb.ERROR_EXECUTION, f"{str(e)[:500]}", E3, idx, op_id) from None
+
+    def finish(self, prog: Program, ex: cpb.Execute, outs: list, moved: dict, t0: float) -> cpb.ExecuteResult:
+        """Commit: point handles at the written copies, then store, rebind or
+        return the outputs (outs[k] is the value of program output k)."""
         res = cpb.ExecuteResult()
         K = cpb.OutputSpec
         from .safetensors import resolved
@@ -600,10 +653,10 @@ class Executor:
         # Before the outputs, so that an output stored or rebound to the
         # same handle replaces the written copy.
         writes.commit(moved, self.handles)
-        for spec, s in zip(ex.outputs, out_slots):
+        for spec, v in zip(ex.outputs, outs):
             # Handles hold plain values: a conj() or _neg_view() output would
             # keep its lazy bit, and later raw copies (reads, snapshots) drop it.
-            t = resolved(env[s])
+            t = resolved(v)
             if spec.kind == K.KIND_STORE:
                 self.handles.put_new(spec.handle, t)
             elif spec.kind == K.KIND_REBIND:
@@ -614,8 +667,8 @@ class Executor:
                 res.returned.append(cpb.TensorData(
                     meta=gpb.TensorMeta(dtype=dtypes.TORCH_TO_PB[t.dtype], shape=list(t.shape)),
                     data=tensor_bytes(t)))
-        if ex.timed and cuda:
-            torch.cuda.synchronize(dev)
+        if ex.timed and self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
         res.duration_us = int((time.perf_counter() - t0) * 1e6)
         res.flops = prog.flops
         res.peak_memory_bytes = prog.peak_bytes

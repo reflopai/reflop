@@ -160,7 +160,7 @@ func TestRAMCheckpointSettings(t *testing.T) {
 // Every Tier 2 group is on by default (O11, ADR-067), and an Owner's
 // [ops.capabilities] table turns off only the groups it names.
 func TestCapabilityToggles(t *testing.T) {
-	all := []string{"linalg", "complex", "fp8", "rnn_fused", "ctc", "cdist_backward", "fused_attention"}
+	all := []string{"linalg", "complex", "fp8", "rnn_fused", "ctc", "cdist_backward", "fused_attention", "cuda_graphs"}
 	for _, k := range all {
 		if on, ok := Defaults().Ops.Capabilities[k]; !ok || !on {
 			t.Errorf("%s is not on by default", k)

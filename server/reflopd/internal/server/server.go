@@ -485,6 +485,7 @@ func (s *Server) spawnWorker(ctx context.Context, sess *Session) (*supervisor.Wo
 	if slot.Enabled != nil {
 		init.EnabledOpIds = s.filterOps(slot)
 	}
+	init.CudaGraphs = s.cudaGraphs(slot)
 	if sess.Identity.Name != "" {
 		q := s.quota(sess.Identity.Name)
 		init.DeviceMemoryQuotaBytes = uint64(q.DeviceMemoryBytes)
@@ -574,6 +575,16 @@ func (s *Server) filterOps(slot *DeviceSlot) []uint32 {
 		out = append(out, id)
 	}
 	return out
+}
+
+// cudaGraphs is whether a worker on this slot may replay captured programs
+// as CUDA graphs: GPU slots only, on unless the Owner turned it off (ADR-076).
+func (s *Server) cudaGraphs(slot *DeviceSlot) bool {
+	if slot.PB == nil || slot.PB.Kind != pb.DeviceKind_DEVICE_CUDA {
+		return false
+	}
+	on, ok := s.cfg().Ops.Capabilities["cuda_graphs"]
+	return on || !ok
 }
 
 func (s *Server) limits() *pb.Limits {

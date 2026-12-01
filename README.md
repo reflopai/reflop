@@ -308,45 +308,59 @@ for x, y in data:
     loss = step(x, y)                 # one request per step after two warm-up calls
 ```
 
-Share of native CUDA speed kept, from the 0.4.5 benchmark run of 28 November
+Share of native CUDA speed kept, from the 0.6.0 benchmark run of 2 December
 2026: Owner RTX 5070, batch 128, data already on the GPU, `reflop.capture` on,
 Guest on another machine over the network.
 
 | Workload | Native CUDA speed kept |
 |---|---|
-| Attention | **94%** |
 | UNet | **93%** |
-| ResNet-18 | 83% |
-| CNN | 79% |
-| GPT | 79% |
-| MLP | 31% |
-| LSTM / GRU | 7.7–9.0% |
+| ResNet-18 | **89%** |
+| Attention | **88%** |
+| GPT | 84% |
+| CNN | 77% |
+| MLP | 44% |
+| LSTM | 34% |
+| GRU | 21% |
 
-- **LSTM and GRU are the slowest.** They run one timestep at a time. Since
-  0.4.5 each cell is one fused kernel instead of about a dozen ops (ADR-067):
-  against 0.4.4, a captured step takes 1.6–3.2× less time and an eager step
-  2.4–2.5× less.
+- **The server replays captured steps as CUDA graphs when that is faster.**
+  Since 0.6.0 a GPU worker records the kernels of a captured step once and
+  launches them together, after timing both ways, so a step of many small
+  operations no longer waits on the server launching each one (ADR-076).
+  Every check on the Guest's inputs still runs before each replay, and the
+  results are the same bit for bit. Smaller batches gain the most: at
+  batch 8 and 32, captured attention steps keep 65–66% of native speed and
+  the CNN 61–65% (39–44% in 0.4.5).
+- **LSTM and GRU are still the slowest.** They run one timestep at a time.
+  The CUDA graph halves their step on the server (an LSTM step at batch 128
+  takes 5.0 ms instead of 10.5 ms there), and with the fused cells (0.4.5)
+  and a shorter executor loop (0.5.1), a captured step takes 2.7–6.1× less
+  time than in 0.4.5. The rest of the gap is mostly GPU time: one fused cell
+  per timestep, where native PyTorch runs cuDNN's kernel over the whole
+  sequence.
+- **Very short steps are bound by the request, not the GPU.** An MLP step
+  runs on the server in 0.15–0.19 ms but takes 0.5–0.6 ms on the Guest.
 - **Uploading inputs every step is bound by the network** (about 10 MiB/s
-  and a 4.1 ms round trip in this run; reFLOP moves data as fast as plain
-  ssh over the same link). Those cases keep 0.2–72% of native speed,
+  and a 4.0 ms round trip in this run; reFLOP moves data as fast as plain
+  ssh over the same link). Those cases keep 0.2–76% of native speed,
   depending on how much a step uploads. Keep the data on the server: a
   [dataset](docs/GUEST_GUIDE.md#datasets) needs 8 bytes per sample, and took
-  the CNN from 142 ms to 2.2 ms per step.
+  the CNN from 142 ms to 2.3 ms per step.
 - **The GPU itself runs at native speed.** Matmul measured on the GPU reaches
   the same TFLOP/s as native CUDA.
-- **Several Guests share the GPU.** Eight processes at once reached 1.84× the
+- **Several Guests share the GPU.** Eight processes at once reached 1.81× the
   throughput of one, with the GPU split evenly between them.
-- **Long runs are stable.** A 20-minute soak ran 80,850 steps at a constant
-  14.6 ms/step, with flat memory use.
+- **Long runs are stable.** A 20-minute soak ran 83,400 steps at a constant
+  14.1 ms/step, with flat memory use.
 - **Opening a session takes about 1.4 s.** Almost all of it is the Owner
   starting the sandboxed worker (3.5 s before 0.4.5, which ships the
   runtime with compiled bytecode).
 
-These numbers come from a LAN connection with a 4.1 ms round trip. Yours
+These numbers come from a LAN connection with a 4.0 ms round trip. Yours
 depend on your connection: `reflop test --<architecture>` (for example
 `reflop test --transformer`) measures them in about 10 seconds. See
 [`benchmark/`](benchmark/README.md) to reproduce the full run, and the
-[report](benchmark/report/2026-11-28-0.4.5/README.md) for this run with its data.
+[report](benchmark/report/2026-12-02-0.6.0/README.md) for this run with its data.
 
 Steps whose Python numbers change every step (a non-capturable Adam's bias
 correction, a Python learning-rate schedule) are detected and refused; use

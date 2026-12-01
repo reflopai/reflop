@@ -3114,3 +3114,112 @@ are refused when `resume()` is called. A detached session is now freed when
 the next run starts, not after the TTL. The server change is one field and
 one branch; `RecoverSession`'s identity check (I7, I8) is unchanged. Tests:
 `TestCloseSessionKeepCheckpoint`, `tests/client/test_resume.py`.
+
+## ADR-076: The worker replays launch-bound captured programs as CUDA graphs
+
+**Context.** A captured step (ADR-002) sends the same validated program on
+every call, and the worker runs it node by node from Python. For programs
+of many small kernels the host's time to launch them, not the GPU, sets the
+step time: a captured LSTM step at batch 128 is 2,032 nodes, ~9.2 ms in the
+worker, with the GPU busy ~5 ms (GH#20). PyTorch can record a stream of
+kernels once as a CUDA graph and replay it with one launch. PLAN.md §8.7
+keeps CUDA graph capture ops out of the opset: a Guest that controlled
+capture could skip per-execute checks (R7, I4), hold device memory and
+poison the context. That rule is about what a Guest may ask for; nothing
+banned the worker from recording its own work. The user chose (2026-12-01)
+to copy inputs and outputs rather than write server tensors in place, to
+let the worker decide per program by measurement, to record only programs
+whose checks can run before a replay, the memory rule below, and an Owner
+switch that is on by default.
+
+**Decision.**
+
+- The worker may record a program it has validated (V1-V5) into a CUDA
+  graph: the same node loop (`Executor.nodes`), the same PyTorch kernels.
+  Guests send only FlopIR, as before, and cannot ask for capture; the opset
+  is unchanged.
+- Every per-execute check runs before every replay. A capture runs no
+  kernel and cannot read device values, so only programs whose runtime
+  checks are index-range checks are recorded (dim_index, advanced_index,
+  embedding, embedding_backward, embedding_renorm, pool_indices,
+  max_unpool, nll_loss, take, dataset_gather, bounds_check). Before each
+  replay the worker runs those checks, and the range propagation that
+  feeds them, with the same validator functions on meta tensors that carry
+  the current inputs' shapes, strides and value ranges. An integer input
+  whose range is unknown is measured on the device first, outside the
+  capture (the sync the normal path's check would make). A check it cannot
+  decide sends that execute to the normal path, which reads the values and
+  refuses or runs as before. A program with any other runtime check is
+  never recorded.
+- Server tensors are never changed in place (ADR-058). An input bound to a
+  different tensor on each execute is copied into the graph's own buffer;
+  an input bound to the same tensor every time (frozen weights, datasets)
+  is read in place, and the graph is dropped when that tensor is freed or
+  its dataset closes. Outputs are copied out of the graph's memory pool
+  before they become handles. Scalar bindings are compared with the
+  recorded ones on every execute; a change takes the normal path and drops
+  the graph.
+- Per program of 32 nodes or more: 3 executes with the same scalars, then
+  5 timed executes of the normal path (device sync around each). If the
+  host queued those executes in under 95 % of their time, the device sets
+  the pace and the program is never recorded. Otherwise the normal path's
+  cached memory is released, the graph is recorded on one stream per
+  worker (warm-up first, on the same stream, with the RNG state saved and
+  restored so the Guest's random streams do not move), and 5 timed replays
+  follow. The graph is kept only if the median of the last 4 replays is at
+  least 3 % below the normal path's (ADR-072's rule). Each decision is
+  logged on the worker's stderr.
+- Memory: a capture needs room for the copied inputs, the program's V5
+  peak (the pool), the output copies and, for the worker's first capture,
+  68 MiB for PyTorch's stream pool. It is refused if that is more than half
+  the device's free memory or would pass the Guest's device memory quota.
+  At most 2 graphs per session (least recently used dropped). No capture
+  while a checkpoint is being copied out.
+- reflopd's `[ops] capabilities` table gets `cuda_graphs` (default true;
+  GPU slots only), sent to the worker as `WorkerInit.cuda_graphs` (field
+  12). In-process workers record only with `REFLOP_LOCAL_CUDA_GRAPHS=1`.
+- `aten.arange` with integer arguments gives its output the exact value
+  range, as argmax and randperm do (ADR-065): GPT's position ids no longer
+  need a device sync in the embedding's check, and its program can be
+  recorded.
+
+**Alternatives.** Writing the graph's outputs into the next step's input
+buffers (ping-pong) instead of copying: no copies, but handles would change
+in place under checkpoint cuts and recorded value ranges. Splitting a graph
+around checks that read device values: covers more programs, much more
+code; no measured workload needed it. Always on without a trial: ResNet-18
+lost 16-24 % to the copies and GPT 2-10 %. A Guest opt-in in
+`reflop.capture`: the worker measures better than a Guest can guess. An
+Owner-wide memory cap for all graphs: one more setting; an Owner who wants
+the memory back turns `cuda_graphs` off. Capturing on CUDA's per-thread
+stream to avoid the stream pool: CUDA refuses it ("operation would make the
+legacy stream depend on a capturing blocking stream").
+
+**Consequences.** On an RTX 5070 in a sandboxed throwaway reflopd (Guest on
+the same machine over TLS), per step: LSTM b128 9.57 -> 5.34 ms, GRU b128
+10.14 -> 5.37 ms, LSTM b8 8.90 -> 3.85 ms, MLP b32 0.336 -> 0.236 ms, CNN
+b8 0.842 -> 0.539 ms; GPT b32 and ResNet-18 b32 are not recorded and run
+as before. With 50 ms of round trip and a loss read every step the network
+dominates (LSTM b128 62.8 -> 58.2 ms). Losses and final parameters are bit
+for bit the normal path's wherever that path is deterministic, dropout
+included. A worker that records a graph holds ~78 MiB more (LSTM b128 356
+-> 434 MiB): 68 MiB is the stream pool, kept for the worker's life; the
+graph's pool is about the normal path's cached memory. The worker's
+seccomp filter needed no change. In the live suite (benchmark/report/
+2026-12-02-0.6.0, Guest on a MacBook over Tailscale, 4.0 ms round trip,
+all 698 cases pass or fail as expected), workers made 103 captures and
+kept 74 graphs. They dropped 15 that were not faster (among them ResNet-18 and
+GPT at batch 8 and the soak's GPT) and left 32 GPU-paced programs unrecorded. Per
+execute on the server: LSTM 9.7-10.5 -> 3.9-5.0 ms, GRU 10.5-11.1 ->
+3.3-5.2 ms, attention at batch 8 1.34 -> 0.81 ms, MLP 0.34 -> 0.15-0.19 ms.
+Captured LSTM at batch 128 keeps 34.5 % of native speed on the Guest (0.4.5:
+9.0 %), GRU 20.6 % (7.7 %). Steps under about 0.5 ms gain little on the
+Guest, where the request path sets the step time. Kept graphs held 4-114
+MiB; a dropped capture cost one slow 20-step repeat (GPT b8: 11 ms against
+3.5) and, in the soak, 556 MiB until its trial ended and the stream pool
+for the worker's life. Final losses of every LSTM, GRU, MLP and LoRA row are
+bit for bit 0.4.5's. Tests:
+`tests/security/corpus/test_cuda_graphs.py` (every replay checks its
+indices, scalars, value checks, freed inputs, training bit for bit with
+dropout, device-bound programs), the arange cases in
+`test_executor_plans.py`, `TestCUDAGraphsSwitch`.

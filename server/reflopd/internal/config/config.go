@@ -278,6 +278,9 @@ func Defaults() Config {
 		// ADR-071: reflop.sdpa may run the flash and efficient CUDA kernels on
 		// worker-built inputs; their direct ops stay BANNED (ADR-051).
 		"fused_attention": true,
+		// ADR-076: the worker may replay a captured program as a CUDA graph
+		// it records from the validated plan; every check still runs.
+		"cuda_graphs": true,
 	}
 	c.Yield.Interval = Duration(2 * time.Second)
 	c.Checkpoints.Interval = Duration(DefaultCheckpointInterval)

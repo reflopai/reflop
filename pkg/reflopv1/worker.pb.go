@@ -48,8 +48,12 @@ type WorkerInit struct {
 	SeccompFilter     []byte `protobuf:"bytes,9,opt,name=seccomp_filter,json=seccompFilter,proto3" json:"seccomp_filter,omitempty"`
 	RequireSeccomp    bool   `protobuf:"varint,10,opt,name=require_seccomp,json=requireSeccomp,proto3" json:"require_seccomp,omitempty"`
 	ExecuteFlopsQuota uint64 `protobuf:"varint,11,opt,name=execute_flops_quota,json=executeFlopsQuota,proto3" json:"execute_flops_quota,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// The worker may replay a captured program as a CUDA graph it records
+	// itself from the validated plan, with every per-execute check still run
+	// before each replay (ADR-076). The Owner's cuda_graphs switch.
+	CudaGraphs    bool `protobuf:"varint,12,opt,name=cuda_graphs,json=cudaGraphs,proto3" json:"cuda_graphs,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *WorkerInit) Reset() {
@@ -157,6 +161,13 @@ func (x *WorkerInit) GetExecuteFlopsQuota() uint64 {
 		return x.ExecuteFlopsQuota
 	}
 	return 0
+}
+
+func (x *WorkerInit) GetCudaGraphs() bool {
+	if x != nil {
+		return x.CudaGraphs
+	}
+	return false
 }
 
 type SandboxReport struct {
@@ -1227,7 +1238,7 @@ var File_reflop_v1_worker_proto protoreflect.FileDescriptor
 
 const file_reflop_v1_worker_proto_rawDesc = "" +
 	"\n" +
-	"\x16reflop/v1/worker.proto\x12\treflop.v1\x1a\x15reflop/v1/graph.proto\x1a\x1creflop/v1/capabilities.proto\x1a\x17reflop/v1/compute.proto\"\xe0\x03\n" +
+	"\x16reflop/v1/worker.proto\x12\treflop.v1\x1a\x15reflop/v1/graph.proto\x1a\x1creflop/v1/capabilities.proto\x1a\x17reflop/v1/compute.proto\"\x81\x04\n" +
 	"\n" +
 	"WorkerInit\x12\x1d\n" +
 	"\n" +
@@ -1242,7 +1253,9 @@ const file_reflop_v1_worker_proto_rawDesc = "" +
 	"\x0eseccomp_filter\x18\t \x01(\fR\rseccompFilter\x12'\n" +
 	"\x0frequire_seccomp\x18\n" +
 	" \x01(\bR\x0erequireSeccomp\x12.\n" +
-	"\x13execute_flops_quota\x18\v \x01(\x04R\x11executeFlopsQuota\"\xc3\x01\n" +
+	"\x13execute_flops_quota\x18\v \x01(\x04R\x11executeFlopsQuota\x12\x1f\n" +
+	"\vcuda_graphs\x18\f \x01(\bR\n" +
+	"cudaGraphs\"\xc3\x01\n" +
 	"\rSandboxReport\x12 \n" +
 	"\fno_new_privs\x18\x01 \x01(\bR\n" +
 	"noNewPrivs\x12\x18\n" +
