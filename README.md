@@ -24,11 +24,12 @@ Guests send tensor math. Never code execution, never shell access.
 
 ---
 
-| | **Owner** | **Guest** |
-|---|---|---|
-| **Has** | the GPU (Linux) | a laptop (macOS or Linux) |
-| **Runs** | `reflopd` | their unchanged PyTorch code |
-| **Gets** | a GPU that stays busy, and a machine that stays theirs | the GPU's FLOPs, nothing else |
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
+    <img alt="The Owner has the GPU, on Linux, and runs reflopd: the GPU stays busy and the machine stays theirs. The Guest has a laptop, macOS or Linux, and runs their unchanged PyTorch code: tensor operations go to the Owner's GPU and only results such as the loss come back." src="docs/images/overview-light.png" width="840">
+  </picture>
+</p>
 
 ---
 
