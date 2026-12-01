@@ -1,22 +1,26 @@
 # SPDX-License-Identifier: Apache-2.0
 """The executor's per-node plans (execute.py, compile and run).
 
-A simple node (one output, and no runtime check, pre or post fix-up,
-written-argument copy, UNINIT zeroing, range propagation or native
-implementation) runs on a shorter path in run(). That path must compute
-what the full path computes, keep the output check (an output that differs
-from what V4 validated fails closed, E3), and every other node must stay on
-the full path: runtime checks (I4), integer ranges (ADR-014) and the rest.
+A simple node (no runtime check, pre or post fix-up, written-argument copy,
+UNINIT zeroing, range propagation or native implementation) runs on a
+shorter path in run(), with one output (SIMPLE) or several (SIMPLE_MULTI).
+That path must compute what the full path computes, keep the output check
+(an output that differs from what V4 validated fails closed, E3), and every
+other node must stay on the full path: runtime checks (I4), integer ranges
+(ADR-014) and the rest. Keyword constants equal to the schema's default are
+left out of the call; any other value, or the same value of another type,
+is passed.
 """
 
 from __future__ import annotations
 
 import pytest
 import torch
-from helpers import NAME, NONE, B, I, decode, graph, make_session, meta, register, run, tensor_binding, tin, tnode
+from helpers import NAME, NONE, B, F, I, decode, graph, make_session, meta, register, run, tensor_binding, tin, tnode
 from reflop_worker import validators
 from reflop_worker._pb import compute_pb2 as cpb
 from reflop_worker._pb import graph_pb2 as gpb
+from reflop_worker.execute import FULL, SIMPLE, SIMPLE_MULTI
 from reflop_worker.ops_generated import OPS
 from test_corpus import expect, ok_after
 
@@ -56,9 +60,11 @@ MIXED = [
     ("aten.index_select.default", [tnode(3), I(0), tnode(5)]),  # 6 full: runtime check
     ("aten.view.default", [tnode(0), ints(1, 6)]),         # 7 simple
     ("aten.unbind.int", [tnode(7), I(0)]),                  # 8 simple: the kernel returns a list
+    ("aten.unbind.int", [tnode(1), I(0)]),                  # 9 simple, three outputs
 ]
-MIXED_OUT = [(1, 0), (2, 0), (3, 0), (5, 0), (6, 0), (8, 0)]
-MIXED_META = [(F32, (3, 2)), (F32, (2, 3)), (F32, (4, 3)), (I64, (4,)), (F32, (4, 3)), (F32, (6,))]
+MIXED_OUT = [(1, 0), (2, 0), (3, 0), (5, 0), (6, 0), (8, 0), (9, 0), (9, 2)]
+MIXED_META = [(F32, (3, 2)), (F32, (2, 3)), (F32, (4, 3)), (I64, (4,)), (F32, (4, 3)), (F32, (6,)), (F32, (2,)),
+              (F32, (2,))]
 
 
 def mixed(sess):
@@ -80,7 +86,7 @@ def test_simple_and_full_nodes_compute_what_torch_does(sess):
     h = torch.relu(x)
     c = torch.cat([h, y], 0)
     want = [h.view(3, 2), torch.nn.functional.gelu(h), c, idx.view(2, 2).view(4),
-            c.index_select(0, idx), h.view(1, 6).unbind(0)[0]]
+            c.index_select(0, idx), h.view(1, 6).unbind(0)[0], h.view(3, 2)[0], h.view(3, 2)[2]]
     got = [decode(t) for t in r.returned]
     for w, o in zip(want, got, strict=True):
         assert o.dtype == w.dtype and torch.equal(o, w.cpu())
@@ -90,9 +96,12 @@ def test_only_simple_nodes_take_the_short_path(sess):
     g = mixed(sess)
     assert isinstance(run(sess, g, mixed_inputs()), cpb.ExecuteResult)
     ps = plans(sess, g)
-    assert [p[0] for p in ps] == [True, True, True, True, False, False, False, True, True]
+    S, M, FL = SIMPLE, SIMPLE_MULTI, FULL
+    assert [p[0] for p in ps] == [S, S, S, S, FL, FL, FL, S, S, M]
     # Plans with only positional slot arguments fill them from `pairs`.
-    assert [p[6] is not None for p in ps if p[0]] == [True, True, True, False, True, True]
+    assert [p[6] is not None for p in ps if p[0] != FULL] == [True, True, True, False, True, True, True]
+    # The kernel is the OpOverload's C++ entry point, not the Python wrapper.
+    assert ps[0][2] is OPS[NAME["aten.relu.default"]].fn._op
     # The integer views propagate ranges; index_select keeps its runtime check.
     assert ps[4][14] and ps[5][14] and ps[6][8]
 
@@ -120,14 +129,14 @@ def test_scalar_inputs_on_the_short_path(sess):
         x = torch.tensor([1.0, 2.0, 3.0])
         assert decode(out[0].execute_result.returned[0]).tolist() == (x * s + s * x).tolist()
     ps = sess.programs[r.graph_registered.graph_hash]._compiled[0]
-    assert [p[0] for p in ps] == [True, True] and [p[6] for p in ps] == [None, None]
+    assert [p[0] for p in ps] == [SIMPLE, SIMPLE] and [p[6] for p in ps] == [None, None]
 
 
 def _break(sess, g, i, fn):
     """Replace node i's kernel in the compiled plan: the executor's own
     check must refuse what it returns."""
     ps = plans(sess, g)
-    assert ps[i][0]
+    assert ps[i][0] != FULL
     ps[i] = ps[i][:2] + (fn,) + ps[i][3:]
 
 
@@ -146,6 +155,51 @@ def test_the_short_path_keeps_the_output_check(sess, fn, message):
     expect(err, cpb.ERROR_INTERNAL, cpb.STAGE_E3_EXECUTE)
     assert message in err.message and err.node_index == 0
     ok_after(sess)
+
+
+@pytest.mark.parametrize("fn,message", [
+    (lambda x, d: (x[0].clone(), torch.zeros(5, device=x.device)), "validated"),           # wrong shape
+    (lambda x, d: (x[0].clone(), x[1].double()), "validated"),                             # wrong dtype
+    (lambda x, d: (x[0].clone(),), "produced 1 outputs"),                                  # wrong count
+    (lambda x, d: (x[0].clone(), x[1].clone(), x[1].clone()), "produced 3 outputs"),        # wrong count
+    (lambda x, d: [x[0].clone(), None], "produced 1 outputs"),                             # not a tensor
+])
+def test_the_multi_output_path_keeps_the_output_check(sess, fn, message):
+    g = graph(sess, [(F32, (2, 3))], [("aten.unbind.int", [tin(0), I(0)]), ("aten.neg.default", [tnode(0, 1)])],
+              [(F32, (3,))], [(1, 0)])
+    x = torch.randn(2, 3)
+    assert isinstance(run(sess, g, [x]), cpb.ExecuteResult)
+    assert plans(sess, g)[0][0] == SIMPLE_MULTI
+    _break(sess, g, 0, fn)
+    err = run(sess, g, [x])
+    expect(err, cpb.ERROR_INTERNAL, cpb.STAGE_E3_EXECUTE)
+    assert message in err.message and err.node_index == 0
+    ok_after(sess)
+
+
+@pytest.mark.parametrize("alpha,passed", [(I(1), False), (I(2), True), (F(1.0), True), (F(0.5), True)])
+def test_default_keyword_constants_are_left_out(sess, alpha, passed):
+    g = graph(sess, [(F32, (3,)), (F32, (3,))], [("aten.add.Tensor", [tin(0), tin(1), alpha])], [(F32, (3,))])
+    x, y = torch.tensor([1.0, 2.0, 3.0]), torch.tensor([0.5, -1.0, 4.0])
+    r = run(sess, g, [x, y])
+    assert isinstance(r, cpb.ExecuteResult), r
+    a = alpha.i if alpha.WhichOneof("value") == "i" else alpha.f
+    assert torch.equal(decode(r.returned[0]), torch.add(x, y, alpha=a))
+    (p,) = plans(sess, g)
+    assert p[0] == SIMPLE and ("alpha" in p[4]) == passed and p[6] is not None
+
+
+def test_checked_nodes_keep_default_keyword_constants(sess):
+    # Runtime checks read arguments by name (gather's index check), so the
+    # full path passes every constant, defaults included.
+    g = graph(sess, [(F32, (3, 2)), (I64, (3, 2))],
+              [("aten.gather.default", [tin(0), I(0), tin(1), B(False)])], [(F32, (3, 2))])
+    x, idx = torch.arange(6.0).reshape(3, 2), torch.tensor([[2, 0], [1, 1], [0, 2]])
+    r = run(sess, g, [x, idx])
+    assert isinstance(r, cpb.ExecuteResult), r
+    assert torch.equal(decode(r.returned[0]), x.gather(0, idx))
+    (p,) = plans(sess, g)
+    assert p[0] == FULL and p[5] == {"sparse_grad": False}
 
 
 def test_integer_views_keep_their_range(sess, monkeypatch):

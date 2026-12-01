@@ -225,6 +225,34 @@ def _embedding_bag_contiguous(node, pos, kw, cuda) -> None:
 PRE = {"aten._embedding_bag.default": _embedding_bag_contiguous}
 
 
+Tensor = torch.Tensor
+
+
+def _tensors(out) -> list | tuple:
+    """The tensors a kernel returned, in order: what tree_flatten gives,
+    without its cost for a tensor or a flat tuple or list of tensors."""
+    if isinstance(out, Tensor):
+        return (out,)
+    if type(out) is tuple or type(out) is list:
+        for x in out:
+            if not isinstance(x, Tensor):
+                break
+        else:
+            return out
+    return [x for x in tree_flatten(out)[0] if isinstance(x, Tensor)]
+
+
+def _is_default(spec, val) -> bool:
+    """Whether a constant argument is the schema's default, so that leaving
+    it out of the call changes nothing. The type must match too: 1 and 1.0
+    can select different kernels."""
+    return spec.has_default and type(val) is type(spec.default) and val == spec.default
+
+
+# Plan kinds (Executor.compile).
+SIMPLE, SIMPLE_MULTI, FULL = 0, 1, 2
+
+
 def is_cuda_fatal(e: BaseException) -> bool:
     s = str(e)
     return any(k in s for k in ("device-side assert", "CUDA error: an illegal", "CUDA error: unspecified launch",
@@ -339,12 +367,20 @@ class Executor:
         and fills in only the arguments that come from slots. Only
         bookkeeping moves here: every check still runs on every execute.
 
-        A plan is (True, node, fn, ptmpl, ktmpl, dyn, pairs, out, free) for a
-        simple node (one output, and no runtime check, pre or post fix-up,
-        written-argument copy, UNINIT zeroing, range propagation or native
-        implementation), run by a shorter path in run(); and (False, node,
+        A plan is (SIMPLE, node, fn, ptmpl, ktmpl, dyn, pairs, out, free)
+        for a simple node (one output, and no runtime check, pre or post
+        fix-up, written-argument copy, UNINIT zeroing, range propagation or
+        native implementation), run by a shorter path in run();
+        (SIMPLE_MULTI, node, fn, ptmpl, ktmpl, dyn, pairs, outs, free) for a
+        node that is simple but for having several outputs; and (FULL, node,
         fn, native, ptmpl, ktmpl, dyn, outs, check, uninit, free, pre, post,
-        wplan, ranged) for every other node."""
+        wplan, ranged) for every other node.
+
+        fn is the OpOverload's own C++ entry point (OpOverload._op), the
+        call OpOverload.__call__ makes after a check for Python dispatch
+        modes, which the worker never enables. Keyword-only constants equal
+        to the schema's default are left out: the schema fills them in with
+        the same value."""
         if getattr(prog, "_compiled", None) is not None:
             return prog._compiled
         base, nslots = [], len(prog.inputs)
@@ -396,20 +432,29 @@ class Executor:
             uninit, wplan = bool(node.op.flags & FLAG_UNINIT), writes.plan(node.op)
             pre, post = PRE.get(node.op.name), POST.get(node.op.name)
             free = tuple(expiring.get(node.index, ()))
+            fn = node.op.fn._op if isinstance(node.op.fn, torch._ops.OpOverload) else node.op.fn
             # propagate_range sets ranges on integer outputs only (set_range),
             # so a float view or reshape has nothing to propagate.
             ranged = node.op.name in RANGE_SOURCES and any(dt in validators.INT_DTYPES for _, dt, _, _ in outs)
-            if (len(outs) == 1 and not (native or check or uninit or ranged)
+            if (outs and not (native or check or uninit or ranged)
                     and wplan is None and pre is None and post is None):
                 # A simple node: nothing to do around the kernel but the
                 # output check. `pairs` is set when every argument that comes
                 # from a slot is positional and a tensor.
+                # Runtime checks and fix-ups read arguments by name, so only
+                # a simple node's call leaves out default-valued constants.
+                specs = {spec.name: spec for spec in node.op.args}
+                ktmpl = {k: v for k, v in ktmpl.items()
+                         if any(k == key for is_kw, key, _, _ in dyn if is_kw) or not _is_default(specs[k], v)}
                 pairs = None
                 if all(not is_kw and kind == 0 for is_kw, _, kind, _ in dyn):
                     pairs = tuple((key, val) for _, key, _, val in dyn)
-                plans.append((True, node, node.op.fn, ptmpl, ktmpl, tuple(dyn), pairs, outs[0], free))
+                if len(outs) == 1:
+                    plans.append((SIMPLE, node, fn, ptmpl, ktmpl, tuple(dyn), pairs, outs[0], free))
+                else:
+                    plans.append((SIMPLE_MULTI, node, fn, ptmpl, ktmpl, tuple(dyn), pairs, tuple(outs), free))
             else:
-                plans.append((False, node, node.op.fn, native, ptmpl, ktmpl, tuple(dyn), tuple(outs), check,
+                plans.append((FULL, node, fn, native, ptmpl, ktmpl, tuple(dyn), tuple(outs), check,
                               uninit, free, pre, post, wplan, ranged))
         prog._compiled = (plans, nslots, [slot(r) for r in prog.outputs])
         return prog._compiled
@@ -433,8 +478,9 @@ class Executor:
         try:
             with torch.inference_mode():
                 for plan in plans:
-                    if plan[0]:
-                        _, node, fn, ptmpl, ktmpl, dyn, pairs, (s, dt, shape, used), free = plan
+                    kind_ = plan[0]
+                    if kind_ != FULL:
+                        _, node, fn, ptmpl, ktmpl, dyn, pairs, outs, free = plan
                         pos = ptmpl.copy()
                         if pairs is not None:
                             for key, val in pairs:
@@ -457,18 +503,31 @@ class Executor:
                                 else:
                                     pos[key] = v
                             out = fn(*pos, **kw)
-                        if not isinstance(out, Tensor):
-                            flat = [x for x in tree_flatten(out)[0] if isinstance(x, Tensor)]
-                            if len(flat) != 1:
+                        if kind_ == SIMPLE:
+                            s, dt, shape, used = outs
+                            if not isinstance(out, Tensor):
+                                flat = [x for x in tree_flatten(out)[0] if isinstance(x, Tensor)]
+                                if len(flat) != 1:
+                                    raise ReflopError(cpb.ERROR_INTERNAL, f"{node.op.name}: produced {len(flat)} "
+                                                      "outputs, validated 1", E3, node.index, node.op.id)
+                                out = flat[0]
+                            # The same output check as below (V4, outmeta.py).
+                            if used and (out.dtype != dt or out.shape != shape):
+                                raise ReflopError(cpb.ERROR_INTERNAL, f"{node.op.name}: output is {out.dtype}"
+                                                  f"{list(out.shape)}, validated {dt}{list(shape)}", E3,
+                                                  node.index, node.op.id)
+                            env[s] = out
+                        else:
+                            flat = _tensors(out)
+                            if len(flat) != len(outs):
                                 raise ReflopError(cpb.ERROR_INTERNAL, f"{node.op.name}: produced {len(flat)} "
-                                                  "outputs, validated 1", E3, node.index, node.op.id)
-                            out = flat[0]
-                        # The same output check as below (V4, outmeta.py).
-                        if used and (out.dtype != dt or out.shape != shape):
-                            raise ReflopError(cpb.ERROR_INTERNAL, f"{node.op.name}: output is {out.dtype}"
-                                              f"{list(out.shape)}, validated {dt}{list(shape)}", E3,
-                                              node.index, node.op.id)
-                        env[s] = out
+                                                  f"outputs, validated {len(outs)}", E3, node.index, node.op.id)
+                            for t, (s, dt, shape, used) in zip(flat, outs):
+                                if used and (t.dtype != dt or t.shape != shape):
+                                    raise ReflopError(cpb.ERROR_INTERNAL, f"{node.op.name}: output is {t.dtype}"
+                                                      f"{list(t.shape)}, validated {dt}{list(shape)}", E3,
+                                                      node.index, node.op.id)
+                                env[s] = t
                         for f in free:
                             env[f] = None
                         continue
@@ -495,12 +554,7 @@ class Executor:
                         pre(node, pos, kw, cuda)
                     written = writes.copy_written(wplan, pos, kw) if wplan is not None else None
                     out = natives.call(node.op.name, pos, kw, dev) if native else fn(*pos, **kw)
-                    if isinstance(out, Tensor):
-                        flat = [out]
-                    elif isinstance(out, (tuple, list)) and all(isinstance(x, Tensor) for x in out):
-                        flat = list(out)  # what tree_flatten returns for a flat sequence of tensors
-                    else:
-                        flat = [x for x in tree_flatten(out)[0] if isinstance(x, Tensor)]
+                    flat = _tensors(out)
                     if len(flat) != len(outs):
                         raise ReflopError(cpb.ERROR_INTERNAL, f"{node.op.name}: produced {len(flat)} outputs, "
                                           f"validated {len(outs)}", E3, node.index, node.op.id)

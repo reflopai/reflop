@@ -927,11 +927,71 @@ def _view(sess, func, args, kwargs):
     st = src._rf_storage
     if _op_name(func) in ("aten.alias.default", "aten.detach.default", "aten.lift_fresh.default"):
         return RemoteTensor(out_meta, st, src._rf_chain)
+    if src._rf_chain and _undoes(func, rest, src._rf_chain[-1], out_meta):
+        # t(t(x)) is x (autograd's weight gradients do this for every
+        # linear layer): recording both views would cost two nodes per use.
+        return RemoteTensor(out_meta, st, src._rf_chain[:-1])
     if isinstance(out_meta, torch.Tensor):
         return RemoteTensor(out_meta, st, src._rf_chain + ((func, rest, None),))
     flat, spec = tree_flatten(out_meta)
-    outs = [RemoteTensor(m, st, src._rf_chain + ((func, rest, i),)) for i, m in enumerate(flat)]
+    steps = _single_view_steps(sess, func, rest, src._rf_meta, len(flat))
+    if steps is not None:
+        outs = [RemoteTensor(m, st, src._rf_chain + (s,)) for m, s in zip(flat, steps)]
+    else:
+        outs = [RemoteTensor(m, st, src._rf_chain + ((func, rest, i),)) for i, m in enumerate(flat)]
     return tree_unflatten(outs, spec)
+
+
+def _undoes(func, rest, last, out_meta) -> bool:
+    """Whether view `func(rest)` applied after chain step `last` gives back
+    the tensor before `last`: t after t, or transpose(a, b) after a
+    transpose of the same two dims."""
+    lfunc, lrest, lk = last
+    if lk is not None:
+        return False
+    if func is aten.t.default:
+        return lfunc is aten.t.default
+    if func is aten.transpose.int and lfunc is aten.transpose.int and isinstance(out_meta, torch.Tensor) \
+            and (ndim := out_meta.dim()) > 0:
+        a, b = (d % ndim for d in rest)
+        la, lb = (d % ndim for d in lrest)
+        return {a, b} == {la, lb}
+    return False
+
+
+def _single_view_steps(sess, func, rest, src_meta, n: int) -> list | None:
+    """Output i of unbind, split or split_with_sizes as one view of its own:
+    select(dim, i) or slice(dim, start, end). Each output's view chain is
+    replayed on its own (value_of), so a chain step that kept the multi-output
+    op recorded the whole op again for every output used: an LSTM step had
+    128 unbinds of 64 views each, of which one was read. The single views
+    have the same shape, strides and offset as the op's output i. None keeps
+    the op (an unexpected argument, or the single view is not enabled)."""
+    name = _op_name(func)
+    if name == "aten.unbind.int":
+        if not sess.op_enabled("aten.select.int") or len(rest) != 1:
+            return None
+        dim = rest[0]
+        return [(aten.select.int, (dim, i), None) for i in range(n)]
+    if name not in ("aten.split.Tensor", "aten.split_with_sizes.default") or len(rest) != 2 \
+            or not sess.op_enabled("aten.slice.Tensor"):
+        return None
+    size, dim = rest
+    if not isinstance(dim, int) or not -src_meta.dim() <= dim < src_meta.dim():
+        return None
+    total = src_meta.shape[dim]
+    if name == "aten.split.Tensor":
+        if not isinstance(size, int) or size <= 0:
+            return None
+        bounds = [(s, min(s + size, total)) for s in range(0, total, size)] or [(0, 0)]
+    else:
+        if not all(isinstance(s, int) and s >= 0 for s in size) or sum(size) != total:
+            return None
+        starts = [sum(size[:i]) for i in range(len(size))]
+        bounds = [(s, s + w) for s, w in zip(starts, size)]
+    if len(bounds) != n:
+        return None
+    return [(aten.slice.Tensor, (dim, s, e, 1), None) for s, e in bounds]
 
 
 def _inplace_view(sess, func, args, kwargs):
