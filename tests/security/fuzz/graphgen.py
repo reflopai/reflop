@@ -470,10 +470,91 @@ NONE_ARG = gpb.Arg(none=True)
 _OP_ID = {o.name: i for i, o in OPS.items()}
 
 
+# ------------------------------------------------------------------ reflop.lstm / reflop.gru
+
+_RNN_DIM = (1, 1, 2, 3, 7, 8, 16, 33, 64)
+
+
+def rnn_case(r: random.Random, sess) -> Case:
+    """reflop.lstm/gru and their backwards (ADR-077): every dim at 0, 1 and
+    small sizes, one tensor a dim off or of another rank or dtype, biases or
+    output gradients as None, one bias missing, the backward's cell states
+    and workspace forged (NaN, inf, huge) or swapped for each other."""
+    cell = r.choice(("lstm", "gru"))
+    backward = r.random() < 0.5
+    T, B, I, H = (r.choice(_RNN_DIM) if r.random() > 0.03 else 0 for _ in range(4))
+    G = (4 if cell == "lstm" else 3) * H
+    W = G if cell == "lstm" else 5 * H
+    dt = r.choice((torch.float32,) * 3 + (torch.float64, torch.float16, torch.bfloat16)) if r.random() > 0.04 \
+        else torch.int64
+    if backward:
+        names = (["grad_output", "grad_hy"] + (["grad_cy"] if cell == "lstm" else []) + ["input", "hx"]
+                 + (["cx"] if cell == "lstm" else []) + ["w_ih", "w_hh", "output"]
+                 + (["cs"] if cell == "lstm" else []) + ["workspace"])
+    else:
+        names = ["input", "hx"] + (["cx"] if cell == "lstm" else []) + ["w_ih", "w_hh", "b_ih", "b_hh"]
+    want = {"input": [T, B, I], "hx": [B, H], "cx": [B, H], "w_ih": [G, I], "w_hh": [G, H], "b_ih": [G],
+            "b_hh": [G], "grad_output": [T, B, H], "grad_hy": [B, H], "grad_cy": [B, H], "output": [T, B, H],
+            "cs": [T, B, H], "workspace": [T, B, W]}
+    shapes = {n: list(want[n]) for n in names}
+    if r.random() < 0.08:  # one dim off, a dim missing or extra, or cs and workspace swapped
+        n = r.choice(names)
+        t = shapes[n]
+        roll = r.random()
+        if roll < 0.6 and t:
+            d = r.randrange(len(t))
+            t[d] = max(t[d] + r.choice((-1, 1)), 0)
+        elif roll < 0.8 and t:
+            t.pop(0)
+        elif roll < 0.9:
+            t.insert(0, 1)
+        elif "workspace" in shapes and "cs" in shapes:
+            shapes["workspace"], shapes["cs"] = shapes["cs"], shapes["workspace"]
+    none = set()
+    for n in ("grad_output", "grad_hy", "grad_cy", "b_ih", "b_hh"):
+        if n in shapes and r.random() < 0.3:
+            none.add(n)
+    if {"b_ih", "b_hh"} & set(shapes) and r.random() < 0.9:  # both or neither, mostly
+        none = (none | {"b_ih", "b_hh"}) if "b_ih" in none or "b_hh" in none else none - {"b_ih", "b_hh"}
+    while sum(math.prod(t) for t in shapes.values()) > (1 << 22):
+        t = max(shapes.values(), key=math.prod)
+        d = max(range(len(t)), key=t.__getitem__)
+        t[d] //= 2
+    g = gpb.Graph(opset_version=1, device=sess.gdevice)
+    K = gpb.GraphInput
+    sources, args = [], []
+    for n in names:
+        if n in none:
+            args.append(NONE_ARG)
+            continue
+        d = dt if r.random() > 0.02 else r.choice((torch.float32, torch.float64, torch.float16))
+        g.inputs.append(K(kind=K.KIND_TENSOR, meta=gpb.TensorMeta(dtype=TORCH_TO_PB[d], shape=shapes[n])))
+        if d.is_floating_point:
+            x = torch.randn(shapes[n], generator=torch.Generator().manual_seed(r.randrange(1 << 30))).to(d)
+            roll = r.random()
+            if roll < 0.1 and n in ("cs", "workspace", "output"):
+                x = torch.full(shapes[n], r.choice((math.nan, math.inf, -math.inf, 3e38, -0.0))).to(d)
+            elif roll < 0.15:
+                x = x * 6e4
+        else:
+            x = torch.zeros(shapes[n], dtype=d)
+        sources.append(x)
+        args.append(gpb.Arg(tensor=gpb.ValueRef(graph_input=len(g.inputs) - 1)))
+    name = f"reflop.{cell}{'_backward' if backward else ''}.default"
+    g.nodes.append(gpb.Node(op_id=_OP_ID[name], args=[*args, gpb.Arg(b=r.random() < 0.5)]))
+    n_out = (7 if cell == "lstm" else 6) if backward else (5 if cell == "lstm" else 3)
+    for k in range(n_out):
+        g.outputs.append(gpb.ValueRef(node_output=gpb.NodeOutput(node=0, output=k)))
+    _set_output_meta(r, sess, g)
+    return Case("rnn", g, sources, _output_kinds(r, len(g.outputs)))
+
+
 def case(seed: int, index: int, sess) -> Case:
     r = rng_for(seed, index)
     if os.environ.get("REFLOP_FUZZ_GEN") == "sdpa":
         return sdpa_case(r, sess)
+    if os.environ.get("REFLOP_FUZZ_GEN") == "rnn":
+        return rnn_case(r, sess)
     roll = r.random()
     if roll < 0.45:
         return random_case(r, sess)

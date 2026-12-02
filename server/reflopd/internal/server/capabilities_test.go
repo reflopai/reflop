@@ -46,6 +46,35 @@ func TestCapabilitiesFollowTheOwnersToggles(t *testing.T) {
 	}
 }
 
+// rnn_sequence off drops reflop.lstm/gru on every slot; rnn_fused off keeps
+// them (the worker then writes the cells out, ADR-077).
+func TestRNNSequenceSwitch(t *testing.T) {
+	var ids []uint32
+	for _, n := range []string{"reflop.lstm.default", "reflop.lstm_backward.default", "reflop.gru.default",
+		"reflop.gru_backward.default"} {
+		o, ok := opset.ByName(n)
+		if !ok || o.Capability != "rnn_sequence" {
+			t.Fatalf("%s: %+v %v", n, o, ok)
+		}
+		ids = append(ids, o.ID)
+	}
+	for _, kind := range []pb.DeviceKind{pb.DeviceKind_DEVICE_CUDA, pb.DeviceKind_DEVICE_CPU} {
+		for _, c := range []struct {
+			key    string
+			on, ok bool
+		}{{"rnn_sequence", false, false}, {"rnn_sequence", true, true}, {"rnn_fused", false, true}} {
+			s := testServer(8)
+			s.config.Ops.Capabilities[c.key] = c.on
+			slot := &DeviceSlot{PB: &pb.Device{Kind: kind}, Caps: []string{"rnn_sequence", "rnn_fused"}, Enabled: ids}
+			for _, id := range ids {
+				if got := slices.Contains(s.filterOps(slot), id); got != c.ok {
+					t.Errorf("%v, %s %v: op %d enabled %v", kind, c.key, c.on, id, got)
+				}
+			}
+		}
+	}
+}
+
 // fused_attention off drops reflop.sdpa on GPU slots only (ADR-071).
 func TestFusedAttentionSwitchIsForGPUs(t *testing.T) {
 	var ids []uint32

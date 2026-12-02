@@ -28,6 +28,7 @@ from . import _backward
 from . import _opset_generated as opset
 from . import _outmeta_generated as outmeta
 from . import attention as _attention
+from . import rnn as _rnn
 from ._pb import graph_pb2 as gpb
 from .errors import ReflopError
 from .trace import HANDLE, UnsupportedOperatorError, Value, _base, normalize
@@ -222,6 +223,10 @@ class RemoteTensor(torch.Tensor):
         prev = getattr(_active, "sess", None)
         _active.sess = sess
         try:
+            if func in _rnn.FUNCS:
+                r = _rnn.call(sess, func, args, kwargs)
+                if r is not NotImplemented:
+                    return r
             return torch._C._disabled_torch_function_impl(func, types, args, kwargs)
         finally:
             _active.sess = prev

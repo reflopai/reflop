@@ -43,7 +43,7 @@ import time
 
 import torch
 
-from . import validators
+from . import natives, validators
 from .execute import FULL, SIMPLE
 
 # Runtime validators that only compare index ranges against shapes and
@@ -159,8 +159,10 @@ class GraphCache:
         ok = getattr(prog, "_cg_ok", None)
         if ok is None:
             plans = prog._compiled[0]
-            ok = len(plans) >= MIN_NODES and all(
-                not (p[0] == FULL and p[8]) or p[1].op.validator in GRAPH_CHECKS for p in plans)
+            # A reflop.lstm/gru node launches a few kernels per timestep
+            # (ADR-077), so its program is launch-bound however few nodes it has.
+            big = len(plans) >= MIN_NODES or any(p[1].op.name in natives.SEQUENCE_OPS for p in plans)
+            ok = big and all(not (p[0] == FULL and p[8]) or p[1].op.validator in GRAPH_CHECKS for p in plans)
             prog._cg_ok = ok
         return ok
 

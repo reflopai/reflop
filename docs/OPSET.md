@@ -2,7 +2,7 @@
 
 # reFLOP opset v1
 
-Pinned PyTorch: 2.15.0. 584 operators. Flags are explained in [PLAN.md §8.3](PLAN.md#83-security-flags).
+Pinned PyTorch: 2.15.0. 588 operators. Flags are explained in [PLAN.md §8.3](PLAN.md#83-security-flags).
 
 ## Tier 0: Core ATen (193)
 
@@ -569,7 +569,7 @@ Pinned PyTorch: 2.15.0. 584 operators. Flags are explained in [PLAN.md §8.3](PL
 | 583 | `reflop.sdpa.default` | FUNC RESTRICTED | sdpa |  |
 | 584 | `reflop.sdpa_backward.default` | FUNC RESTRICTED | sdpa |  |
 
-## Tier 2: capability-gated (29)
+## Tier 2: capability-gated (33)
 
 | id | operator | flags | validator | capability |
 |---:|---|---|---|---|
@@ -602,3 +602,7 @@ Pinned PyTorch: 2.15.0. 584 operators. Flags are explained in [PLAN.md §8.3](PL
 | 569 | `aten._ctc_loss_backward.Tensor` | IDX RESTRICTED | ctc | ctc |
 | 570 | `aten._cdist_backward.default` |  |  | cdist_backward |
 | 571 | `aten._pdist_backward.default` |  |  | cdist_backward |
+| 585 | `reflop.lstm.default` | FUNC RESTRICTED | rnn_sequence | rnn_sequence |
+| 586 | `reflop.lstm_backward.default` | FUNC RESTRICTED | rnn_sequence | rnn_sequence |
+| 587 | `reflop.gru.default` | FUNC RESTRICTED | rnn_sequence | rnn_sequence |
+| 588 | `reflop.gru_backward.default` | FUNC RESTRICTED | rnn_sequence | rnn_sequence |

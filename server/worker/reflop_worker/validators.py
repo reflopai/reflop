@@ -588,6 +588,61 @@ def sdpa_static(node, a):
         raise _bad(node, f"grad_out must be {[b, h, l_, ev]}, got {list(a['grad_out'].shape)}")
 
 
+def _rnn_tensor(node, n, t, dtype, shape):
+    if not _is_t(t):
+        raise _bad(node, f"{n} must be a tensor")
+    if t.dtype != dtype:
+        raise _bad(node, f"{n} is {t.dtype}, input is {dtype}")
+    if tuple(t.shape) != tuple(shape):
+        raise _bad(node, f"{n} must be {list(shape)}, got {list(t.shape)}")
+
+
+def rnn_sequence_static(node, a):
+    """reflop.lstm, reflop.gru and their backwards (ADR-077): one (T, B, I)
+    input with T, B, I, H >= 1 and T <= natives.MAX_STEPS, everything of the
+    input's floating dtype and of exactly the shapes one layer of nn.LSTM or
+    nn.GRU has. The worker's loop and the cell kernels read every argument
+    with these shapes only."""
+    from . import natives
+
+    name = node.op.name
+    lstm = name.startswith("reflop.lstm")
+    x, hx = a["input"], a["hx"]
+    if not _is_t(x) or x.dim() != 3:
+        raise _bad(node, "input must be a 3-D tensor (sequence, batch, features)")
+    if x.dtype not in natives.RNN_DTYPES:
+        raise _bad(node, f"input must be float16, bfloat16, float32 or float64, got {x.dtype}")
+    if not _is_t(hx) or hx.dim() != 2:
+        raise _bad(node, "hx must be a 2-D tensor (batch, hidden)")
+    T, B, i = x.shape
+    H = hx.shape[1]
+    if min(T, B, i, H) < 1:
+        raise _bad(node, f"every dim must be at least 1: input {list(x.shape)}, hx {list(hx.shape)}")
+    if T > natives.MAX_STEPS:
+        raise _bad(node, f"{T} timesteps; the limit is {natives.MAX_STEPS}")
+    G = (4 if lstm else 3) * H
+    dt = x.dtype
+    shapes = {"hx": (B, H), "w_ih": (G, i), "w_hh": (G, H)}
+    if lstm:
+        shapes["cx"] = (B, H)
+    if name.endswith("_backward.default"):
+        shapes.update(output=(T, B, H), workspace=(T, B, G if lstm else 5 * H))
+        if lstm:
+            shapes["cs"] = (T, B, H)
+        optional = {"grad_output": (T, B, H), "grad_hy": (B, H)}
+        if lstm:
+            optional["grad_cy"] = (B, H)
+    else:
+        if (a["b_ih"] is None) != (a["b_hh"] is None):
+            raise _bad(node, "b_ih and b_hh must both be given or both be None")
+        optional = {"b_ih": (G,), "b_hh": (G,)}
+    for n, shape in shapes.items():
+        _rnn_tensor(node, n, a[n], dt, shape)
+    for n, shape in optional.items():
+        if a[n] is not None:
+            _rnn_tensor(node, n, a[n], dt, shape)
+
+
 def dataset_gather_static(node, a):
     _check_index_dtype(node, a["indices"])
     if a["indices"].dim() != 1:
@@ -618,7 +673,7 @@ STATIC = {
     "int_mm": int_mm_static, "linalg": linalg_static, "scaled_mm": scaled_mm_static,
     "ctc": ctc_static, "foreach_lengths": foreach_lengths_static,
     "fused_optim": fused_optim_static, "dataset_gather": dataset_gather_static, "alloc": alloc_static,
-    "sdpa": sdpa_static,
+    "sdpa": sdpa_static, "rnn_sequence": rnn_sequence_static,
 }
 
 RUNTIME = {

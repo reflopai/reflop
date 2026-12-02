@@ -281,6 +281,9 @@ func Defaults() Config {
 		// ADR-076: the worker may replay a captured program as a CUDA graph
 		// it records from the validated plan; every check still runs.
 		"cuda_graphs": true,
+		// ADR-077: reflop.lstm/gru run a whole recurrent layer as one node,
+		// in a fixed worker loop over existing kernels.
+		"rnn_sequence": true,
 	}
 	c.Yield.Interval = Duration(2 * time.Second)
 	c.Checkpoints.Interval = Duration(DefaultCheckpointInterval)

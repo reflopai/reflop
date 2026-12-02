@@ -61,6 +61,12 @@ def node_flops(node, ins: list, outs: list) -> int:
             f = 4 * q.shape[:-1].numel() * k.shape[-2] * q.shape[-1]
             return f * (3 if native_bwd else 2 if "backward" in name else 1)
         return _numel(out0)
+    if kind == "rnn":
+        backward, _, T, B, i, H, G = rnn_dims(name, ins)
+        # The matmuls (input projection, h W_hhᵀ per step; the backward's
+        # dh, dx, dW_ih, dW_hh) and ~10 elementwise ops per gate element.
+        mm = 2 * T * B * G * (i + H)
+        return (2 * mm + 12 * T * B * G) if backward else (mm + 10 * T * B * G)
     if kind == "reduce":
         return sum(_numel(t) for t in ins if isinstance(t, torch.Tensor))
     if kind == "sort":
@@ -132,11 +138,50 @@ def _sdpa_workspace(backward):
     return ws
 
 
+GEMM_WORKSPACE = 32 << 20
+
+
+def rnn_dims(name, ins):
+    """(backward, lstm, T, B, I, H, gate width) of a reflop.lstm/gru node."""
+    backward = name.endswith("_backward.default")
+    lstm = name.startswith("reflop.lstm")
+    off = (3 if lstm else 2) if backward else 0
+    x, hx = ins[off], ins[off + 1]
+    T, B, i = x.shape
+    H = hx.shape[1]
+    return backward, lstm, T, B, i, H, (4 if lstm else 3) * H
+
+
+def _rnn_workspace(node, ins, outs, device_type) -> int:
+    """reflop.lstm/gru(_backward) (ADR-077): what natives.py's loop holds
+    besides its outputs. Forward: the input projection (T, B, G) and every
+    step's outputs until they are stacked. Backward: its copy of
+    grad_output, the gate gradients per step and stacked (GRU: input and
+    hidden gates), and the h_{t-1} stack. Both: a contiguous copy of every
+    argument that is not contiguous, one step's temporaries (the written-out
+    cells make ~20 of (B, G)), and the caching allocator rounding a few
+    large blocks up to 2 MiB. On a GPU also the 32 MiB workspace PyTorch's
+    cuBLAS allocates for each GEMM call while it runs (torch 2.15; measured
+    in test_rnn_sequence_cuda.py)."""
+    backward, lstm, T, B, i, H, G = rnn_dims(node.op.name, ins)
+    ts = [t for t in ins if isinstance(t, torch.Tensor)]
+    el = ts[0].element_size()
+    if backward:
+        n = 2 * T * B * H + (2 if lstm else 4) * T * B * G
+    else:
+        n = T * B * G + T * B * (H + (G + H if lstm else 5 * H))
+    copies = sum(_bytes(t) for t in ts if not t.is_contiguous())
+    step = 24 * B * max(G, 5 * H)
+    return (n + step) * el + copies + (16 << 20) + (GEMM_WORKSPACE if device_type == "cuda" else 0)
+
+
 # Bytes a kernel allocates for the call's duration besides its outputs,
 # where they are not bounded by the outputs' size.
 WORKSPACE = {"aten.affine_grid_generator.default": _affine_grid_workspace,
              "reflop.sdpa.default": _sdpa_workspace(False),
-             "reflop.sdpa_backward.default": _sdpa_workspace(True)}
+             "reflop.sdpa_backward.default": _sdpa_workspace(True),
+             "reflop.lstm.default": _rnn_workspace, "reflop.lstm_backward.default": _rnn_workspace,
+             "reflop.gru.default": _rnn_workspace, "reflop.gru_backward.default": _rnn_workspace}
 
 
 def analyze(prog: Program, input_bytes: int = 0) -> None:

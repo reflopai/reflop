@@ -500,7 +500,10 @@ capabilities = { fp8 = false }   # Tier 2 groups (linalg, complex, fp8, rnn_fuse
                                  # on inputs the worker builds (ADR-071). cuda_graphs
                                  # (on by default): a GPU worker may replay a Guest's
                                  # captured step as a CUDA graph when that is faster,
-                                 # for more GPU memory (see CUDA graphs below, ADR-076)
+                                 # for more GPU memory (see CUDA graphs below, ADR-076).
+                                 # rnn_sequence (on by default): a Guest's LSTM/GRU layer
+                                 # is one operation the worker runs in a fixed loop
+                                 # (ADR-077); off, it is sent one timestep at a time
 
 [numerics]
 tf32_matmul = false

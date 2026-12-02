@@ -51,6 +51,10 @@ with torch.autocast("cpu", dtype=torch.bfloat16):
 q = torch.randn(2, 3, 16, 8).cuda()
 with torch.autocast("cuda", dtype=torch.bfloat16):
     r["sdpa"] = str(torch.nn.functional.scaled_dot_product_attention(q, q, q, is_causal=True).dtype)
+# So is a recurrent layer (reflop.lstm, ADR-077).
+rnn = nn.LSTM(8, 4).cuda()
+with torch.autocast("cuda", dtype=torch.bfloat16):
+    r["lstm"] = str(rnn(torch.randn(5, 2, 8).cuda())[0].dtype)
 print(json.dumps(r))
 """
 
@@ -69,4 +73,5 @@ def test_cuda_autocast_runs_on_the_reflop_device():
         "after": "torch.float32", "enabled_after": False,
         "cpu": "torch.bfloat16",  # other device types are left alone
         "sdpa": "torch.bfloat16",
+        "lstm": "torch.bfloat16",
     }
