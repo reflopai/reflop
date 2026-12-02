@@ -470,6 +470,84 @@ NONE_ARG = gpb.Arg(none=True)
 _OP_ID = {o.name: i for i, o in OPS.items()}
 
 
+def rnn_stack_case(r: random.Random, sess) -> Case:
+    """reflop.lstm_stack/gru_stack and their backwards (ADR-078): 0-17
+    layers, the layers' weights with one a dim off or missing, has_biases
+    against the weight count, no masks or the wrong number, bool or float
+    masks, a dropout of 0, 1 or NaN, and forged states."""
+    cell = r.choice(("lstm", "gru"))
+    backward = r.random() < 0.5
+    L = r.choice((2, 2, 2, 3, 4)) if r.random() > 0.05 else r.choice((0, 1, 16, 17))
+    T, B, I, H = (r.choice(_RNN_DIM) if r.random() > 0.03 else 0 for _ in range(4))
+    G = (4 if cell == "lstm" else 3) * H
+    W = G if cell == "lstm" else 5 * H
+    dt = r.choice((torch.float32,) * 3 + (torch.float64, torch.float16, torch.bfloat16))
+    bias = r.random() < 0.7
+    shapes = {"input": [T, B, I], "hx": [L, B, H], "cx": [L, B, H], "grad_output": [T, B, H], "grad_hy": [L, B, H],
+              "grad_cy": [L, B, H], "output": [T, B, H], "ys": [max(L - 1, 0), T, B, H], "cs": [L, T, B, H],
+              "workspace": [L, T, B, W]}
+    weights = []
+    for k in range(L):
+        weights += [[G, I if k == 0 else H], [G, H]] + ([[G], [G]] if bias else [])
+    nmask = max(L - 1, 0) if r.random() < 0.5 else 0
+    if r.random() < 0.05:
+        nmask = r.choice((0, 1, L, L + 1))
+    masks = [[T, B, H] for _ in range(nmask)]
+    if r.random() < 0.1:  # one shape off
+        pool = list(shapes.values()) + weights + masks
+        t = r.choice(pool)
+        if t:
+            d = r.randrange(len(t))
+            t[d] = max(t[d] + r.choice((-1, 1)), 0)
+    if r.random() < 0.05 and weights:
+        weights.pop(r.randrange(len(weights)))
+    if backward:
+        names = (["grad_output", "grad_hy"] + (["grad_cy"] if cell == "lstm" else []) + ["input", "hx"]
+                 + (["cx"] if cell == "lstm" else []) + ["W", "bias", "p", "M", "output", "ys"]
+                 + (["cs"] if cell == "lstm" else []) + ["workspace"])
+    else:
+        names = ["input", "hx"] + (["cx"] if cell == "lstm" else []) + ["W", "bias", "p", "M"]
+    total = sum(math.prod(t) for t in list(shapes.values()) + weights + masks)
+    if total > (1 << 22):
+        return rnn_case(r, sess)
+    g = gpb.Graph(opset_version=1, device=sess.gdevice)
+    K = gpb.GraphInput
+    sources, args = [], []
+
+    def add(shape, d, forged=False):
+        g.inputs.append(K(kind=K.KIND_TENSOR, meta=gpb.TensorMeta(dtype=TORCH_TO_PB[d], shape=shape)))
+        if d == torch.bool:
+            x = torch.rand(shape, generator=torch.Generator().manual_seed(r.randrange(1 << 30))) > 0.5
+        elif forged and r.random() < 0.15:
+            x = torch.full(shape, r.choice((math.nan, math.inf, -3e38))).to(d)
+        else:
+            x = torch.randn(shape, generator=torch.Generator().manual_seed(r.randrange(1 << 30))).to(d)
+        sources.append(x)
+        return gpb.ValueRef(graph_input=len(g.inputs) - 1)
+
+    for n in names:
+        if n == "W":
+            args.append(gpb.Arg(tensors=gpb.TensorList(items=[add(w, dt) for w in weights])))
+        elif n == "M":
+            md = torch.bool if r.random() > 0.05 else dt
+            args.append(gpb.Arg(tensors=gpb.TensorList(items=[add(m, md) for m in masks])))
+        elif n == "bias":
+            args.append(gpb.Arg(b=bias if r.random() > 0.05 else not bias))
+        elif n == "p":
+            args.append(gpb.Arg(f=r.choice((0.0, 0.25, 0.5)) if r.random() > 0.05 else r.choice((1.0, -0.5, math.nan))))
+        elif n.startswith("grad_") and r.random() < 0.3:
+            args.append(NONE_ARG)
+        else:
+            args.append(gpb.Arg(tensor=add(shapes[n], dt, forged=n in ("cs", "workspace", "ys", "output"))))
+    name = f"reflop.{cell}_stack{'_backward' if backward else ''}.default"
+    g.nodes.append(gpb.Node(op_id=_OP_ID[name], args=args))
+    n_out = (3 + len(weights) if cell == "lstm" else 2 + len(weights)) if backward else (6 if cell == "lstm" else 4)
+    for k in range(n_out):
+        g.outputs.append(gpb.ValueRef(node_output=gpb.NodeOutput(node=0, output=k)))
+    _set_output_meta(r, sess, g)
+    return Case("rnn_stack", g, sources, _output_kinds(r, len(g.outputs)))
+
+
 # ------------------------------------------------------------------ reflop.lstm / reflop.gru
 
 _RNN_DIM = (1, 1, 2, 3, 7, 8, 16, 33, 64)
@@ -554,7 +632,7 @@ def case(seed: int, index: int, sess) -> Case:
     if os.environ.get("REFLOP_FUZZ_GEN") == "sdpa":
         return sdpa_case(r, sess)
     if os.environ.get("REFLOP_FUZZ_GEN") == "rnn":
-        return rnn_case(r, sess)
+        return rnn_stack_case(r, sess) if r.random() < 0.5 else rnn_case(r, sess)
     roll = r.random()
     if roll < 0.45:
         return random_case(r, sess)

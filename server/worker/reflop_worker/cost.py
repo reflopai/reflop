@@ -62,11 +62,7 @@ def node_flops(node, ins: list, outs: list) -> int:
             return f * (3 if native_bwd else 2 if "backward" in name else 1)
         return _numel(out0)
     if kind == "rnn":
-        backward, _, T, B, i, H, G = rnn_dims(name, ins)
-        # The matmuls (input projection, h W_hhᵀ per step; the backward's
-        # dh, dx, dW_ih, dW_hh) and ~10 elementwise ops per gate element.
-        mm = 2 * T * B * G * (i + H)
-        return (2 * mm + 12 * T * B * G) if backward else (mm + 10 * T * B * G)
+        return rnn_flops(name, ins)
     if kind == "reduce":
         return sum(_numel(t) for t in ins if isinstance(t, torch.Tensor))
     if kind == "sort":
@@ -142,37 +138,58 @@ GEMM_WORKSPACE = 32 << 20
 
 
 def rnn_dims(name, ins):
-    """(backward, lstm, T, B, I, H, gate width) of a reflop.lstm/gru node."""
+    """(backward, lstm, T, B, I, H, gate width, layers) of a reflop.lstm/gru
+    node or a stack (reflop.lstm_stack/gru_stack: hx is (L, B, H))."""
     backward = name.endswith("_backward.default")
     lstm = name.startswith("reflop.lstm")
     off = (3 if lstm else 2) if backward else 0
     x, hx = ins[off], ins[off + 1]
     T, B, i = x.shape
-    H = hx.shape[1]
-    return backward, lstm, T, B, i, H, (4 if lstm else 3) * H
+    H = hx.shape[-1]
+    L = hx.shape[0] if hx.dim() == 3 else 1
+    return backward, lstm, T, B, i, H, (4 if lstm else 3) * H, L
+
+
+def rnn_flops(name, ins) -> int:
+    backward, _, T, B, i, H, G, L = rnn_dims(name, ins)
+    # Per layer the matmuls (input projection, h W_hhᵀ per step; the
+    # backward's dh, dx, dW_ih, dW_hh) and ~10 elementwise ops per gate
+    # element; layers after the first take H features.
+    f = 0
+    for k in range(L):
+        mm = 2 * T * B * G * ((i if k == 0 else H) + H)
+        f += (2 * mm + 12 * T * B * G) if backward else (mm + 10 * T * B * G)
+    return f
 
 
 def _rnn_workspace(node, ins, outs, device_type) -> int:
-    """reflop.lstm/gru(_backward) (ADR-077): what natives.py's loop holds
-    besides its outputs. Forward: the input projection (T, B, G) and every
-    step's outputs until they are stacked. Backward: its copy of
-    grad_output, the gate gradients per step and stacked (GRU: input and
-    hidden gates), and the h_{t-1} stack. Both: a contiguous copy of every
-    argument that is not contiguous, one step's temporaries (the written-out
-    cells make ~20 of (B, G)), and the caching allocator rounding a few
-    large blocks up to 2 MiB. On a GPU also the 32 MiB workspace PyTorch's
-    cuBLAS allocates for each GEMM call while it runs (torch 2.15; measured
-    in test_rnn_sequence_cuda.py)."""
-    backward, lstm, T, B, i, H, G = rnn_dims(node.op.name, ins)
+    """reflop.lstm/gru(_backward) (ADR-077) and their stacks (ADR-078): what
+    natives.py's loop holds besides its outputs, for every layer at once (a
+    captured stack runs its layers together). Forward: a chunk's input
+    projection (counted as all T steps), each step's outputs until they are
+    stacked, and in a stack the layer below's chunk and its dropout.
+    Backward: the copy of grad_output, the gate gradients per chunk and
+    joined (GRU: input and hidden gates), the input gradient per chunk, the
+    h_{t-1} stack and the layer's input again with its dropout. Both: a
+    contiguous copy of every argument that is not contiguous, one step's
+    temporaries (the written-out cells make ~20 of (B, G)), and the caching
+    allocator rounding a few large blocks up to 2 MiB, per layer. On a GPU
+    also the 32 MiB workspace PyTorch's cuBLAS allocates for each GEMM call
+    while it runs (torch 2.15; measured in test_rnn_sequence_cuda.py), once
+    per layer of a stack, which may each run on a stream of its own."""
+    backward, lstm, T, B, i, H, G, L = rnn_dims(node.op.name, ins)
     ts = [t for t in ins if isinstance(t, torch.Tensor)]
     el = ts[0].element_size()
-    if backward:
-        n = 2 * T * B * H + (2 if lstm else 4) * T * B * G
-    else:
-        n = T * B * G + T * B * (H + (G + H if lstm else 5 * H))
+    n = 0
+    for k in range(L):
+        width = i if k == 0 else H
+        if backward:
+            n += 3 * T * B * H + (2 if lstm else 4) * T * B * G + T * B * width
+        else:
+            n += T * B * G + T * B * (H + (G + H if lstm else 5 * H)) + (2 * T * B * H if k else 0)
     copies = sum(_bytes(t) for t in ts if not t.is_contiguous())
-    step = 24 * B * max(G, 5 * H)
-    return (n + step) * el + copies + (16 << 20) + (GEMM_WORKSPACE if device_type == "cuda" else 0)
+    step = 24 * B * max(G, 5 * H) * L
+    return (n + step) * el + copies + L * ((16 << 20) + (GEMM_WORKSPACE if device_type == "cuda" else 0))
 
 
 # Bytes a kernel allocates for the call's duration besides its outputs,
@@ -181,7 +198,9 @@ WORKSPACE = {"aten.affine_grid_generator.default": _affine_grid_workspace,
              "reflop.sdpa.default": _sdpa_workspace(False),
              "reflop.sdpa_backward.default": _sdpa_workspace(True),
              "reflop.lstm.default": _rnn_workspace, "reflop.lstm_backward.default": _rnn_workspace,
-             "reflop.gru.default": _rnn_workspace, "reflop.gru_backward.default": _rnn_workspace}
+             "reflop.gru.default": _rnn_workspace, "reflop.gru_backward.default": _rnn_workspace,
+             "reflop.lstm_stack.default": _rnn_workspace, "reflop.lstm_stack_backward.default": _rnn_workspace,
+             "reflop.gru_stack.default": _rnn_workspace, "reflop.gru_stack_backward.default": _rnn_workspace}
 
 
 def analyze(prog: Program, input_bytes: int = 0) -> None:

@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """nn.LSTM and nn.GRU on reflop tensors record one reflop.lstm (reflop.gru)
 node per layer and direction, and one backward node each (ADR-077), instead
-of ~30 ops per timestep. Calls the ops do not cover (packed sequences,
-proj_size, empty dims, mixed dtypes) and servers without them keep PyTorch's
-unrolled path. Results match PyTorch's own RNN on the CPU.
+of ~30 ops per timestep; a unidirectional stack of 2-16 layers records one
+reflop.lstm_stack (reflop.gru_stack) node each way (ADR-078). Calls the ops
+do not cover (packed sequences, proj_size, empty dims, mixed dtypes) and
+servers without them keep PyTorch's unrolled path. Results match PyTorch's
+own RNN on the CPU.
 """
 
 from __future__ import annotations
@@ -18,6 +20,15 @@ from torch.nn.utils.rnn import PackedSequence, pack_padded_sequence
 from torch.utils._python_dispatch import TorchDispatchMode
 
 NODES = ("reflop.lstm.default", "reflop.lstm_backward.default", "reflop.gru.default", "reflop.gru_backward.default")
+
+
+def _nodes(cell, layers, bidir):
+    """{op: count} each way: one stack node, or one node per layer and direction."""
+    if layers >= 2 and not bidir:
+        return {f"reflop.{cell}_stack.default": 1, f"reflop.{cell}_stack_backward.default": 1,
+                f"reflop.{cell}.default": 0}
+    k = layers * (2 if bidir else 1)
+    return {f"reflop.{cell}.default": k, f"reflop.{cell}_backward.default": k, f"reflop.{cell}_stack.default": 0}
 
 
 @pytest.fixture(scope="module")
@@ -80,13 +91,13 @@ CONFIGS = list(itertools.product(("lstm", "gru"), (1, 2), (False, True), (True, 
 
 
 @pytest.mark.parametrize("cell,layers,bidir,bias,batch_first", CONFIGS, ids=str)
-def test_one_node_per_layer_and_direction(dev, cell, layers, bidir, bias, batch_first):
+def test_one_node_per_layer_or_stack(dev, cell, layers, bidir, bias, batch_first):
     m, r = _pair(cell, num_layers=layers, bidirectional=bidir, bias=bias, batch_first=batch_first)
     r.to(dev)
     x = torch.randn(3, 6, 5, dtype=torch.float64) if batch_first else torch.randn(6, 3, 5, dtype=torch.float64)
     n = _check(cell, m, r, dev, x)
-    k = layers * (2 if bidir else 1)
-    assert n[f"reflop.{cell}.default"] == k and n[f"reflop.{cell}_backward.default"] == k, n
+    for name, k in _nodes(cell, layers, bidir).items():
+        assert n[name] == k, (name, n)
     assert n["aten._thnn_fused_lstm_cell.default"] == 0 and n["aten.mm.default"] == 0, n
 
 
@@ -122,7 +133,7 @@ def test_no_grad_records_the_forward_only(dev, cell):
     ops = Ops()
     with torch.no_grad(), ops:
         y, _ = r(x.to(dev))
-    assert ops.n[f"reflop.{cell}.default"] == 2 and ops.n[f"reflop.{cell}_backward.default"] == 0, ops.n
+    assert ops.n[f"reflop.{cell}_stack.default"] == 1 and ops.n[f"reflop.{cell}_stack_backward.default"] == 0, ops.n
     torch.testing.assert_close(y.cpu(), m(x)[0].detach())
 
 
@@ -146,15 +157,15 @@ def test_unused_outputs_send_no_gradients(dev, cell):
 
 
 def test_dropout_between_layers_only(dev):
-    """Dropout runs between layers, not after the last (PyTorch's order),
-    as recorded ops; in eval mode not at all."""
+    """Dropout runs between layers, not after the last (PyTorch's order): a
+    stack draws one mask per gap; in eval mode none."""
     _, r = _pair("lstm", torch.float32, num_layers=3, dropout=0.5)
     r.to(dev)
     x = torch.randn(4, 3, 5).to(dev)
     ops = Ops()
     with ops:
         r(x)[0].sum().backward()
-    assert ops.n["reflop.lstm.default"] == 3
+    assert ops.n["reflop.lstm_stack.default"] == 1
     drops = ops.n["aten.native_dropout.default"] + ops.n["aten.bernoulli_.float"] + ops.n["aten.bernoulli.p"]
     assert drops == 2, ops.n
     r.eval()
@@ -234,12 +245,12 @@ def test_server_without_the_ops_keeps_the_unrolled_path(dev):
     r.to(dev)
     sess = _session_for(dev)
     saved = set(sess.enabled)
-    sess.enabled -= {"reflop.lstm_backward.default"}
+    sess.enabled -= {"reflop.lstm_backward.default", "reflop.lstm_stack_backward.default"}
     try:
         n = _check("lstm", m, r, dev, torch.randn(4, 2, 5, dtype=torch.float64))
     finally:
         sess.enabled = saved
-    assert n["reflop.lstm.default"] == 0, n
+    assert n["reflop.lstm.default"] == 0 and n["reflop.lstm_stack.default"] == 0, n
 
 
 def test_autocast_runs_it_in_bfloat16(dev):
@@ -249,7 +260,7 @@ def test_autocast_runs_it_in_bfloat16(dev):
     ops = Ops()
     with torch.autocast("reflop", dtype=torch.bfloat16), ops:
         y, (h, c) = r(x.to(dev))
-    assert ops.n["reflop.lstm.default"] == 2 and y.dtype == torch.bfloat16 and c.dtype == torch.bfloat16, ops.n
+    assert ops.n["reflop.lstm_stack.default"] == 1 and y.dtype == torch.bfloat16 and c.dtype == torch.bfloat16, ops.n
     y.float().sum().backward()
     assert r.weight_ih_l0.grad.dtype == torch.float32
     want = _unrolled(lambda: r.to(torch.bfloat16)(x.bfloat16().to(dev))[0].cpu())
@@ -318,3 +329,46 @@ def test_captured_training_matches_eager(dev, cell):
     assert le == lc
     for a, b in zip(pe, pc):
         assert torch.equal(a, b)
+
+
+def _stacks_off(sess):
+    saved = set(sess.enabled)
+    sess.enabled -= {f"reflop.{c}_stack{b}.default" for c in ("lstm", "gru") for b in ("", "_backward")}
+    return saved
+
+
+@pytest.mark.parametrize("cell", ["lstm", "gru"])
+def test_stack_dropout_masks_are_the_layers_own(dev, cell):
+    """A stack's masks are drawn with the native_dropout calls the per-layer
+    path makes on each layer's output, in the same order: the same seed
+    gives the same masks, so the results agree to rounding (a different mask
+    would change them by O(1))."""
+    from reflop.tensor import _session_for
+
+    def run(stack):
+        _, r = _pair(cell, num_layers=3, dropout=0.5)
+        r.to(dev)
+        sess = _session_for(dev)
+        saved = None if stack else _stacks_off(sess)
+        try:
+            torch.manual_seed(7)  # also seeds the reflop sessions (device.py)
+            y, _ = r(torch.randn(6, 3, 5, dtype=torch.float64, generator=torch.Generator().manual_seed(1)).to(dev))
+            y.pow(2).sum().backward()
+        finally:
+            if saved is not None:
+                sess.enabled = saved
+        return [y.detach().cpu()] + [p.grad.cpu() for p in r.parameters()]
+
+    for a, b in zip(run(True), run(False)):
+        torch.testing.assert_close(a, b, atol=1e-12, rtol=1e-12)
+
+
+def test_stacks_beyond_the_limits_take_one_node_per_layer(dev):
+    """17 layers is over a stack's limit; dropout 1 draws no masks in PyTorch."""
+    for kw, layers in (({"num_layers": 17}, 17), ({"num_layers": 2, "dropout": 1.0}, 2)):
+        m, r = _pair("gru", **kw)
+        r.to(dev)
+        ops = Ops()
+        with ops:
+            y, _ = r(torch.randn(3, 2, 5, dtype=torch.float64).to(dev))
+        assert ops.n["reflop.gru_stack.default"] == 0 and ops.n["reflop.gru.default"] == layers, ops.n

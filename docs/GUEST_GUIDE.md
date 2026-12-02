@@ -826,7 +826,13 @@ timesteps itself. This covers any number of layers, `bidirectional`,
 `batch_first`, `bias=False`, unbatched input, a given initial state, dropout
 between layers and autocast. Packed sequences (`pack_padded_sequence`),
 `proj_size` and inputs whose dtype differs from the weights' run one
-timestep at a time, as before. The Owner can turn it off (`rnn_sequence`).
+timestep at a time, as before. A unidirectional stack of 2 to 16 layers is
+one operation for all its layers; inside `reflop.capture` the server then
+runs the layers side by side, each a few timesteps behind the one below,
+which took captured steps of a two-layer LSTM at batch 8 from 1.4 to 1.0 ms
+and of a three-layer one with dropout from 2.1 to 1.2 ms (less at batch 128,
+where the GPU is already busy). Its dropout masks are drawn on your client
+exactly as PyTorch draws them. The Owner can turn it off (`rnn_sequence`).
 
 In the 3 December measurements (RTX 5070, the live suite's two-layer
 LSTM and GRU over 64 steps), a captured training step took 1.4–2.6 ms

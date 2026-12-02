@@ -53,9 +53,20 @@ _TEXT = {
     "gru_backward": "gru_backward(Tensor? grad_output, Tensor? grad_hy, Tensor input, Tensor hx, Tensor w_ih, "
                     "Tensor w_hh, Tensor output, Tensor workspace, bool reverse=False) "
                     "-> (Tensor, Tensor, Tensor, Tensor, Tensor, Tensor)",
+    "lstm_stack": "lstm_stack(Tensor input, Tensor hx, Tensor cx, Tensor[] weights, bool has_biases, float "
+                  "dropout, Tensor[] masks) -> (Tensor, Tensor, Tensor, Tensor, Tensor, Tensor)",
+    "lstm_stack_backward": "lstm_stack_backward(Tensor? grad_output, Tensor? grad_hy, Tensor? grad_cy, Tensor input, Tensor "
+                           "hx, Tensor cx, Tensor[] weights, bool has_biases, float dropout, Tensor[] masks, Tensor output, "
+                           "Tensor ys, Tensor cs, Tensor workspace) -> (Tensor, Tensor, Tensor, Tensor[])",
+    "gru_stack": "gru_stack(Tensor input, Tensor hx, Tensor[] weights, bool has_biases, float dropout, Tensor[] "
+                 "masks) -> (Tensor, Tensor, Tensor, Tensor)",
+    "gru_stack_backward": "gru_stack_backward(Tensor? grad_output, Tensor? grad_hy, Tensor input, Tensor hx, Tensor[] "
+                          "weights, bool has_biases, float dropout, Tensor[] masks, Tensor output, Tensor ys, Tensor "
+                          "workspace) -> (Tensor, Tensor, Tensor[])",
 }
 
-_RNN = ("lstm", "lstm_backward", "gru", "gru_backward")
+_RNN = ("lstm", "lstm_backward", "gru", "gru_backward", "lstm_stack", "lstm_stack_backward", "gru_stack",
+        "gru_stack_backward")
 
 
 def _likes(ts):

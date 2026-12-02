@@ -3321,3 +3321,88 @@ validator rejection, forged and expanded states, V5, FLOPs),
 measured peak, a CUDA worker, the client, captured training as a CUDA graph
 bit for bit), `tests/client/test_rnn.py`, the shim's autocast, parity seeds,
 `graphgen.rnn_case` (`REFLOP_FUZZ_GEN=rnn`), `TestRNNSequenceSwitch`.
+
+## ADR-078: A recurrent stack is one node, its layers overlapped inside CUDA graphs
+
+**Context.** With one node per layer (ADR-077) a captured two-layer LSTM step
+still runs its layers one after the other, and each layer's kernels are tiny
+(at batch 8 a step's GEMM fills a fraction of the GPU's SMs). Layer k+1 could
+start timestep t as soon as layer k has finished it, on a second stream.
+PERFORMANCE.md E4 measured that on its own (11-34 % less time for the RNN
+part); the user chose (2026-12-03) to build it in a separate change, to draw
+the dropout masks between layers on the client and pass them in, and to use
+a second stream only while a CUDA graph is captured. A single-stream variant
+that runs both layers in the same kernels (one bmm for the hidden matmuls,
+one fused cell over 2B rows) was correct but slower than one layer at a time
+from batch 32 on.
+
+**Decision.**
+
+- Four reflop-native ops, ids 589-592, capability `rnn_sequence` (ADR-077):
+  `reflop.lstm_stack(input, hx, cx, weights[], has_biases, dropout,
+  masks[])` returns the top layer's output, h_n and c_n of every layer, the
+  lower layers' outputs (L-1, T, B, H), and every layer's cell states and
+  gate workspace; `reflop.lstm_stack_backward` returns the input, hx and cx
+  gradients and one gradient per weight. `reflop.gru_stack` and
+  `reflop.gru_stack_backward` are the same without cell states. Validator
+  `rnn_stack`: 2 to 16 layers, every shape as one layer's (ADR-077) with
+  later layers taking H features, weights in nn.Module order, and either no
+  masks or one bool (T, B, H) mask per gap between layers. `dropout` may be
+  a runtime scalar, so the loop checks it (0 < p < 1 with masks) before use.
+- Dropout: the client draws each mask with `native_dropout` on zeros of the
+  layer output's shape and dtype, the call `torch.dropout` makes on that
+  output, in the same order; the mask does not depend on the values, so
+  the masks are PyTorch's. The node applies them with
+  `native_dropout_backward`, which computes what `native_dropout` returned,
+  and draws no random numbers. Dropout 1 (no random numbers in PyTorch),
+  bidirectional stacks and more than 16 layers keep one node per layer.
+- On a GPU the loop runs in chunks of `chunk_len(T) = min(8, T // 8)`
+  timesteps (at least 1); a CPU stack never overlaps and runs each layer
+  whole. Layer 0 projects its whole input at once; each later layer
+  projects a chunk of the layer below's output when it is done, and in the
+  backward each lower layer takes its grad_output a chunk at a time from the
+  layer above. The per-layer ops (ADR-077) are unchanged and give the same
+  results as before.
+- Overlap only while the worker warms up and captures a CUDA graph
+  (ADR-076): `cudagraphs` sets `natives.OVERLAP` and makes the side
+  streams (`prepare_streams`, at most 15, never the capture stream) before
+  the warm-up. Layer k then runs on stream k and waits on an event for
+  layer k-1's chunk; every side stream first waits for the current stream,
+  and the current stream waits for all of them at the end. Every other
+  execute runs the same kernels on the same data one layer after another, so
+  graph and normal path give the same results bit for bit.
+- Streams and memory: PyTorch's caching allocator keys a freed block to the
+  stream that allocated it and reuses it there at once. So a tensor one
+  stream reads and another made stays referenced until the join, and every
+  stream makes the tensors it drops itself. (The LSTM backward's zero cell
+  gradient, first made on the current stream and dropped by a side stream
+  after one step, was overwritten under it in about 1 replay in 4.) V5
+  counts every layer's buffers as live together, and one cuBLAS workspace
+  and one rounding allowance per layer.
+
+**Alternatives.** Dropout drawn inside the node: random numbers in a native
+op and its own RNG semantics under graphs. Stacks only without dropout: most
+stacked LSTMs use it. Two streams on every GPU execute: PyTorch's 68 MiB
+stream pool for workers that never record a graph, and little gain where the
+host sets the pace. Chunking every layer, the per-layer ops included, so all
+paths round alike: 7-12 % slower without overlap. A chunk size from the
+batch size: 8 was best or within 2 % at every measured size with overlap.
+
+**Consequences.** Results of a stack differ from one node per layer in the
+last bits of the layers above the first (chunked projections; 1e-8 to 1e-7
+relative in float32), and match PyTorch's RNN to 1e-12 in float64. The masks
+are the per-layer path's. Speed, RTX 5070, a sandboxed throwaway reflopd
+with the Guest over TLS on loopback, captured training steps (SGD
+momentum), one node per layer -> one stack node: the live suite's two-layer
+LSTM 1.39/1.84/2.51 -> 1.01/1.50/2.52 ms at batch 8/32/128, GRU
+1.33/1.73/2.59 -> 0.99/1.49/2.47 ms; a three-layer LSTM with dropout 0.3
+2.07/2.76/3.86 -> 1.22/1.86/3.52 ms, GRU 1.95/2.59/3.87 -> 1.20/1.91/3.54
+ms. Eager GPU steps record fewer ops (two-layer LSTM at batch 128 4.6 -> 4.3
+ms in-process). A CPU stack runs each layer whole and costs what one node
+per layer does. Without a graph, a GPU stack's chunks cost 5-7 % at batch
+128 and up; RNN programs launch a few kernels per timestep and are recorded
+as graphs. A kept graph holds more GPU memory: 106-428 MiB against 38-172
+MiB for the same steps per layer, from one cuBLAS workspace per stream and
+per-stream pools; the capture's memory rule (ADR-076) still applies. A
+worker that records a stack's graph uses up to 15 more streams from
+PyTorch's pool, which ADR-076 already pays for.

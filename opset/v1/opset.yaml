@@ -14612,3 +14612,177 @@ ops:
   impl: reflop
   cost: rnn
   since: 1
+- id: 589
+  name: reflop.lstm_stack.default
+  tier: 2
+  category: rnn
+  capability: rnn_sequence
+  flags:
+  - FUNC
+  - RESTRICTED
+  validator: rnn_stack
+  devices:
+  - cuda
+  - cpu
+  schema:
+    args:
+    - name: input
+      type: Tensor
+    - name: hx
+      type: Tensor
+    - name: cx
+      type: Tensor
+    - name: weights
+      type: Tensor[]
+    - name: has_biases
+      type: bool
+    - name: dropout
+      type: float
+    - name: masks
+      type: Tensor[]
+    returns:
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    text: reflop::lstm_stack(Tensor input, Tensor hx, Tensor cx, Tensor[] weights, bool has_biases, float dropout, Tensor[]
+      masks) -> (Tensor, Tensor, Tensor, Tensor, Tensor, Tensor)
+  impl: reflop
+  cost: rnn
+  since: 1
+- id: 590
+  name: reflop.lstm_stack_backward.default
+  tier: 2
+  category: rnn
+  capability: rnn_sequence
+  flags:
+  - FUNC
+  - RESTRICTED
+  validator: rnn_stack
+  devices:
+  - cuda
+  - cpu
+  schema:
+    args:
+    - name: grad_output
+      type: Tensor?
+    - name: grad_hy
+      type: Tensor?
+    - name: grad_cy
+      type: Tensor?
+    - name: input
+      type: Tensor
+    - name: hx
+      type: Tensor
+    - name: cx
+      type: Tensor
+    - name: weights
+      type: Tensor[]
+    - name: has_biases
+      type: bool
+    - name: dropout
+      type: float
+    - name: masks
+      type: Tensor[]
+    - name: output
+      type: Tensor
+    - name: ys
+      type: Tensor
+    - name: cs
+      type: Tensor
+    - name: workspace
+      type: Tensor
+    returns:
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor[]
+    text: reflop::lstm_stack_backward(Tensor? grad_output, Tensor? grad_hy, Tensor? grad_cy, Tensor input, Tensor hx, Tensor
+      cx, Tensor[] weights, bool has_biases, float dropout, Tensor[] masks, Tensor output, Tensor ys, Tensor cs, Tensor workspace)
+      -> (Tensor, Tensor, Tensor, Tensor[])
+  impl: reflop
+  cost: rnn
+  since: 1
+- id: 591
+  name: reflop.gru_stack.default
+  tier: 2
+  category: rnn
+  capability: rnn_sequence
+  flags:
+  - FUNC
+  - RESTRICTED
+  validator: rnn_stack
+  devices:
+  - cuda
+  - cpu
+  schema:
+    args:
+    - name: input
+      type: Tensor
+    - name: hx
+      type: Tensor
+    - name: weights
+      type: Tensor[]
+    - name: has_biases
+      type: bool
+    - name: dropout
+      type: float
+    - name: masks
+      type: Tensor[]
+    returns:
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    text: reflop::gru_stack(Tensor input, Tensor hx, Tensor[] weights, bool has_biases, float dropout, Tensor[] masks) ->
+      (Tensor, Tensor, Tensor, Tensor)
+  impl: reflop
+  cost: rnn
+  since: 1
+- id: 592
+  name: reflop.gru_stack_backward.default
+  tier: 2
+  category: rnn
+  capability: rnn_sequence
+  flags:
+  - FUNC
+  - RESTRICTED
+  validator: rnn_stack
+  devices:
+  - cuda
+  - cpu
+  schema:
+    args:
+    - name: grad_output
+      type: Tensor?
+    - name: grad_hy
+      type: Tensor?
+    - name: input
+      type: Tensor
+    - name: hx
+      type: Tensor
+    - name: weights
+      type: Tensor[]
+    - name: has_biases
+      type: bool
+    - name: dropout
+      type: float
+    - name: masks
+      type: Tensor[]
+    - name: output
+      type: Tensor
+    - name: ys
+      type: Tensor
+    - name: workspace
+      type: Tensor
+    returns:
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor[]
+    text: reflop::gru_stack_backward(Tensor? grad_output, Tensor? grad_hy, Tensor input, Tensor hx, Tensor[] weights, bool
+      has_biases, float dropout, Tensor[] masks, Tensor output, Tensor ys, Tensor workspace) -> (Tensor, Tensor, Tensor[])
+  impl: reflop
+  cost: rnn
+  since: 1
