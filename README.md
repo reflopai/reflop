@@ -139,8 +139,8 @@ the files of the signed GitHub release.
 
 <br>
 
-Download `reflopd_0.6.0_linux_<arch>.tar.gz` or
-`reflop-0.6.0-py3-none-any.whl` from
+Download `reflopd_0.6.1_linux_<arch>.tar.gz` or
+`reflop-0.6.1-py3-none-any.whl` from
 [Releases](https://github.com/reflopai/reflop/releases) with `checksums.txt`
 and `checksums.txt.sig`. Check the signature, then the file:
 

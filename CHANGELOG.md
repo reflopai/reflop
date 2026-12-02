@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.6.1 (2026-12-03)
+
+LSTM and GRU layers run as one operation each, and a stack of them as one
+operation with its layers overlapped on the GPU. Update both the client
+and the daemon for the gain; every 0.6 and 0.5 client and daemon still
+work together (a client sends the new operations only to a daemon that
+offers them).
+
+- `nn.LSTM` and `nn.GRU` on reFLOP tensors send each layer (and each
+  direction of a bidirectional layer) as one operation, `reflop.lstm` /
+  `reflop.gru`, and one for its backward, instead of about 30 operations
+  per timestep (ADR-077). The worker runs the timesteps in a fixed loop: the
+  input projection of all timesteps as one matmul, then per step a matmul
+  and PyTorch's fused cell. The forward returns each step's cell state and
+  gate workspace and the backward takes them back, as the per-timestep cell
+  backwards always did; every shape is fixed before any kernel runs, so a
+  forged state gives only wrong gradients. Packed sequences, `proj_size` and
+  mixed dtypes run one timestep at a time as before.
+- A unidirectional stack of 2 to 16 layers is one operation,
+  `reflop.lstm_stack` / `reflop.gru_stack` (ADR-078). While the worker
+  records a captured step as a CUDA graph, the layers run side by side on
+  streams of their own, each a few timesteps behind the one below; every
+  other execute runs the same kernels one layer after another, so the
+  results are the same bit for bit. Dropout masks between layers are drawn
+  on the client with the same calls PyTorch makes, so they are PyTorch's
+  masks, and the operation itself draws no random numbers.
+- Measured on the Owner (RTX 5070, the Guest on the same machine over TLS,
+  a sandboxed reflopd, captured training steps of the live suite's
+  two-layer models over 64 timesteps): LSTM 3.87/4.71/5.13 ms in 0.6.0 →
+  1.01/1.50/2.52 ms at batch 8/32/128, GRU 3.33/4.40/5.31 →
+  0.99/1.49/2.47 ms (native cuDNN: about 0.5/0.6/1.7 and 0.3/0.3/1.0 ms).
+  Eager steps: LSTM at batch 128 121.6 → 4.9 ms. A three-layer LSTM with
+  dropout 0.3 took 1.22/1.86/3.52 ms. On a server CPU session at batch
+  32, eager LSTM steps took 21.7 ms instead of 361.5. The live suite from
+  the MacBook Guest has not been run on this release yet.
+- Results round differently from 0.6.0 in the last bits (about 1e-7
+  relative in float32, from the order of the sums; reFLOP and native cuDNN
+  differ by about 3e-4). They are the same from run to run, and match
+  PyTorch's own RNN to 1e-12 in float64. Gradients of gradients
+  (`create_graph=True`) work as before.
+- GPU memory: a kept CUDA graph of a stack holds more (106–428 MiB in these
+  runs against 38–172 MiB one layer at a time): each stream gets its own
+  cuBLAS workspace and memory pool. The capture's memory rule (half the
+  free GPU memory, the Guest's quota) still applies.
+- Owners: the new capability `rnn_sequence` (on by default) turns all of
+  this off with `capabilities = { rnn_sequence = false }` in `[ops]`, which
+  also gives back 0.6.0's exact results. With `rnn_fused = false` the
+  operations write the cells out instead of calling the fused kernels.
+- A captured program with one of these operations may be recorded as a
+  CUDA graph however few operations it has (ADR-076 asked for 32).
+
 ## 0.6.0 (2026-12-02)
 
 Captured steps replay as CUDA graphs on the GPU. Update the daemon; every

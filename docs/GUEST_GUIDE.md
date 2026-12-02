@@ -819,8 +819,8 @@ before.
 
 ## Recurrent layers
 
-`nn.LSTM` and `nn.GRU` on reFLOP tensors send each layer (each direction of
-a bidirectional layer) to the server as one operation, and one for its
+With reflopd 0.6.1 or newer, `nn.LSTM` and `nn.GRU` on reFLOP tensors send each
+layer (each direction of a bidirectional layer) to the server as one operation, and one for its
 backward, instead of a few operations per timestep. The server runs the
 timesteps itself. This covers any number of layers, `bidirectional`,
 `batch_first`, `bias=False`, unbatched input, a given initial state, dropout
