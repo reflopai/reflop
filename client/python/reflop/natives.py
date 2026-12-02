@@ -43,7 +43,19 @@ _TEXT = {
     "sdpa": "sdpa(Tensor query, Tensor key, Tensor value, bool is_causal=False, float? scale=None) -> Tensor",
     "sdpa_backward": "sdpa_backward(Tensor grad_out, Tensor query, Tensor key, Tensor value, bool is_causal=False, "
                      "float? scale=None) -> (Tensor, Tensor, Tensor)",
+    "lstm": "lstm(Tensor input, Tensor hx, Tensor cx, Tensor w_ih, Tensor w_hh, Tensor? b_ih=None, Tensor? b_hh=None, "
+            "bool reverse=False) -> (Tensor, Tensor, Tensor, Tensor, Tensor)",
+    "lstm_backward": "lstm_backward(Tensor? grad_output, Tensor? grad_hy, Tensor? grad_cy, Tensor input, Tensor hx, "
+                     "Tensor cx, Tensor w_ih, Tensor w_hh, Tensor output, Tensor cs, Tensor workspace, "
+                     "bool reverse=False) -> (Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor)",
+    "gru": "gru(Tensor input, Tensor hx, Tensor w_ih, Tensor w_hh, Tensor? b_ih=None, Tensor? b_hh=None, "
+           "bool reverse=False) -> (Tensor, Tensor, Tensor)",
+    "gru_backward": "gru_backward(Tensor? grad_output, Tensor? grad_hy, Tensor input, Tensor hx, Tensor w_ih, "
+                    "Tensor w_hh, Tensor output, Tensor workspace, bool reverse=False) "
+                    "-> (Tensor, Tensor, Tensor, Tensor, Tensor, Tensor)",
 }
+
+_RNN = ("lstm", "lstm_backward", "gru", "gru_backward")
 
 
 def _likes(ts):
@@ -78,6 +90,10 @@ def _meta_impl(name):
             return q.new_empty((*q.shape[:-1], v.shape[-1]))
         if name == "sdpa_backward":
             return tuple(t.new_empty(t.shape) for t in a[1:4])
+        if name in _RNN:
+            from . import rnn
+
+            return rnn.meta(name, a)
         raise NotImplementedError(name)
     return f
 
@@ -127,6 +143,10 @@ def _cpu_impl(name):
             rest = list(a[n:]) + [k.get("is_causal", False), k.get("scale")][len(a) - n:]
             f = attention.reference_backward if name == "sdpa_backward" else attention.reference
             return f(*a[:n], *rest[:2])
+        if name in _RNN:
+            from . import rnn
+
+            return rnn.REFERENCE[name](*a, **k)
         raise NotImplementedError(f"reflop::{name} has no CPU reference implementation")
     return f
 

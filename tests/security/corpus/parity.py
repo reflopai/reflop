@@ -455,6 +455,9 @@ STRICT = {
     # ADR-070: one shape family for every kernel the worker may pick; the
     # math path would broadcast batch dims.
     "reflop.sdpa.default", "reflop.sdpa_backward.default",
+    # ADR-077: exactly one nn.LSTM/GRU layer's shapes, nothing empty; the loop
+    # itself would broadcast a bias or run an empty batch.
+    "reflop.lstm.default", "reflop.lstm_backward.default", "reflop.gru.default", "reflop.gru_backward.default",
     # An empty head count or sequence is a SIGFPE in the CPU flash forward.
     "aten._scaled_dot_product_flash_attention_for_cpu.default",
     "aten._scaled_dot_product_flash_attention_for_cpu_backward.default",

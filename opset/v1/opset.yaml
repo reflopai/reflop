@@ -14430,3 +14430,185 @@ ops:
   impl: reflop
   cost: attention
   since: 1
+- id: 585
+  name: reflop.lstm.default
+  tier: 2
+  category: rnn
+  capability: rnn_sequence
+  flags:
+  - FUNC
+  - RESTRICTED
+  validator: rnn_sequence
+  devices:
+  - cuda
+  - cpu
+  schema:
+    args:
+    - name: input
+      type: Tensor
+    - name: hx
+      type: Tensor
+    - name: cx
+      type: Tensor
+    - name: w_ih
+      type: Tensor
+    - name: w_hh
+      type: Tensor
+    - name: b_ih
+      type: Tensor?
+      default: null
+    - name: b_hh
+      type: Tensor?
+      default: null
+    - name: reverse
+      type: bool
+      default: false
+    returns:
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    text: reflop::lstm(Tensor input, Tensor hx, Tensor cx, Tensor w_ih, Tensor w_hh, Tensor? b_ih=None, Tensor? b_hh=None,
+      bool reverse=False) -> (Tensor, Tensor, Tensor, Tensor, Tensor)
+  impl: reflop
+  cost: rnn
+  since: 1
+- id: 586
+  name: reflop.lstm_backward.default
+  tier: 2
+  category: rnn
+  capability: rnn_sequence
+  flags:
+  - FUNC
+  - RESTRICTED
+  validator: rnn_sequence
+  devices:
+  - cuda
+  - cpu
+  schema:
+    args:
+    - name: grad_output
+      type: Tensor?
+    - name: grad_hy
+      type: Tensor?
+    - name: grad_cy
+      type: Tensor?
+    - name: input
+      type: Tensor
+    - name: hx
+      type: Tensor
+    - name: cx
+      type: Tensor
+    - name: w_ih
+      type: Tensor
+    - name: w_hh
+      type: Tensor
+    - name: output
+      type: Tensor
+    - name: cs
+      type: Tensor
+    - name: workspace
+      type: Tensor
+    - name: reverse
+      type: bool
+      default: false
+    returns:
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    text: reflop::lstm_backward(Tensor? grad_output, Tensor? grad_hy, Tensor? grad_cy, Tensor input, Tensor hx, Tensor
+      cx, Tensor w_ih, Tensor w_hh, Tensor output, Tensor cs, Tensor workspace, bool reverse=False) -> (Tensor, Tensor,
+      Tensor, Tensor, Tensor, Tensor, Tensor)
+  impl: reflop
+  cost: rnn
+  since: 1
+- id: 587
+  name: reflop.gru.default
+  tier: 2
+  category: rnn
+  capability: rnn_sequence
+  flags:
+  - FUNC
+  - RESTRICTED
+  validator: rnn_sequence
+  devices:
+  - cuda
+  - cpu
+  schema:
+    args:
+    - name: input
+      type: Tensor
+    - name: hx
+      type: Tensor
+    - name: w_ih
+      type: Tensor
+    - name: w_hh
+      type: Tensor
+    - name: b_ih
+      type: Tensor?
+      default: null
+    - name: b_hh
+      type: Tensor?
+      default: null
+    - name: reverse
+      type: bool
+      default: false
+    returns:
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    text: reflop::gru(Tensor input, Tensor hx, Tensor w_ih, Tensor w_hh, Tensor? b_ih=None, Tensor? b_hh=None, bool
+      reverse=False) -> (Tensor, Tensor, Tensor)
+  impl: reflop
+  cost: rnn
+  since: 1
+- id: 588
+  name: reflop.gru_backward.default
+  tier: 2
+  category: rnn
+  capability: rnn_sequence
+  flags:
+  - FUNC
+  - RESTRICTED
+  validator: rnn_sequence
+  devices:
+  - cuda
+  - cpu
+  schema:
+    args:
+    - name: grad_output
+      type: Tensor?
+    - name: grad_hy
+      type: Tensor?
+    - name: input
+      type: Tensor
+    - name: hx
+      type: Tensor
+    - name: w_ih
+      type: Tensor
+    - name: w_hh
+      type: Tensor
+    - name: output
+      type: Tensor
+    - name: workspace
+      type: Tensor
+    - name: reverse
+      type: bool
+      default: false
+    returns:
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    text: reflop::gru_backward(Tensor? grad_output, Tensor? grad_hy, Tensor input, Tensor hx, Tensor w_ih, Tensor w_hh,
+      Tensor output, Tensor workspace, bool reverse=False) -> (Tensor, Tensor, Tensor, Tensor, Tensor, Tensor)
+  impl: reflop
+  cost: rnn
+  since: 1

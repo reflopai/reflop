@@ -250,12 +250,217 @@ def sdpa_backward(grad_out, query, key, value, is_causal=False, scale=None):
     dt = query.dtype
     return dq.to(dt).contiguous(), dk.to(dt).contiguous(), dv.to(dt).contiguous()
 
+# ---------------------------------------------------------------- recurrent sequences (ADR-077)
+#
+# reflop.lstm / reflop.gru run one layer and one direction of nn.LSTM or
+# nn.GRU over a whole (T, B, I) sequence, so the Guest sends one node where
+# the unrolled layer was ~30 per timestep. The loop below is fixed worker
+# code: the input projection of every timestep is one mm, then each step
+# runs mm(h, W_hhᵀ) and the cell. The forward returns the cell states and
+# gate workspace of every step, and the backward takes them back, as the
+# _thnn_fused_*_backward nodes of the unrolled layer did (ADR-067): the
+# validator fixes every shape and dtype, the cells read no indices, and a
+# forged value gives only wrong gradients. The backward runs the cell
+# backward and one mm per step, then the weight gradients, input gradient
+# and bias gradients over all steps as one mm or sum each.
+
+# Whether the _thnn_fused_* cell kernels may run: set by core.Session from
+# the ops reflopd enabled (the Owner's rnn_fused). Without them the cells are
+# written out as below, which is also the only form CPU workers have.
+RNN_FUSED = False
+RNN_CELL_OPS = ("aten._thnn_fused_lstm_cell.default", "aten._thnn_fused_lstm_cell_backward_impl.default",
+                "aten._thnn_fused_gru_cell.default", "aten._thnn_fused_gru_cell_backward.default")
+RNN_DTYPES = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+SEQUENCE_OPS = ("reflop.lstm.default", "reflop.lstm_backward.default", "reflop.gru.default",
+                "reflop.gru_backward.default")
+# The loop runs in the worker's Python, one iteration per timestep. An
+# unrolled layer needs a few nodes per step, so a graph could not hold more
+# than ~max_nodes / 30 steps (1,000,000 nodes by default); this is that
+# bound and more.
+MAX_STEPS = 1 << 20
+
+
+def _cells_fused(t) -> bool:
+    return RNN_FUSED and t.is_cuda
+
+
+def _lstm_cell(ig, hg, cx, b_ih, b_hh):
+    if _cells_fused(ig):
+        return aten._thnn_fused_lstm_cell(ig, hg, cx, b_ih, b_hh)
+    # aten/src/ATen/native/cuda/RNN.cu's math and workspace layout, as the
+    # client's decomposition records it (reflop/decomp.py).
+    gates = ig + hg
+    if b_ih is not None:
+        gates = gates + b_ih + b_hh
+    i, f, g, o = gates.chunk(4, 1)
+    i, f, g, o = i.sigmoid(), f.sigmoid(), g.tanh(), o.sigmoid()
+    cy = f * cx + i * g
+    return o * cy.tanh(), cy, torch.cat([i, f, g, o], 1)
+
+
+def _lstm_cell_backward(ghy, gcy, cx, cy, ws):
+    if _cells_fused(ws):
+        d, gcx, _ = aten._thnn_fused_lstm_cell_backward_impl(ghy, gcy, cx, cy, ws, False)
+        return d, gcx
+    i, f, g, o = ws.chunk(4, 1)
+    tcy = cy.tanh()
+    gcy = gcy + ghy * o * (1 - tcy * tcy)
+    go = ghy * tcy * o * (1 - o)
+    gi = gcy * g * i * (1 - i)
+    gf = gcy * cx * f * (1 - f)
+    gg = gcy * i * (1 - g * g)
+    return torch.cat([gi, gf, gg, go], 1), gcy * f
+
+
+def _gru_cell(ig, hg, hx, b_ih, b_hh):
+    if _cells_fused(ig):
+        return aten._thnn_fused_gru_cell(ig, hg, hx, b_ih, b_hh)
+    if b_ih is not None:
+        ig = ig + b_ih
+        hg = hg + b_hh
+    ir, iz, inn = ig.chunk(3, 1)
+    hr, hz, hn = hg.chunk(3, 1)
+    r = (ir + hr).sigmoid()
+    z = (iz + hz).sigmoid()
+    n = (inn + r * hn).tanh()
+    return n + z * (hx - n), torch.cat([r, z, n, hx, hn], 1)
+
+
+def _gru_cell_backward(ghy, ws):
+    if _cells_fused(ws):
+        return aten._thnn_fused_gru_cell_backward(ghy, ws, False)[:3]
+    r, z, n, hx, hn = ws.chunk(5, 1)
+    gn = ghy * (1 - z)
+    gz = ghy * (hx - n)
+    gin = gn * (1 - n * n)
+    gir = gin * hn * r * (1 - r)
+    giz = gz * z * (1 - z)
+    return torch.cat([gir, giz, gin], 1), torch.cat([gir, giz, gin * r], 1), ghy * z
+
+
+def _time_order(T: int, reverse: bool) -> list:
+    """Timesteps in the order the forward visits them."""
+    return list(range(T - 1, -1, -1)) if reverse else list(range(T))
+
+
+def _c(t):
+    return None if t is None else t.contiguous()
+
+
+def _project(x, w):
+    """x @ wᵀ for every timestep at once: (T, B, I) -> (T, B, G)."""
+    T, B, i = x.shape
+    return torch.mm(x.view(T * B, i), w.t()).view(T, B, w.shape[0])
+
+
+def _h_before(output, hx, reverse):
+    """h_{t-1} for every t (the state each step started from), in time order."""
+    if output.shape[0] == 1:
+        return hx.unsqueeze(0)
+    if reverse:
+        return torch.cat([output[1:], hx.unsqueeze(0)], 0)
+    return torch.cat([hx.unsqueeze(0), output[:-1]], 0)
+
+
+def _grad_out(grad_output, grad_hy, first):
+    """The gradient reaching the forward's last step, and a copy of
+    grad_output the loop may add into (never the Guest's tensor)."""
+    dy = grad_output.clone() if grad_output is not None else None
+    if dy is None:
+        return dy, grad_hy
+    return dy, dy[first] if grad_hy is None else dy[first] + grad_hy
+
+
+def _over_steps(d, a):
+    """dᵀ a summed over all T steps: (T, B, G), (T, B, K) -> (G, K)."""
+    T, B, G = d.shape
+    return torch.mm(d.view(T * B, G).t(), a.reshape(T * B, a.shape[2]))
+
+
+def _input_grads(d, x, w_ih):
+    """dx and dW_ih from the input-gate gradients d (T, B, G)."""
+    T, B, G = d.shape
+    return torch.mm(d.view(T * B, G), w_ih).view(T, B, x.shape[2]), _over_steps(d, x)
+
+
+def lstm(input, hx, cx, w_ih, w_hh, b_ih=None, b_hh=None, reverse=False):
+    x, h, c, w_ih, w_hh, b_ih, b_hh = (_c(t) for t in (input, hx, cx, w_ih, w_hh, b_ih, b_hh))
+    T = x.shape[0]
+    ig = _project(x, w_ih)
+    whT = w_hh.t()
+    ys, cs, ws = [None] * T, [None] * T, [None] * T
+    for t in _time_order(T, reverse):
+        h, c, ws[t] = _lstm_cell(ig[t], torch.mm(h, whT), c, b_ih, b_hh)
+        ys[t], cs[t] = h, c
+    del ig
+    return torch.stack(ys), h, c, torch.stack(cs), torch.stack(ws)
+
+
+def lstm_backward(grad_output, grad_hy, grad_cy, input, hx, cx, w_ih, w_hh, output, cs, workspace, reverse=False):
+    x, hx, cx, w_ih, w_hh, output, cs, ws = (_c(t) for t in (input, hx, cx, w_ih, w_hh, output, cs, workspace))
+    T, B, _ = x.shape
+    order = _time_order(T, reverse)[::-1]
+    dy, gh = _grad_out(_c(grad_output), _c(grad_hy), order[0])
+    if gh is None:
+        gh = hx.new_zeros(hx.shape)
+    gc = _c(grad_cy) if grad_cy is not None else cx.new_zeros(cx.shape)
+    dg = [None] * T
+    for k, t in enumerate(order):
+        prev = order[k + 1] if k + 1 < T else None
+        d, gc = _lstm_cell_backward(gh, gc, cs[prev] if prev is not None else cx, cs[t], ws[t])
+        dg[t] = d
+        # The next step's h gradient: its share of grad_output plus d W_hh.
+        gh = dy[prev].addmm_(d, w_hh) if prev is not None and dy is not None else torch.mm(d, w_hh)
+    d = torch.stack(dg)
+    del dg
+    dx, dw_ih = _input_grads(d, x, w_ih)
+    dw_hh = _over_steps(d, _h_before(output, hx, reverse))
+    db = d.sum((0, 1))
+    return dx, gh, gc, dw_ih, dw_hh, db, db.clone()
+
+
+def gru(input, hx, w_ih, w_hh, b_ih=None, b_hh=None, reverse=False):
+    x, h, w_ih, w_hh, b_ih, b_hh = (_c(t) for t in (input, hx, w_ih, w_hh, b_ih, b_hh))
+    T = x.shape[0]
+    ig = _project(x, w_ih)
+    whT = w_hh.t()
+    ys, ws = [None] * T, [None] * T
+    for t in _time_order(T, reverse):
+        h, ws[t] = _gru_cell(ig[t], torch.mm(h, whT), h, b_ih, b_hh)
+        ys[t] = h
+    del ig
+    return torch.stack(ys), h, torch.stack(ws)
+
+
+def gru_backward(grad_output, grad_hy, input, hx, w_ih, w_hh, output, workspace, reverse=False):
+    x, hx, w_ih, w_hh, output, ws = (_c(t) for t in (input, hx, w_ih, w_hh, output, workspace))
+    T = x.shape[0]
+    order = _time_order(T, reverse)[::-1]
+    dy, gh = _grad_out(_c(grad_output), _c(grad_hy), order[0])
+    if gh is None:
+        gh = hx.new_zeros(hx.shape)
+    dig, dhg = [None] * T, [None] * T
+    for k, t in enumerate(order):
+        prev = order[k + 1] if k + 1 < T else None
+        dig[t], dhg[t], ghx = _gru_cell_backward(gh, ws[t])
+        if prev is not None and dy is not None:
+            gh = dy[prev].add_(ghx).addmm_(dhg[t], w_hh)
+        else:
+            gh = torch.addmm(ghx, dhg[t], w_hh)
+    di, dh = torch.stack(dig), torch.stack(dhg)
+    del dig, dhg
+    dx, dw_ih = _input_grads(di, x, w_ih)
+    dw_hh = _over_steps(dh, _h_before(output, hx, reverse))
+    return dx, gh, dw_ih, dw_hh, di.sum((0, 1)), dh.sum((0, 1))
+
+
 IMPL = {
     "dataset_gather": dataset_gather, "bounds_check": bounds_check, "nonzero_count": nonzero_count,
     "mask_count": mask_count, "randperm_seeded": randperm_seeded, "fused_adam": fused_adam,
     "fused_adamw": fused_adamw, "fused_sgd": fused_sgd, "fused_adagrad": fused_adagrad,
     "amp_unscale_and_check": amp_unscale_and_check, "amp_update_scale": amp_update_scale,
     "sdpa": sdpa, "sdpa_backward": sdpa_backward,
+    "lstm": lstm, "lstm_backward": lstm_backward, "gru": gru, "gru_backward": gru_backward,
 }
 
 
@@ -330,7 +535,31 @@ def meta(name: str, pos, kw):
         return torch.empty((*q.shape[:-1], v.shape[-1]), dtype=q.dtype, device="meta")
     if short == "sdpa_backward":
         return tuple(torch.empty(t.shape, dtype=t.dtype, device="meta") for t in a[1:4])
+    # Shapes and dtypes are checked by validators.rnn_sequence_static first.
+    if short in ("lstm", "gru", "lstm_backward", "gru_backward"):
+        return rnn_meta(short, a)
     raise NotImplementedError(name)
+
+
+def rnn_meta(short, a):
+    """Output metas of the four recurrent ops (all contiguous, input's dtype)."""
+    backward = short.endswith("_backward")
+    lstm_ = short.startswith("lstm")
+    x, hx = (a[3], a[4]) if backward and lstm_ else (a[2], a[3]) if backward else (a[0], a[1])
+    T, B, i = x.shape
+    H = hx.shape[1]
+    G = (4 if lstm_ else 3) * H
+
+    def e(*shape):
+        return torch.empty(shape, dtype=x.dtype, device="meta")
+
+    if short == "lstm":
+        return e(T, B, H), e(B, H), e(B, H), e(T, B, H), e(T, B, G)
+    if short == "gru":
+        return e(T, B, H), e(B, H), e(T, B, 5 * H)
+    if short == "lstm_backward":
+        return e(T, B, i), e(B, H), e(B, H), e(G, i), e(G, H), e(G), e(G)
+    return e(T, B, i), e(B, H), e(G, i), e(G, H), e(G), e(G)
 
 
 # The fused kernels walk every list with params[i]'s size and dtype; PyTorch

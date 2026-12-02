@@ -3223,3 +3223,101 @@ bit for bit 0.4.5's. Tests:
 indices, scalars, value checks, freed inputs, training bit for bit with
 dropout, device-bound programs), the arange cases in
 `test_executor_plans.py`, `TestCUDAGraphsSwitch`.
+
+## ADR-077: One node per recurrent layer, run by a fixed worker loop
+
+**Context.** PyTorch runs `nn.LSTM` and `nn.GRU` on a PrivateUse1 device one
+timestep at a time: per step a matmul for the input, one for the hidden
+state and the fused cell (ADR-067), and their backwards, about 30 recorded
+ops. The live suite's two-layer LSTM (64 steps, hidden 128) sends 2,032
+nodes per captured step. With CUDA graphs (ADR-076) the host no longer sets
+the pace, the GPU does: the kernels are tiny (one per step and op), and a
+captured LSTM step at batch 128 took 5.3 ms on an RTX 5070 against 1.7 ms
+for native cuDNN. Eager steps took 130-140 ms, almost all of it the client
+recording ops. `_cudnn_rnn` stays BANNED (ADR-051: its reserve buffer cannot
+be sized before it runs). PERFORMANCE.md E4 proposed a fixed-purpose
+sequence op; the user chose (2026-12-03) the variant whose backward takes
+the forward's saved state back from the Guest, and accepted results that
+differ from 0.6.0's at float32 rounding level.
+
+**Decision.**
+
+- Four reflop-native ops, Tier 2 capability `rnn_sequence` (on by default,
+  CPU and GPU): `reflop.lstm(input, hx, cx, w_ih, w_hh, b_ih?, b_hh?,
+  reverse)` returns the output (T, B, H), the last h and c, every step's
+  cell state (T, B, H) and gate workspace (T, B, 4H);
+  `reflop.lstm_backward(grad_output?, grad_hy?, grad_cy?, input, hx, cx,
+  w_ih, w_hh, output, cs, workspace, reverse)` returns the gradients of the
+  input, hx, cx, both weights and both biases. `reflop.gru` and
+  `reflop.gru_backward` are the same with no cell state and a (T, B, 5H)
+  workspace. One node is one layer in one direction.
+- The worker runs a fixed loop (`natives.py`): the input projection of all
+  T steps as one mm, then per step mm(h, W_hhᵀ) and the cell; the backward
+  runs per step the cell backward and one addmm into its own copy of
+  grad_output, then dW_ih, dW_hh, dx and the bias gradients over all steps
+  as one mm or sum each. The cells are PyTorch's `_thnn_fused_*` CUDA
+  kernels when the session has them (the Owner's `rnn_fused`), else
+  written out with elementwise ops, as a CPU worker always does. Every
+  argument is made contiguous first.
+- The backward takes the cell states and workspace back from the Guest, as
+  the unrolled layer's `_thnn_fused_*_backward` nodes always did (ADR-067).
+  The validator (`rnn_sequence`) fixes every shape and the dtype: a 3-D
+  float16/bfloat16/float32/float64 input with T, B, I, H >= 1 and T <=
+  2**20, weights (G·H, I) and (G·H, H), states (B, H), both biases or none.
+  The cells read no indices, so a forged state of the right shape gives
+  wrong gradients and nothing else.
+- V5 counts what the loop holds besides its outputs (`cost._rnn_workspace`):
+  the input projection, each step's outputs until they are stacked (the
+  backward: its grad_output copy, the gate gradients twice, the h stack), a
+  contiguous copy of every non-contiguous argument, one step's temporaries,
+  16 MiB of allocator rounding and, on a GPU, the 32 MiB workspace PyTorch's
+  cuBLAS takes for each GEMM call. FLOPs count the matmuls and ~10
+  elementwise ops per gate element.
+- The client (`reflop/rnn.py`) intercepts `torch._VF.lstm`/`gru` in
+  `__torch_function__`. Dropout between layers, the bidirectional
+  concatenation, `batch_first` and the autocast casts stay ordinary
+  recorded ops, in PyTorch's order. The backward goes through an autograd
+  Function that passes None for outputs autograd did not reach; with
+  `create_graph=True` it records the unrolled layer's gradients instead, so
+  double backward works. Packed sequences, `proj_size`, empty dimensions,
+  mixed dtypes and servers without the ops keep PyTorch's unrolled path.
+- A program with one of these nodes may be recorded as a CUDA graph
+  (ADR-076) however few nodes it has: each node launches a few kernels per
+  timestep. The timed trial still decides.
+
+**Alternatives.** The backward running the forward again instead of taking
+the states from the Guest (what ADR-070 chose for attention, whose kernels
+crashed on forged state): ~1.5x slower on the RNN part and no safer here,
+since the cell kernels already take a Guest's workspace. `_cudnn_rnn`: still
+unsizable. A general bounded loop construct in FlopIR (PERFORMANCE.md E4
+"Scan"): a protocol and validator change for one model family. One node
+for a whole multi-layer stack, with layer k+1 running a few steps behind
+layer k on a second stream: measured 11-34 % faster than one node per
+layer, but RNG inside a native op for the dropout between layers, streams
+in the worker and a larger op; left for later (PERFORMANCE.md E4).
+
+**Consequences.** Results are not bit for bit 0.6.0's: the batched input
+projection and the weight gradients summed by one GEMM round differently,
+by 2e-7 to 6e-7 relative in float32 (reFLOP and native cuDNN differ by
+2e-4 to 5e-4, cuDNN uses TF32). They are deterministic. In float64 the ops
+match PyTorch's own RNN to 1e-15. Speed (RTX 5070, in-process worker, CUDA
+graphs on, the live suite's training step with SGD momentum): captured LSTM
+3.83/4.76/5.31 -> 1.37/1.89/2.59 ms at batch 8/32/128, GRU 3.47/4.41/5.41 ->
+1.39/1.70/2.56 ms; eager LSTM 134-141 -> 4.7-5.2 ms, GRU 129-137 -> 4.5-4.6
+ms. In a sandboxed throwaway reflopd (Guest on the same machine over TLS)
+the same: captured LSTM 3.87/4.71/5.13 -> 1.38/1.82/2.49 ms, GRU
+3.33/4.40/5.31 -> 1.30/1.68/2.61 ms, eager LSTM at batch 128 121.6 -> 4.9
+ms; on its server CPU session at batch 32, captured LSTM 33.5 -> 20.7 ms and
+GRU 30.4 -> 16.6 ms, eager 361.5 -> 21.7 and 351.4 -> 18.2 ms. The worker's
+seccomp filter needed no change. The worker records the new programs (54-57
+nodes instead of 2,032-2,283) as CUDA graphs and keeps them (LSTM b128 4.35
+-> 2.53 ms per execute); a kept graph holds 64-168 MiB, against 38-114 MiB
+for the unrolled programs, since the loop's step outputs and the cuBLAS
+workspace sit in its pool. Owners who want the unrolled path (and
+0.6.0's exact results) turn `rnn_sequence` off. Tests:
+`tests/security/corpus/test_rnn_sequence.py` (against PyTorch, every
+validator rejection, forged and expanded states, V5, FLOPs),
+`test_rnn_sequence_cuda.py` (fused and written-out cells, V5 against the
+measured peak, a CUDA worker, the client, captured training as a CUDA graph
+bit for bit), `tests/client/test_rnn.py`, the shim's autocast, parity seeds,
+`graphgen.rnn_case` (`REFLOP_FUZZ_GEN=rnn`), `TestRNNSequenceSwitch`.

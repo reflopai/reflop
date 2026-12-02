@@ -817,6 +817,28 @@ Fused kernels round differently from the math path. A session opened with
 math results exactly. Gradients of gradients (`create_graph=True`) work as
 before.
 
+## Recurrent layers
+
+`nn.LSTM` and `nn.GRU` on reFLOP tensors send each layer (each direction of
+a bidirectional layer) to the server as one operation, and one for its
+backward, instead of a few operations per timestep. The server runs the
+timesteps itself. This covers any number of layers, `bidirectional`,
+`batch_first`, `bias=False`, unbatched input, a given initial state, dropout
+between layers and autocast. Packed sequences (`pack_padded_sequence`),
+`proj_size` and inputs whose dtype differs from the weights' run one
+timestep at a time, as before. The Owner can turn it off (`rnn_sequence`).
+
+In the 3 December measurements (RTX 5070, the live suite's two-layer
+LSTM and GRU over 64 steps), a captured training step took 1.4–2.6 ms
+instead of 3.5–5.4 ms at batch 8 to 128 (native: 0.3–1.7 ms), and an eager
+step about 5 ms instead of 130–140 ms. On a server CPU session an eager
+LSTM step at batch 32 took 27 ms instead of 383.
+
+The results round slightly differently from one timestep at a time (about
+1e-7 relative in float32, from the order of the sums); they are the same
+from run to run. Gradients of gradients (`create_graph=True`) work as
+before.
+
 ## What works and what does not
 
 Works, tested against local training: MLPs, CNNs (ResNet-18), transformers

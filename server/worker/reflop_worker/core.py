@@ -27,7 +27,8 @@ from .ops_generated import OPS
 from .safetensors import MAX_HEADER, RESERVED, SafetensorsError, flat, parse_header, resolved
 
 # Tier 2 capability keys and how to detect them on a device.
-CAPABILITY_KEYS = ("linalg", "complex", "fp8", "rnn_fused", "ctc", "cdist_backward", "fused_attention")
+CAPABILITY_KEYS = ("linalg", "complex", "fp8", "rnn_fused", "ctc", "cdist_backward", "fused_attention",
+                   "rnn_sequence")
 
 
 def torch_device(d: gpb.Device) -> torch.device:
@@ -38,7 +39,7 @@ def torch_device(d: gpb.Device) -> torch.device:
 
 def detect_capabilities(device: torch.device, allowed: set[str] | None) -> list[str]:
     # timed_execute is not a Tier 2 group: Execute.timed is always understood.
-    caps = {"linalg", "complex", "ctc", "cdist_backward", "timed_execute"}
+    caps = {"linalg", "complex", "ctc", "cdist_backward", "timed_execute", "rnn_sequence"}
     if device.type == "cuda":
         caps.add("rnn_fused")  # the _thnn_fused_* cells have CUDA kernels only
         major, minor = torch.cuda.get_device_capability(device)
@@ -154,6 +155,13 @@ class Session:
         self.caps = detect_capabilities(self.device, allowed)
         self.enabled = enabled_ops(self.device, self.caps, list(init.enabled_op_ids))
         self.enabled_set = frozenset(self.enabled)
+        if self.device.type == "cuda":
+            # reflop.lstm/gru (ADR-077) run the fused cell kernels only where
+            # the session has them (reflopd drops them when the Owner turns
+            # rnn_fused off); otherwise their loop writes the cells out, as a
+            # CPU worker always does.
+            names = {OPS[i].name for i in self.enabled}
+            natives.RNN_FUSED = all(n in names for n in natives.RNN_CELL_OPS)
         self.builder = Builder(self.limits, self.enabled_set, frozenset(self.caps), self.gdevice)
         self.handles = HandleTable(self.limits.max_handles_per_session or (1 << 22))
         self.datasets: dict = {}

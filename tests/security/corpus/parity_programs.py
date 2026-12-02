@@ -396,6 +396,25 @@ def DIRECT():
                 Call("reflop.sdpa.default", [q, k, k, causal, 0.5]),
                 Call("reflop.sdpa_backward.default", [go, q, k, v, causal, None]),
                 Call("reflop.sdpa_backward.default", [go.new_ones(2, 3, 4, 8), q, k, k, causal, 0.5])]
+    # reflop.lstm/gru(_backward) (ADR-077): the CPU parity device records
+    # them for every nn.LSTM/GRU, but take seeds that cover every argument.
+    T_, B_, I_, H_ = 3, 2, 4, 5
+    x, h, c = _g(T_, B_, I_), _g(B_, H_, seed=1), _g(B_, H_, seed=2)
+    y, gy = _g(T_, B_, H_, seed=3), _g(T_, B_, H_, seed=4)
+    for G, cell in ((4, "lstm"), (3, "gru")):
+        wi, wh, bi, bh = _g(G * H_, I_, seed=5), _g(G * H_, H_, seed=6), _g(G * H_, seed=7), _g(G * H_, seed=8)
+        ws = _g(T_, B_, (G if cell == "lstm" else 5) * H_, seed=9).sigmoid()
+        for rev in (False, True):
+            if cell == "lstm":
+                out += [Call("reflop.lstm.default", [x, h, c, wi, wh, bi, bh, rev]),
+                        Call("reflop.lstm.default", [x, h, c, wi, wh, None, None, rev]),
+                        Call("reflop.lstm_backward.default", [gy, h, c, x, h, c, wi, wh, y, y.tanh(), ws, rev]),
+                        Call("reflop.lstm_backward.default", [None, None, None, x, h, c, wi, wh, y, y, ws, rev])]
+            else:
+                out += [Call("reflop.gru.default", [x, h, wi, wh, bi, bh, rev]),
+                        Call("reflop.gru.default", [x, h, wi, wh, None, None, rev]),
+                        Call("reflop.gru_backward.default", [gy, h, x, h, wi, wh, y, ws, rev]),
+                        Call("reflop.gru_backward.default", [gy, None, x, h, wi, wh, y, ws, rev])]
     # Composites the client sends whole (GH#87): PyTorch decomposes them
     # before the dispatcher, so no program records them.
     xp, y, y2, vv = _g(2, 3, 6), _g(3, 4), _g(3, 4, seed=1), _g(4, seed=2)
