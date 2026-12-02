@@ -501,9 +501,11 @@ capabilities = { fp8 = false }   # Tier 2 groups (linalg, complex, fp8, rnn_fuse
                                  # (on by default): a GPU worker may replay a Guest's
                                  # captured step as a CUDA graph when that is faster,
                                  # for more GPU memory (see CUDA graphs below, ADR-076).
-                                 # rnn_sequence (on by default): a Guest's LSTM/GRU layer
-                                 # is one operation the worker runs in a fixed loop
-                                 # (ADR-077); off, it is sent one timestep at a time
+                                 # rnn_sequence (on by default, 0.6.1): a Guest's LSTM/GRU
+                                 # layer is one operation the worker runs in a fixed loop
+                                 # (ADR-077), and a stack of 2-16 layers is one operation
+                                 # whose layers overlap inside CUDA graphs (ADR-078); off,
+                                 # it is sent one timestep at a time, as in 0.6.0
 
 [numerics]
 tf32_matmul = false
@@ -545,8 +547,12 @@ recorded only if it fits in half the GPU's free memory and in the Guest's
 `--device-memory` quota. In that run, captured LSTM and GRU steps took about
 half the time on the server (LSTM at batch 128: 10.5 → 5.0 ms), and CNN and
 attention steps at batch 8 and 32 took 23–41 % less time on the Guest; GPT,
-ResNet-18 and the U-Net were not recorded. To give the memory back, turn it
-off in `[ops]` and restart reflopd (`reflopd stop && reflopd up`):
+ResNet-18 and the U-Net were not recorded. Since 0.6.1 a graph of a Guest's
+LSTM or GRU stack holds more (106–428 MiB in the 0.6.1 measurements, against
+38–172 MiB one layer at a time): each layer's stream gets its own cuBLAS
+workspace and memory pool. `rnn_sequence = false` gives that back. To give the
+memory of all graphs back, turn them off in `[ops]` and restart reflopd
+(`reflopd stop && reflopd up`):
 
 ```toml
 [ops]

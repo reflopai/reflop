@@ -58,7 +58,7 @@ python3 train.py
 
 > [!IMPORTANT]
 > **The server never runs Guest code.** It accepts graphs over a closed set of
-> 582 operators (571 PyTorch overloads, 11 reFLOP-native), validates them, and
+> 592 operators (571 PyTorch overloads, 21 reFLOP-native), validates them, and
 > runs them in a sandboxed worker.
 >
 > No request can say "delete a file", "open a
@@ -329,11 +329,14 @@ Guest on another machine over the network.
   launches them together, after timing both ways, so a step of many small
   operations no longer waits on the server launching each one (ADR-076).
 
-- **LSTM and GRU are the slowest**
+- **LSTM and GRU were the slowest, and 0.6.1 speeds them up**
 
-  The gap is mostly GPU time: one fused cell
-  per timestep, where native PyTorch runs cuDNN's kernel over the whole
-  sequence.
+  In this 0.6.0 run they ran one fused cell per timestep, where native
+  PyTorch runs cuDNN's kernel over the whole sequence. Since **0.6.1** each
+  LSTM or GRU layer is one operation, and a stack of layers is one operation
+  whose layers overlap on the GPU (ADR-077, ADR-078). On the Owner, a captured
+  two-layer LSTM step at batch 128 took **2.5 ms** instead of 5.1 ms (native
+  cuDNN: 1.7 ms). See [recurrent layers](docs/GUEST_GUIDE.md#recurrent-layers).
 
 - **Very short steps are bound by the request**
 

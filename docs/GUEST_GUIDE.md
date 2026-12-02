@@ -425,8 +425,10 @@ speed it measured, and a short tip where one way of training costs much more
 than another. With the Guest on the Owner's own machine (a
 0.3 ms round trip), a transformer at batch 32 kept 53% with capture and data on
 the server. With reflopd 0.4.4, an LSTM kept 1.6%, slowed down by reFLOP's cost
-per operation, not by the network; 0.4.5's fused LSTM and GRU cells and 0.6.0's
-CUDA graphs cut that cost (see [Measuring throughput](#measuring-throughput)).
+per operation, not by the network; 0.4.5's fused LSTM and GRU cells, 0.6.0's
+CUDA graphs and 0.6.1's one operation per layer cut that cost (see
+[Measuring throughput](#measuring-throughput) and
+[Recurrent layers](#recurrent-layers)).
 
 The native time comes from the Owner's reflopd, which trains its own copy of
 the same model on the GPU, so nothing runs on your machine's GPU (you need
@@ -458,9 +460,12 @@ autoencoder 64%, MLP 44%, LoRA 43%, LSTM 34% and GRU 21%. At batch 8 and 32,
 where the server's cost per operation weighs more, the
 [CUDA graphs](#cuda-graphs-on-the-server) of 0.6.0 count most: captured
 attention kept 65–66% (0.4.5: 39%) and the CNN 61–65% (0.4.5: 41–44%).
-LSTM and GRU run one timestep at a time; a captured step takes 2.7–6.1× less
-time than in 0.4.5 (LSTM at batch 128: 19.2 → 5.0 ms), from the CUDA graphs
-together with 0.4.6's and 0.5.1's changes. Steps under about 0.5 ms
+LSTM and GRU still ran one timestep at a time in 0.6.0; a captured step took
+2.7–6.1× less time than in 0.4.5 (LSTM at batch 128: 19.2 → 5.0 ms), from the
+CUDA graphs together with 0.4.6's and 0.5.1's changes. 0.6.1 runs each layer
+as one operation and cuts them further (see
+[Recurrent layers](#recurrent-layers)); the live suite has not been rerun
+from another machine since. Steps under about 0.5 ms
 (MLP, LoRA) are bound by the request rather than the GPU. Uploading inputs
 every step was bound by the network (about 10 MiB/s, 4.0 ms round trip;
 reFLOP moved data as fast as plain ssh over the same link) and kept 0.2–76%.
@@ -834,11 +839,13 @@ and of a three-layer one with dropout from 2.1 to 1.2 ms (less at batch 128,
 where the GPU is already busy). Its dropout masks are drawn on your client
 exactly as PyTorch draws them. The Owner can turn it off (`rnn_sequence`).
 
-In the 3 December measurements (RTX 5070, the live suite's two-layer
-LSTM and GRU over 64 steps), a captured training step took 1.4–2.6 ms
-instead of 3.5–5.4 ms at batch 8 to 128 (native: 0.3–1.7 ms), and an eager
-step about 5 ms instead of 130–140 ms. On a server CPU session an eager
-LSTM step at batch 32 took 27 ms instead of 383.
+In the 0.6.1 measurements (RTX 5070, the Guest on the same machine, the live
+suite's two-layer LSTM and GRU over 64 steps), a captured training step took
+1.0–2.5 ms instead of 3.3–5.3 ms in 0.6.0 at batch 8 to 128 (native cuDNN:
+0.3–1.7 ms), and an eager LSTM step at batch 128 4.9 ms instead of 122. On a
+server CPU session an eager LSTM step at batch 32 took 22 ms instead of 362.
+A kept CUDA graph of a stack holds more GPU memory than one of single layers
+(106–428 MiB against 38–172 MiB in these runs).
 
 The results round slightly differently from one timestep at a time (about
 1e-7 relative in float32, from the order of the sums); they are the same
