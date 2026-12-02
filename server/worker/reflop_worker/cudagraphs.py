@@ -382,6 +382,13 @@ class GraphCache:
                 if self.stream is None:
                     self.stream = torch.cuda.Stream(dev)
                 side = self.stream
+                # A stack of recurrent layers (ADR-078) runs its layers on
+                # streams of their own inside the graph; make them now, outside
+                # the capture, and run the warm-up the same way.
+                layers = natives.stack_layers(prog)
+                if layers > 1:
+                    natives.prepare_streams(dev, layers - 1, avoid=[side, torch.cuda.current_stream(dev)])
+                natives.OVERLAP = layers > 1
                 side.wait_stream(torch.cuda.current_stream(dev))
                 with torch.cuda.stream(side):
                     for _ in range(2):  # warm-up: lazy initialization must not happen inside the capture
@@ -402,6 +409,7 @@ class GraphCache:
             _log(f"{prog.graph_hash[:4].hex()}: not recorded ({type(err).__name__}: {str(err)[:200]})")
             return False
         finally:
+            natives.OVERLAP = False
             # Warm-up and capture must not advance the Guest's random streams.
             torch.set_rng_state(cpu_rng)
             torch.cuda.set_rng_state(cuda_rng, dev)

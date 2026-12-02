@@ -458,6 +458,9 @@ STRICT = {
     # ADR-077: exactly one nn.LSTM/GRU layer's shapes, nothing empty; the loop
     # itself would broadcast a bias or run an empty batch.
     "reflop.lstm.default", "reflop.lstm_backward.default", "reflop.gru.default", "reflop.gru_backward.default",
+    # ADR-078: a stack's shapes as above, 2-16 layers, masks one per gap.
+    "reflop.lstm_stack.default", "reflop.lstm_stack_backward.default", "reflop.gru_stack.default",
+    "reflop.gru_stack_backward.default",
     # An empty head count or sequence is a SIGFPE in the CPU flash forward.
     "aten._scaled_dot_product_flash_attention_for_cpu.default",
     "aten._scaled_dot_product_flash_attention_for_cpu_backward.default",

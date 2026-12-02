@@ -10,6 +10,8 @@ calls the kernels refuse that no mutation of a seed makes."""
 
 from __future__ import annotations
 
+import itertools
+
 import torch
 import torch.nn.functional as F
 from parity import flat_tensors
@@ -415,6 +417,29 @@ def DIRECT():
                         Call("reflop.gru.default", [x, h, wi, wh, None, None, rev]),
                         Call("reflop.gru_backward.default", [gy, h, x, h, wi, wh, y, ws, rev]),
                         Call("reflop.gru_backward.default", [gy, None, x, h, wi, wh, y, ws, rev])]
+    # reflop.lstm_stack/gru_stack(_backward) (ADR-078): two layers, with and
+    # without biases and dropout masks.
+    L_ = 2
+    hL, cL = _g(L_, B_, H_, seed=10), _g(L_, B_, H_, seed=11)
+    yL = _g(L_ - 1, T_, B_, H_, seed=12)
+    mk = [_g(T_, B_, H_, seed=13) > 0]
+    for G, cell in ((4, "lstm"), (3, "gru")):
+        W = (G if cell == "lstm" else 5) * H_
+        wsL = _g(L_, T_, B_, W, seed=14).sigmoid()
+        csL = _g(L_, T_, B_, H_, seed=15)
+        for bias, (p_, m_) in itertools.product((True, False), ((0.0, []), (0.5, mk))):
+            w = []
+            for k in range(L_):
+                w += [_g(G * H_, I_ if k == 0 else H_, seed=20 + k), _g(G * H_, H_, seed=30 + k)]
+                if bias:
+                    w += [_g(G * H_, seed=40 + k), _g(G * H_, seed=50 + k)]
+            if cell == "lstm":
+                out += [Call("reflop.lstm_stack.default", [x, hL, cL, w, bias, p_, m_]),
+                        Call("reflop.lstm_stack_backward.default", [gy, hL, None, x, hL, cL, w, bias, p_, m_, y, yL,
+                                                                    csL, wsL])]
+            else:
+                out += [Call("reflop.gru_stack.default", [x, hL, w, bias, p_, m_]),
+                        Call("reflop.gru_stack_backward.default", [gy, None, x, hL, w, bias, p_, m_, y, yL, wsL])]
     # Composites the client sends whole (GH#87): PyTorch decomposes them
     # before the dispatcher, so no program records them.
     xp, y, y2, vv = _g(2, 3, 6), _g(3, 4), _g(3, 4, seed=1), _g(4, seed=2)

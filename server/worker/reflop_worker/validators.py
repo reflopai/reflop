@@ -643,6 +643,72 @@ def rnn_sequence_static(node, a):
             _rnn_tensor(node, n, a[n], dt, shape)
 
 
+def rnn_stack_static(node, a):
+    """reflop.lstm_stack, reflop.gru_stack and their backwards (ADR-078): a
+    unidirectional nn.LSTM/GRU of L layers, 2 <= L <= natives.MAX_LAYERS,
+    with every shape fixed as for one layer (rnn_sequence_static), the
+    weights in nn.Module order (w_ih, w_hh[, b_ih, b_hh] per layer), and
+    either no dropout masks or one bool (T, B, H) mask per gap between
+    layers."""
+    from . import natives
+
+    name = node.op.name
+    lstm = name.startswith("reflop.lstm")
+    x, hx = a["input"], a["hx"]
+    if not _is_t(x) or x.dim() != 3:
+        raise _bad(node, "input must be a 3-D tensor (sequence, batch, features)")
+    if x.dtype not in natives.RNN_DTYPES:
+        raise _bad(node, f"input must be float16, bfloat16, float32 or float64, got {x.dtype}")
+    if not _is_t(hx) or hx.dim() != 3:
+        raise _bad(node, "hx must be a 3-D tensor (layers, batch, hidden)")
+    T, B, i = x.shape
+    L, _, H = hx.shape
+    if not 2 <= L <= natives.MAX_LAYERS:
+        raise _bad(node, f"{L} layers; a stack has 2 to {natives.MAX_LAYERS}")
+    if min(T, B, i, H) < 1:
+        raise _bad(node, f"every dim must be at least 1: input {list(x.shape)}, hx {list(hx.shape)}")
+    if T > natives.MAX_STEPS:
+        raise _bad(node, f"{T} timesteps; the limit is {natives.MAX_STEPS}")
+    G = (4 if lstm else 3) * H
+    dt = x.dtype
+    _rnn_tensor(node, "hx", hx, dt, (L, B, H))
+    if lstm:
+        _rnn_tensor(node, "cx", a["cx"], dt, (L, B, H))
+    bias = a["has_biases"]
+    if not isinstance(bias, bool):
+        raise _bad(node, "has_biases must be a constant bool")
+    weights = a["weights"]
+    per = 4 if bias else 2
+    if not isinstance(weights, list) or len(weights) != L * per:
+        raise _bad(node, f"weights must hold {L * per} tensors for {L} layers, has_biases={bias}")
+    for k in range(L):
+        w = weights[k * per:(k + 1) * per]
+        _rnn_tensor(node, f"layer {k} w_ih", w[0], dt, (G, i if k == 0 else H))
+        _rnn_tensor(node, f"layer {k} w_hh", w[1], dt, (G, H))
+        if bias:
+            _rnn_tensor(node, f"layer {k} b_ih", w[2], dt, (G,))
+            _rnn_tensor(node, f"layer {k} b_hh", w[3], dt, (G,))
+    masks = a["masks"]
+    if not isinstance(masks, list) or len(masks) not in (0, L - 1):
+        raise _bad(node, f"masks must be empty or hold {L - 1} tensors")
+    for k, m in enumerate(masks):
+        _rnn_tensor(node, f"mask {k}", m, torch.bool, (T, B, H))
+    # dropout may be a runtime scalar, which V4 sees as a placeholder: the
+    # loop checks it (natives._scale) before using it.
+    if name.endswith("_backward.default"):
+        shapes = {"output": (T, B, H), "ys": (L - 1, T, B, H), "workspace": (L, T, B, G if lstm else 5 * H)}
+        if lstm:
+            shapes["cs"] = (L, T, B, H)
+        for n, shape in shapes.items():
+            _rnn_tensor(node, n, a[n], dt, shape)
+        optional = {"grad_output": (T, B, H), "grad_hy": (L, B, H)}
+        if lstm:
+            optional["grad_cy"] = (L, B, H)
+        for n, shape in optional.items():
+            if a[n] is not None:
+                _rnn_tensor(node, n, a[n], dt, shape)
+
+
 def dataset_gather_static(node, a):
     _check_index_dtype(node, a["indices"])
     if a["indices"].dim() != 1:
@@ -673,7 +739,7 @@ STATIC = {
     "int_mm": int_mm_static, "linalg": linalg_static, "scaled_mm": scaled_mm_static,
     "ctc": ctc_static, "foreach_lengths": foreach_lengths_static,
     "fused_optim": fused_optim_static, "dataset_gather": dataset_gather_static, "alloc": alloc_static,
-    "sdpa": sdpa_static, "rnn_sequence": rnn_sequence_static,
+    "sdpa": sdpa_static, "rnn_sequence": rnn_sequence_static, "rnn_stack": rnn_stack_static,
 }
 
 RUNTIME = {

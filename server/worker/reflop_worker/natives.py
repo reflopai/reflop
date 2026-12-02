@@ -271,8 +271,10 @@ RNN_FUSED = False
 RNN_CELL_OPS = ("aten._thnn_fused_lstm_cell.default", "aten._thnn_fused_lstm_cell_backward_impl.default",
                 "aten._thnn_fused_gru_cell.default", "aten._thnn_fused_gru_cell_backward.default")
 RNN_DTYPES = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+STACK_OPS = ("reflop.lstm_stack.default", "reflop.lstm_stack_backward.default", "reflop.gru_stack.default",
+             "reflop.gru_stack_backward.default")
 SEQUENCE_OPS = ("reflop.lstm.default", "reflop.lstm_backward.default", "reflop.gru.default",
-                "reflop.gru_backward.default")
+                "reflop.gru_backward.default", *STACK_OPS)
 # The loop runs in the worker's Python, one iteration per timestep. An
 # unrolled layer needs a few nodes per step, so a graph could not hold more
 # than ~max_nodes / 30 steps (1,000,000 nodes by default); this is that
@@ -338,9 +340,27 @@ def _gru_cell_backward(ghy, ws):
     return torch.cat([gir, giz, gin], 1), torch.cat([gir, giz, gin * r], 1), ghy * z
 
 
-def _time_order(T: int, reverse: bool) -> list:
-    """Timesteps in the order the forward visits them."""
-    return list(range(T - 1, -1, -1)) if reverse else list(range(T))
+# The loop runs in chunks of RNN_CHUNK timesteps: a chunk's input
+# projection is one mm, and in a stack (reflop.lstm_stack) layer k+1 takes
+# layer k's chunk as soon as it is done. One layer alone (reflop.lstm) runs
+# the same chunks, so both give the same results bit for bit.
+RNN_CHUNK = 8
+MAX_LAYERS = 16
+# Set by cudagraphs around the warm-up and capture of a CUDA graph (ADR-078):
+# a stack then runs its layers on streams of their own (SIDE), each a chunk
+# behind the layer below. Every other execute runs them one after another on
+# the current stream, with the same kernels on the same data.
+OVERLAP = False
+SIDE: dict = {}  # device index -> side streams, made by prepare_streams before a capture
+
+
+def chunk_len(T: int) -> int:
+    return max(1, min(RNN_CHUNK, T // RNN_CHUNK))
+
+
+def _chunks(T: int) -> list:
+    K = chunk_len(T)
+    return [(lo, min(T, lo + K)) for lo in range(0, T, K)]
 
 
 def _c(t):
@@ -348,9 +368,9 @@ def _c(t):
 
 
 def _project(x, w):
-    """x @ wᵀ for every timestep at once: (T, B, I) -> (T, B, G)."""
-    T, B, i = x.shape
-    return torch.mm(x.view(T * B, i), w.t()).view(T, B, w.shape[0])
+    """x @ wᵀ for a run of timesteps: (n, B, I) -> (n, B, G)."""
+    n, B, i = x.shape
+    return torch.mm(x.view(n * B, i), w.t()).view(n, B, w.shape[0])
 
 
 def _h_before(output, hx, reverse):
@@ -362,96 +382,396 @@ def _h_before(output, hx, reverse):
     return torch.cat([hx.unsqueeze(0), output[:-1]], 0)
 
 
-def _grad_out(grad_output, grad_hy, first):
-    """The gradient reaching the forward's last step, and a copy of
-    grad_output the loop may add into (never the Guest's tensor)."""
-    dy = grad_output.clone() if grad_output is not None else None
-    if dy is None:
-        return dy, grad_hy
-    return dy, dy[first] if grad_hy is None else dy[first] + grad_hy
-
-
 def _over_steps(d, a):
     """dᵀ a summed over all T steps: (T, B, G), (T, B, K) -> (G, K)."""
     T, B, G = d.shape
     return torch.mm(d.view(T * B, G).t(), a.reshape(T * B, a.shape[2]))
 
 
-def _input_grads(d, x, w_ih):
-    """dx and dW_ih from the input-gate gradients d (T, B, G)."""
-    T, B, G = d.shape
-    return torch.mm(d.view(T * B, G), w_ih).view(T, B, x.shape[2]), _over_steps(d, x)
+def _drop(y, mask, scale):
+    """Dropout with a given mask: what native_dropout returned for that mask."""
+    return y.clone() if mask is None else aten.native_dropout_backward(y, mask, scale)
+
+
+class _Fwd:
+    """One layer in one direction, run chunk by chunk in its time order.
+    With the whole input at hand (project_all) the input projection is one
+    mm; a stack's upper layers project each chunk as it arrives."""
+
+    def __init__(self, lstm, h, c, w_ih, w_hh, b_ih, b_hh, T, reverse):
+        self.lstm, self.reverse = lstm, reverse
+        self.h, self.c = h, c
+        self.w_ih, self.whT, self.b_ih, self.b_hh = w_ih, w_hh.t(), b_ih, b_hh
+        self.ys, self.ws = [None] * T, [None] * T
+        self.cs = [None] * T if lstm else None
+        self.ig = None
+
+    def project_all(self, x):
+        self.ig = _project(x, self.w_ih)
+
+    def chunk(self, lo, hi, x=None):
+        """x: this chunk's input unless project_all ran; a buffer of its own
+        (a stack makes one per chunk)."""
+        ig, off = (self.ig, 0) if self.ig is not None else (_project(x, self.w_ih), lo)
+        for t in (range(hi - 1, lo - 1, -1) if self.reverse else range(lo, hi)):
+            hg = torch.mm(self.h, self.whT)
+            if self.lstm:
+                self.h, self.c, self.ws[t] = _lstm_cell(ig[t - off], hg, self.c, self.b_ih, self.b_hh)
+                self.cs[t] = self.c
+            else:
+                self.h, self.ws[t] = _gru_cell(ig[t - off], hg, self.h, self.b_ih, self.b_hh)
+            self.ys[t] = self.h
+
+
+class _Bwd:
+    """The backward of one layer, run chunk by chunk against its time order.
+
+    With the whole grad_output at hand (dy_full, a copy the loop adds into)
+    each step adds its d W_hh into the next step's share, across chunks.
+    Without it (a stack's lower layers, whose grad_output arrives a chunk at
+    a time) the gradient a chunk passes on is carried as d W_hh and added to
+    the next chunk's grad_output at its first step."""
+
+    def __init__(self, lstm, w_ih, w_hh, hx, cx, cs, ws, grad_hy, grad_cy, T, reverse, full=True, dy_full=None,
+                 dx_chunks=False):
+        self.lstm, self.reverse = lstm, reverse
+        self.w_ih, self.w_hh, self.hx, self.cx, self.cs, self.ws = w_ih, w_hh, hx, cx, cs, ws
+        self.gh = grad_hy
+        self.carry = None if full else grad_hy
+        # Made on the first chunk's stream if missing: a tensor this object
+        # drops must belong to the stream that used it (see _pipeline).
+        self.gc = grad_cy
+        self.full, self.dy = full, dy_full
+        self.dx_chunks = dx_chunks
+        self.d, self.dh = {}, {}
+        self.started = False
+        self.last = 0 if not reverse else T - 1  # the step whose h is hx
+
+    def _c_before(self, t):
+        p = t + 1 if self.reverse else t - 1
+        return self.cs[p] if 0 <= p < self.cs.shape[0] else self.cx
+
+    def _start(self, first, dy, off):
+        """The h gradient of the first step this backward (or chunk) runs."""
+        g = self.gh if self.full else self.carry
+        if dy is not None:
+            g = dy[first - off] if g is None else dy[first - off] + g
+        return g if g is not None else self.hx.new_zeros(self.hx.shape)
+
+    def chunk(self, lo, hi, dy=None):
+        """dy: this chunk's grad_output (unless full), a buffer the loop may
+        add into, or None. Returns the chunk's input gradient if dx_chunks."""
+        steps = list(range(lo, hi)) if self.reverse else list(range(hi - 1, lo - 1, -1))
+        dyv, off = (self.dy, 0) if self.full else (dy, lo)
+        if self.lstm and self.gc is None:
+            self.gc = self.cx.new_zeros(self.cx.shape)
+        if self.full and self.started:
+            gh = self.gh
+        else:
+            gh = self._start(steps[0], dyv, off)
+        self.started = True
+        ds, dhs = [None] * (hi - lo), [None] * (hi - lo)
+        for k, t in enumerate(steps):
+            if k + 1 < len(steps):
+                prev = steps[k + 1]
+            elif self.full and t != self.last:
+                prev = t + 1 if self.reverse else t - 1  # the next chunk's first step
+            else:
+                prev = None
+            if self.lstm:
+                d, self.gc = _lstm_cell_backward(gh, self.gc, self._c_before(t), self.cs[t], self.ws[t])
+                ds[t - lo] = d
+                if prev is None:
+                    self.carry = torch.mm(d, self.w_hh)
+                elif dyv is not None:
+                    gh = dyv[prev - off].addmm_(d, self.w_hh)
+                else:
+                    gh = torch.mm(d, self.w_hh)
+            else:
+                ds[t - lo], dh, ghx = _gru_cell_backward(gh, self.ws[t])
+                dhs[t - lo] = dh
+                if prev is None:
+                    self.carry = torch.addmm(ghx, dh, self.w_hh)
+                elif dyv is not None:
+                    gh = dyv[prev - off].add_(ghx).addmm_(dh, self.w_hh)
+                else:
+                    gh = torch.addmm(ghx, dh, self.w_hh)
+        self.gh = gh
+        d = torch.stack(ds)
+        self.d[lo] = d
+        if not self.lstm:
+            self.dh[lo] = torch.stack(dhs)
+        if self.dx_chunks:
+            n, B, G = d.shape
+            return torch.mm(d.view(n * B, G), self.w_ih).view(n, B, self.w_ih.shape[1])
+        return None
+
+    def _joined(self, parts):
+        return parts[0] if len(parts) == 1 else torch.cat([parts[k] for k in sorted(parts)])
+
+    def input_grad(self):
+        """dx over all steps (only without dx_chunks)."""
+        d = self._joined(self.d)
+        T, B, G = d.shape
+        return torch.mm(d.view(T * B, G), self.w_ih).view(T, B, self.w_ih.shape[1])
+
+    def weight_grads(self, x, output):
+        """dW_ih, dW_hh, db_ih, db_hh over all steps (x: the layer's input)."""
+        d = self._joined(self.d)
+        dh = self._joined(self.dh) if not self.lstm else d
+        dw_ih = _over_steps(d, x)
+        dw_hh = _over_steps(dh, _h_before(output, self.hx, self.reverse))
+        db_ih = d.sum((0, 1))
+        return dw_ih, dw_hh, db_ih, (dh.sum((0, 1)) if not self.lstm else db_ih.clone())
+
+    def hx_grad(self):
+        """The gradient of hx: the carry out of the last step run."""
+        return self.carry
 
 
 def lstm(input, hx, cx, w_ih, w_hh, b_ih=None, b_hh=None, reverse=False):
     x, h, c, w_ih, w_hh, b_ih, b_hh = (_c(t) for t in (input, hx, cx, w_ih, w_hh, b_ih, b_hh))
-    T = x.shape[0]
-    ig = _project(x, w_ih)
-    whT = w_hh.t()
-    ys, cs, ws = [None] * T, [None] * T, [None] * T
-    for t in _time_order(T, reverse):
-        h, c, ws[t] = _lstm_cell(ig[t], torch.mm(h, whT), c, b_ih, b_hh)
-        ys[t], cs[t] = h, c
-    del ig
-    return torch.stack(ys), h, c, torch.stack(cs), torch.stack(ws)
+    f = _Fwd(True, h, c, w_ih, w_hh, b_ih, b_hh, x.shape[0], reverse)
+    f.project_all(x)
+    f.chunk(0, x.shape[0])
+    return torch.stack(f.ys), f.h, f.c, torch.stack(f.cs), torch.stack(f.ws)
+
+
+def _layer_backward(lstm_, grad_output, grad_hy, grad_cy, x, hx, cx, w_ih, w_hh, output, cs, ws, reverse):
+    dy = grad_output.clone() if grad_output is not None else None  # the loop adds into it
+    b = _Bwd(lstm_, w_ih, w_hh, hx, cx, cs, ws, _c(grad_hy), _c(grad_cy), x.shape[0], reverse, dy_full=dy)
+    b.chunk(0, x.shape[0])
+    return b.input_grad(), b
 
 
 def lstm_backward(grad_output, grad_hy, grad_cy, input, hx, cx, w_ih, w_hh, output, cs, workspace, reverse=False):
     x, hx, cx, w_ih, w_hh, output, cs, ws = (_c(t) for t in (input, hx, cx, w_ih, w_hh, output, cs, workspace))
-    T, B, _ = x.shape
-    order = _time_order(T, reverse)[::-1]
-    dy, gh = _grad_out(_c(grad_output), _c(grad_hy), order[0])
-    if gh is None:
-        gh = hx.new_zeros(hx.shape)
-    gc = _c(grad_cy) if grad_cy is not None else cx.new_zeros(cx.shape)
-    dg = [None] * T
-    for k, t in enumerate(order):
-        prev = order[k + 1] if k + 1 < T else None
-        d, gc = _lstm_cell_backward(gh, gc, cs[prev] if prev is not None else cx, cs[t], ws[t])
-        dg[t] = d
-        # The next step's h gradient: its share of grad_output plus d W_hh.
-        gh = dy[prev].addmm_(d, w_hh) if prev is not None and dy is not None else torch.mm(d, w_hh)
-    d = torch.stack(dg)
-    del dg
-    dx, dw_ih = _input_grads(d, x, w_ih)
-    dw_hh = _over_steps(d, _h_before(output, hx, reverse))
-    db = d.sum((0, 1))
-    return dx, gh, gc, dw_ih, dw_hh, db, db.clone()
+    dx, b = _layer_backward(True, _c(grad_output), grad_hy, grad_cy, x, hx, cx, w_ih, w_hh, output, cs, ws, reverse)
+    return (dx, b.hx_grad(), b.gc, *b.weight_grads(x, output))
 
 
 def gru(input, hx, w_ih, w_hh, b_ih=None, b_hh=None, reverse=False):
     x, h, w_ih, w_hh, b_ih, b_hh = (_c(t) for t in (input, hx, w_ih, w_hh, b_ih, b_hh))
-    T = x.shape[0]
-    ig = _project(x, w_ih)
-    whT = w_hh.t()
-    ys, ws = [None] * T, [None] * T
-    for t in _time_order(T, reverse):
-        h, ws[t] = _gru_cell(ig[t], torch.mm(h, whT), h, b_ih, b_hh)
-        ys[t] = h
-    del ig
-    return torch.stack(ys), h, torch.stack(ws)
+    f = _Fwd(False, h, None, w_ih, w_hh, b_ih, b_hh, x.shape[0], reverse)
+    f.project_all(x)
+    f.chunk(0, x.shape[0])
+    return torch.stack(f.ys), f.h, torch.stack(f.ws)
 
 
 def gru_backward(grad_output, grad_hy, input, hx, w_ih, w_hh, output, workspace, reverse=False):
     x, hx, w_ih, w_hh, output, ws = (_c(t) for t in (input, hx, w_ih, w_hh, output, workspace))
-    T = x.shape[0]
-    order = _time_order(T, reverse)[::-1]
-    dy, gh = _grad_out(_c(grad_output), _c(grad_hy), order[0])
-    if gh is None:
-        gh = hx.new_zeros(hx.shape)
-    dig, dhg = [None] * T, [None] * T
-    for k, t in enumerate(order):
-        prev = order[k + 1] if k + 1 < T else None
-        dig[t], dhg[t], ghx = _gru_cell_backward(gh, ws[t])
-        if prev is not None and dy is not None:
-            gh = dy[prev].add_(ghx).addmm_(dhg[t], w_hh)
-        else:
-            gh = torch.addmm(ghx, dhg[t], w_hh)
-    di, dh = torch.stack(dig), torch.stack(dhg)
-    del dig, dhg
-    dx, dw_ih = _input_grads(di, x, w_ih)
-    dw_hh = _over_steps(dh, _h_before(output, hx, reverse))
-    return dx, gh, dw_ih, dw_hh, di.sum((0, 1)), dh.sum((0, 1))
+    dx, b = _layer_backward(False, _c(grad_output), grad_hy, None, x, hx, None, w_ih, w_hh, output, None, ws, reverse)
+    return (dx, b.hx_grad(), *b.weight_grads(x, output))
+
+
+# ---------------------------------------------------------------- stacks (ADR-078)
+#
+# reflop.lstm_stack / reflop.gru_stack run all layers of a unidirectional
+# nn.LSTM/GRU as one node. Dropout between layers uses masks the Guest drew
+# with native_dropout (the same draws PyTorch makes), so the node itself
+# draws no random numbers. Inside a CUDA graph's capture the layers overlap:
+# layer k runs on stream k and starts a chunk as soon as layer k-1 has
+# finished it (events order them). Every side stream first waits for the
+# current stream and the current stream waits for all of them at the end,
+# so a block a side stream frees is reused there only after everything the
+# current stream had queued before the next node.
+
+
+def prepare_streams(device, n: int, avoid=()) -> None:
+    """Make n side streams for this device before a capture (creating a
+    stream inside one is not allowed), none of them a stream in avoid."""
+    device = torch.device("cuda", torch.cuda.current_device() if device.index is None else device.index)
+    have = SIDE.setdefault(device.index, [])
+    taken = {s.cuda_stream for s in avoid} | {s.cuda_stream for s in have}
+    tries = 0
+    while len(have) < n and tries < 64:
+        tries += 1
+        s = torch.cuda.Stream(device)
+        if s.cuda_stream not in taken:
+            have.append(s)
+            taken.add(s.cuda_stream)
+
+
+def stack_layers(prog) -> int:
+    """The most layers of any stack node in a program (0 without one)."""
+    n = 0
+    for node in prog.nodes:
+        if node.op.name in STACK_OPS:
+            hx = node.args[4 if node.op.name.startswith("reflop.lstm") else 3] \
+                if node.op.name.endswith("_backward.default") else node.args[1]
+            n = max(n, prog.metas[hx].shape[0])
+    return n
+
+
+def _streams(t, L):
+    if not (OVERLAP and t.is_cuda):
+        return None
+    side = SIDE.get(t.device.index, [])
+    if len(side) < L - 1:
+        return None
+    return [torch.cuda.current_stream(t.device)] + side[:L - 1]
+
+
+def _pipeline(stages: int, nchunks: int, run, streams) -> None:
+    """run(j, c) for every stage j and chunk c, where (j, c) needs (j-1, c).
+
+    With streams, stage j runs on streams[j]; streams[0] is the current one.
+    A tensor one stream reads that another made must stay referenced until
+    this returns: the caching allocator keys a freed block to the stream that
+    allocated it and reuses it there at once, without waiting for another
+    stream's reads (a zero state made on the current stream, dropped by a
+    side stream after one step, was overwritten under it). Tensors a stage
+    makes and drops itself are safe."""
+    if streams is None:
+        for j in range(stages):
+            for c in range(nchunks):
+                run(j, c)
+        return
+    main = streams[0]
+    for s in streams[1:]:
+        s.wait_stream(main)
+    done = [[torch.cuda.Event() for _ in range(nchunks)] for _ in range(stages)]
+    for wave in range(nchunks + stages - 1):
+        for j in range(stages):
+            c = wave - j
+            if not 0 <= c < nchunks:
+                continue
+            with torch.cuda.stream(streams[j]):
+                if j:
+                    streams[j].wait_event(done[j - 1][c])
+                run(j, c)
+                done[j][c].record(streams[j])
+    for s in streams[1:]:
+        main.wait_stream(s)
+
+
+def _stack_chunks(x, T):
+    """A GPU stack runs in chunks so its layers can overlap in a graph; a CPU
+    one never overlaps, and runs each layer whole."""
+    return _chunks(T) if x.is_cuda else [(0, T)]
+
+
+def _layer_weights(weights, has_biases, layer):
+    per = 4 if has_biases else 2
+    w = weights[layer * per:(layer + 1) * per]
+    return w[0], w[1], (w[2] if has_biases else None), (w[3] if has_biases else None)
+
+
+def _scale(dropout, masks):
+    if not masks:
+        return 1.0
+    # A runtime scalar is not checked in V4; the masks were drawn with it.
+    if not (math.isfinite(dropout) and 0.0 < dropout < 1.0):
+        raise ValueError(f"dropout must be in (0, 1) with masks, got {dropout}")
+    return 1.0 / (1.0 - dropout)
+
+
+def _stack_forward(lstm_, x, hx, cx, weights, has_biases, dropout, masks):
+    L, T = hx.shape[0], x.shape[0]
+    chunks, scale = _stack_chunks(x, T), _scale(dropout, masks)
+    fs = []
+    for k in range(L):
+        w_ih, w_hh, b_ih, b_hh = _layer_weights(weights, has_biases, k)
+        fs.append(_Fwd(lstm_, hx[k], cx[k] if lstm_ else None, w_ih, w_hh, b_ih, b_hh, T, False))
+
+    def run(k, c):
+        lo, hi = chunks[c]
+        if k == 0:
+            if c == 0:
+                fs[0].project_all(x)
+            fs[0].chunk(lo, hi)
+            return
+        below = torch.stack(fs[k - 1].ys[lo:hi])
+        fs[k].chunk(lo, hi, _drop(below, masks[k - 1][lo:hi], scale) if masks else below)
+
+    _pipeline(L, len(chunks), run, _streams(x, L))
+    # One copy of every step's results, made after the join.
+    B, H = hx.shape[1], hx.shape[2]
+    output = torch.stack(fs[-1].ys)
+    ys = torch.stack([y for f in fs[:-1] for y in f.ys]).view(L - 1, T, B, H)
+    hy = torch.stack([f.h for f in fs])
+    ws = torch.stack([w for f in fs for w in f.ws]).view(L, T, B, -1)
+    if lstm_:
+        cs = torch.stack([c for f in fs for c in f.cs]).view(L, T, B, H)
+        return output, hy, torch.stack([f.c for f in fs]), ys, cs, ws
+    return output, hy, ys, ws
+
+
+def _stack_backward(lstm_, grad_output, grad_hy, grad_cy, x, hx, cx, weights, has_biases, dropout, masks, output,
+                    ys, cs, ws):
+    L, T = hx.shape[0], x.shape[0]
+    chunks, scale = _stack_chunks(x, T), _scale(dropout, masks)
+    back = chunks[::-1]
+    bs = []
+    dy_top = grad_output.clone() if grad_output is not None else None  # the loop adds into it
+    for k in range(L):
+        w_ih, w_hh, _, _ = _layer_weights(weights, has_biases, k)
+        top = k == L - 1
+        # The top layer has all of its grad_output; the layers below get theirs
+        # a chunk at a time from the layer above, and pass their input
+        # gradient down the same way (the bottom one only at the end).
+        bs.append(_Bwd(lstm_, w_ih, w_hh, hx[k], cx[k] if lstm_ else None, cs[k] if lstm_ else None, ws[k],
+                       None if grad_hy is None else grad_hy[k], None if grad_cy is None else grad_cy[k], T, False,
+                       full=top, dy_full=dy_top if top else None, dx_chunks=k > 0))
+    dx = [dict() for _ in range(L)]
+    grads = [None] * L
+
+    def layer_input(k):
+        if k == 0:
+            return x
+        return _drop(ys[k - 1], masks[k - 1], scale) if masks else ys[k - 1]
+
+    def run(j, c):
+        k = L - 1 - j
+        lo, hi = back[c]
+        if k == L - 1:
+            dy = None
+        else:  # the layer above's input gradient, back through the dropout
+            g = dx[k + 1][lo]
+            dy = _drop(g, masks[k][lo:hi], scale) if masks else g
+        dx[k][lo] = bs[k].chunk(lo, hi, dy)
+        if c == len(back) - 1:
+            b = bs[k]
+            grads[k] = (b.hx_grad(), b.gc, b.weight_grads(layer_input(k), output if k == L - 1 else ys[k]))
+            if k == 0:
+                dx[0] = b.input_grad()
+
+    _pipeline(L, len(back), run, _streams(x, L))
+    gx = dx[0]
+    ghx = torch.stack([g[0] for g in grads])
+    gw = []
+    for g in grads:
+        gw += list(g[2]) if has_biases else list(g[2][:2])
+    if lstm_:
+        return gx, ghx, torch.stack([g[1] for g in grads]), gw
+    return gx, ghx, gw
+
+
+def _cl(ts):
+    return [t.contiguous() for t in ts]
+
+
+def lstm_stack(input, hx, cx, weights, has_biases, dropout, masks):
+    return _stack_forward(True, input.contiguous(), hx.contiguous(), cx.contiguous(), _cl(weights), has_biases,
+                          dropout, _cl(masks))
+
+
+def lstm_stack_backward(grad_output, grad_hy, grad_cy, input, hx, cx, weights, has_biases, dropout, masks, output,
+                        ys, cs, workspace):
+    return _stack_backward(True, _c(grad_output), _c(grad_hy), _c(grad_cy), input.contiguous(), hx.contiguous(),
+                           cx.contiguous(), _cl(weights), has_biases, dropout, _cl(masks), output.contiguous(),
+                           ys.contiguous(), cs.contiguous(), workspace.contiguous())
+
+
+def gru_stack(input, hx, weights, has_biases, dropout, masks):
+    return _stack_forward(False, input.contiguous(), hx.contiguous(), None, _cl(weights), has_biases, dropout,
+                          _cl(masks))
+
+
+def gru_stack_backward(grad_output, grad_hy, input, hx, weights, has_biases, dropout, masks, output, ys, workspace):
+    return _stack_backward(False, _c(grad_output), _c(grad_hy), None, input.contiguous(), hx.contiguous(), None,
+                           _cl(weights), has_biases, dropout, _cl(masks), output.contiguous(), ys.contiguous(), None,
+                           workspace.contiguous())
 
 
 IMPL = {
@@ -461,6 +781,8 @@ IMPL = {
     "amp_unscale_and_check": amp_unscale_and_check, "amp_update_scale": amp_update_scale,
     "sdpa": sdpa, "sdpa_backward": sdpa_backward,
     "lstm": lstm, "lstm_backward": lstm_backward, "gru": gru, "gru_backward": gru_backward,
+    "lstm_stack": lstm_stack, "lstm_stack_backward": lstm_stack_backward, "gru_stack": gru_stack,
+    "gru_stack_backward": gru_stack_backward,
 }
 
 
@@ -538,7 +860,34 @@ def meta(name: str, pos, kw):
     # Shapes and dtypes are checked by validators.rnn_sequence_static first.
     if short in ("lstm", "gru", "lstm_backward", "gru_backward"):
         return rnn_meta(short, a)
+    # Checked by validators.rnn_stack_static first.
+    if short in ("lstm_stack", "gru_stack", "lstm_stack_backward", "gru_stack_backward"):
+        return stack_meta(short, a)
     raise NotImplementedError(name)
+
+
+def stack_meta(short, a):
+    """Output metas of the stack ops (contiguous, the input's dtype)."""
+    lstm_ = short.startswith("lstm")
+    backward = short.endswith("_backward")
+    off = (3 if lstm_ else 2) if backward else 0
+    x, hx = a[off], a[off + 1]
+    weights = a[off + (3 if lstm_ else 2)]
+    T, B, i = x.shape
+    L, _, H = hx.shape
+    G = (4 if lstm_ else 3) * H
+
+    def e(*shape):
+        return torch.empty(shape, dtype=x.dtype, device="meta")
+
+    if short == "lstm_stack":
+        return e(T, B, H), e(L, B, H), e(L, B, H), e(L - 1, T, B, H), e(L, T, B, H), e(L, T, B, G)
+    if short == "gru_stack":
+        return e(T, B, H), e(L, B, H), e(L - 1, T, B, H), e(L, T, B, 5 * H)
+    gw = [torch.empty(w.shape, dtype=x.dtype, device="meta") for w in weights]
+    if short == "lstm_stack_backward":
+        return e(T, B, i), e(L, B, H), e(L, B, H), gw
+    return e(T, B, i), e(L, B, H), gw
 
 
 def rnn_meta(short, a):

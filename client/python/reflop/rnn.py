@@ -11,8 +11,15 @@ natives.py). The forward also returns each step's cell state and gate
 workspace, which the backward hands back, as the unrolled layer's
 _thnn_fused_*_backward nodes did.
 
-Dropout between layers, the bidirectional concatenation, batch_first and
-the autocast casts stay ordinary recorded ops, in PyTorch's order. Packed
+A unidirectional layer stack of 2 to 16 layers is one reflop.lstm_stack
+(reflop.gru_stack) node instead (ADR-078): the worker can then run the
+layers side by side inside a CUDA graph. Its dropout between layers uses
+masks the client draws with the same native_dropout calls PyTorch would
+make, so the node draws no random numbers and the masks are the same.
+
+Dropout between layers (outside a stack), the bidirectional concatenation,
+batch_first and the autocast casts stay ordinary recorded ops, in
+PyTorch's order. Packed
 sequences, proj_size, empty dimensions, mixed dtypes and servers without
 the ops keep the unrolled path. With create_graph=True the backward
 records the unrolled layer's gradients as ordinary ops, so double backward
@@ -30,6 +37,9 @@ GRU = torch._C._VariableFunctions.gru
 FUNCS = (LSTM, GRU)
 _OPS = {"lstm": ("reflop.lstm.default", "reflop.lstm_backward.default"),
         "gru": ("reflop.gru.default", "reflop.gru_backward.default")}
+_STACK_OPS = {"lstm": ("reflop.lstm_stack.default", "reflop.lstm_stack_backward.default"),
+              "gru": ("reflop.gru_stack.default", "reflop.gru_stack_backward.default")}
+MAX_LAYERS = 16  # reflop_worker.natives.MAX_LAYERS
 _DTYPES = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
 MAX_STEPS = 1 << 20  # reflop_worker.natives.MAX_STEPS
 
@@ -110,6 +120,10 @@ def call(sess, func, args, kwargs):
         x = x.transpose(0, 1)
     if not _fits(kind, x, h0, c0, params, has_bias, layers, dirs):
         return NotImplemented
+    if _stackable(sess, kind, layers, dirs, p, train):
+        out, hy, cy = _stack(kind, x, h0, c0, params, has_bias, float(p) if train else 0.0)
+        out = out.transpose(0, 1) if batch_first else out
+        return (out, hy, cy) if kind == "lstm" else (out, hy)
     hs, cs = [], []
     for layer in range(layers):
         outs = []
@@ -132,6 +146,101 @@ def call(sess, func, args, kwargs):
     if kind == "lstm":
         return out, torch.stack(hs, 0), torch.stack(cs, 0)
     return out, torch.stack(hs, 0)
+
+
+def _stackable(sess, kind, layers, dirs, p, train) -> bool:
+    if dirs != 1 or not 2 <= layers <= MAX_LAYERS or not all(sess.op_enabled(n) for n in _STACK_OPS[kind]):
+        return False
+    # p == 1 drops everything without drawing random numbers: no masks to draw.
+    return not train or 0 <= p < 1
+
+
+def _stack(kind, x, h0, c0, params, has_bias, p):
+    """The stack as one node. Each mask is drawn with the native_dropout call
+    torch.dropout makes on the layer's output, on zeros of its shape and dtype
+    (the mask does not depend on the values), in the same order."""
+    T, B, _ = x.shape
+    H = h0.shape[2]
+    layers = h0.shape[0]
+    masks = []
+    if p > 0:
+        z = torch.zeros(T, B, H, dtype=x.dtype, device=x.device)
+        masks = [torch.native_dropout(z, p, True)[1] for _ in range(layers - 1)]
+    inputs = (x, h0, c0, *params)
+    if torch.is_grad_enabled() and any(t is not None and t.requires_grad for t in inputs):
+        r = _Stack.apply(kind, has_bias, p, masks, x, h0, c0, *params)
+        return r if kind == "lstm" else (r[0], r[1], None)
+    if kind == "lstm":
+        out = op("lstm_stack")(x, h0, c0, params, has_bias, p, masks)
+        return out[0], out[1], out[2]
+    out = op("gru_stack")(x, h0, params, has_bias, p, masks)
+    return out[0], out[1], None
+
+
+class _Stack(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, kind, has_bias, p, masks, x, h0, c0, *params):
+        lstm = kind == "lstm"
+        params = list(params)
+        if lstm:
+            out, hy, cy, ys, cs, ws = op("lstm_stack")(x, h0, c0, params, has_bias, p, masks)
+        else:
+            out, hy, ys, ws = op("gru_stack")(x, h0, params, has_bias, p, masks)
+            cy = cs = None
+        ctx.kind, ctx.has_bias, ctx.p, ctx.masks, ctx.n = kind, has_bias, p, masks, len(params)
+        ctx.set_materialize_grads(False)
+        ctx.save_for_backward(x, h0, c0, out, ys, cs, ws, *params)
+        if lstm:
+            return out, hy, cy
+        return out, hy
+
+    @staticmethod
+    def backward(ctx, gout, ghy, gcy=None):
+        x, h0, c0, out, ys, cs, ws, *params = ctx.saved_tensors
+        none = (None,) * 4
+        if gout is None and ghy is None and gcy is None:
+            return (*none, None, None, None, *([None] * ctx.n))
+        if torch.is_grad_enabled():
+            g = _recorded_stack_grads(ctx.kind, ctx.has_bias, ctx.p, ctx.masks, (x, h0, c0, *params),
+                                      (gout, ghy, gcy))
+            return (*none, *g)
+        if ctx.kind == "lstm":
+            gx, gh, gc, gw = op("lstm_stack_backward")(gout, ghy, gcy, x, h0, c0, params, ctx.has_bias, ctx.p,
+                                                       ctx.masks, out, ys, cs, ws)
+        else:
+            gx, gh, gw = op("gru_stack_backward")(gout, ghy, x, h0, params, ctx.has_bias, ctx.p, ctx.masks, out,
+                                                  ys, ws)
+            gc = None
+        return (*none, gx, gh, gc, *gw)
+
+
+def _recorded_stack_grads(kind, has_bias, p, masks, inputs, grads):
+    """create_graph=True: the unrolled stack's gradients as recorded ops."""
+    x, h0, c0, *params = inputs
+    per = 4 if has_bias else 2
+    layers = h0.shape[0]
+    scale = 1.0 / (1.0 - p) if masks else 1.0
+    need = [i for i, t in enumerate(inputs) if t is not None and t.requires_grad]
+    with torch.enable_grad():
+        inp, hs, cs = x, [], []
+        for k in range(layers):
+            w = params[k * per:(k + 1) * per]
+            b = (w[2], w[3]) if has_bias else (None, None)
+            if kind == "lstm":
+                y, h, c = _unrolled("lstm", (inp, h0[k], c0[k], w[0], w[1], *b), False)
+                cs.append(c)
+            else:
+                y, h = _unrolled("gru", (inp, h0[k], w[0], w[1], *b), False)
+            hs.append(h)
+            inp = torch.ops.aten.native_dropout_backward(y, masks[k], scale) if masks and k < layers - 1 else y
+        outs = (y, torch.stack(hs), torch.stack(cs) if kind == "lstm" else None)
+        pairs = [(o, g) for o, g in zip(outs, grads) if g is not None and o is not None]
+        got = torch.autograd.grad([o for o, _ in pairs], [inputs[i] for i in need], [g for _, g in pairs],
+                                  create_graph=True, allow_unused=True)
+    res = [None] * len(inputs)
+    for i, g in zip(need, got):
+        res[i] = g
+    return res
 
 
 def _layer(fn, name, inputs, reverse):
@@ -222,8 +331,33 @@ def _recorded_grads(kind, inputs, grads, reverse):
 # ---------------------------------------------------------------- meta and CPU reference
 
 
+def stack_meta(name, a):
+    lstm = name.startswith("lstm")
+    backward = name.endswith("_backward")
+    off = (3 if lstm else 2) if backward else 0
+    x, hx = a[off], a[off + 1]
+    weights = a[off + (3 if lstm else 2)]
+    T, B, i = x.shape
+    L, _, H = hx.shape
+    G = (4 if lstm else 3) * H
+
+    def e(*shape):
+        return x.new_empty(shape)
+
+    if name == "lstm_stack":
+        return e(T, B, H), e(L, B, H), e(L, B, H), e(L - 1, T, B, H), e(L, T, B, H), e(L, T, B, G)
+    if name == "gru_stack":
+        return e(T, B, H), e(L, B, H), e(L - 1, T, B, H), e(L, T, B, 5 * H)
+    gw = [w.new_empty(w.shape) for w in weights]
+    if name == "lstm_stack_backward":
+        return e(T, B, i), e(L, B, H), e(L, B, H), gw
+    return e(T, B, i), e(L, B, H), gw
+
+
 def meta(name, a):
     """Output shapes of the ops (the worker's are contiguous, input's dtype)."""
+    if "stack" in name:
+        return stack_meta(name, a)
     lstm = name.startswith("lstm")
     backward = name.endswith("_backward")
     x, hx = (a[3], a[4]) if backward and lstm else (a[2], a[3]) if backward else (a[0], a[1])
@@ -327,5 +461,54 @@ def _ref_gru_backward(gy, ghy, x, hx, w_ih, w_hh, y, ws, reverse=False):
             di.sum((0, 1)), dh.sum((0, 1)))
 
 
+def _layer_ws(weights, has_bias, k):
+    per = 4 if has_bias else 2
+    w = list(weights[k * per:(k + 1) * per])
+    return w if has_bias else w + [None, None]
+
+
+def _ref_stack(lstm, x, hx, cx, weights, has_bias, dropout, masks):
+    scale = 1.0 / (1.0 - dropout) if masks else 1.0
+    inp, res = x, []
+    for k in range(hx.shape[0]):
+        w = _layer_ws(weights, has_bias, k)
+        r = _ref_lstm(inp, hx[k], cx[k], *w) if lstm else _ref_gru(inp, hx[k], *w)
+        res.append(r)
+        inp = r[0] * masks[k] * scale if masks and k < hx.shape[0] - 1 else r[0]
+    ys = torch.stack([r[0] for r in res[:-1]])
+    if lstm:
+        return (res[-1][0], torch.stack([r[1] for r in res]), torch.stack([r[2] for r in res]), ys,
+                torch.stack([r[3] for r in res]), torch.stack([r[4] for r in res]))
+    return res[-1][0], torch.stack([r[1] for r in res]), ys, torch.stack([r[2] for r in res])
+
+
+def _ref_stack_backward(lstm, gout, ghy, gcy, x, hx, cx, weights, has_bias, dropout, masks, out, ys, cs, ws):
+    scale = 1.0 / (1.0 - dropout) if masks else 1.0
+    layers = hx.shape[0]
+    dy, gw, gh, gc = gout, [None] * layers, [None] * layers, [None] * layers
+    for k in range(layers - 1, -1, -1):
+        w = _layer_ws(weights, has_bias, k)
+        inp = x if k == 0 else (ys[k - 1] * masks[k - 1] * scale if masks else ys[k - 1])
+        yk = out if k == layers - 1 else ys[k]
+        g_h = None if ghy is None else ghy[k]
+        if lstm:
+            r = _ref_lstm_backward(dy, g_h, None if gcy is None else gcy[k], inp, hx[k], cx[k], w[0], w[1], yk,
+                                   cs[k], ws[k])
+            gh[k], gc[k], gw[k] = r[1], r[2], list(r[3:])
+        else:
+            r = _ref_gru_backward(dy, g_h, inp, hx[k], w[0], w[1], yk, ws[k])
+            gh[k], gw[k] = r[1], list(r[2:])
+        dy = r[0] if k == 0 or not masks else r[0] * masks[k - 1] * scale
+    flat = [t for g in gw for t in (g if has_bias else g[:2])]
+    if lstm:
+        return dy, torch.stack(gh), torch.stack(gc), flat
+    return dy, torch.stack(gh), flat
+
+
 REFERENCE = {"lstm": _ref_lstm, "lstm_backward": _ref_lstm_backward, "gru": _ref_gru,
-             "gru_backward": _ref_gru_backward}
+             "gru_backward": _ref_gru_backward,
+             "lstm_stack": lambda *a: _ref_stack(True, *a),
+             "gru_stack": lambda x, hx, *a: _ref_stack(False, x, hx, None, *a),
+             "lstm_stack_backward": lambda *a: _ref_stack_backward(True, *a),
+             "gru_stack_backward": lambda go, gh, x, hx, w, hb, p, m, out, ys, ws:
+                 _ref_stack_backward(False, go, gh, None, x, hx, None, w, hb, p, m, out, ys, None, ws)}
