@@ -278,14 +278,35 @@ def _divisor(node, a):
     raise _bad(node, "no divisor argument")
 
 
+def _int_operand(v):
+    return _is_t(v) or (isinstance(v, int) and not isinstance(v, bool))
+
+
+def _wrap_int(v: int, dt) -> int:
+    """A Python int converted to the integer dtype dt the way PyTorch does (two's complement)."""
+    info = torch.iinfo(dt)
+    span = info.max - info.min + 1
+    return (v - info.min) % span + info.min
+
+
+def _as_dtype(v, dt):
+    if not _is_t(v):
+        return _wrap_int(v, dt)
+    return v if v.dtype == dt else v.to(dt)
+
+
 def int_divisor_nonzero_runtime(node, a):
     x = a.get("self")
     d = _divisor(node, a)
-    xd = x.dtype if _is_t(x) else None
-    dd = d.dtype if _is_t(d) else (torch.int64 if isinstance(d, int) and not isinstance(d, bool) else None)
-    if xd is None or xd not in INT_DTYPES or dd is None or dd not in INT_DTYPES:
+    # self may be a wrapped Python number (V3 allows it for scalar promotion).
+    if not _int_operand(x) or not _int_operand(d):
         return  # floating division is defined for zero divisors
-    if node.op.name.startswith("aten.div.") and a.get("rounding_mode") is None:
+    xd = x.dtype if _is_t(x) else torch.int64
+    dd = d.dtype if _is_t(d) else torch.int64
+    if xd not in INT_DTYPES or dd not in INT_DTYPES:
+        return
+    mode = a.get("rounding_mode")
+    if node.op.name.startswith("aten.div.") and mode is None:
         return  # true division returns float
     if _is_t(d):
         if d.numel() and bool((d == 0).any()):
@@ -294,6 +315,35 @@ def int_divisor_nonzero_runtime(node, a):
     elif d == 0:
         raise ReflopError(cpb.ERROR_RUNTIME_CHECK, f"{node.op.name}: integer division by zero", R, node.index,
                           node.op.id)
+    if mode == "trunc" and _trunc_div_overflows(x, d):
+        raise ReflopError(cpb.ERROR_RUNTIME_CHECK, f"{node.op.name}: integer division overflows (the dtype's "
+                          "minimum divided by -1)", R, node.index, node.op.id)
+
+
+def _trunc_div_overflows(x, d) -> bool:
+    """Whether trunc division would compute the int32 or int64 minimum / -1.
+
+    The CPU kernel divides with a plain machine division, which raises SIGFPE on
+    x86 for that overflow and kills the worker. The floor kernels, remainder and fmod
+    special-case it, and CUDA wraps, so only CPU trunc division is checked."""
+    tensors = [v for v in (x, d) if _is_t(v)]
+    if any(t.device.type != "cpu" for t in tensors):
+        return False
+    dt = torch.result_type(x, d) if tensors else torch.int64
+    if dt not in (torch.int32, torch.int64):
+        return False  # int8 and int16 are divided as C ints, which cannot overflow
+    mn = torch.iinfo(dt).min
+    # A tensor operand computed in a wider dtype than its own never holds that minimum.
+    if _is_t(x) and x.dtype != dt and x.dim() > 0:
+        return False
+    xc, dc = _as_dtype(x, dt), _as_dtype(d, dt)
+    xm = xc == mn
+    dm = dc == -1
+    if not (bool(xm.any()) if _is_t(xm) else xm) or not (bool(dm.any()) if _is_t(dm) else dm):
+        return False
+    if _is_t(xm) and _is_t(dm):
+        return bool((xm & dm).any())  # the operands broadcast; only a matching pair overflows
+    return True
 
 
 def shift_amount_runtime(node, a):

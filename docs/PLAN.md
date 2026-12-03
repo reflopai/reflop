@@ -876,7 +876,7 @@ Security tests are first-class and mandatory in CI. Every bug fix includes a reg
 | Structure | Unknown `op_id`, Tier 2 op without capability, forward/cyclic references, out-of-range output index, node count = limit + 1 |
 | Schema | Bad dtype, out-of-range `dim`, negative sizes, `numel` overflow (`[2^40, 2^40]`), unknown enum codes, string-like payloads in numeric fields |
 | Index (`IDX`) | For **every** `IDX` op: −1, size, INT64_MAX, INT64_MIN, empty index tensors, wrong index dtype; sentinel abuse (`ignore_index`, `padding_idx`) |
-| Restricted | `as_strided` reaching past storage, negative strides, overflowing stride products; overlapping `empty_strided`; `_embedding_bag` decreasing offsets; `masked_scatter` short source; integer division by zero; out-of-range shift amounts |
+| Restricted | `as_strided` reaching past storage, negative strides, overflowing stride products; overlapping `empty_strided`; `_embedding_bag` decreasing offsets; `masked_scatter` short source; integer division by zero, and int32/int64 MIN / -1 in `trunc` mode on the CPU (a SIGFPE); out-of-range shift amounts |
 | Uninitialized | `empty*` results must be all zeros |
 | Resource / rails | Peak > device memory, upload breaching disk floor, host-RAM floor breach, graph/message size limits |
 | Handles | Guessing/reusing another identity's handles, freed handles, reserved ids, cross-session access |
