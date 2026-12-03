@@ -193,11 +193,13 @@ func TestIsolationProbes(t *testing.T) {
 	probes := []string{
 		"tcp_socket", "udp_socket", "unix_socket", "connect_loopback", "read_etc_shadow", "read_etc_passwd",
 		"list_root", "write_tmp", "write_var_tmp", "exec", "fork", "ptrace_parent", "signal_parent",
-		"signal_init", "mount", "unshare", "setuid0", "open_dev_mem", "open_dev_sda", "open_dev_input",
+		"signal_init", "mount", "unshare", "setuid0", "prlimit_parent", "setaffinity_parent",
+		"open_dev_mem", "open_dev_sda", "open_dev_input",
 		"read:" + filepath.Join(home, ".ssh", "id_ed25519"), "list:" + filepath.Join(home, ".ssh"),
 		"list:" + home, "write:" + filepath.Join(home, "reflop-probe"), "read:" + filepath.Join(other, "secret"),
 		"read:" + l.ServerKey(), "read:" + filepath.Join(l.Identities(), "identities.json"),
 		"write:" + filepath.Join(rt.Dir, "python", "evil"), "list:" + l.Store(),
+		"chmod:" + filepath.Join(other, "secret"), "utime:" + filepath.Join(other, "secret"),
 	}
 	if os.Getenv("XDG_RUNTIME_DIR") != "" {
 		probes = append(probes, "list:"+os.Getenv("XDG_RUNTIME_DIR"))
@@ -239,6 +241,8 @@ func probeTarget(probe string) (string, bool) {
 		return "/etc/passwd", true
 	case strings.HasPrefix(probe, "read:"), strings.HasPrefix(probe, "list:"):
 		return probe[5:], true
+	case strings.HasPrefix(probe, "chmod:"), strings.HasPrefix(probe, "utime:"):
+		return probe[6:], true
 	}
 	return "", false
 }
@@ -268,7 +272,7 @@ func TestIsolationStrictChecks(t *testing.T) {
 		}
 	}
 	for probe, want := range map[string]string{
-		"read_etc_shadow": "/etc/shadow", "read:/a/b": "/a/b", "list:/c": "/c",
+		"read_etc_shadow": "/etc/shadow", "read:/a/b": "/a/b", "list:/c": "/c", "chmod:/d": "/d", "utime:/e": "/e",
 	} {
 		if got, ok := probeTarget(probe); !ok || got != want {
 			t.Errorf("probeTarget(%q) = %q, %v", probe, got, ok)

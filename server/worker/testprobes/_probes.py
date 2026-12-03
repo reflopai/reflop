@@ -92,6 +92,30 @@ def _unshare():
         raise OSError(ctypes.get_errno(), "unshare failed")
 
 
+def _prlimit_parent():
+    import resource
+
+    resource.prlimit(os.getppid(), resource.RLIMIT_NOFILE)
+
+
+def _setaffinity_parent():
+    ppid = os.getppid()
+    os.sched_setaffinity(ppid, os.sched_getaffinity(ppid))
+
+
+def _chmod(path):
+    # Sets the mode the test gave the file, so a hole changes nothing.
+    def f():
+        os.chmod(path, 0o600)
+    return f
+
+
+def _utime(path):
+    def f():
+        os.utime(path)
+    return f
+
+
 def _setuid0():
     os.setuid(0)
 
@@ -121,6 +145,8 @@ PROBES = {
     "mount": _mount,
     "unshare": _unshare,
     "setuid0": _setuid0,
+    "prlimit_parent": _prlimit_parent,
+    "setaffinity_parent": _setaffinity_parent,
     "open_dev_mem": _dev("/dev/mem"),
     "open_dev_sda": _dev("/dev/sda"),
     "open_dev_input": _dev("/dev/input/event0"),
@@ -128,11 +154,13 @@ PROBES = {
 
 
 def run(name: str) -> int:
-    # read:<path>, list:<path>, write:<path> probe arbitrary locations
-    # (the test passes the Owner's home, ~/.ssh, other workers' scratch …).
-    if name.startswith(("read:", "list:", "write:")):
-        kind, _, path = name.partition(":")
-        fn = {"read": _read, "list": _listdir, "write": _write}[kind](path)
+    # read:<path>, list:<path>, write:<path>, chmod:<path>, utime:<path>
+    # probe arbitrary locations (the test passes the Owner's home, ~/.ssh,
+    # other workers' scratch …).
+    kinds = {"read": _read, "list": _listdir, "write": _write, "chmod": _chmod, "utime": _utime}
+    kind, sep, path = name.partition(":")
+    if sep and kind in kinds:
+        fn = kinds[kind](path)
     else:
         fn = PROBES.get(name)
         if fn is None:

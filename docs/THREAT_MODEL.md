@@ -49,7 +49,7 @@ a kernel, or a pickled object. Anything else reaching the server is a defect.
 | I2 | dispatch is integer id → static table | `ops_generated.py` is generated from `opset.yaml`; no `getattr` with a runtime name | the same static check |
 | I3 | full validation before any device allocation | V1 strict decode, V2 structure (DAG order, whitelist, capability, arity), V3 schema (types, enums, dim ranges, sizes with checked arithmetic), V4 meta inference, V5 peak memory vs device size and quotas | the corpus tests in `tests/security/corpus` (about 5,900 with their parameters), the meta/kernel parity test (about 87,000 calls over 448 ops on CPU and 89,600 over 454 on CUDA, ADR-042/043/049), the structure-aware graph fuzzer (5,000 cases per CI run, 200,000 nightly, ADR-044) and the request-sequence fuzzer (400 per CI run, 10,000 nightly, ADR-049); both fuzzers and the parity test also run on CUDA on an Owner machine |
 | I4 | data-dependent indices are bounds-checked before the kernel | per-op validators (`validators.py`) run before each IDX op; value ranges of immutable server tensors are proven on the host where possible, otherwise measured on the device | an out-of-bounds case (−1, size, INT64_MAX, INT64_MIN) per IDX op in the corpus; sentinel rules (`ignore_index`, `padding_idx`) |
-| I5 | one sandboxed worker per (identity, session), no network | Landlock applied by `reflopd __sandbox-exec` before `exec`; seccomp allowlist installed after warm-up on all threads; user+network namespaces when allowed; cgroup per worker | 32 probes inside real workers (`server/worker/testprobes/`, run by `.github/workflows/isolation.yml`; see `tests/security/isolation/README.md`) and `TestWorkerSeccompFilter` |
+| I5 | one sandboxed worker per (identity, session), no network | Landlock applied by `reflopd __sandbox-exec` before `exec`; seccomp allowlist installed after warm-up on all threads; user+network namespaces when allowed; cgroup per worker | 36 probes inside real workers (`server/worker/testprobes/`, run by `.github/workflows/isolation.yml`; see `tests/security/isolation/README.md`) and `TestWorkerSeccompFilter` |
 | I6 | client formats are data only | strict protobuf (unknown fields and enum values rejected), raw bytes with checked sizes, our own safetensors parsers in Go and Python, schema-checked JSON manifests | corpus decode and data cases; Go fuzzing of framing, safetensors and manifests; the worker's request-sequence fuzzer, which damages uploads, dataset shards, manifests, snapshots and checkpoints (ADR-049) |
 | I7 | no shell, no OS accounts per Guest, no Guest-chosen paths | daemon mode has no shell at all; SSH mode uses `restrict,command=…`; storage paths are content hashes under reflopd's directories | `reflopd doctor` scan of `authorized_keys`; manifest path-traversal cases |
 | I8 | handles and datasets are per identity | a worker serves one session, so other sessions' handles do not exist in it; datasets live under the identity's id and are opened by reflopd, which passes file descriptors | cross-session and cross-identity tests (corpus, store tests) |
@@ -66,7 +66,7 @@ a kernel, or a pickled object. Anything else reaching the server is a defect.
 | Account | the Owner | system user `reflop` (no shell, no home of its own) |
 | no_new_privs | yes | yes |
 | Landlock | worker: read-only runtime, system libraries and device topology; read-write only its scratch directory and its own `/proc/<pid>`; device nodes of its GPU; TCP (and UDP on newer kernels) denied; abstract Unix sockets and signals scoped (ABI ≥ 6) | same |
-| seccomp | worker allowlist: no `execve`, no process creation, no new sockets of any family, no `connect`/`bind`, no `ptrace`, mount, namespaces, eBPF, perf, keyrings, `userfaultfd`, `io_uring`; signals only to itself. Fails closed: if the filter cannot be built, sent or installed, the worker never starts | same |
+| seccomp | worker allowlist: no `execve`, no process creation, no new sockets of any family, no `connect`/`bind`, no `ptrace`, mount, namespaces, eBPF, perf, keyrings, `userfaultfd`, `io_uring`; signals, resource limits and CPU affinity only for itself; no changes to file mode or times. Fails closed: if the filter cannot be built, sent or installed, the worker never starts | same |
 | Namespaces | user + empty network namespace when unprivileged ones are allowed | same |
 | cgroup | per-worker leaf under a delegated scope: `pids.max`, OOM kills the whole worker, a shared `memory.max` that tracks the host-RAM floor, and a per-worker `memory.max` (its use plus 7/8 of the free headroom, lifted while suspended), so the worker that grows is the one killed (ADR-035) | delegated from the system unit |
 | reflopd itself | Landlock (system read-only, its own directories read-write, TCP bind only on its ports) and a seccomp denylist, applied by re-exec; its own cgroup's `memory.max` keeps the host-RAM floor | plus systemd hardening |
@@ -77,6 +77,13 @@ writes `/proc/self/task/<tid>/comm` during initialization, so a worker may write
 its own `/proc/<pid>`; and Landlock rules apply to inodes, so workers are
 started through `/proc/self/exe`, which keeps working after the binary on disk
 is replaced.
+
+Landlock does not mediate file metadata: on its own it would let a worker
+`chmod` or `utime` any file the Owner's account owns, including files it may
+only read. The seccomp filter therefore denies every chmod and utime call
+(ADR-081). Calls that take a pid (`prlimit64`, `sched_setaffinity`) are
+limited to the worker itself, because without a PID namespace other pids
+are reflopd, other Guests' workers and the Owner's processes.
 
 If neither Landlock nor seccomp is available, reflopd refuses Guest sessions
 unless the Owner passes `--accept-weak-isolation`.

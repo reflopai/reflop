@@ -3477,3 +3477,39 @@ network loss; an idle stopped Guest is unaffected. Commands that answer a
 Guest directly (Resume releasing held requests, a lost session's errors)
 can still wait up to 30 s, once per stalled connection. Throughput of
 large results is unchanged. Tests: `server/reflopd/internal/server/events_test.go`.
+
+## ADR-081: The worker cannot change file metadata or other processes' limits
+
+**Context.** The worker runs as the same uid as reflopd, the other workers
+and (at Level 0) the Owner, with no PID namespace. Landlock confines which
+files a worker may open, but has no access right for metadata: `chmod`
+and `utimensat` on a path are checked only by file ownership, and
+`fchmod` works on a read-only descriptor. The seccomp allowlist permitted
+all of them, and permitted `prlimit64` and `sched_setaffinity` on any pid,
+which the kernel allows between processes of the same uid.
+
+**Decision.**
+
+- `chmod`, `fchmod`, `fchmodat`, `fchmodat2`, `utimensat` and the older
+  `utime`, `utimes` and `futimesat` fail with EPERM after warm-up. The
+  worker code never calls them.
+- `prlimit64` and `sched_setaffinity` are allowed only when the pid is 0
+  (the caller) or the worker's own pid, and otherwise fail with EPERM.
+  glibc's `getrlimit` and `setrlimit` use `prlimit64(0, ...)`.
+- Isolation probes `prlimit_parent`, `setaffinity_parent`, `chmod:<path>`
+  and `utime:<path>`, and cases in `TestWorkerSeccompFilter`.
+
+**Alternatives.** Allow `fchmod` and `futimens` (the fd forms) on the
+grounds that they need an open file: Landlock lets the worker open the
+runtime and system libraries for reading, and both calls succeed on a
+read-only descriptor of a file the uid owns. Allow `sched_setaffinity` on
+the worker's own threads: seccomp cannot tell a thread id of the worker
+from any other pid. A PID namespace would hide other processes, but needs
+user namespaces, which are often unavailable; it can come later as an
+extra layer.
+
+**Consequences.** Setting the affinity of a single thread
+(`pthread_setaffinity_np`, OpenMP's `OMP_PROC_BIND`) fails with EPERM
+inside a worker; the worker environment sets no affinity variables, and
+PyTorch does not pin threads by default. Code that copies file modes
+(`shutil.copy`) would fail in a worker; the worker has none.
