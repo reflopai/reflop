@@ -56,15 +56,30 @@ def _scalar_tensor(v, like):
     return torch.tensor(v, dtype=torch.float32, device=like.device)
 
 
+# The fused optimizer kernels assume every tensor is contiguous (ADR-079),
+# so they get contiguous tensors only. cost.WORKSPACE counts the grads'
+# copies.
+
+
+def _dense(ts):
+    return [t.clone(memory_format=torch.contiguous_format) for t in ts]
+
+
+def _grads(grads, grad_scale):
+    # With grad_scale the kernels unscale the grads in place: copy them, so
+    # the Guest's tensors are not changed (ADR-058).
+    return _dense(grads) if grad_scale is not None else [g.contiguous() for g in grads]
+
+
 def fused_adam(params, grads, exp_avgs, exp_avg_sqs, max_exp_avg_sqs, state_steps, lr, beta1, beta2,
                weight_decay, eps, amsgrad, maximize, grad_scale=None, found_inf=None, *, _adamw=False):
-    p, m, v, mx, st = (_clone_list(params), _clone_list(exp_avgs), _clone_list(exp_avg_sqs),
-                       _clone_list(max_exp_avg_sqs), _clone_list(state_steps))
+    p, m, v, mx, st = (_dense(params), _dense(exp_avgs), _dense(exp_avg_sqs), _dense(max_exp_avg_sqs),
+                       _dense(state_steps))
     if not p:
         return p, m, v, mx, st
     f = torch._fused_adamw_ if _adamw else torch._fused_adam_
-    f(p, list(grads), m, v, mx, st, lr=lr, beta1=beta1, beta2=beta2, weight_decay=weight_decay, eps=eps,
-      amsgrad=amsgrad, maximize=maximize, grad_scale=grad_scale, found_inf=found_inf)
+    f(p, _grads(grads, grad_scale), m, v, mx, st, lr=lr, beta1=beta1, beta2=beta2, weight_decay=weight_decay,
+      eps=eps, amsgrad=amsgrad, maximize=maximize, grad_scale=grad_scale, found_inf=found_inf)
     return p, m, v, mx, st
 
 
@@ -74,9 +89,9 @@ def fused_adamw(*args, **kwargs):
 
 def fused_sgd(params, grads, momentum_buffers, weight_decay, momentum, lr, dampening, nesterov, maximize,
               is_first_step, grad_scale=None, found_inf=None):
-    p, mb = _clone_list(params), _clone_list(momentum_buffers)
+    p, mb = _dense(params), _dense(momentum_buffers)
     if p:
-        torch._fused_sgd_(p, list(grads), mb, weight_decay=weight_decay, momentum=momentum, lr=lr,
+        torch._fused_sgd_(p, _grads(grads, grad_scale), mb, weight_decay=weight_decay, momentum=momentum, lr=lr,
                           dampening=dampening, nesterov=nesterov, maximize=maximize, is_first_step=is_first_step,
                           grad_scale=grad_scale, found_inf=found_inf)
     return p, mb
@@ -84,9 +99,9 @@ def fused_sgd(params, grads, momentum_buffers, weight_decay, momentum, lr, dampe
 
 def fused_adagrad(params, grads, state_sums, state_steps, lr, lr_decay, weight_decay, eps, maximize,
                   grad_scale=None, found_inf=None):
-    p, ss, st = _clone_list(params), _clone_list(state_sums), _clone_list(state_steps)
+    p, ss, st = _dense(params), _dense(state_sums), _dense(state_steps)
     if p:
-        torch._fused_adagrad_(p, list(grads), ss, st, lr=lr, lr_decay=lr_decay, weight_decay=weight_decay,
+        torch._fused_adagrad_(p, _grads(grads, grad_scale), ss, st, lr=lr, lr_decay=lr_decay, weight_decay=weight_decay,
                               eps=eps, maximize=maximize, grad_scale=grad_scale, found_inf=found_inf)
     return p, ss, st
 
