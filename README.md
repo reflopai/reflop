@@ -31,19 +31,19 @@ Guests send tensor math. Never code execution, never shell access.
 
 ---
 
-- Run your existing **PyTorch code** with a **simple prefix.**
+**Run existing PyTorch code** with a prefix:
 
 ```sh
-reflop run python train.py    # device="cuda"
+reflop run python train.py    # code that uses device="cuda"
 ```
 
-- Or use the **`reflop` library**, and simply **run the script.**
+**Or use the `reflop` library** and run the script as usual:
 
 ```python
 import torch, reflop
 
-dev = reflop.device()         # The connected GPU
-model = MyModel().to(dev)     # Weights live on the server
+dev = reflop.device()         # the connected GPU
+model = MyModel().to(dev)     # weights live on the server
 
 for x, y in loader:
     loss = loss_fn(model(x.to(dev)), y.to(dev))
@@ -57,25 +57,26 @@ python3 train.py
 ```
 
 > [!IMPORTANT]
-> **The server never runs Guest code.** It accepts graphs over a closed set of
-> 592 operators (571 PyTorch overloads, 21 reFLOP-native), validates them, and
-> runs them in a sandboxed worker.
->
-> No request can say "delete a file", "open a
-> socket" or "start a process", so a Guest can't do any of those.
+> **The server never runs Guest code.** Requests can only use a closed set of
+> 592 operators (571 PyTorch overloads, 21 reFLOP-native). Each request is
+> validated, then run in a sandboxed worker. There is no request for
+> "delete a file", "open a socket" or "start a process".
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/opset-dark.png">
+    <img alt="Guest requests reach a wall of 592 operators. Operator calls such as aten.mm, aten.convolution and aten.relu pass through, are validated, and run in a sandboxed worker on the Owner's machine. Things like rm -rf /, exec or socket() are not operators, so no request can express them." src="docs/images/opset-light.png" width="840">
+  </picture>
+</p>
 
 ## Install
 
-| Side | Install | Platform | Requires |
-|---|--- | ---|---|
-| **Guest** | `reflop` | macOS or Linux | Python ≥ 3.10, PyTorch ≥ 2.6 |
-| **Owner** | `reflopd` | Linux x86_64 or aarch64, glibc ≥ 2.28 | NVIDIA driver ≥ 525 |
+| | Guest: `reflop` | Owner: `reflopd` |
+|---|---|---|
+| **Platform** | macOS or Linux | Linux x86_64 or aarch64, glibc ≥ 2.28 |
+| **Requires** | Python ≥ 3.10, PyTorch ≥ 2.6 | NVIDIA driver ≥ 525 |
 
----
-
-### Guest : `reflop`
-
-- **PyPI package**
+**Guest**
 
 ```sh
 # Recommended
@@ -85,30 +86,20 @@ uv add reflop
 pip install reflop
 ```
 
-This installs both the **Python library** (`import reflop`) and the **`reflop` command** in that environment.
-
-- **Install script**
-
 ```sh
+# Or Install script
 curl -fsSL https://reflop.ai/install.sh | sh
 ```
 
-The script installs into the active virtual environment if there is one, otherwise
-into an environment of its own.
+- You get the Python library (`import reflop`) and the `reflop` command.
+- The install script uses the active virtual environment, or creates its own.
 
----
-
-### Owner : `reflopd`
-
-- **Install script**
+**Owner**
 
 ```sh
+# Installs reflopd to ~/.local/bin
 curl -fsSL https://reflop.ai/install.sh | sh -s -- --server
 ```
-
-`reflopd` goes to `~/.local/bin`.
-
----
 
 ### Update
 
@@ -117,22 +108,18 @@ reflop update      # Guest
 reflopd update     # Owner
 ```
 
-Each one updates only its own program to the newest release, after checking
-the release signature.
+Each command updates only its own program to the newest release, after
+checking the release signature.
+
+- **uv project:** upgrades `reflop` in `uv.lock` and syncs, so `uv run` keeps the new version.
+- **pip environment:** installs the release's wheel.
+- `pip install -U reflop` and `uv lock --upgrade-package reflop && uv sync` also work.
+  The files on PyPI are the files of the signed GitHub release.
 
 > [!WARNING]
 > On 0.2.0 or earlier, plain `update` can fail because the repository moved.
->
-> Run `reflop update --version v0.2.1` (Guest) or
-> `reflopd update --version v0.2.1` (Owner) once, then use plain `update`.
-
-In a uv project, `reflop update` upgrades `reflop` in
-`uv.lock` and syncs, so `uv run` keeps the new version.
-
-In a pip environment
-it installs the release's wheel. `pip install -U reflop` and
-`uv lock --upgrade-package reflop && uv sync` also work. The files on PyPI are
-the files of the signed GitHub release.
+> Run `reflop update --version v0.2.1` or `reflopd update --version v0.2.1`
+> once, then use plain `update`.
 
 <details>
 <summary><b>From the Releases tab</b></summary>
@@ -171,109 +158,93 @@ pip install ./client/python                 # the reFLOP client
 
 ## Quick Start
 
-> Owner side `reflopd`
+**Owner**
+
 ```sh
-# 0) If ufw is enabled, allow port 7460/tcp
-sudo ufw allow 7460/tcp
-
-# 1) Set up and start on IP address (Tailscale recommended)
-reflopd up --listen <IP-addr>:7460
-
-# 2) To Invite a user, print the pairing code
-reflopd invite --name alice
+sudo ufw allow 7460/tcp                  # only if ufw is enabled
+reflopd up --listen <IP-addr>:7460       # Tailscale address recommended
+reflopd invite --name alice              # prints a pairing code
 ```
 
-> Guest side `reflop`
+**Guest**
+
 ```sh
-# 3) Pair and check
-reflop pair reflop1-baaraai2b4…
+reflop pair reflop1-baaraai2b4…          # paste the pairing code
 reflop status
 
-# 4) Test throughput (Owner must be running reflopd>=0.4.2)
-reflop test --unet
+reflop test --unet                       # measure throughput (Owner needs reflopd ≥ 0.4.2)
 reflop test --resnet
+reflop test --all
 
-# 5) Run your training code
-python reflop_train.py          # Embed `reflop` in code
-reflop run python train.py      # Or just add a prefix command
+python reflop_train.py                   # code that imports reflop
+reflop run python train.py               # or any script, with the prefix
 ```
 
 ## Multiple GPUs
 
+Each GPU gets its own pairing code. To the Guest, every GPU is a separate
+server, whether or not they share a machine.
+
 **Owner**
 
-> If you have multiple GPUs, you can expose them individually or together. Each GPU gets its own pairing code.
-
 ```sh
-# List available GPUs
-reflopd gpu list
+reflopd gpu list                                          # list GPUs
 
-# Choose which GPUs to expose
-reflopd up --gpu 0 --listen <LAN-or-Tailscale-addr>:7460
+reflopd up --gpu 0 --listen <LAN-or-Tailscale-addr>:7460  # expose GPUs one by one
 reflopd up --gpu 2 --listen <LAN-or-Tailscale-addr>:7460
+reflopd up --gpu 0 --gpu 2 --listen <LAN-or-Tailscale-addr>:7460   # or together
 
-# Or expose both at once
-reflopd up --gpu 0 --gpu 2 --listen <LAN-or-Tailscale-addr>:7460
-
-# Invite a Guest to a specific GPU
-reflopd invite --name alice --gpu 0
+reflopd invite --name alice --gpu 0                       # one code per GPU
 reflopd invite --name alice --gpu 2
-
-# Unpairing works the same way
 reflopd unpair alice --gpu 0
 ```
 
 **Guest**
 
-> The Guest essentially treats each GPU as a separate server, regardless of whether they reside in the same machine or not. Each pairing code is for one GPU.
-
 ```sh
-# Can pair multiple GPUs, each with its own pairing code
-reflop pair <gpu-0-code>
-reflop pair <gpu-2-code> --name lab-5090
+reflop pair <gpu-0-code>                       # default name: the GPU model
+reflop pair <gpu-2-code> --name lab-5090       # or choose a name
 
-# Rename a paired GPU
 reflop rename <current-name> <new-name>
-
-# Switch to a different GPU
-reflop use lab-5090
-
-# Unpair a specific GPU
-reflop unpair lab-h100
+reflop use lab-5090                            # switch the default GPU
+reflop unpair nvidia-h100
 ```
 
-Default names use the GPU model, for example `nvidia-h100` and `nvidia-h100-2`.
-`reflop status` shows whether each pairing is online.
+- Default names use the GPU model: `nvidia-h100`, then `nvidia-h100-2`.
+- `reflop status` shows whether each pairing is online.
 
 ## How it works
+
+> Your Python stays on your machine. Only tensor operations go to the GPU.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-it-works-dark.png">
-    <img alt="Usually your whole program is copied to the remote machine and Python runs there. With reFLOP, Python runs on your machine and only the tensor operations cross over, to a GPU in a sandbox." src="docs/images/how-it-works-light.png" width="840">
+    <img alt="Usually your whole program is copied to the remote machine and Python runs there. With reFLOP, Python runs on your machine and only the tensor operations cross over, to a GPU in a sandbox; a result such as the loss comes back." src="docs/images/how-it-works-light.png" width="840">
   </picture>
 </p>
 
-| Step | Where | What happens |
-|---|---|---|
-| **1. Record** | Guest | Every PyTorch operation on a `reflop` tensor is recorded instead of run. Shapes and dtypes are computed locally, so shape-dependent code needs no round trip. |
-| **2. Send** | Guest → Owner | `loss.item()`, `print(t)` or `.cpu()` turns the recording into one graph. The graph is sent once; later steps send only its hash and the new inputs. |
-| **3. Validate** | Owner | Strict decoding, the operator whitelist, schema and argument checks, shape inference on meta tensors, and a peak-memory estimate against the GPU's size, all before any GPU memory is allocated. Index arguments are bounds-checked before each kernel launches. |
-| **4. Run** | Owner | One worker process per session, with no network, no `exec`, no `fork`, and no access to the Owner's files. Weights and optimizer state stay on the server between steps. |
-| **5. Return** | Owner → Guest | Only what you asked for. Usually a few bytes: the loss. |
+Each time you ask for a value, such as `loss.item()`:
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/steps-dark.png">
+    <img alt="Five steps. 1, Record, on the Guest: operations are recorded, not run; shapes and dtypes are computed locally. 2, Send: item(), print() or .cpu() sends one graph, once; later steps send its hash and new inputs. 3, Validate, on the Owner: whitelist, schema, shapes and memory are checked before any GPU memory is allocated, and index bounds before each kernel. 4, Run: one worker per session, with no network, exec, fork or Owner files. 5, Return: only what you asked for, usually a few bytes, the loss." src="docs/images/steps-light.png" width="840">
+  </picture>
+</p>
+
+- Shapes are computed locally, so shape checks never wait on the network.
+- Weights and optimizer state stay on the server.
+- A repeated graph is sent once; later steps send only new inputs.
 
 ## What the Owner is protected from
 
-| A Guest tries to | What happens |
-|---|---|
-| run a shell, a script, a pip package, a CUDA kernel | there is no request type for it; only whitelisted operators exist |
-| read `~/.ssh`, the browser profile, other Guests' data | the worker's Landlock domain covers only its own scratch directory |
-| open a socket, connect to localhost, `exec`, `fork`, `ptrace` | seccomp denies it after warm-up |
-| index out of bounds to read GPU memory | bounds are checked before the kernel launches |
-| read stale GPU memory with `torch.empty` | allocation-only operators return zeros |
-| fill the disk or exhaust host RAM | safety rails: disk keeps max(10%, 20 GiB) free, host RAM keeps 4 GiB |
-| hog the GPU | `reflopd pause`, `kill`, `yield --auto`; optional quotas |
-| impersonate the server | the client pins the server key at pairing and refuses a different one |
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/protections-dark.png">
+    <img alt="Eight things a Guest might try, and what stops each. Run a shell, a script, a pip package or a CUDA kernel: whitelist, there is no request type for it. Read ~/.ssh, the browser profile or other Guests' data: Landlock, only the worker's own scratch directory. Open a socket, connect to localhost, exec, fork, ptrace: seccomp denies it after warm-up. Index out of bounds to read GPU memory: bounds are checked before the kernel launches. Read stale GPU memory with torch.empty: allocation-only operators return zeros. Fill the disk or exhaust host RAM: safety rails keep max(10%, 20 GiB) of disk and 4 GiB of host RAM free. Hog the GPU: reflopd pause, kill, yield --auto and optional quotas. Impersonate the server: the key is pinned at pairing and a different key is refused." src="docs/images/protections-light.png" width="840">
+  </picture>
+</p>
 
 > [!TIP]
 > `reflopd doctor` shows which protections are active on your machine, and
@@ -282,7 +253,8 @@ Default names use the GPU model, for example `nvidia-h100` and `nvidia-h100-2`.
 
 ## Datasets
 
-Decode and preprocess on your laptop, upload once, then send only batch indices:
+Decode and preprocess on your laptop and upload once. After that, each step
+sends only batch indices.
 
 ```sh
 reflop data build --from my_data:load --out ./cifar_pack   # runs your code locally
@@ -298,9 +270,9 @@ for batch in ds.loader(batch_size=128, shuffle=True, seed=0):
 
 ## Fast steady-state training
 
-Eager mode records every operation each step, which costs tens of microseconds
-per operation on the client. For steps whose graph does not change,
-`reflop.capture` replays the step on the server without running your Python:
+Eager mode records every operation on every step, at tens of microseconds per
+operation on the client. If a step's graph does not change, `reflop.capture`
+replays it on the server without running your Python:
 
 ```python
 step = reflop.capture(train_step)     # train_step(x, y) -> loss
@@ -308,93 +280,66 @@ for x, y in data:
     loss = step(x, y)                 # one request per step after two warm-up calls
 ```
 
-Share of native CUDA speed kept, from the 0.6.0 benchmark run of 2 December
-2026: Owner RTX 5070, batch 128, data already on the GPU, `reflop.capture` on,
-Guest on another machine over the network.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-dark.png">
+    <img alt="Share of native CUDA speed kept, from the 0.6.0 benchmark run of 2 December 2026 (Owner RTX 5070, batch 128, data already on the GPU, reflop.capture on, Guest on another machine over the network): UNet 93%, ResNet-18 89%, Attention 88%, GPT 84%, CNN 77%, MLP 44%, LSTM 34%, GRU 21%." src="docs/images/benchmark-light.png" width="840">
+  </picture>
+</p>
 
-| Workload | Native CUDA speed kept |
-|---|---|
-| UNet | **93%** |
-| ResNet-18 | **89%** |
-| Attention | **88%** |
-| GPT | 84% |
-| CNN | 77% |
-| MLP | 44% |
-| LSTM | 34% |
-| GRU | 21% |
-
-- **The server replays captured steps as *CUDA graphs* when that is faster**
-  
-  Since **0.6.0** a GPU worker records the kernels of a captured step once and
-  launches them together, after timing both ways, so a step of many small
-  operations no longer waits on the server launching each one (ADR-076).
-
-- **LSTM and GRU were the slowest, and 0.6.1 speeds them up**
-
-  In this 0.6.0 run they ran one fused cell per timestep, where native
-  PyTorch runs cuDNN's kernel over the whole sequence. Since **0.6.1** each
-  LSTM or GRU layer is one operation, and a stack of layers is one operation
-  whose layers overlap on the GPU (ADR-077, ADR-078). On the Owner, a captured
-  two-layer LSTM step at batch 128 took **2.5 ms** instead of 5.1 ms (native
-  cuDNN: 1.7 ms). See [recurrent layers](docs/GUEST_GUIDE.md#recurrent-layers).
-
-- **Very short steps are bound by the request**
-
-  An MLP step
-  runs on the server in **0.15–0.19 ms** but takes **0.5–0.6 ms** on the Guest.
-
-- **Uploading inputs every step is bound by the network**
-
-  > About 10 MiB/s and a 4.0 ms round trip in this run.
-
-  Those cases keep **0.2–76%** of native speed,
-  depending on how much a step uploads.
-  
-  Keep the data on the server: a
-  [dataset](docs/GUEST_GUIDE.md#datasets) needs 8 bytes per sample, and took
-  the CNN from **142 ms** to **2.3 ms** per step.
-
-- **Long runs are stable.**
-  
-  A 20-minute soak ran 83,400 steps at a constant
+- **CUDA graphs (0.6.0).** The worker records a captured step's kernels once
+  and launches them together when timing shows that is faster. Steps with
+  many small operations no longer wait on each launch (ADR-076).
+- **LSTM and GRU (0.6.1).** The 0.6.0 run used one fused cell per timestep;
+  native PyTorch runs cuDNN over the whole sequence. Since 0.6.1 each layer is
+  one operation, and a stack of layers is one operation whose layers overlap
+  on the GPU (ADR-077, ADR-078). A captured two-layer LSTM step at batch 128
+  went from 5.1 ms to **2.5 ms** (native cuDNN: 1.7 ms).
+  See [recurrent layers](docs/GUEST_GUIDE.md#recurrent-layers).
+- **Very short steps are bound by the request.** An MLP step runs on the
+  server in **0.15–0.19 ms** but takes **0.5–0.6 ms** on the Guest.
+- **Uploading inputs every step is bound by the network.** At about 10 MiB/s
+  and a 4.0 ms round trip, these cases keep **0.2–76%** of native speed,
+  depending on how much a step uploads. A [dataset](docs/GUEST_GUIDE.md#datasets)
+  keeps the data on the server at 8 bytes per sample, and took the CNN from
+  **142 ms** to **2.3 ms** per step.
+- **Long runs are stable.** A 20-minute soak ran 83,400 steps at a constant
   14.1 ms/step, with flat memory use.
 
-Test yourself, `reflop test --<architecture>` (for example
-`reflop test --transformer`) measures them in about 10 seconds. See
-[`benchmark/`](benchmark/README.md) to reproduce the full run, and the
-[report](benchmark/report/2026-12-02-0.6.0/README.md) for this run with its data.
+`reflop test --<architecture>` (for example `reflop test --transformer`)
+measures your own setup in about 10 seconds. To reproduce the full run, see
+[`benchmark/`](benchmark/README.md); this run's data is in the
+[report](benchmark/report/2026-12-02-0.6.0/README.md).
 
-Steps whose Python numbers change every step (a non-capturable Adam's bias
-correction, a Python learning-rate schedule) are detected and refused; use
-`capturable=True` or tensor learning rates.
+> [!NOTE]
+> Steps whose Python numbers change every step, such as a non-capturable
+> Adam's bias correction or a Python learning-rate schedule, are detected and
+> refused. Use `capturable=True` or tensor learning rates.
 
-## More Information
+## Limitations
 
-### Documentation
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/limitations-dark.png">
+    <img alt="Protection is one way: the Owner's machine is protected from Guests, but Guests' data and models are visible to the Owner. Not supported: arbitrary CPU programs, custom CUDA or Triton kernels, and image and text decoding on the server. Results can differ bitwise from local runs (TF32, non-deterministic kernels). If a worker is killed, its session state is lost, unless the Guest uses checkpoints, which the Owner must allow." src="docs/images/limitations-light.png" width="840">
+  </picture>
+</p>
 
-[https://runtime.reflop.ai](https://runtime.reflop.ai) has these guides as a searchable site, with the Python API,
-the operator set and the changelog.
+See [all limitations](docs/THREAT_MODEL.md#known-limitations) and
+[automatic checkpoints](docs/GUEST_GUIDE.md#automatic-checkpoints).
 
-### Guides
+## Documentation
 
-- [Owner guide](docs/OWNER_GUIDE.md) - setup, exposure, Level 1, SSH mode, rails, quotas, troubleshooting
+[runtime.reflop.ai](https://runtime.reflop.ai) has these guides as a
+searchable site, with the Python API, the operator set and the changelog.
 
-- [Guest guide](docs/GUEST_GUIDE.md) - API, capture, datasets, placement, what works and what doesn't
+| Guide | Covers |
+|---|---|
+| [Owner guide](docs/OWNER_GUIDE.md) | setup, exposure, Level 1, SSH mode, rails, quotas, troubleshooting |
+| [Guest guide](docs/GUEST_GUIDE.md) | API, capture, datasets, placement, what works and what doesn't |
+| [C and C++ API](clib/README.md) | `libreflop` for non-Python programs |
 
-- [C and C++ API](clib/README.md) - `libreflop` for non-Python programs
-
-### Design
-
-- [Threat model](docs/THREAT_MODEL.md) · [Design decisions](docs/DECISIONS.md) · [Spike report](docs/SPIKE_REPORT.md) · [Operator set](docs/OPSET.md)
-
-> [!WARNING]
-> **Limitations**
-> - The Owner can see Guests' data and models. reFLOP protects the Owner's machine from Guests, not the other way around.
-> - No arbitrary CPU programs, custom CUDA or Triton kernels, or server-side image and text decoding.
-> - GPU results can differ bitwise from local runs (TF32, non-deterministic kernels).
-> - Killing a worker loses its session state, unless the Guest uses [checkpoints](docs/GUEST_GUIDE.md#automatic-checkpoints), which the Owner must allow.
->
-> [All limitations](docs/THREAT_MODEL.md#known-limitations)
+**Design:** [Threat model](docs/THREAT_MODEL.md) · [Design decisions](docs/DECISIONS.md) · [Spike report](docs/SPIKE_REPORT.md) · [Operator set](docs/OPSET.md)
 
 ## Development
 
