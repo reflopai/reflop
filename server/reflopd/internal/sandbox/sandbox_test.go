@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"syscall"
 	"testing"
@@ -14,7 +15,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const childEnv = "REFLOP_SECCOMP_CHILD"
+const (
+	childEnv     = "REFLOP_SECCOMP_CHILD"
+	childFileEnv = "REFLOP_SECCOMP_CHILD_FILE"
+)
 
 func TestMain(m *testing.M) {
 	if os.Getenv(childEnv) == "1" {
@@ -26,6 +30,20 @@ func TestMain(m *testing.M) {
 // seccompChild installs the worker filter (TSYNC) and checks syscalls.
 func seccompChild() int {
 	runtime.LockOSThread()
+	// An Owner file the worker can name: metadata changes on it must fail.
+	// Every check below is a no-op if it wrongly succeeds (same mode, same
+	// mask, a read-only prlimit), so a hole never disturbs the test runner.
+	ownerFile := os.Getenv(childFileEnv)
+	ownerFd, err := unix.Open(ownerFile, unix.O_RDONLY, 0)
+	if err != nil {
+		fmt.Println("open owner file:", err)
+		return 2
+	}
+	var ppidMask unix.CPUSet
+	if err := unix.SchedGetaffinity(os.Getppid(), &ppidMask); err != nil {
+		fmt.Println("sched_getaffinity(ppid):", err)
+		return 2
+	}
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		fmt.Println("nnp:", err)
 		return 2
@@ -84,6 +102,31 @@ func seccompChild() int {
 	_, _, e = unix.Syscall(unix.SYS_IO_URING_SETUP, 1, 0, 0)
 	expectErr("io_uring_setup", errnoErr(e))
 	expectErr("setuid(0)", unix.Setuid(0))
+	// Resource limits and CPU affinity: this process only.
+	var rl unix.Rlimit
+	expectErr("prlimit64(ppid, get)", unix.Prlimit(os.Getppid(), unix.RLIMIT_NOFILE, nil, &rl))
+	expectErr("prlimit64(1, get)", unix.Prlimit(1, unix.RLIMIT_NOFILE, nil, &rl))
+	expectOK("prlimit64(0, get)", unix.Prlimit(0, unix.RLIMIT_NOFILE, nil, &rl))
+	expectOK("prlimit64(self, get)", unix.Prlimit(os.Getpid(), unix.RLIMIT_NOFILE, nil, &rl))
+	expectOK("getrlimit", unix.Getrlimit(unix.RLIMIT_NOFILE, &rl))
+	expectOK("setrlimit (unchanged)", unix.Setrlimit(unix.RLIMIT_NOFILE, &rl))
+	expectErr("sched_setaffinity(ppid)", unix.SchedSetaffinity(os.Getppid(), &ppidMask))
+	var own unix.CPUSet
+	expectOK("sched_getaffinity(0)", unix.SchedGetaffinity(0, &own))
+	expectOK("sched_setaffinity(0)", unix.SchedSetaffinity(0, &own))
+	expectOK("sched_setaffinity(self)", unix.SchedSetaffinity(os.Getpid(), &own))
+	// File metadata: Landlock does not mediate it.
+	expectErr("chmod", unix.Chmod(ownerFile, 0o600))
+	expectErr("fchmodat", unix.Fchmodat(unix.AT_FDCWD, ownerFile, 0o600, 0))
+	expectErr("fchmod(read-only fd)", unix.Fchmod(ownerFd, 0o600))
+	ownerPath, _ := unix.BytePtrFromString(ownerFile)
+	atCWD := unix.AT_FDCWD
+	_, _, e = unix.Syscall6(unix.SYS_FCHMODAT2, uintptr(atCWD), uintptr(unsafe.Pointer(ownerPath)), 0o600, 0, 0, 0)
+	expectErr("fchmodat2", errnoErr(e))
+	expectErr("utimensat(path)", unix.UtimesNanoAt(unix.AT_FDCWD, ownerFile, nil, 0))
+	_, _, e = unix.Syscall6(unix.SYS_UTIMENSAT, uintptr(ownerFd), 0, 0, 0, 0, 0)
+	expectErr("futimens", errnoErr(e))
+	unix.Close(ownerFd)
 	// Normal work keeps running, threads included.
 	done := make(chan int)
 	for i := 0; i < 8; i++ {
@@ -120,11 +163,22 @@ func TestWorkerSeccompFilter(t *testing.T) {
 	if !SeccompAvailable() {
 		t.Skip("seccomp unavailable")
 	}
+	owner := filepath.Join(t.TempDir(), "owner-file")
+	if err := os.WriteFile(owner, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command(os.Args[0], "-test.run=^$")
-	cmd.Env = append(os.Environ(), childEnv+"=1")
+	cmd.Env = append(os.Environ(), childEnv+"=1", childFileEnv+"="+owner)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("seccomp child failed: %v\n%s", err, out)
+	}
+	st, err := os.Stat(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o600 {
+		t.Fatalf("owner file mode changed to %v", st.Mode())
 	}
 }
 

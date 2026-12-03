@@ -50,8 +50,10 @@ type Policy struct {
 // creation (anything but threads), exec, ptrace, namespace and mount
 // operations, eBPF, perf, keyrings, userfaultfd and every socket operation
 // that could create or reach a new endpoint are denied: after warm-up the
-// worker talks only through the sockets it inherited. A foreign
-// architecture or the x32 ABI kills the process.
+// worker talks only through the sockets it inherited. Signals, resource
+// limits and CPU affinity may target only the worker itself, and file
+// metadata (mode, times) cannot change, because Landlock does not mediate
+// it. A foreign architecture or the x32 ABI kills the process.
 func (pol Policy) Filter() ([]unix.SockFilter, error) {
 	var p prog
 	p.stmt(bpfLdWAbs, offArch)
@@ -98,6 +100,21 @@ func (pol Policy) Filter() ([]unix.SockFilter, error) {
 	selfOnly(unix.SYS_TGKILL)
 	selfOnly(unix.SYS_RT_SIGQUEUEINFO)
 	selfOnly(unix.SYS_RT_TGSIGQUEUEINFO)
+	// Resource limits and CPU affinity: this process only. pid 0 means the
+	// caller (glibc's getrlimit/setrlimit use prlimit64(0, ...)). Without a
+	// PID namespace, any other pid is reflopd, another Guest's worker or an
+	// Owner process with the same uid, which the kernel would allow.
+	selfOrZero := func(nr int) {
+		cond(nr, func(b *prog) {
+			b.stmt(bpfLdWAbs, argLow(0))
+			b.jump(bpfJeqK, 0, 1, 0)
+			b.jump(bpfJeqK, uint32(pol.SelfPID), 0, 1)
+			b.stmt(bpfRetK, seccompRetAllow)
+			b.stmt(bpfRetK, retErrno(unix.EPERM))
+		})
+	}
+	selfOrZero(unix.SYS_PRLIMIT64)
+	selfOrZero(unix.SYS_SCHED_SETAFFINITY)
 
 	for _, nr := range denyEPERM {
 		cond(nr, func(b *prog) { b.stmt(bpfRetK, retErrno(unix.EPERM)) })
