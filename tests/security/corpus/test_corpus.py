@@ -407,6 +407,71 @@ def test_div_mode_by_zero(sess):
     expect(run(sess, g, [torch.tensor([4, 5]), torch.tensor([2, 0])]), E.ERROR_RUNTIME_CHECK)
 
 
+TRUNC = gpb.Arg(enum_code=1)
+FLOOR = gpb.Arg(enum_code=2)
+
+
+def _div_trunc(sess, x, d, mode=TRUNC):
+    """Runs aten.div.*_mode(x, d); x or d may be an Arg literal instead of a tensor."""
+    ts = [v for v in (x, d) if isinstance(v, torch.Tensor)]
+    args, k = [], 0
+    for v in (x, d):
+        if isinstance(v, torch.Tensor):
+            args.append(tin(k))
+            k += 1
+        else:
+            args.append(v)
+    name = "aten.div.Scalar_mode" if not isinstance(d, torch.Tensor) else "aten.div.Tensor_mode"
+    # Never divide here: on the CPU that is the trap under test.
+    xs, ds = (v if isinstance(v, torch.Tensor) else v.i for v in (x, d))
+    shape = torch.broadcast_shapes(*(tuple(t.shape) for t in ts))
+    g = graph(sess, [(t.dtype, tuple(t.shape)) for t in ts], [(name, [*args, mode])], [(torch.result_type(xs, ds), shape)])
+    return run(sess, g, ts)
+
+
+I32, I64 = torch.iinfo(torch.int32).min, torch.iinfo(torch.int64).min
+
+
+# On x86 the CPU trunc kernel divides with a machine division, and int32 or
+# int64 MIN / -1 raises SIGFPE, killing the worker. CUDA wraps instead.
+@pytest.mark.parametrize("case", ["int64", "int32", "vector", "broadcast", "scalar_mode", "wrapped_self"])
+def test_div_trunc_overflow(sess, case):
+    x, d = {
+        "int64": (torch.tensor([I64]), torch.tensor([-1])),
+        "int32": (torch.tensor([I32], dtype=torch.int32), torch.tensor([-1], dtype=torch.int32)),
+        "vector": (torch.tensor([7] * 50 + [I64] + [9] * 49), torch.tensor([2] * 50 + [-1] + [3] * 49)),
+        "broadcast": (torch.tensor([[5], [I32]], dtype=torch.int32), torch.tensor([[2, -1, 3]], dtype=torch.int32)),
+        "scalar_mode": (torch.tensor([3, I64]), I(-1)),
+        "wrapped_self": (I(I64), torch.tensor([2, -1])),
+    }[case]
+    r = _div_trunc(sess, x, d)
+    if sess.device.type == "cuda":
+        assert isinstance(r, cpb.ExecuteResult), r
+        return
+    expect(r, E.ERROR_RUNTIME_CHECK)
+    assert "overflow" in r.message
+    ok_after(sess)
+
+
+# Only an INT_MIN dividend paired with a -1 divisor overflows: these run.
+@pytest.mark.parametrize("case", ["apart", "broadcast_apart", "int16", "int8", "floor", "uint8_divisor"])
+def test_div_trunc_near_overflow_runs(sess, case):
+    x, d, mode = {
+        "apart": (torch.tensor([I64, 4]), torch.tensor([2, -1]), TRUNC),
+        "broadcast_apart": (torch.tensor([[I32, 6], [6, 6]], dtype=torch.int32), torch.tensor([2, -1], dtype=torch.int32),
+                            TRUNC),
+        "int16": (torch.tensor([-2**15], dtype=torch.int16), torch.tensor([-1], dtype=torch.int16), TRUNC),
+        "int8": (torch.tensor([-128], dtype=torch.int8), I(-1), TRUNC),
+        "floor": (torch.tensor([I64]), torch.tensor([-1]), FLOOR),
+        "uint8_divisor": (torch.tensor([I32], dtype=torch.int32), torch.tensor([255], dtype=torch.uint8), TRUNC),
+    }[case]
+    r = _div_trunc(sess, x, d, mode)
+    assert isinstance(r, cpb.ExecuteResult), r
+    want = torch.div(x if isinstance(x, torch.Tensor) else torch.tensor(x.i), d if isinstance(d, torch.Tensor) else d.i,
+                     rounding_mode="trunc" if mode is TRUNC else "floor")
+    assert torch.equal(decode(r.returned[0]).cpu(), want)
+
+
 def test_float_division_by_zero_is_fine(sess):
     g = graph(sess, [(torch.float32, (2,)), (torch.float32, (2,))], [("aten.div.Tensor", [tin(0), tin(1)])],
               [(torch.float32, (2,))])
