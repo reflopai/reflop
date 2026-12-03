@@ -3406,3 +3406,31 @@ MiB for the same steps per layer, from one cuBLAS workspace per stream and
 per-stream pools; the capture's memory rule (ADR-076) still applies. A
 worker that records a stack's graph uses up to 15 more streams from
 PyTorch's pool, which ADR-076 already pays for.
+
+## ADR-079: The fused optimizers get contiguous tensors
+
+**Context.** `reflop.fused_adam`, `fused_adamw`, `fused_sgd` and
+`fused_adagrad` call PyTorch's `_fused_*_` kernels, which assume every
+tensor in every list is contiguous. The natives passed the grads as bound
+and cloned params and states with `clone()`, which keeps strides. An
+expanded, transposed or sliced grad, or a transposed param, paired the
+wrong elements. With `grad_scale` the kernels also unscale the grads in
+place, so a grad bound to a handle changed, against ADR-058.
+
+**Decision.** The natives clone params and states with
+`memory_format=torch.contiguous_format`. Grads go through `.contiguous()`
+(no copy for a contiguous grad) and are cloned when `grad_scale` is set.
+V5 counts one copy of the grads at every fused optimizer node
+(`cost.WORKSPACE`): input metas are always contiguous, so V5 cannot tell
+when the copy happens.
+
+**Alternatives.** Reject non-contiguous grads at V4: metas carry no
+strides, so V4 cannot see them. Declare the grads as written
+(`writes.py`) instead of cloning them with `grad_scale`: the same copy,
+through more machinery. Count the grads' copy only with `grad_scale`: it
+would miss the strided case.
+
+**Consequences.** Results match PyTorch's optimizers for every layout
+(`tests/security/corpus/test_fused_optim_layouts.py`). An ordinary step
+(contiguous grads, no `grad_scale`) copies nothing more. V5 may overstate
+the peak at an optimizer node by the size of its grads.

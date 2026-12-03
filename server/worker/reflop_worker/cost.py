@@ -192,9 +192,18 @@ def _rnn_workspace(node, ins, outs, device_type) -> int:
     return (n + step) * el + copies + L * ((16 << 20) + (GEMM_WORKSPACE if device_type == "cuda" else 0))
 
 
+def _fused_optim_workspace(node, ins, outs, device_type) -> int:
+    """reflop.fused_*: the dense copy of the grads natives.py makes when they
+    are strided or carry grad_scale. Input metas are always contiguous here,
+    so it is counted always. Grads match params (natives._like_params), and
+    the params are the first outputs."""
+    return sum(_bytes(o) for o in outs[:len(node.args[0])])
+
+
 # Bytes a kernel allocates for the call's duration besides its outputs,
 # where they are not bounded by the outputs' size.
 WORKSPACE = {"aten.affine_grid_generator.default": _affine_grid_workspace,
+             **{f"reflop.fused_{o}.default": _fused_optim_workspace for o in ("adam", "adamw", "sgd", "adagrad")},
              "reflop.sdpa.default": _sdpa_workspace(False),
              "reflop.sdpa_backward.default": _sdpa_workspace(True),
              "reflop.lstm.default": _rnn_workspace, "reflop.lstm_backward.default": _rnn_workspace,
