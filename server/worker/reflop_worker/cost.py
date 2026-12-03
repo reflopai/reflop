@@ -3,7 +3,8 @@
 
 The FLOP estimate feeds the optional per-execute FLOP quota and the audit
 log. The peak-memory estimate (liveness analysis over meta sizes, plus the
-WORKSPACE a few kernels allocate beyond their outputs) is checked against
+contiguous copies kernels make of non-contiguous inputs and the WORKSPACE a
+few kernels allocate beyond their outputs) is checked against
 the device's total memory: a graph that cannot fit fails fast, before any
 allocation.
 """
@@ -192,6 +193,58 @@ def _rnn_workspace(node, ins, outs, device_type) -> int:
     return (n + step) * el + copies + L * ((16 << 20) + (GEMM_WORKSPACE if device_type == "cuda" else 0))
 
 
+def _cdist_sizes(x1, x2):
+    """The broadcast batch, the row counts and the width of a cdist call,
+    and the bytes of the contiguous copies ATen makes of x1 and x2 when one
+    is not contiguous or its batch is broadcast."""
+    bt = math.prod(torch.broadcast_shapes(x1.shape[:-2], x2.shape[:-2]))
+    r1, r2, m = x1.shape[-2], x2.shape[-2], x1.shape[-1]
+    copies = sum(bt * t.shape[-2] * m * t.element_size() for t in (x1, x2)
+                 if not t.is_contiguous() or math.prod(t.shape[:-2]) != bt)
+    return bt, r1, r2, m, copies
+
+
+def _cdist_workspace(node, ins, outs, device_type) -> int:
+    """aten._cdist_forward. For p = 2 on more than 25 rows (or
+    compute_mode 1), ATen's _euclidean_dist pads each input with its squared
+    norms and a column of ones and multiplies the two: x1 * -2 and padded x1
+    at once, then padded x1 and padded x2 together, plus cuBLAS's workspace.
+    Measured on an RTX 5070 (torch 2.15) to the MiB."""
+    x1, x2, p = ins[0], ins[1], ins[2]
+    mode = ins[3] if len(ins) > 3 and ins[3] is not None else 0
+    bt, r1, r2, m, copies = _cdist_sizes(x1, x2)
+    if not bt * r1 * r2 * m:
+        return 0
+    if p == 2 and (mode == 1 or (mode == 0 and (r1 > 25 or r2 > 25))):
+        el = x1.element_size()
+        copies += max(2 * bt * r1 * m, bt * (r1 + r2) * (m + 2)) * el
+        copies += GEMM_WORKSPACE if device_type == "cuda" else 0
+    return copies
+
+
+def _cdist_backward_workspace(node, ins, outs, device_type) -> int:
+    """aten._cdist_backward copies grad and cdist when they are not
+    contiguous, and x1 and x2 as in the forward. The CUDA kernel also fills a
+    (batch, r2, r1, m) buffer before it sums it: (1024, 1024, 65536) float32
+    asked for 256 GiB from 512 MiB of inputs."""
+    grad, x1, x2, p, cd = ins[:5]
+    bt, r1, r2, m, copies = _cdist_sizes(x1, x2)
+    copies += sum(_bytes(t) for t in (grad, cd) if not t.is_contiguous())
+    if device_type == "cuda" and p != 0 and bt * r1 * r2 * m:
+        copies += bt * r2 * r1 * m * x1.element_size()
+    return copies
+
+
+def _pdist_backward_workspace(node, ins, outs, device_type) -> int:
+    """aten._pdist_backward: the CUDA kernel fills an (n - 1, n, m) buffer
+    before it sums it."""
+    x, p = ins[1], ins[2]
+    n, m = x.shape[0], x.shape[1]
+    if device_type != "cuda" or p == 0 or n < 2 or not m:
+        return 0
+    return (n - 1) * n * m * x.element_size()
+
+
 def _fused_optim_workspace(node, ins, outs, device_type) -> int:
     """reflop.fused_*: the dense copy of the grads natives.py makes when they
     are strided or carry grad_scale. Input metas are always contiguous here,
@@ -209,7 +262,22 @@ WORKSPACE = {"aten.affine_grid_generator.default": _affine_grid_workspace,
              "reflop.lstm.default": _rnn_workspace, "reflop.lstm_backward.default": _rnn_workspace,
              "reflop.gru.default": _rnn_workspace, "reflop.gru_backward.default": _rnn_workspace,
              "reflop.lstm_stack.default": _rnn_workspace, "reflop.lstm_stack_backward.default": _rnn_workspace,
-             "reflop.gru_stack.default": _rnn_workspace, "reflop.gru_stack_backward.default": _rnn_workspace}
+             "reflop.gru_stack.default": _rnn_workspace, "reflop.gru_stack_backward.default": _rnn_workspace,
+             "aten._cdist_forward.default": _cdist_workspace,
+             "aten._cdist_backward.default": _cdist_backward_workspace,
+             "aten._pdist_backward.default": _pdist_backward_workspace}
+# Ops whose WORKSPACE entry already counts the copies they make of their inputs.
+COPIES_IN_WORKSPACE = frozenset(WORKSPACE) - {"aten.affine_grid_generator.default", "aten._pdist_backward.default"}
+
+
+def input_copy_bytes(ins) -> int:
+    """A contiguous copy of every non-contiguous tensor argument, alive while
+    the kernel runs. Many kernels make one (mm, addmm, bmm, convolution,
+    cdist, ...), and an expanded input's copy has its full virtual size: a
+    1-element tensor expanded to [1024, 262144] became a 1 GiB copy inside
+    mm that nothing counted. Counted for every op that is not a view; most
+    non-contiguous arguments are small, so the estimate barely moves."""
+    return sum(_bytes(t) for t in ins if isinstance(t, torch.Tensor) and not t.is_contiguous())
 
 
 def analyze(prog: Program, input_bytes: int = 0) -> None:
@@ -246,7 +314,10 @@ def analyze(prog: Program, input_bytes: int = 0) -> None:
         # execute commits.
         live += written_bytes(node, metas)
         w = WORKSPACE.get(node.op.name)
-        peak = max(peak, live + (w(node, ins, outs, device_type) if w else 0))
+        ws = w(node, ins, outs, device_type) if w else 0
+        if not is_view and node.op.name not in COPIES_IN_WORKSPACE:
+            ws += input_copy_bytes(ins)
+        peak = max(peak, live + ws)
         for r in expiring.get(node.index, []):
             if r.node >= 0:
                 live -= out_bytes.get(r, 0)

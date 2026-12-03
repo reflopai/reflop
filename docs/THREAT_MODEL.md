@@ -141,7 +141,11 @@ max(10%, 20 GiB), host RAM floor 4 GiB, 4096 processes/threads per worker,
 protocol sanity limits, and a peak-memory estimate against the GPU's total
 memory. The estimate keeps a view's base alive as long as the view, and
 counts the copy a non-contiguous view output needs when it is returned or
-fetched (ADR-044); the graph fuzzer checks that no execute holds more. No setting turns a rail off: the minimums are 1% and 1 GiB of disk,
+fetched (ADR-044). It also counts the contiguous copy a kernel makes of a
+non-contiguous input, at the input's full size, so an expanded one-element
+tensor is charged as the copy `mm` or `convolution` makes of it, and the
+buffers the CUDA `cdist` and `pdist` backwards fill. The graph fuzzer checks
+that no execute holds more. No setting turns a rail off: the minimums are 1% and 1 GiB of disk,
 512 MiB of RAM and 64 processes, going below the defaults needs `--force`,
 and every protocol limit has a range that excludes 0. If host memory cannot
 be read, worker memory is frozen and no new worker starts.

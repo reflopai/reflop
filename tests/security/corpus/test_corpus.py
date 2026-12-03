@@ -777,6 +777,90 @@ def test_empty_affine_grid_counts_its_linspaces():
     assert decode(r.returned[0]).shape == (0, 4, 4, 2)
 
 
+MiB = 1 << 20
+ONE = (torch.float32, (1, 1))
+
+
+def _expand(i, *shape):
+    return ("aten.expand.default", [tin(i), INTS(*shape), B(False)])
+
+
+def _expanded(n, d=1 << 16):
+    """Graphs whose kernels copy an input expanded from one element to n x d
+    float32 (n * d * 4 bytes, 256 MiB for n = 1024) and return a small output."""
+    conv = [_expand(0, 1, n, 256, d // 256), _expand(1, 8, n, 1, 1),
+            ("aten.convolution.default", [tnode(0), tnode(1), NONE, INTS(1, 1), INTS(0, 0), INTS(1, 1), B(False),
+                                          INTS(0, 0), I(1)])]
+    return {
+        "mm": ([ONE, ONE], [_expand(0, n, d), _expand(1, d, n), ("aten.mm.default", [tnode(0), tnode(1)])], (n, n)),
+        "addmm": ([ONE, ONE, (torch.float32, (n,))],
+                  [_expand(0, n, d), _expand(1, d, n), ("aten.addmm.default", [tin(2), tnode(0), tnode(1), I(1), I(1)])],
+                  (n, n)),
+        "bmm": ([(torch.float32, (1, 1, 1))] * 2,
+                [_expand(0, 4, n, d // 4), _expand(1, 4, d // 4, n), ("aten.bmm.default", [tnode(0), tnode(1)])],
+                (4, n, n)),
+        "cdist": ([ONE], [_expand(0, n, d), ("aten._cdist_forward.default", [tnode(0), tnode(0), F(2.0), NONE])],
+                  (n, n)),
+        "cdist_p1": ([ONE], [_expand(0, n, d), ("aten._cdist_forward.default", [tnode(0), tnode(0), F(1.0), NONE])],
+                     (n, n)),
+        "conv": ([(torch.float32, (1, 1, 1, 1))] * 2, conv, (1, 8, 256, d // 256)),
+    }
+
+
+@pytest.mark.parametrize("dev", ["cpu", "cuda"])
+@pytest.mark.parametrize("case", list(_expanded(1024)))
+def test_expanded_inputs_count_their_copies(dev, case):
+    """mm, conv, cdist and others copy a non-contiguous input before they
+    run, at its full expanded size. V5 counted only the small output, so a
+    graph it sized at a few MiB allocated gigabytes past the quota."""
+    if dev == "cuda" and not torch.cuda.is_available():
+        pytest.skip("no CUDA")
+    s = make_session(dev)
+    s.init.device_memory_quota_bytes = 64 * MiB
+    ins, nodes, out = _expanded(1024)[case]
+    err = register(s, graph(s, ins, nodes, [(torch.float32, out)])).error
+    expect(err, E.ERROR_QUOTA, E.STAGE_V5_SAFETY)
+    # Contiguous inputs of the same sizes add nothing beyond themselves.
+    g = graph(s, [(torch.float32, (64, 256)), (torch.float32, (256, 64))], [("aten.mm.default", [tin(0), tin(1)])],
+              [(torch.float32, (64, 64))])
+    assert register(s, g).graph_registered.peak_memory_bytes == (2 * 64 * 256 + 64 * 64) * 4
+
+
+def _distance_backward(r1, r2, m):
+    f = torch.float32
+    return {
+        "cdist_backward": ([(f, (r1, r2)), (f, (r1, m)), (f, (r2, m)), (f, (r1, r2))],
+                           [("aten._cdist_backward.default", [tin(0), tin(1), tin(2), F(2.0), tin(3)])], (r1, m)),
+        "pdist_backward": ([(f, (r1 * (r1 - 1) // 2,)), (f, (r1, m)), (f, (r1 * (r1 - 1) // 2,))],
+                           [("aten._pdist_backward.default", [tin(0), tin(1), F(2.0), tin(2)])], (r1, m)),
+    }
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@pytest.mark.parametrize("case", list(_expanded(1024)) + list(_distance_backward(256, 256, 1024)))
+def test_kernel_copies_fit_the_estimate_cuda(case):
+    """Measured: what the kernel allocates while it runs stays within V5's
+    estimate. The CUDA cdist and pdist backward kernels fill an
+    (r2, r1, m) buffer (256 MiB here, from 1 MiB inputs)."""
+    s = make_session("cuda")
+    cases = {**_expanded(1024), **_distance_backward(256, 256, 1024)}
+    ins, nodes, out = cases[case]
+    g = graph(s, ins, nodes, [(torch.float32, out)])
+    est = register(s, g).graph_registered.peak_memory_bytes
+    xs = [torch.rand(*shape) for _, shape in ins]
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    r = run(s, g, xs, ret=False)
+    assert isinstance(r, cpb.ExecuteResult), r
+    torch.cuda.synchronize()
+    used = torch.cuda.max_memory_allocated() - base
+    assert used > 200 * MiB  # the case exercises a large copy or buffer
+    # cuBLAS's GEMM workspace and the allocator's rounding are not counted.
+    assert used <= est + (32 + 4) * MiB, (used // MiB, est // MiB)
+
+
 def test_alloc_beyond_numel_limit(sess):
     g = graph(sess, [], [("aten.full.default", [INTS(1 << 21, 1 << 21), F(1.0), NONE, NONE, gpb.Arg(device=sess.gdevice),
                                                NONE])], [(torch.float32, (1 << 21, 1 << 21))])
