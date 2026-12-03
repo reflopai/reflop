@@ -30,8 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
       - name: environment (CPU PyTorch)
         run: |
           uv venv --python 3.12 .venv
@@ -51,7 +51,7 @@ jobs:
           REFLOP_TEST_DEVICE=cpu .venv/bin/python -m pytest -q tests/security/fuzz/test_graph_fuzz.py
       - name: upload failing cases
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fuzz-cases
           path: fuzz-out/
@@ -61,8 +61,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
       - name: environment (CPU PyTorch)
         run: |
           uv venv --python 3.12 .venv
@@ -81,7 +81,7 @@ jobs:
           REFLOP_TEST_DEVICE=cpu .venv/bin/python -m pytest -q tests/security/fuzz/test_seq_fuzz.py
       - name: upload failing cases
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: seq-fuzz-cases
           path: fuzz-out/
@@ -91,8 +91,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
       - name: fuzz (5 minutes each)
@@ -103,7 +103,7 @@ jobs:
           go test -run=^$ -fuzz=FuzzManifest -fuzztime=5m ./server/reflopd/internal/store
       - name: upload failing inputs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: go-fuzz-inputs
           path: "**/testdata/fuzz/**"

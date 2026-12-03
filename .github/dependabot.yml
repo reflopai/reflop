@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# Workflows pin every action to a full commit SHA, with the version as a
+# comment. Dependabot opens one PR a month that moves the pins to new
+# releases, so they do not go stale.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
