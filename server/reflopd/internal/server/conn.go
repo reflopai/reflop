@@ -4,6 +4,7 @@ package server
 
 import (
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -42,6 +43,7 @@ type clientConn struct {
 	bytesUp   atomic.Uint64
 	bytesDown atomic.Uint64
 	eventsRID atomic.Uint64
+	events    eventQueue
 	account   atomic.Pointer[string] // identity name, readable from other goroutines
 	lastFrame int                    // bytes of the last frame read, with its length prefix
 }
@@ -49,16 +51,8 @@ type clientConn struct {
 // handleConn serves one connection. adm (from admit) is released by the
 // caller; handleConn only gives back its pre-authentication slot.
 func (s *Server) handleConn(rw io.ReadWriteCloser, transport, remote, sshID string, adm *admission) {
-	c := &clientConn{
-		srv: s, rw: rw, transport: transport, remote: remote, sshID: sshID,
-		gen:  connGen.Add(1),
-		done: make(chan struct{}),
-	}
+	c := s.newClientConn(rw, transport, remote, sshID)
 	max := uint32(s.cfg().Limits.MaxFrameBytes)
-	// Until AuthResult, frames are capped at a few KiB: an unauthenticated
-	// peer cannot make reflopd hold max_frame_bytes per connection (M1).
-	c.r = wire.NewReader(&countingReader{rw, &c.bytesUp}, preAuthMaxFrame)
-	c.w = wire.NewWriter(&countingWriter{rw, &c.bytesDown}, max)
 	defer c.close()
 	if err := c.handshake(); err != nil {
 		s.logf("connection from %s: %v", remote, err)
@@ -69,6 +63,19 @@ func (s *Server) handleConn(rw io.ReadWriteCloser, transport, remote, sshID stri
 	s.addConn(c)
 	defer s.removeConn(c)
 	c.loop()
+}
+
+func (s *Server) newClientConn(rw io.ReadWriteCloser, transport, remote, sshID string) *clientConn {
+	c := &clientConn{
+		srv: s, rw: rw, transport: transport, remote: remote, sshID: sshID,
+		gen:  connGen.Add(1),
+		done: make(chan struct{}),
+	}
+	// Until AuthResult, frames are capped at a few KiB: an unauthenticated
+	// peer cannot make reflopd hold max_frame_bytes per connection (M1).
+	c.r = wire.NewReader(&countingReader{rw, &c.bytesUp}, preAuthMaxFrame)
+	c.w = wire.NewWriter(&countingWriter{stallWriter{c, writeStall}, &c.bytesDown}, uint32(s.cfg().Limits.MaxFrameBytes))
+	return c
 }
 
 func (c *clientConn) close() {
@@ -87,6 +94,63 @@ func (c *clientConn) close() {
 }
 
 func (c *clientConn) send(env *pb.Envelope) error { return c.w.Write(env) }
+
+// abort closes the transport under the connection, so blocked writes and
+// the read loop fail and the loop's close() cleans up as usual. A TLS
+// connection is closed without its close_notify alert, which would wait on
+// the same stalled peer.
+func (c *clientConn) abort() {
+	if c.rw == nil {
+		return
+	}
+	if tc, ok := c.rw.(*tls.Conn); ok {
+		tc.NetConn().Close()
+		return
+	}
+	c.rw.Close()
+}
+
+// A write to a peer may make no progress for writeStall before reflopd
+// gives up on the connection. Without a limit, a Guest that stops reading
+// blocked every writer to its connection for good, and with it the
+// broadcasts and Owner commands that write to it (ADR-080).
+var writeStall = 30 * time.Second // a variable for tests
+
+// writeChunk is one TLS record. Each chunk must go out within writeStall,
+// so a link is cut off only below about 550 bytes/s; smaller chunks would
+// cost more deadline updates per byte.
+const writeChunk = 16 << 10
+
+// stallWriter writes to the transport in chunks, each with a fresh write
+// deadline of writeStall, so a slow link that keeps moving is never cut
+// off. Any write error closes the connection: a frame may have been cut
+// short, and the stream cannot be resynchronized.
+type stallWriter struct {
+	c     *clientConn
+	stall time.Duration
+}
+
+func (s stallWriter) Write(p []byte) (int, error) {
+	d, _ := s.c.rw.(interface{ SetWriteDeadline(time.Time) error })
+	n := 0
+	for n < len(p) {
+		end := min(n+writeChunk, len(p))
+		if d != nil {
+			d.SetWriteDeadline(time.Now().Add(s.stall))
+		}
+		k, err := s.c.rw.Write(p[n:end])
+		n += k
+		if err != nil {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				s.c.srv.logf("connection from %s: a write made no progress for %s; closing it", s.c.remote, s.stall)
+			}
+			s.c.abort()
+			return n, err
+		}
+	}
+	return n, nil
+}
 
 func (c *clientConn) sendErr(rid uint64, code pb.ErrorCode, msg string) {
 	_ = c.send(&pb.Envelope{RequestId: rid, End: true, Body: &pb.Envelope_Error{Error: &pb.Error{Code: code, Message: msg}}})

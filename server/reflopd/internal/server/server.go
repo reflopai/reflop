@@ -844,6 +844,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 	<-ctx.Done()
 	s.events.publish(pb.Event_KIND_SHUTDOWN, "reflopd is shutting down")
+	s.events.flush(shutdownEventWait)
 	s.closeListeners()
 	ctl.Close()
 	bridge.Close()

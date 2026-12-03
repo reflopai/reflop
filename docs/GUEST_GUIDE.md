@@ -175,7 +175,9 @@ server that holds your tensors. `reflop.close()` ends it and frees its GPU
 memory; the client also closes its sessions when your Python process exits.
 If the connection drops instead (network loss, a killed process), the server
 keeps the session for a while (`[session] ttl`, 30 minutes by default) so the
-client can reconnect. A kept session whose client is gone gives up its GPU
+client can reconnect. The server also drops a connection that takes no data
+for 30 seconds while it is sending: a process stopped (Ctrl-Z, a debugger)
+in the middle of a large download loses that request, as on a network loss. A kept session whose client is gone gives up its GPU
 memory as soon as a new session needs it.
 
 ## Your usage

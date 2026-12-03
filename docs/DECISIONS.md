@@ -3434,3 +3434,46 @@ would miss the strided case.
 (`tests/security/corpus/test_fused_optim_layouts.py`). An ordinary step
 (contiguous grads, no `grad_scale`) copies nothing more. V5 may overstate
 the peak at an optimizer node by the size of its grads.
+
+## ADR-080: Writes to a Guest are bounded, and events are queued per connection
+
+**Context.** reflopd wrote to a Guest's connection with no deadline, and the
+connection's writer lock was held for the whole write. A Guest that stopped
+reading (a stopped process in the middle of a large result, or on purpose)
+blocked every writer to that connection until it read again. Events were
+written to each subscriber in turn by the caller of `publish`, so the
+Owner's `pause`, `resume`, `say` and `stop`, auto-yield and the rails
+waited on the slowest Guest.
+
+**Decision.**
+
+- Every write to a Guest goes through `stallWriter`: it writes in 16 KiB
+  chunks (one TLS record) and sets a write deadline of 30 s (`writeStall`)
+  before each, so only a link slower than about 550 bytes/s is cut off. A
+  timed-out write cannot be retried: Go's TLS connection is unusable after
+  one. A write error closes the
+  transport (`abort`, without TLS close_notify, which would wait on the same
+  peer); the read loop then ends the connection as usual, and its session
+  is kept for the TTL like after a network loss.
+- `publish` only queues an event. Each subscribed connection has a queue of
+  64 events, written in order by its own goroutine. A full queue closes the
+  connection rather than dropping events silently.
+- Shutdown waits up to 2 s for SHUTDOWN to be written (`broadcaster.flush`)
+  before closing the connections.
+
+**Alternatives.** Drop events for a slow Guest and keep the connection: a
+Guest could miss PAUSED or RESUMED and not know why its requests wait.
+A write deadline only, with events still written synchronously: every
+Owner command would still wait up to 30 s per stalled Guest. A longer
+limit (120 s) keeps a stopped Guest's request alive longer, but exceeds the
+CLI's 30 s timeout for Owner commands that still write to a Guest (Resume
+answering held requests). A shorter one (10 s) cuts off a Guest paused
+briefly in a debugger. The user chose 30 s (2026-12-03).
+
+**Consequences.** Owner commands and broadcasts no longer wait on any
+Guest. A Guest whose process is stopped for more than 30 s while reflopd
+is sending it a result loses that request (SessionLostError), as on a
+network loss; an idle stopped Guest is unaffected. Commands that answer a
+Guest directly (Resume releasing held requests, a lost session's errors)
+can still wait up to 30 s, once per stalled connection. Throughput of
+large results is unchanged. Tests: `server/reflopd/internal/server/events_test.go`.
