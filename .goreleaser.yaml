@@ -12,7 +12,11 @@ before:
     # install.sh and `reflop update`. After signing, .github/workflows/pypi.yml
     # uploads these same files to PyPI.
     - sh -c 'sed -i "s/^__version__ = .*/__version__ = \"{{ .Version }}\"/" client/python/reflop/__init__.py'
-    - sh -c 'rm -rf dist-python && python3 -m build --outdir dist-python client/python'
+    # --no-isolation: build with the hashed tools release.yml installed from
+    # scripts/release-build-requirements.txt, not the newest from PyPI.
+    # scripts/verify-release.sh repeats these hooks and the build below to
+    # check a release before it is signed; keep the two in step.
+    - sh -c 'rm -rf dist-python && python3 -m build --no-isolation --outdir dist-python client/python'
 
 builds:
   - id: reflopd

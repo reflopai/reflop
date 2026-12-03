@@ -3549,3 +3549,45 @@ seccomp alone: seccomp cannot inspect path strings safely.
 **Consequences.** An Owner whose kernel lacks one layer must enable it or
 accept weak isolation explicitly; this used to happen silently. Mainstream
 distribution kernels and WSL2 ship both, so most Owners see no change.
+
+## ADR-083: A release is signed only if the tag rebuilds it byte for byte
+
+**Context.** `release.yml` builds `reflopd`, the wheel and the sdist and
+writes `checksums.txt`. The job ran actions by moving tags (`@v4`),
+GoReleaser as the newest 2.x, and the newest `build` and `hatchling` from
+PyPI, with a write token kept in `.git/config`. A compromised release of any
+of them could change a binary or the wheel and rewrite `checksums.txt`.
+`sign-release.sh` checked only that the assets matched that file and that
+the draft named the tag's commit, so the offline key would sign whatever CI
+produced; `pypi.yml` ran the upload action from a branch.
+
+**Decision.**
+
+- `scripts/verify-release.sh` clones the tag, repeats the build of
+  `.goreleaser.yaml` (its hooks and its `go build` flags, with the
+  `go.mod` toolchain and the hashed Python tools) and compares: the wheel
+  and the sdist byte for byte, each archive's `reflopd` with the rebuilt
+  binary and its other files with the tag's, archives holding nothing else,
+  and `checksums.txt` listing exactly these assets. `sign-release.sh` runs
+  it and refuses to sign on any difference. Every 0.6.1 asset rebuilt to
+  the same bytes on the maintainer's machine.
+- Every action in every workflow is pinned to a full commit SHA with its
+  version as a comment; Dependabot opens a monthly PR to move them.
+  GoReleaser is pinned to an exact version. The Python build tools are
+  pinned by hash in `scripts/release-build-requirements.txt` and the client
+  is built with `--no-isolation`. The release and PyPI jobs do not keep the
+  token in `.git/config`.
+- A test checks the pins, and that the rebuild matches `.goreleaser.yaml`'s
+  flags, hooks and archive files.
+
+**Alternatives.** Pinning alone: cheap, but still trusts the pinned tools
+and the runner. Build and sign entirely on the maintainer's machine: drops
+CI from the trust path, but the release then depends on that machine's
+state with no second build to compare with. SLSA provenance from GitHub:
+attests what CI built, not that it is what the tag builds.
+
+**Consequences.** Signing needs Go and uv on the maintainer's machine and
+takes about ten seconds to a minute longer. A change to the build in one
+place and not the other, or a tool that stops building reproducibly, makes
+signing fail until it is fixed; it fails closed. `.goreleaser.yaml` and
+`verify-release.sh` must change together.

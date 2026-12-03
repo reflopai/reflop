@@ -1092,6 +1092,7 @@ reflop/
 ├── client/python/reflop/      # device, tensor (RemoteTensor), trace, capture, decomp, optim, natives, _placement, shim, client, data/, cli/, update
 ├── clib/                      # M7: libreflop (Go c-shared, ADR-017) + C and C++ headers
 ├── scripts/sign-release.sh    # offline release signing
+├── scripts/verify-release.sh  # rebuilds a release from its tag before signing (ADR-083)
 ├── spikes/                    # M0 spikes
 └── tests/
     ├── conformance/

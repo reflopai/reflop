@@ -8,9 +8,12 @@
 # maintainer's machine with the offline key:
 #   1. downloads the draft's assets and checks them against checksums.txt,
 #   2. checks that the draft was built from the tag's commit,
-#   3. signs checksums.txt (ssh-keygen -Y sign -n reflop-release),
-#   4. verifies the signature against the key embedded in install.sh,
-#   5. uploads checksums.txt.sig and publishes the release, which starts
+#   3. rebuilds every asset from the tag on this machine and refuses to sign
+#      unless the draft's assets are exactly the rebuilt ones
+#      (scripts/verify-release.sh; needs Go and uv),
+#   4. signs checksums.txt (ssh-keygen -Y sign -n reflop-release),
+#   5. verifies the signature against the key embedded in install.sh,
+#   6. uploads checksums.txt.sig and publishes the release, which starts
 #      .github/workflows/pypi.yml (uploads the signed client to PyPI).
 #
 # Environment:
@@ -49,6 +52,11 @@ git fetch -q --tags origin
 want=$(git rev-parse "$tag^{commit}")
 got=$(gh release view "$tag" --repo "$repo" --json targetCommitish --jq .targetCommitish)
 [ "$got" = "$want" ] || die "the draft was built from $got, but $tag is $want"
+
+# The checks above only show that the assets are the ones CI listed. Sign
+# only what the tag itself builds, so a compromised CI runner, action or
+# build tool cannot get a tampered binary or wheel signed.
+scripts/verify-release.sh "$tag" "$work" || die "the draft's assets are not what $tag builds; not signing"
 
 ssh-keygen -Y sign -f "$key" -n reflop-release "$work/checksums.txt" >/dev/null
 signers=$(sed -n "s/^RELEASE_SIGNERS='\(.*\)'$/\1/p" install.sh)
