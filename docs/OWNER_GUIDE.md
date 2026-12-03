@@ -26,13 +26,14 @@ train, and what to check when something looks wrong.
 |---|---|
 | OS | Linux, x86_64 or aarch64, glibc ≥ 2.28 (Ubuntu 20.04+, Debian 11+, RHEL 8+, Fedora, Arch) |
 | GPU | Optional. NVIDIA with driver ≥ 580 and a Turing or newer GPU uses PyTorch 2.15 + CUDA 13.2; driver ≥ 525 with a Maxwell to Hopper GPU uses PyTorch 2.14.1 + CUDA 12.6; anything else serves the CPU only |
-| Kernel | Landlock (5.13+) and/or seccomp. Both are present on every mainstream distribution kernel |
+| Kernel | Landlock (5.13+, enabled in the kernel's LSM list) and seccomp. Both are present on every mainstream distribution kernel and WSL2 |
 | Disk | About 5 GB for the CUDA runtime, plus Guest datasets |
 | Root | Not needed. `sudo` is used only for the optional Level 1 install |
 
 WSL2 with an NVIDIA GPU works: reflopd detects `/dev/dxg` and the WSL driver
 libraries. Containers work if the container gives the process its GPU device
-nodes; `reflopd doctor` reports which sandbox layers the container allows.
+nodes and allows both Landlock and seccomp (reflopd refuses Guests without
+them); `reflopd doctor` reports which sandbox layers the container allows.
 
 ## Install and first start
 
@@ -619,7 +620,7 @@ if something is unsafe.
 | Symptom | Cause and fix |
 |---|---|
 | `the cu132 compute runtime is not installed` | run `reflopd up` or `reflopd runtime install` |
-| `neither Landlock nor seccomp works` | the kernel or container lacks both; fix that, or start with `--accept-weak-isolation` knowing workers then run unconfined |
+| `Landlock unavailable` or `seccomp unavailable` | the kernel or container lacks that sandbox layer, and reflopd refuses Guest sessions without it. Enable it (for Landlock, add `landlock` to the `lsm=` boot parameter), or start with `--accept-weak-isolation` knowing workers then run with weaker confinement |
 | `cgroup rails: not running in a reflopd scope or unit` | you ran `serve` without systemd; rails fall back to `RLIMIT_NPROC` and memory polling. `reflopd up` sets up the service |
 | reflopd stops when you log out | `loginctl enable-linger $USER` |
 | self-test: `skipped: the GPU has no free memory for a worker`; `reflopd status` shows the GPU as `not served` | other programs hold the GPU's memory; `nvidia-smi` lists them. A `gnome-shell` holding gigabytes is usually a compositor leak: log out and back in, or if it belongs to the login screen (user `gdm`), `sudo systemctl restart gdm` while nobody is logged in to the desktop. Until then Guests see only the other devices. reflopd checks every 30 seconds and serves the GPU once memory is free |

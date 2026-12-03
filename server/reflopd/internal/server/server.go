@@ -467,20 +467,34 @@ func describeSandbox(w *supervisor.Worker) string {
 	return strings.Join(parts, ", ")
 }
 
-func (s *Server) isolationOK() bool {
+// AcceptsWeakIsolation reports whether the Owner allowed serving Guests
+// without the full worker sandbox (flag or config).
+func (s *Server) AcceptsWeakIsolation() bool { return s.cfg().Sandbox.AcceptWeakIsolation }
+
+// sandboxMissingLayers is a variable so tests can fake a kernel without a layer.
+var sandboxMissingLayers = sandbox.MissingLayers
+
+// missingIsolation lists the sandbox layers that keep reflopd from serving
+// Guests: none when every layer works or the Owner accepted weak isolation.
+func (s *Server) missingIsolation() []string {
 	if s.cfg().Sandbox.AcceptWeakIsolation {
-		return true
+		return nil
 	}
-	return sandbox.SeccompAvailable() || sandbox.LandlockABI() > 0
+	return sandboxMissingLayers()
 }
 
 // spawnWorker starts a sandboxed worker for a session.
 func (s *Server) spawnWorker(ctx context.Context, sess *Session) (*supervisor.Worker, error) {
 	cfg := s.cfg()
 	slot := sess.Device
+	// A Guest's worker never starts without a layer (ADR-082), even if the
+	// session gate were bypassed. The Owner's own probe and self-test
+	// workers run no Guest input and use every layer the kernel has.
+	strict := !cfg.Sandbox.AcceptWeakIsolation
+	guest := strict && sess.Identity.ID != ""
 	init := &pb.WorkerInit{
 		SessionId: sess.ID[:], Device: slot.PB, Seed: sess.seed, Numerics: sess.numerics,
-		Limits: s.limits(), RequireSeccomp: !cfg.Sandbox.AcceptWeakIsolation && sandbox.SeccompAvailable(),
+		Limits: s.limits(), RequireSeccomp: guest || strict && sandbox.SeccompAvailable(),
 	}
 	if slot.Enabled != nil {
 		init.EnabledOpIds = s.filterOps(slot)
@@ -512,7 +526,7 @@ func (s *Server) spawnWorker(ctx context.Context, sess *Session) (*supervisor.Wo
 		Name: name, Python: s.runtime.PythonBin(), RuntimeDir: s.runtime.Dir, WorkerDir: s.workerDir, Scratch: scratch,
 		GPUUUIDs: uuids, DeviceNodes: slot.Nodes, WSL: s.gpuInfo.WSL, Init: init,
 		UserNS: s.userNS, CG: s.cg, MaxPIDs: cfg.Rails.MaxPIDs, MemoryMax: max(headroom, minWorkerMemory),
-		RequireLandlock: !cfg.Sandbox.AcceptWeakIsolation && sandbox.LandlockABI() > 0,
+		RequireLandlock: guest || strict && sandbox.LandlockABI() > 0,
 		FSize:           rails.DiskBudget(cfg.Rails, s.layout.State),
 		MaxFrame:        uint32(cfg.Limits.MaxFrameBytes) + 1<<20,
 		Log:             s.workerLog(sess),

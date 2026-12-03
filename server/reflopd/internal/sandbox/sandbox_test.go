@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 	"unsafe"
@@ -210,4 +211,21 @@ func TestFilterFitsKernelLimit(t *testing.T) {
 		t.Fatalf("seccomp filter has %d instructions; keep it under %d (kernel limit 4096)", len(f), budget)
 	}
 	t.Logf("seccomp filter: %d instructions", len(f))
+}
+
+// Both layers are required (ADR-082): Landlock ABI 1 is enough, ABI 0 or no
+// seccomp is a missing layer.
+func TestMissingLayers(t *testing.T) {
+	for _, c := range []struct {
+		abi     int
+		seccomp bool
+		want    string
+	}{
+		{8, true, ""}, {1, true, ""}, {0, true, "Landlock"}, {-1, true, "Landlock"},
+		{3, false, "seccomp"}, {0, false, "Landlock,seccomp"},
+	} {
+		if got := strings.Join(missingLayers(c.abi, c.seccomp), ","); got != c.want {
+			t.Errorf("missingLayers(%d, %v) = %q, want %q", c.abi, c.seccomp, got, c.want)
+		}
+	}
 }

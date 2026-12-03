@@ -149,6 +149,8 @@ type Config struct {
 		RetentionDays int `toml:"retention_days"`
 	} `toml:"audit"`
 	Sandbox struct {
+		// AcceptWeakIsolation serves Guests even when Landlock or seccomp
+		// is unavailable (ADR-082).
 		AcceptWeakIsolation bool `toml:"accept_weak_isolation"`
 		// TryUserNamespaces adds user+network namespaces when the kernel
 		// allows unprivileged ones (not on Ubuntu 24.04 defaults).

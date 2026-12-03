@@ -58,7 +58,7 @@ service; use it directly to watch logs or in containers without systemd.
 	cmd.Flags().StringSliceVar(&f.listen, "listen", nil, "address to listen on (repeatable); default 127.0.0.1:7460")
 	cmd.Flags().StringSliceVar(&f.gpus, "gpu", nil, "physical GPU index or UUID to serve (repeatable)")
 	cmd.Flags().StringVar(&f.variant, "variant", "", "runtime variant (cu132, cu126, cpu)")
-	cmd.Flags().BoolVar(&f.weak, "accept-weak-isolation", false, "serve Guests even if neither seccomp nor Landlock works (dangerous)")
+	cmd.Flags().BoolVar(&f.weak, "accept-weak-isolation", false, "serve Guests even if Landlock or seccomp is unavailable (dangerous)")
 	cmd.Flags().BoolVar(&f.stdio, "stdio", false, "SSH pipe mode: speak the protocol on stdin/stdout")
 	cmd.Flags().StringVar(&f.identity, "identity", "", "SSH pipe mode: the identity id this key belongs to")
 	cmd.Flags().BoolVar(&f.noSandbox, "no-self-sandbox", false, "do not apply Landlock/seccomp to reflopd itself (debugging)")
@@ -166,6 +166,13 @@ func runServe(f serveFlags) error {
 	}()
 	fp := srv.Fingerprint()
 	logger.Printf("ready; server key %x", fp[:8])
+	if m := sandbox.MissingLayers(); len(m) > 0 {
+		if srv.AcceptsWeakIsolation() {
+			logger.Printf("WARNING: serving Guests with weak isolation: this kernel lacks %s (--accept-weak-isolation)", strings.Join(m, " and "))
+		} else {
+			logger.Printf("refusing Guest sessions: this kernel lacks %s (see `reflopd doctor`, or --accept-weak-isolation)", strings.Join(m, " and "))
+		}
+	}
 	return srv.Serve(ctx)
 }
 
@@ -326,8 +333,8 @@ Everything lives under your user (~/.local/share/reflop, ~/.config/reflop).`,
 				return fmt.Errorf("runtime install: %w", err)
 			}
 			fmt.Fprintf(out, "runtime ready: %s\n", inst.Marker.ID)
-			if !weak && sandbox.LandlockABI() == 0 && !sandbox.SeccompAvailable() {
-				return exitWith(ExitUnsafe, errors.New("neither Landlock nor seccomp is available on this kernel; reflopd will not serve Guests (see `reflopd doctor`, or --accept-weak-isolation)"))
+			if m := sandbox.MissingLayers(); !weak && len(m) > 0 {
+				return exitWith(ExitUnsafe, fmt.Errorf("this kernel lacks %s; reflopd will not serve Guests without the full worker sandbox (see `reflopd doctor`, or --accept-weak-isolation)", strings.Join(m, " and ")))
 			}
 			fmt.Fprintln(out, "self-test:")
 			skipped, err := runSelftest(ctx, out, server.Options{Layout: l, AcceptWeakIsolation: weak,
@@ -395,7 +402,7 @@ Everything lives under your user (~/.local/share/reflop, ~/.config/reflop).`,
 	cmd.Flags().StringSliceVar(&gpuSelectors, "gpu", nil, "physical GPU index or UUID to serve (repeatable)")
 	cmd.Flags().BoolVar(&foreground, "foreground", false, "serve in this terminal instead of a user service")
 	cmd.Flags().BoolVar(&noService, "no-service", false, "never install a systemd user service")
-	cmd.Flags().BoolVar(&weak, "accept-weak-isolation", false, "allow serving without seccomp and Landlock (dangerous)")
+	cmd.Flags().BoolVar(&weak, "accept-weak-isolation", false, "serve Guests even if Landlock or seccomp is unavailable (dangerous)")
 	cmd.Flags().StringSliceVar(&listen, "listen", nil, "address(es) to listen on; default 127.0.0.1:7460")
 	return cmd
 }

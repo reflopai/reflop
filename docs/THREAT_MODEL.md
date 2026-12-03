@@ -85,8 +85,11 @@ only read. The seccomp filter therefore denies every chmod and utime call
 limited to the worker itself, because without a PID namespace other pids
 are reflopd, other Guests' workers and the Owner's processes.
 
-If neither Landlock nor seccomp is available, reflopd refuses Guest sessions
-unless the Owner passes `--accept-weak-isolation`.
+If Landlock or seccomp is unavailable, reflopd refuses Guest sessions unless
+the Owner passes `--accept-weak-isolation` (ADR-082). One layer does not
+cover for the other: without Landlock a worker can read and write every
+file the Owner's account can, and without seccomp it can exec, fork and
+open sockets.
 
 ## Network and identity
 
