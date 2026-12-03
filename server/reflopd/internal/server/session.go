@@ -92,8 +92,8 @@ func (s *Server) openSession(c *clientConn, req *pb.OpenSession) (*Session, erro
 	if q := s.quota(c.identity.Name); q.MaxSessions > 0 && s.countSessions(c.identity.ID) >= int(q.MaxSessions) {
 		return nil, statusf(pb.ErrorCode_ERROR_BUSY, "identity %q already has %d sessions (Owner quota)", c.identity.Name, q.MaxSessions)
 	}
-	if !s.isolationOK() {
-		return nil, statusf(pb.ErrorCode_ERROR_PERMISSION_DENIED, "the server cannot sandbox workers (no seccomp and no Landlock); the Owner must fix this or pass --accept-weak-isolation")
+	if m := s.missingIsolation(); len(m) > 0 {
+		return nil, statusf(pb.ErrorCode_ERROR_PERMISSION_DENIED, "the server cannot fully sandbox workers (this kernel lacks %s); the Owner must fix this or pass --accept-weak-isolation", strings.Join(m, " and "))
 	}
 	sess := &Session{Identity: *c.identity, Device: slot, srv: s, routes: map[uint64]*route{},
 		streams: map[[2]uint64]uint64{}, datasets: map[string]bool{}, created: time.Now()}

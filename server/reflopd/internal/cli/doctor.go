@@ -78,15 +78,12 @@ func runDoctor(out io.Writer) error {
 	case abi >= 1:
 		r.w("Landlock ABI %d: filesystem confined; no network rules (kernel < 6.7)", abi)
 	default:
-		r.w("Landlock unavailable (kernel < 5.13, or disabled: add landlock to the lsm= boot parameter)")
+		r.bad("Landlock unavailable (kernel < 5.13, or disabled: add landlock to the lsm= boot parameter); reflopd refuses Guest sessions unless started with --accept-weak-isolation")
 	}
 	if sandbox.SeccompAvailable() {
 		r.ok("seccomp-BPF: no exec, no fork, no new sockets, no ptrace/mount/bpf after warm-up")
 	} else {
-		r.w("seccomp unavailable")
-	}
-	if abi == 0 && !sandbox.SeccompAvailable() {
-		r.bad("neither Landlock nor seccomp works: reflopd refuses Guest sessions unless started with --accept-weak-isolation")
+		r.bad("seccomp unavailable (kernel without CONFIG_SECCOMP_FILTER); reflopd refuses Guest sessions unless started with --accept-weak-isolation")
 	}
 	if supervisor.UserNSAvailable() {
 		r.ok("unprivileged user namespaces: workers also get an empty network namespace")

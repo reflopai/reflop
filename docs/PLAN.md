@@ -577,7 +577,7 @@ Every stage fails closed with a structured error code. No device allocation happ
 | Resources (safety rails only) | cgroup via `systemd-run --user --scope` when available (`memory.max` derived from the host-RAM floor, `pids.max`); otherwise `RLIMIT_NPROC` + in-process accounting. **Never `RLIMIT_AS`.** | cgroup delegation from the system unit |
 | Environment | Fresh minimal env; no Owner env vars beyond an allowlist | Same |
 
-`reflopd doctor` reports each layer as active/inactive. If **neither** seccomp nor Landlock can be applied, `reflopd` refuses Guest sessions unless the Owner passes `--accept-weak-isolation` (documented as dangerous).
+`reflopd doctor` reports each layer as active/inactive. If **either** seccomp or Landlock cannot be applied, `reflopd` refuses Guest sessions unless the Owner passes `--accept-weak-isolation` (documented as dangerous; ADR-082 replaced the earlier "neither" rule).
 
 ### 9.5 Failure handling
 

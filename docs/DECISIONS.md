@@ -3513,3 +3513,39 @@ extra layer.
 inside a worker; the worker environment sets no affinity variables, and
 PyTorch does not pin threads by default. Code that copies file modes
 (`shutil.copy`) would fail in a worker; the worker has none.
+
+## ADR-082: Guest sessions need both Landlock and seccomp
+
+**Context.** reflopd refused Guest sessions only when *neither* Landlock
+nor seccomp worked. A kernel with seccomp but no Landlock (Landlock not
+built in, or left out of the `lsm=` list, which some distribution kernels
+still do) therefore served Guests with a worker that could open, read and
+write every file the Owner's account can: seccomp limits which syscalls run,
+not which paths they reach. Without seccomp, Landlock still confines files,
+but the worker could exec, fork, ptrace and open sockets. Each layer covers
+what the other cannot.
+
+**Decision.**
+
+- reflopd serves Guests only when both layers work: Landlock ABI ≥ 1 and
+  seccomp-BPF. If either is missing it refuses Guest sessions with
+  `PERMISSION_DENIED`, naming the missing layer, unless the Owner sets
+  `--accept-weak-isolation` (or `[sandbox] accept_weak_isolation`).
+- A Guest's worker fails closed: without accepted weak isolation it never
+  starts without either layer, even if the session gate were bypassed.
+  The Owner's device probe and self-test workers run no Guest input and
+  use whatever layers the kernel has, so the daemon still starts and
+  `reflopd status` and `doctor` still work on such a kernel.
+- `reflopd up` refuses to install, `reflopd doctor` reports a critical
+  problem, and `reflopd serve` logs the refusal at start-up when a layer is
+  missing.
+
+**Alternatives.** Require Landlock ABI ≥ 3 (truncate rights, kernel 6.2):
+safer against truncating readable files, but turns away kernels from 5.13
+to 6.1 that still confine opens. Keep the old rule and document the risk:
+leaves the gap on kernels without Landlock in the LSM list. Deny paths with
+seccomp alone: seccomp cannot inspect path strings safely.
+
+**Consequences.** An Owner whose kernel lacks one layer must enable it or
+accept weak isolation explicitly; this used to happen silently. Mainstream
+distribution kernels and WSL2 ship both, so most Owners see no change.

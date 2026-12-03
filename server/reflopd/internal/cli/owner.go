@@ -1155,7 +1155,7 @@ func selftestCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&security, "security", false, "also verify isolation (no_new_privs, seccomp, environment, sockets)")
-	cmd.Flags().BoolVar(&weak, "accept-weak-isolation", false, "allow running without seccomp/Landlock")
+	cmd.Flags().BoolVar(&weak, "accept-weak-isolation", false, "test workers even if Landlock or seccomp is unavailable (dangerous)")
 	return cmd
 }
 
