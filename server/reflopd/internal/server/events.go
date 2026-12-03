@@ -4,6 +4,7 @@ package server
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	pb "github.com/reflopai/reflop/pkg/reflopv1"
@@ -11,6 +12,9 @@ import (
 
 // broadcaster delivers informational events to subscribed connections.
 // Events have a fixed schema and never cause client actions (§6.2, §12).
+// publish only queues them: each connection writes its own (eventQueue), so
+// a Guest that stops reading cannot hold up the Owner's commands, auto-yield
+// or shutdown, which publish (ADR-080).
 type broadcaster struct {
 	mu   sync.Mutex
 	subs map[*clientConn]bool
@@ -19,6 +23,7 @@ type broadcaster struct {
 func newBroadcaster() *broadcaster { return &broadcaster{subs: map[*clientConn]bool{}} }
 
 func (b *broadcaster) subscribe(c *clientConn) {
+	c.startEvents()
 	b.mu.Lock()
 	b.subs[c] = true
 	b.mu.Unlock()
@@ -39,19 +44,101 @@ func newEvent(kind pb.Event_Kind, text string) *pb.Event {
 
 func (b *broadcaster) publish(kind pb.Event_Kind, text string) {
 	ev := newEvent(kind, text)
-	b.mu.Lock()
-	subs := make([]*clientConn, 0, len(b.subs))
-	for c := range b.subs {
-		subs = append(subs, c)
-	}
-	b.mu.Unlock()
-	for _, c := range subs {
+	for _, c := range b.subscribers() {
 		c.sendEvent(ev)
 	}
 }
 
+func (b *broadcaster) subscribers() []*clientConn {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	subs := make([]*clientConn, 0, len(b.subs))
+	for c := range b.subs {
+		subs = append(subs, c)
+	}
+	return subs
+}
+
+// flush waits until every subscriber has written its queued events, its
+// connection is closed, or d has passed. Shutdown uses it so that Guests
+// get SHUTDOWN before their connections close.
+func (b *broadcaster) flush(d time.Duration) bool {
+	end := time.Now().Add(d)
+	for {
+		idle := true
+		for _, c := range b.subscribers() {
+			if c.events.pending.Load() > 0 && !c.isClosed() {
+				idle = false
+				break
+			}
+		}
+		if idle {
+			return true
+		}
+		if time.Now().After(end) {
+			return false
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// eventQueueLen events may wait for a connection's writer. Events are rare
+// (Owner commands, auto-yield), so a full queue means the Guest stopped
+// reading; its connection is closed rather than blocking or dropping events
+// silently.
+const eventQueueLen = 64
+
+// shutdownEventWait bounds how long shutdown waits for SHUTDOWN to reach
+// the Guests.
+const shutdownEventWait = 2 * time.Second
+
+// eventQueue holds a connection's events in order until its writer
+// goroutine sends them.
+type eventQueue struct {
+	once    sync.Once
+	ch      chan *pb.Event
+	pending atomic.Int64
+}
+
+func (c *clientConn) startEvents() {
+	c.events.once.Do(func() {
+		c.events.ch = make(chan *pb.Event, eventQueueLen)
+		go c.writeEvents()
+	})
+}
+
+func (c *clientConn) writeEvents() {
+	for {
+		select {
+		case ev := <-c.events.ch:
+			_ = c.send(&pb.Envelope{RequestId: c.eventsRID.Load(), Body: &pb.Envelope_Event{Event: ev}})
+			c.events.pending.Add(-1)
+		case <-c.done:
+			return
+		}
+	}
+}
+
+// sendEvent queues ev for c without blocking.
 func (c *clientConn) sendEvent(ev *pb.Event) {
-	_ = c.send(&pb.Envelope{RequestId: c.eventsRID.Load(), Body: &pb.Envelope_Event{Event: ev}})
+	c.startEvents()
+	c.events.pending.Add(1)
+	select {
+	case c.events.ch <- ev:
+	default:
+		c.events.pending.Add(-1)
+		c.srv.logf("connection from %s: %d events wait unsent; closing it", c.remote, eventQueueLen)
+		c.abort()
+	}
+}
+
+func (c *clientConn) isClosed() bool {
+	select {
+	case <-c.done:
+		return true
+	default:
+		return false
+	}
 }
 
 // Texts of the events a connection gets when it subscribes while sharing is
