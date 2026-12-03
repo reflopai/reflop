@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.6.2 (2026-12-04)
+
+Fixes in the daemon and the worker. Update the daemon; the client changes
+only its version, and every 0.6 and 0.5 client works with this daemon.
+
+- A Guest that stops reading its connection, for example a process stopped
+  with Ctrl-Z during a large result, no longer holds up the Owner's
+  `pause`, `resume`, `say` and `stop`, auto-yield or the rails (ADR-080).
+  Writes to a Guest time out after 30 s without progress; that connection
+  is closed and its session kept for the TTL, as after a network loss.
+  Events are queued per connection.
+- reflopd serves Guest sessions only when both Landlock and seccomp work
+  (ADR-082). It used to need only one of them. On a kernel missing one,
+  `reflopd up` refuses to install, `reflopd doctor` reports it as
+  critical, and sessions get `PERMISSION_DENIED` naming the missing layer,
+  unless the Owner sets `--accept-weak-isolation` (`[sandbox]
+  accept_weak_isolation`). Mainstream distribution kernels and WSL2 have
+  both, so most Owners see no change.
+- The worker's seccomp filter refuses `chmod`/`utime`-family calls and
+  `prlimit64`/`sched_setaffinity` on any process but the worker itself
+  (ADR-081). The worker never makes these calls.
+- Integer `div` with `rounding_mode="trunc"` of the type's minimum by -1
+  is refused with a runtime-check error on the CPU instead of ending the
+  session's worker. CUDA is unchanged.
+- The fused optimizers (`reflop.fused_adam` and the others) get contiguous
+  tensors (ADR-079). A transposed, sliced or expanded grad or parameter
+  gave wrong results, and with `grad_scale` the step changed the grads in
+  place.
+- The peak-memory estimate counts the contiguous copy a kernel such as
+  `mm`, `convolution` or `cdist` makes of a non-contiguous input, and the
+  buffers the CUDA `cdist` and `pdist` backwards fill. A graph that passed
+  the estimate could use much more device memory than it and than the
+  Guest's `device_memory` quota. Ordinary models' estimates barely change.
+- Releases: `scripts/sign-release.sh` rebuilds every asset from the tag
+  and signs only if CI built the same bytes (ADR-083). Workflows pin every
+  action to a commit, GoReleaser to a version and the Python build tools
+  to hashes. This is the first release signed that way.
+
 ## 0.6.1 (2026-12-03)
 
 LSTM and GRU layers run as one operation each, and a stack of them as one
