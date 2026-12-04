@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- The worker's FLOP estimate, which the per-execute FLOP quota and
+  `reflopd usage` count, covers the work each op does (ADR-084). It charged
+  most ops by the size of their output, so a loss over a large input, a
+  pool with a large window, a distance matrix over an expanded input or a
+  convolution's backward with many channels counted far less than they
+  ran, and a Guest could get past the quota with them. Every op now counts
+  at least the largest tensor it reads or what it writes; convolutions and
+  their backward, transposed convolutions, `cdist`, `pdist`, pools,
+  `embedding_bag`, FFTs, `matrix_exp` and the linalg solves have their own
+  rules. Training steps of MLP, transformer and LSTM models count within
+  0.1% of before; CNN steps count about 1.6 to 2.5 times more, because a
+  convolution's backward now counts about twice its forward.
+
 ## 0.6.2 (2026-12-04)
 
 Fixes in the daemon and the worker. Update the daemon; the client changes

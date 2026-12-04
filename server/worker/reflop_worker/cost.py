@@ -2,7 +2,10 @@
 """Stage V5: cost and peak-memory estimates (PLAN.md §9.2, §9.6).
 
 The FLOP estimate feeds the optional per-execute FLOP quota and the audit
-log. The peak-memory estimate (liveness analysis over meta sizes, plus the
+log. Every op is charged at least the largest tensor it reads (at its
+expanded size) or the outputs it writes; ops that do more (convolutions,
+distances, pools, FFTs, linalg) have their own rules, and only gathers and
+views are charged by their outputs alone. The peak-memory estimate (liveness analysis over meta sizes, plus the
 contiguous copies kernels make of non-contiguous inputs and the WORKSPACE a
 few kernels allocate beyond their outputs) is checked against
 the device's total memory: a graph that cannot fit fails fast, before any
@@ -29,10 +32,172 @@ def _bytes(t) -> int:
     return int(t.numel()) * t.element_size()
 
 
+def _linear(ins, outs) -> int:
+    """Every element the kernel reads or writes, at least once: the largest
+    input (an expanded one at its full size) or all of the outputs. A loss
+    reads its whole input and returns one number."""
+    largest = max((_numel(t) for t in ins), default=0)
+    return max(largest, sum(_numel(t) for t in outs))
+
+
+def _batch(t) -> int:
+    return math.prod(t.shape[:-2])
+
+
+def _conv_macs(inp, w, out, transposed) -> int:
+    """Multiply-adds of a convolution: each output element (each input
+    element when transposed) meets in/groups (out/groups) channels of the
+    kernel."""
+    k = math.prod(w.shape[2:]) if w.dim() > 2 else 1
+    c = w.shape[1] if w.dim() > 1 else 1
+    return (inp if transposed else out).numel() * c * k
+
+
+def _conv_forward_flops(node, ins, outs) -> int:
+    return 2 * _conv_macs(ins[0], ins[1], outs[0], node.args[6] is True)
+
+
+def _conv_backward_flops(node, ins, outs) -> int:
+    """Grad input and grad weight each cost one forward; grad bias reads
+    grad_output once."""
+    go, inp, w = ins[0], ins[1], ins[2]
+    mask = node.args[10]
+    f = 2 * _conv_macs(inp, w, go, node.args[7] is True) * (bool(mask[0]) + bool(mask[1]))
+    return f + (go.numel() if mask[2] else 0)
+
+
+def _cdist_flops(scale):
+    def f(node, ins, outs) -> int:
+        off = 1 if node.op.name == "aten._cdist_backward.default" else 0
+        bt, r1, r2, m, _ = _cdist_sizes(ins[off], ins[off + 1])
+        return scale * bt * r1 * r2 * m
+    return f
+
+
+def _pdist_flops(scale):
+    def f(node, ins, outs) -> int:
+        x = ins[1] if node.op.name == "aten._pdist_backward.default" else ins[0]
+        n, m = x.shape[0], x.shape[1]
+        return scale * n * (n - 1) // 2 * m
+    return f
+
+
+def _pool_flops(grad_first: bool, dims: int):
+    """Every output element (grad_output element, backward) visits its whole
+    window: kernel_size is the argument after the tensors, one int for every
+    spatial dim or one for all of them."""
+    def f(node, ins, outs) -> int:
+        k = node.args[2 if grad_first else 1]
+        window = k[0] ** dims if len(k) == 1 else math.prod(k)
+        return (_numel(ins[0]) if grad_first else _numel(outs[0])) * window
+    return f
+
+
+def _embedding_bag_flops(node, ins, outs) -> int:
+    """One row of the embedding dim per index: the indices, not the bags."""
+    return _numel(ins[1]) * ins[0].shape[-1]
+
+
+def _fft_flops(node, ins, outs) -> int:
+    """5 n log2 n for each transform of n points over the FFT dims."""
+    x, y = ins[0], outs[0]
+    n = math.prod(max(x.shape[d], y.shape[d]) for d in node.args[1])
+    return 5 * max(_numel(x), _numel(y)) * max(1, math.ceil(math.log2(max(n, 2))))
+
+
+def _search_flops(seq_arg: int):
+    """A binary search per value: only log2 of the boundaries is read."""
+    def f(node, ins, outs) -> int:
+        seq = ins[seq_arg]
+        steps = max(1, math.ceil(math.log2(seq.shape[-1] + 1))) if seq.dim() else 1
+        return max(_numel(outs[0]), _numel(ins[1 - seq_arg])) * steps
+    return f
+
+
+def _matrix_exp_matmuls(dtype) -> int:
+    """The most matmuls linalg_matrix_exp can run: up to 5 for its
+    polynomial, then one squaring per doubling of the norm past the
+    polynomial's range. The count depends on the values, which V5 does not
+    see, so charge the largest finite norm the dtype holds. On the
+    CPU (torch 2.15) that took 21, 133, 132 and 1029 matmuls for float16,
+    bfloat16, float32 and float64; an ordinary matrix takes 6 to 23."""
+    try:
+        top = torch.finfo(dtype).max
+    except TypeError:
+        top = torch.finfo(torch.float64).max
+    return math.ceil(math.log2(top)) + 5
+
+
+def _matrix_exp_flops(node, ins, outs) -> int:
+    a = ins[0]
+    return _batch(a) * _matrix_exp_matmuls(a.dtype) * 2 * a.shape[-1] ** 3
+
+
+# Linalg ops whose square matrix is not their first argument.
+CUBIC_MATRIX = {"aten.cholesky_solve.default": 1, "aten.triangular_solve.default": 1}
+
+
+def _cubic_flops(node, ins, outs) -> int:
+    """n^3 to factor the matrix in every (broadcast) batch, and 2 n per
+    element of each right-hand side to solve against it."""
+    a = ins[CUBIC_MATRIX.get(node.op.name, 0)]
+    if not isinstance(a, torch.Tensor) or a.dim() < 2:
+        return 0
+    rhs = [t for t in ins if isinstance(t, torch.Tensor) and t is not a and t.dim() >= 2]
+    try:
+        bt = math.prod(torch.broadcast_shapes(a.shape[:-2], *(t.shape[:-2] for t in rhs)))
+    except RuntimeError:
+        bt = max([_batch(a)] + [_batch(t) for t in rhs])
+    n = max(a.shape[-1], a.shape[-2])
+    return bt * n ** 3 + 2 * n * sum(_numel(t) for t in rhs)
+
+
+# Ops that cost more than the elements they read and write (each is also
+# charged at least _linear).
+FLOPS = {"aten.convolution.default": _conv_forward_flops,
+         "aten.convolution_backward.default": _conv_backward_flops,
+         "aten._cdist_forward.default": _cdist_flops(2), "aten._cdist_backward.default": _cdist_flops(4),
+         "aten._pdist_forward.default": _pdist_flops(2), "aten._pdist_backward.default": _pdist_flops(4),
+         "aten.avg_pool1d.default": _pool_flops(False, 1),
+         "aten.avg_pool2d.default": _pool_flops(False, 2),
+         "aten.avg_pool3d.default": _pool_flops(False, 3),
+         "aten.max_pool2d_with_indices.default": _pool_flops(False, 2),
+         "aten.max_pool3d_with_indices.default": _pool_flops(False, 3),
+         "aten.avg_pool2d_backward.default": _pool_flops(True, 2),
+         "aten.avg_pool3d_backward.default": _pool_flops(True, 3),
+         "aten._embedding_bag.default": _embedding_bag_flops,
+         "aten._embedding_bag_backward.default": _embedding_bag_flops,
+         "aten._embedding_bag_dense_backward.default": _embedding_bag_flops,
+         "aten._fft_r2c.default": _fft_flops, "aten._fft_c2r.default": _fft_flops,
+         "aten._fft_c2c.default": _fft_flops,
+         "aten.linalg_matrix_exp.default": _matrix_exp_flops,
+         # Every tensor of the list, not the largest one.
+         "aten._foreach_norm.Scalar": lambda node, ins, outs: sum(_numel(t) for t in ins)}
+
+# Ops charged by their outputs alone, however large an input is: gathers,
+# which read one element per element they return, a binary search, and ops
+# that read only an input's shape. Views (OpOverload.is_view) are charged
+# the same way.
+OUTPUT_SIZED = {"aten.index.Tensor", "aten._unsafe_index.Tensor", "aten.index_select.default",
+                "aten.gather.default", "aten.take.default", "aten.embedding.default",
+                "aten.select_copy.int", "aten.slice_copy.Tensor", "aten.diagonal_copy.default",
+                "reflop.dataset_gather.default", "aten.resize_.default",
+                "aten.new_zeros.default", "aten.new_ones.default", "aten.new_full.default",
+                "aten.new_empty.default", "aten.new_empty_strided.default",
+                "aten.sym_size.int", "aten.sym_stride.int", "aten.sym_numel.default",
+                "aten.sym_storage_offset.default", "aten.sym_is_contiguous.default"}
+SEARCH = {"aten.searchsorted.Tensor": _search_flops(0), "aten.bucketize.Tensor": _search_flops(1)}
+
+
 def node_flops(node, ins: list, outs: list) -> int:
     kind = node.op.cost
     name = node.op.name
     out0 = outs[0] if outs else None
+    f = FLOPS.get(name)
+    if f is not None:
+        return max(f(node, ins, outs), _linear(ins, outs))
+    if name in SEARCH:
+        return SEARCH[name](node, ins, outs)
     if kind == "matmul":
         tens = [t for t in ins if isinstance(t, torch.Tensor)]
         if name.startswith(("aten.mm", "aten._int_mm", "aten.addmm", "aten._addmm_activation", "aten._scaled_mm")):
@@ -47,12 +212,6 @@ def node_flops(node, ins: list, outs: list) -> int:
             m = [t for t in tens if t.dim() == 2][0]
             return 2 * m.numel()
         return _numel(out0)
-    if kind == "conv":
-        if name == "aten.convolution.default" and out0 is not None:
-            w = ins[1]  # (out, in/groups, *kernel)
-            k = math.prod(w.shape[2:]) if w.dim() > 2 else 1
-            return 2 * out0.numel() * (w.shape[1] if w.dim() > 1 else 1) * k
-        return 2 * sum(_numel(t) for t in outs) * 9
     if kind == "attention":
         # reflop.sdpa_backward takes grad_out first and runs the forward
         # again (ADR-070).
@@ -70,12 +229,10 @@ def node_flops(node, ins: list, outs: list) -> int:
         n = _numel(ins[0])
         return int(n * max(1.0, math.log2(max(n, 2))))
     if kind == "cubic":
-        a = ins[0]
-        if isinstance(a, torch.Tensor) and a.dim() >= 2:
-            n = max(a.shape[-1], a.shape[-2])
-            return a.shape[:-2].numel() * n ** 3
-        return 0
-    return sum(_numel(t) for t in outs)
+        return _cubic_flops(node, ins, outs)
+    if name in OUTPUT_SIZED or getattr(getattr(node.op, "fn", None), "is_view", False):
+        return sum(_numel(t) for t in outs)
+    return _linear(ins, outs)
 
 
 def _affine_grid_workspace(node, ins, outs, device_type) -> int:
