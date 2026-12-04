@@ -3591,3 +3591,55 @@ takes about ten seconds to a minute longer. A change to the build in one
 place and not the other, or a tool that stops building reproducibly, makes
 signing fail until it is fixed; it fails closed. `.goreleaser.yaml` and
 `verify-release.sh` must change together.
+
+## ADR-084: The FLOP estimate charges every op for the work it does
+
+**Context.** V5's FLOP estimate feeds the optional per-execute FLOP quota,
+`GraphRegistered.flops` and reflopd's usage ledger. It had rules only for
+matmuls, attention, RNNs, reductions, sorts, the cubic linalg ops and
+forward convolution. The other 500 or so ops were charged by the size of
+their outputs. A loss over a 1 GiB input, an `avg_pool2d` with a 64 x 64
+window, `upsample_*_backward` to a small input or `_foreach_norm` over many
+tensors cost one or a few elements. `_cdist_forward` over an input
+expanded to 1024 x 262144 was charged 2.7e8 for about 5.6e11 FLOPs, and a
+`convolution_backward` with 4096 output channels 3.2e6 for about 4.8e9.
+Transposed convolutions, `embedding_bag` and FFTs were also charged far
+below their cost. A Guest could stay under the quota and run far more than
+it. The cubic rule went the other way: `triangular_solve` and
+`cholesky_solve` took the right-hand side as the matrix, charging
+k^3 for k right-hand sides.
+
+**Decision.**
+
+- Every op is charged at least the largest tensor it reads (an expanded
+  input at its full size) or the total of its outputs.
+- Gathers (`index`, `index_select`, `gather`, `take`, `embedding`, the
+  `*_copy` slices), `searchsorted` and `bucketize` (a binary search per
+  value), ops that read only a shape (`new_*`, `sym_*`) and views are
+  charged by their outputs, since they read about as much as they return.
+- Own rules: convolution 2 x MACs, with the input's size for a transposed
+  one; its backward one forward per requested grad plus grad_output for
+  the bias; `cdist` and `pdist` 2 (forward) or 4 (backward) per pair and
+  feature; pools the window per output; `embedding_bag` the embedding dim
+  per index; FFTs 5 n log2 n; the linalg solves n^3 per batch plus 2n per
+  right-hand-side element; `_foreach_norm` the sum of its inputs.
+- `matrix_exp` runs one squaring per doubling of the matrix's norm, which
+  V5 cannot see. It is charged for the largest finite norm of its dtype:
+  `ceil(log2(finfo.max)) + 5` matmuls (21 for float16, 133 for float32 and
+  bfloat16, 1029 for float64), the most torch 2.15 ran in measurements.
+
+**Alternatives.** Fixing only the two ops the sweep named: smaller, but
+left the other output-charged ops just as open. Charging `matrix_exp` a
+typical count (about 25 matmuls): cheaper for ordinary use, but a Guest
+picks the values, so one matrix of large entries runs 40 times past it on
+float64. Measuring device time instead of estimating FLOPs: exact, but the
+quota is meant to refuse a graph before it runs.
+
+**Consequences.** A graph's FLOP count rises where the old estimate was
+low. In the reference models' training steps the MLP, transformer and LSTM
+counts change by under 0.1%; ResNet-18 rises 1.6 times and a small U-Net
+2.45 times, because a convolution's backward now counts about twice its
+forward. An Owner who set the FLOP quota close to a CNN's old count may
+need to raise it, and usage reports show more FLOPs for CNNs. A
+`matrix_exp` on float64 counts about 40 times its typical cost.
+`cummax` and `cummin` still count half the elements they touch.

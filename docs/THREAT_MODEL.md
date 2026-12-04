@@ -167,6 +167,10 @@ progress for 7 days are deleted. Snapshots and checkpoints count against it
 too, and so do their writes in progress: the worker announces a write's exact
 size before writing, and reflopd reserves it against the disk rail and the
 quota or refuses it (ADR-028).
+The FLOP quota counts V5's estimate. It charges each op at least the
+largest tensor it reads, at its expanded size, or what it writes, and more
+for ops that do more work. `matrix_exp` is charged for the largest norm its
+dtype can hold, since its cost depends on the values (ADR-084).
 
 Checkpoints are off unless the Owner turns them on, and then at most one per
 session per interval: on disk never more often than every 5 minutes
