@@ -3734,3 +3734,63 @@ whole remote tensor, or an argument without a `.grad` where the plan reads
 one, runs eagerly once and keeps the plan. Replay counts of the usual
 training steps (model parameters held outside the arguments) are
 unchanged.
+
+## ADR-087: a remote tensor's strides are the server's layout
+
+**Context.** The wire carries a tensor's dtype and shape, not its strides.
+The worker validates a graph with contiguous metas for its inputs, and
+uploads, fills, checkpoints and restored snapshots are contiguous. The
+client, though, gave remote tensors PyTorch's strides: `x.to(dev)` of a
+transpose kept the CPU strides, and `empty_strided`, channels_last
+`empty` and lazy zeros kept the requested ones. Ops that read raw storage
+through the client's strides (`as_strided`, `view` of a tensor whose
+layout the client got wrong) ran on a different layout on the server:
+wrong values or a server error. The worker checks `as_strided` against
+the real storage, so this was never out of bounds.
+
+**Decision.**
+
+- Every client meta is the layout the server holds. Values carry true
+  metas, and an op recorded on them gets its output meta from them.
+- `x.to(dev)` of a CPU tensor is contiguous: it is uploaded contiguous,
+  and the new tensor's strides are set to match. C++ `_to_copy` allocates
+  with `empty_strided` and the source's strides and then calls `copy_`, so
+  `copy_` from a CPU tensor into a fresh `empty_strided` tensor that is not
+  reached through a reFLOP tensor's `__torch_function__` makes the target
+  contiguous. A user's own `empty_strided(...).copy_(x)` and
+  `x.to(dev, memory_format=...)` keep their layouts.
+- A tensor with other strides gets them on the server: lazy zeros and
+  fills are built in that layout, and a write into it (copy_, a chain of
+  views, a dtype cast or expand) is laid out with a clone, a permute
+  around a clone, or, when the layout has gaps, `as_strided_scatter` into
+  a buffer.
+- A handle restored contiguous (`reflop.recover()`, `reflop.resume()`,
+  snapshots) is laid out again into the storage's layout.
+- The worker validates each graph input as contiguous. A graph that reads
+  a handle with other strides reads it through `as_strided` with the
+  handle's own size, strides and offset, so validation sees the layout the
+  kernels run on (a view: no copy, and the worker checks its bounds). A
+  layout with gaps does not fit the input's validated storage and is read
+  as before.
+- `view` in a write's inverse is used only when both layouts are
+  contiguous; otherwise `reshape`.
+
+**Alternatives.** Uploads with PyTorch's strides: the upload costs one
+more device copy, and PyTorch's meta kernels, which say a convolution's or
+`reflection_pad2d`'s output is contiguous, disagree with the CPU kernels,
+which return channels_last for channels_last inputs, so a channels_last
+upload followed by a convolution and `flatten` failed on the server.
+Strides on the wire, with the worker laying out inputs and outputs: closes
+every case, but changes the protocol and the validator, and is left for
+the kernel-layout bug. Contiguous metas for every new tensor: simplest,
+but `empty_strided` and `memory_format` would stop doing what they ask.
+
+**Consequences.** `x.to(dev).stride()` differs from PyTorch for a
+non-contiguous `x` (as `.contiguous()`'s would), and a channels_last CPU
+tensor is no longer channels_last on the device unless `.to()` is given
+`memory_format`. Writing into a strided tensor costs one more device copy
+than before; graphs of contiguous training steps are unchanged (same
+nodes, executes and bytes on an MLP with SGD and Adam). Kernels whose
+output layout differs from their meta kernel's (convolution and
+`reflection_pad2d` on channels_last inputs) still give a server layout
+the client does not know; that is tracked separately.

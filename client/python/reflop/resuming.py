@@ -517,8 +517,7 @@ class _Binder:
         self.storage_of: dict[int, bytes] = {}  # id(Storage) -> handle
 
     def __call__(self, x, cur, where):
-        from .tensor import RemoteTensor, Storage
-        from .trace import HANDLE, Value
+        from .tensor import RemoteTensor, Storage, adopt_handle
 
         try:
             dt = _DTYPES[x["dt"]]
@@ -545,11 +544,13 @@ class _Binder:
                     del self.sess.storages[old]
                 storage._handle = None  # the old handle was in the session this process just closed
                 storage.handle = h
-                storage.set(Value(HANDLE, storage.meta, handle=h))
                 storage.lost = ""
+                adopt_handle(storage, h)  # restored contiguous
             else:
                 meta = torch.empty_strided(bs, bst, dtype=dt, device="meta")
-                storage = Storage(self.sess, meta, Value(HANDLE, meta, handle=h))
+                storage = Storage(self.sess, meta, None)
+                storage.handle = h
+                adopt_handle(storage, h)  # restored contiguous
             self.bound[h] = storage
             self.storage_of[id(storage)] = h
         if _is_remote(cur) and cur._rf_storage is storage and tuple(cur.shape) == s and tuple(cur.stride()) == st_ \

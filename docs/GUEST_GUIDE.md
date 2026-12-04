@@ -905,6 +905,11 @@ Does not work:
 GPU results can differ from your CPU's in the last bits (TF32 is on for
 convolutions by default, and some GPU kernels are not deterministic).
 
+`x.to(dev)` of a CPU tensor that is not contiguous (a transpose, a slice, a
+channels_last tensor) gives a contiguous reFLOP tensor, as if you had called
+`.contiguous()` first, and its `stride()` says so. Pass `memory_format=` to
+`.to()` to keep a layout.
+
 ## Numerics
 
 A session runs with the Owner's numerics unless you ask for others when
