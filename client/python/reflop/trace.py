@@ -129,13 +129,15 @@ class GraphBuilder:
     graphs. Dead nodes (not reaching any output) are removed first.
     """
 
-    def __init__(self, trace: Trace, device: gpb.Device, outputs: list[Value]) -> None:
+    def __init__(self, trace: Trace, device: gpb.Device, outputs: list[Value], as_strided: bool = True) -> None:
         self.trace = trace
         self.device = device
         self.outputs = outputs
+        self.as_strided = as_strided
         self.inputs: list[Value] = []
         self.input_index: dict[tuple, int] = {}
         self.node_index: dict[int, int] = {}
+        self.laid_out: dict[int, gpb.ValueRef] = {}
         self.g = gpb.Graph(opset_version=opset.OPSET_VERSION, device=device)
 
     def _live_nodes(self) -> list[int]:
@@ -175,7 +177,27 @@ class GraphBuilder:
     def ref(self, v: Value) -> gpb.ValueRef:
         if v.kind == NODE:
             return gpb.ValueRef(node_output=gpb.NodeOutput(node=self.node_index[v.node], output=v.index))
-        return self._input_ref(v)
+        r = self._input_ref(v)
+        if v.kind == HANDLE and self.as_strided and _strided(v.meta):
+            return self._laid_out(r.graph_input, v.meta)
+        return r
+
+    def _laid_out(self, i: int, meta) -> gpb.ValueRef:
+        """The server validates a graph input as contiguous (the wire has no
+        strides). A handle with other strides is read through as_strided
+        with its own layout, so validation sees the layout it runs on
+        (ADR-087); the view costs no copy."""
+        r = self.laid_out.get(i)
+        if r is None:
+            pn = gpb.Node(op_id=opset.OPS["aten.as_strided.default"][0])
+            pn.args.append(gpb.Arg(tensor=gpb.ValueRef(graph_input=i)))
+            pn.args.append(gpb.Arg(ints=gpb.Int64List(values=list(meta.shape))))
+            pn.args.append(gpb.Arg(ints=gpb.Int64List(values=list(meta.stride()))))
+            pn.args.append(gpb.Arg(i=meta.storage_offset()))
+            r = gpb.ValueRef(node_output=gpb.NodeOutput(node=len(self.g.nodes), output=0))
+            self.g.nodes.append(pn)
+            self.laid_out[i] = r
+        return r
 
     def build(self) -> Built:
         for n in self._live_nodes():
@@ -187,7 +209,7 @@ class GraphBuilder:
             self.node_index[n] = len(self.g.nodes)
             self.g.nodes.append(pn)
         for v in self.outputs:
-            self.g.outputs.append(self.ref(v))
+            self.g.outputs.append(self.ref(v) if v.kind == NODE else self._input_ref(v))
             self.g.output_meta.append(tensor_meta(v.meta))
         scalars = [v.payload if v.kind == SCALAR else None for v in self.inputs]
         return Built(self.g, canonical_hash(self.g), list(self.inputs), list(self.outputs), scalars)
@@ -225,6 +247,15 @@ class GraphBuilder:
         if kind == "complex":
             return gpb.Arg(complex=gpb.ComplexValue(real=val.real, imag=val.imag))
         raise AssertionError(f"unknown arg kind {kind}")
+
+
+def _strided(m) -> bool:
+    """A layout other than contiguous whose elements fit in numel elements,
+    the storage the server's validation gives a graph input."""
+    if m.dim() == 0 or m.numel() == 0 or m.is_contiguous():
+        return False
+    top = m.storage_offset() + sum((n - 1) * s for n, s in zip(m.shape, m.stride()))
+    return top < m.numel()
 
 
 def _scalar_dtype(x) -> int:

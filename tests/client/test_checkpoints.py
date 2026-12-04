@@ -312,6 +312,23 @@ def test_recover_keeps_a_tensor_overwritten_from_the_cpu(owner_interval):
     assert b.cpu().tolist() == [7.0] * 4
 
 
+def test_recover_keeps_a_strided_tensors_layout(owner_interval):
+    """Regression: a checkpoint is saved and restored contiguous, so a
+    tensor with other strides read the wrong elements after recover()."""
+    owner_interval(1)
+    dev = reflop.device(local="cpu", checkpoint=True)
+    sess = S.current()
+    a = torch.arange(24.0).reshape(6, 4)
+    b = torch.empty_strided((4, 6), (1, 4), device=dev).copy_(a.t())
+    reflop.synchronize()
+    take_checkpoint(sess)
+    sess.conn.kill_worker()
+    reflop.recover()
+    assert b.stride() == (1, 4)
+    assert torch.equal(b.as_strided((4,), (1,)).cpu(), a[0])
+    assert torch.equal(b.t().view(-1).cpu(), a.reshape(-1))
+
+
 def _caps(interval, disk):
     from reflop._pb import capabilities_pb2 as kpb
 

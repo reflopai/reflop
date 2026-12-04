@@ -267,7 +267,7 @@ class Session:
     def cpu_value(self, t: torch.Tensor) -> Value:
         from .tensor import _to_meta
 
-        return Value(CPU, _to_meta(t), payload=t.detach().clone())
+        return Value(CPU, _to_meta(t), payload=t.detach().clone())  # the meta is contiguous, as uploaded
 
     def scalar_value(self, x) -> Value:
         return Value(SCALAR, None, payload=x)
@@ -284,11 +284,13 @@ class Session:
             if self.upload_log is not None and source is not None:
                 self.upload_log.append((h, source, (source._version, tuple(source.shape), source.stride(),
                                                     source.dtype), t.dtype))
-        return Value(HANDLE, t.to("meta") if t.dim() else torch.empty((), dtype=t.dtype, device="meta"), handle=h)
+        # tensor_bytes uploads the elements contiguous, whatever t's strides.
+        return Value(HANDLE, torch.empty(tuple(t.shape), dtype=t.dtype, device="meta"), handle=h)
 
     def upload_tensor(self, t: torch.Tensor, source: torch.Tensor | None = None):
         from .tensor import RemoteTensor, Storage
 
+        # Uploads are contiguous, and so are their strides (ADR-087).
         v = self.upload_value(t.detach(), source)
         st = Storage(self, v.meta, v)
         return RemoteTensor(v.meta, st)
@@ -539,7 +541,8 @@ class Session:
         return inline, chunked, temporary
 
     def _execute(self, outputs, specs, owners, ret_pos, results, *, wait: bool, plan: dict | None) -> None:
-        built = GraphBuilder(self.trace, self.gdevice, outputs).build()
+        built = GraphBuilder(self.trace, self.gdevice, outputs,
+                             as_strided="aten.as_strided.default" in self.enabled).build()
         if plan is not None:
             plan["built"] = built
         self.stats["flushes"] += 1

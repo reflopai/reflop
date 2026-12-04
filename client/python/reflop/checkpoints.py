@@ -455,7 +455,8 @@ def recover(sess):
 
 def _adopt(sess, rec) -> None:
     """Bring the client's view of the session in line with the restored one."""
-    from .trace import HANDLE, Trace, Value
+    from .tensor import adopt_handle
+    from .trace import Trace
 
     restored = set(rec.handles)
     sess.trace = Trace()  # recorded after the checkpoint: the caller redoes that work
@@ -468,7 +469,7 @@ def _adopt(sess, rec) -> None:
     alive = set()
     for h, st in list(sess.storages.items()):
         if h in restored and st.handle == h:
-            st.set(Value(HANDLE, st.meta, handle=h))
+            adopt_handle(st, h)  # restored contiguous
             alive.add(h)
         else:
             st.lost = ("this tensor was created after the last checkpoint, so reflop.recover() could not bring it "

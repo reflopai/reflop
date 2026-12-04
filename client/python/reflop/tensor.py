@@ -46,7 +46,7 @@ class Storage:
     """
 
     __slots__ = ("session", "meta", "value", "version", "_handle", "view_cache", "seq", "lost", "poison",
-                 "__weakref__")
+                 "by_empty_strided", "__weakref__")
     _seq = itertools.count()
 
     def __init__(self, session, meta: torch.Tensor, value: Value | None) -> None:
@@ -59,6 +59,7 @@ class Storage:
         self.lost = ""  # why this tensor's server data is gone (set by reflop.recover)
         self.poison: BaseException | None = None  # its op failed in backward: reads raise this
         self.view_cache: dict = {}
+        self.by_empty_strided = False  # see _upload_target
         if value is not None and value.kind == HANDLE:
             self.handle = value.handle
         elif value is not None:
@@ -220,8 +221,8 @@ class RemoteTensor(torch.Tensor):
             r = _attention.sdpa(sess, args, kwargs)
             if r is not NotImplemented:
                 return r
-        prev = getattr(_active, "sess", None)
-        _active.sess = sess
+        prev, prev_called = getattr(_active, "sess", None), getattr(_active, "called", False)
+        _active.sess, _active.called = sess, True
         try:
             if func in _rnn.FUNCS:
                 r = _rnn.call(sess, func, args, kwargs)
@@ -229,7 +230,7 @@ class RemoteTensor(torch.Tensor):
                     return r
             return torch._C._disabled_torch_function_impl(func, types, args, kwargs)
         finally:
-            _active.sess = prev
+            _active.sess, _active.called = prev, prev_called
 
     def to(self, *args, **kwargs):
         other = args[0] if args and isinstance(args[0], torch.Tensor) else kwargs.get("tensor")
@@ -441,7 +442,9 @@ def _to_meta(x):
             return x
         if x.dim() == 0 and x.device.type == "cpu":
             return x
-        return x.to("meta")
+        # A CPU tensor reaches the server contiguous (session.tensor_bytes),
+        # whatever its strides here.
+        return torch.empty(tuple(x.shape), dtype=x.dtype, device="meta")
     if isinstance(x, torch.device) and x.type == "reflop":
         return torch.device("meta")
     return x
@@ -532,6 +535,111 @@ def _flat_tensors(out) -> list:
     return [x for x in leaves if isinstance(x, torch.Tensor)]
 
 
+# ---------------------------------------------------------------- layouts
+#
+# The server keeps each tensor in the layout its op produced, and views
+# (view, as_strided, ...) read that layout. So a storage's server value must
+# have exactly the layout of the storage's meta (ADR-087): every Value's meta
+# is the layout the server holds, and relayout() copies where the two differ.
+
+
+def _layout(m) -> tuple:
+    """What a layout means for the elements it addresses: strides of size-1
+    dims do not matter, and an empty tensor addresses nothing."""
+    if m.numel() == 0:
+        return (tuple(m.shape),)
+    return (tuple(m.shape), tuple(s for n, s in zip(m.shape, m.stride()) if n != 1), m.storage_offset())
+
+
+def same_layout(a, b) -> bool:
+    return _layout(a) == _layout(b)
+
+
+def contiguous_meta(m) -> torch.Tensor:
+    return torch.empty(tuple(m.shape), dtype=m.dtype, device="meta")
+
+
+def _as_meta(m):
+    if m.device.type == "meta":
+        return m
+    return torch.empty_strided(tuple(m.shape), m.stride(), dtype=m.dtype, device="meta")
+
+
+def _rec(sess, func, vals) -> Value:
+    """Record func on vals with the output meta its meta kernel gives for the
+    vals' true metas."""
+    metas = [_as_meta(x.meta) if isinstance(x, Value) and x.meta is not None else x for x in vals]
+    a, kw = _rebind(func, metas)
+    return sess.record_simple(_op_name(func), func, vals, run_meta(func, a, kw))[0]
+
+
+def _dense_order(m) -> list[int] | None:
+    """The dims of m, outermost first, if m is a permuted contiguous layout
+    (no gaps, no overlap, no offset); else None."""
+    if m.storage_offset() != 0:
+        return None
+    order = sorted(range(m.dim()), key=lambda d: -m.stride(d))
+    c = torch.empty([m.shape[d] for d in order], dtype=m.dtype, device="meta").permute(_inverse_perm(order))
+    return order if same_layout(c, m) else None
+
+
+def _inverse_perm(order) -> list[int]:
+    inv = [0] * len(order)
+    for i, d in enumerate(order):
+        inv[d] = i
+    return inv
+
+
+def _storage_numel(m) -> int:
+    return m.storage_offset() + 1 + sum((n - 1) * s for n, s in zip(m.shape, m.stride()) if n > 0)
+
+
+def filled_value(sess, meta, fill=0) -> Value:
+    """A new server value with meta's layout and every element `fill`."""
+    dt = meta.dtype
+
+    def full(shape):
+        return _rec(sess, aten.full.default, [list(shape), fill, dt, None, torch.device("reflop"), None])
+
+    if meta.numel() == 0 or same_layout(meta, contiguous_meta(meta)):
+        return full(meta.shape)
+    order = _dense_order(meta)
+    if order is not None:
+        return _rec(sess, aten.permute.default, [full([meta.shape[d] for d in order]), _inverse_perm(order)])
+    return _rec(sess, aten.as_strided.default,
+                [full([_storage_numel(meta)]), list(meta.shape), list(meta.stride()), meta.storage_offset()])
+
+
+def relayout(sess, v: Value, target, copy: bool = False) -> Value:
+    """v with target's layout: v itself if it has it (unless `copy`), else a
+    copy. v and target have the same shape and dtype."""
+    if same_layout(v.meta, target) and not copy:
+        return v
+    if target.numel() == 0 or same_layout(target, contiguous_meta(target)):
+        return _rec(sess, aten.clone.default, [v, torch.contiguous_format])
+    order = _dense_order(target)
+    if order is not None:
+        if same_layout(v.meta, target):
+            return _rec(sess, aten.clone.default, [v, torch.preserve_format])
+        p = _rec(sess, aten.clone.default, [_rec(sess, aten.permute.default, [v, order]), torch.contiguous_format])
+        return _rec(sess, aten.permute.default, [p, _inverse_perm(order)])
+    # Gaps or an offset: a buffer of the whole storage, v scattered into it.
+    # (copy_ into such a layout gives the CPU kernel's layout, not the meta's.)
+    size, stride, off = list(target.shape), list(target.stride()), target.storage_offset()
+    buf = filled_value(sess, torch.empty(_storage_numel(target), dtype=target.dtype, device="meta"))
+    buf = _rec(sess, aten.as_strided_scatter.default, [buf, v, size, stride, off])
+    return _rec(sess, aten.as_strided.default, [buf, size, stride, off])
+
+
+def adopt_handle(st, h: bytes) -> None:
+    """Make server handle h, which holds st's data contiguous (an upload or a
+    restored checkpoint), st's value."""
+    v = Value(HANDLE, contiguous_meta(st.meta), handle=h)
+    st.set(v)
+    if not same_layout(v.meta, st.meta):
+        st.set(relayout(st.session, v, st.meta))
+
+
 # ---------------------------------------------------------------- values
 
 
@@ -546,9 +654,7 @@ def value_of(t: RemoteTensor) -> Value:
     if st.poison is not None:
         raise st.poison
     if st.value is None:
-        st.set(sess.record_simple("aten.full.default", aten.full.default,
-                                  [list(st.meta.shape), 0, st.meta.dtype, None, torch.device("reflop"), None],
-                                  st.meta)[0])
+        st.set(filled_value(sess, st.meta))
     if not t._rf_chain:
         return st.value
     # Cached replays are only valid within one trace: node values from an
@@ -581,88 +687,83 @@ def value_of(t: RemoteTensor) -> Value:
 
 
 # Inverses for writing through a view (functionalization "view inverse").
+# Each records with the true output meta (_rec): the result may not have the
+# base's layout, and write() then relayouts it.
 def _inverse(sess, func, rest, k, base_meta, base_val: Value, new_val: Value, view_meta) -> Value:
     name = _op_name(func)
-    rec = sess.record_simple
 
-    def scatter(sname, sfunc, args):
-        return rec(sname, sfunc, [base_val, new_val, *args], base_meta)[0]
+    def scatter(sfunc, args):
+        return _rec(sess, sfunc, [base_val, new_val, *args])
 
     if name in ("aten.alias.default", "aten.detach.default", "aten.lift_fresh.default"):
         return new_val
     if name in ("aten.view.default", "aten._unsafe_view.default", "aten.reshape.default",
                 "aten.squeeze.dim", "aten.squeeze.dims", "aten.squeeze.default", "aten._reshape_alias.default",
                 "aten.view_copy.default", "aten.flatten.using_ints", "aten.unflatten.int"):
-        return rec("aten.view.default", aten.view.default, [new_val, list(base_meta.shape)], base_meta)[0] \
-            if base_meta.is_contiguous() else \
-            rec("aten.reshape.default", aten.reshape.default, [new_val, list(base_meta.shape)], base_meta)[0]
+        f = aten.view.default if base_meta.is_contiguous() and new_val.meta.is_contiguous() else aten.reshape.default
+        return _rec(sess, f, [new_val, list(base_meta.shape)])
     if name == "aten.unsqueeze.default":
-        return rec("aten.squeeze.dim", aten.squeeze.dim, [new_val, rest[0]], base_meta)[0]
+        return _rec(sess, aten.squeeze.dim, [new_val, rest[0]])
     if name in ("aten.t.default",):
-        return rec("aten.t.default", aten.t.default, [new_val], base_meta)[0]
+        return _rec(sess, aten.t.default, [new_val])
     if name == "aten.transpose.int":
-        return rec("aten.transpose.int", aten.transpose.int, [new_val, rest[0], rest[1]], base_meta)[0]
+        return _rec(sess, aten.transpose.int, [new_val, rest[0], rest[1]])
     if name == "aten.permute.default":
-        dims = [d % base_meta.dim() for d in rest[0]]
-        inv = [0] * len(dims)
-        for i, d in enumerate(dims):
-            inv[d] = i
-        return rec("aten.permute.default", aten.permute.default, [new_val, inv], base_meta)[0]
+        return _rec(sess, aten.permute.default, [new_val, _inverse_perm([d % base_meta.dim() for d in rest[0]])])
     if name == "aten.slice.Tensor":
         dim, start, end, step = rest
-        return scatter("aten.slice_scatter.default", aten.slice_scatter.default, [dim, start, end, step])
+        return scatter(aten.slice_scatter.default, [dim, start, end, step])
     if name == "aten.select.int":
-        return scatter("aten.select_scatter.default", aten.select_scatter.default, [rest[0], rest[1]])
+        return scatter(aten.select_scatter.default, [rest[0], rest[1]])
     if name == "aten.diagonal.default":
-        return scatter("aten.diagonal_scatter.default", aten.diagonal_scatter.default, list(rest))
+        return scatter(aten.diagonal_scatter.default, list(rest))
     if name == "aten.split_with_sizes.default":
         sizes, dim = rest
         start = sum(sizes[:k])
-        return scatter("aten.slice_scatter.default", aten.slice_scatter.default, [dim, start, start + sizes[k], 1])
+        return scatter(aten.slice_scatter.default, [dim, start, start + sizes[k], 1])
     if name == "aten.split.Tensor":
         size, dim = rest
         start = k * size
         end = min(start + size, base_meta.shape[dim])
-        return scatter("aten.slice_scatter.default", aten.slice_scatter.default, [dim, start, end, 1])
+        return scatter(aten.slice_scatter.default, [dim, start, end, 1])
     if name == "aten.unbind.int":
-        return scatter("aten.select_scatter.default", aten.select_scatter.default, [rest[0], k])
+        return scatter(aten.select_scatter.default, [rest[0], k])
     if name == "aten.view_as_real.default":
-        return rec("aten.view_as_complex.default", aten.view_as_complex.default, [new_val], base_meta)[0]
+        return _rec(sess, aten.view_as_complex.default, [new_val])
     if name == "aten.view_as_complex.default":
-        return rec("aten.view_as_real.default", aten.view_as_real.default, [new_val], base_meta)[0]
+        return _rec(sess, aten.view_as_real.default, [new_val])
     if name == "aten.conj_physical.default":  # a conj() view, see _view
-        return rec("aten.conj_physical.default", aten.conj_physical.default, [new_val], base_meta)[0]
+        return _rec(sess, aten.conj_physical.default, [new_val])
     if name == "aten.expand.default":
         raise RuntimeError("unsupported operation: in-place write to an expanded tensor (more than one element "
                            "of the written-to tensor refers to a single memory location)")
     # Generic fallback: describe the view relative to its base's storage.
     if base_meta.is_contiguous() and base_meta.storage_offset() == 0:
-        return scatter("aten.as_strided_scatter.default", aten.as_strided_scatter.default,
+        return scatter(aten.as_strided_scatter.default,
                        [list(view_meta.shape), list(view_meta.stride()), view_meta.storage_offset()])
     raise UnsupportedOperatorError(f"cannot write through a view created by {name}")
 
 
 def write(t: RemoteTensor, new_val: Value, new_meta: torch.Tensor | None = None) -> None:
-    """Make new_val the content of t (functionalized in-place update)."""
+    """Make new_val the content of t (functionalized in-place update).
+
+    new_val.meta is the layout the server holds for it; the storage's new
+    value gets the storage meta's layout (relayout)."""
     st = t._rf_storage
     sess = st.session
     tm = t._rf_meta
     if new_meta is not None:
         if new_meta.dtype != tm.dtype:
-            new_val = sess.record_simple("aten._to_copy.default", aten._to_copy.default,
-                                         [new_val, tm.dtype, None, None, None, False, None], tm)[0]
+            new_val = _rec(sess, aten._to_copy.default, [new_val, tm.dtype, None, None, None, False, None])
         if tuple(new_meta.shape) != tuple(tm.shape):
-            new_val = sess.record_simple("aten.expand.default", aten.expand.default,
-                                         [new_val, list(tm.shape), False], tm)[0]
+            new_val = _rec(sess, aten.expand.default, [new_val, list(tm.shape), False])
     if not t._rf_chain:
-        if new_val.kind == HANDLE and new_val.handle != st.handle:
-            # Another tensor's server handle (b.copy_(a) after a flush). Taking
-            # it as this tensor's value would alias the two: the handle is
-            # freed with `a` while `b` still reads it (GH#61), and rebinding
-            # it after a.add_(1) changes `b` too. Copy it on the server.
-            new_val = sess.record_simple("aten.clone.default", aten.clone.default, [new_val, None],
-                                         new_val.meta if new_val.meta is not None else tm)[0]
-        st.set(new_val)
+        # Another tensor's server handle (b.copy_(a) after a flush). Taking
+        # it as this tensor's value would alias the two: the handle is
+        # freed with `a` while `b` still reads it (GH#61), and rebinding
+        # it after a.add_(1) changes `b` too. Copy it on the server.
+        foreign = new_val.kind == HANDLE and new_val.handle != st.handle
+        st.set(relayout(sess, new_val, st.meta, copy=foreign))
         return
     # Values and metas of every intermediate base along the chain.
     if st.value is None:
@@ -681,7 +782,7 @@ def write(t: RemoteTensor, new_val: Value, new_meta: torch.Tensor | None = None)
     for (func, rest, k), bv, bm in zip(reversed(t._rf_chain), reversed(vals), reversed(metas)):
         v = _inverse(sess, func, rest, k, bm, bv, v, view_meta)
         view_meta = bm
-    st.set(v)
+    st.set(relayout(sess, v, st.meta))
 
 
 # ---------------------------------------------------------------- functional op lookup
@@ -1321,8 +1422,9 @@ def _copy_(sess, func, args, kwargs):
         return dst
     st = dst._rf_storage
     if not isinstance(src, RemoteTensor):
+        _upload_target(dst, src)
         if (st.value is None and not dst._rf_chain and tuple(src.shape) == tuple(dst.shape)
-                and src.dtype == dst.dtype and src.dim() > 0):
+                and src.dtype == dst.dtype and src.dim() > 0 and same_layout(st.meta, contiguous_meta(st.meta))):
             st.set(sess.upload_value(src, source=src))
             st.handle = st.value.handle
             return dst
@@ -1332,6 +1434,24 @@ def _copy_(sess, func, args, kwargs):
     return dst
 
 
+def _upload_target(dst, src) -> None:
+    """cpu_tensor.to(dev) runs C++ _to_copy: empty_strided with the source's
+    strides, then copy_. The upload is contiguous instead (ADR-087), so the
+    new tensor's strides are made contiguous before the copy. A user's own
+    copy_ into an empty_strided tensor comes through __torch_function__
+    (_active.called) and keeps the layout it asked for, and so does
+    to(dev, memory_format=...), which allocates with empty.memory_format."""
+    st = dst._rf_storage
+    if (not st.by_empty_strided or getattr(_active, "called", False) or st.value is not None or dst._rf_chain
+            or dst._rf_meta is not st.meta or tuple(src.shape) != tuple(dst.shape)
+            or same_layout(st.meta, contiguous_meta(st.meta))):
+        return
+    meta = contiguous_meta(st.meta)
+    st.meta = dst._rf_meta = meta
+    with torch._C._DisableTorchDispatch():
+        torch.Tensor.as_strided_(dst, meta.shape, meta.stride())
+
+
 def _fill_(sess, func, args, kwargs):
     vals = normalize(func, args, kwargs)
     dst, value = vals[0], vals[1]
@@ -1339,10 +1459,7 @@ def _fill_(sess, func, args, kwargs):
     if isinstance(value, torch.Tensor):
         value = value.item() if not isinstance(value, RemoteTensor) else value
     if st.value is None and not dst._rf_chain and not isinstance(value, torch.Tensor):
-        v = sess.record_simple("aten.full.default", aten.full.default,
-                               [list(dst.shape), value, dst.dtype, None, torch.device("reflop"), None],
-                               dst._rf_meta)[0]
-        st.set(v)
+        st.set(filled_value(sess, st.meta, value))
         return dst
     if isinstance(value, RemoteTensor):
         res = dispatch(sess, aten.expand.default, (value, list(dst.shape)), {})
@@ -1604,7 +1721,9 @@ def _empty_memory_format(size, dtype=None, layout=None, device=None, pin_memory=
 @_backward_safe(lambda size, stride, dtype=None, *a, **k: torch.empty_strided(
     size, stride, dtype=dtype or torch.get_default_dtype(), device="meta"))
 def _empty_strided(size, stride, dtype=None, layout=None, device=None, pin_memory=None):
-    return _new_empty(size, dtype, stride, device=device)
+    t = _new_empty(size, dtype, stride, device=device)
+    t._rf_storage.by_empty_strided = True
+    return t
 
 
 # Factory ops get direct kernels: their composite forms allocate an empty

@@ -34,6 +34,17 @@
   now writes and returns the arguments it is passed and their `.grad`, and
   replays only when the same arguments repeat as in the recording; other
   calls run eagerly (ADR-086).
+- A reFLOP tensor's strides could differ from the layout on the server.
+  `x.to(dev)` of a transposed or channels_last tensor reported the CPU
+  strides, but the server stored it contiguous. `torch.empty_strided`,
+  `torch.empty(..., memory_format=torch.channels_last)` and the zeros of a
+  new tensor were contiguous on the server too. `as_strided` then read the
+  wrong elements without an error, and `view` of a tensor copied from a
+  transpose, or of a strided tensor after a flush, failed on the server. Now `x.to(dev)` gives a contiguous tensor
+  whose strides say so, as `.contiguous()` would, and the other tensors
+  keep the layout they report on the server, also after `reflop.recover()`
+  and `reflop.resume()` (ADR-087). `x.to(dev, memory_format=...)` keeps the
+  format asked for.
 
 ## 0.6.2 (2026-12-04)
 
