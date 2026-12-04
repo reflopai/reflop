@@ -3643,3 +3643,51 @@ forward. An Owner who set the FLOP quota close to a CNN's old count may
 need to raise it, and usage reports show more FLOPs for CNNs. A
 `matrix_exp` on float64 counts about 40 times its typical cost.
 `cummax` and `cummin` still count half the elements they touch.
+
+## ADR-085: reflop.capture copies view arguments
+
+**Context.** A view of a device tensor (`X[i]`, `X[a:b].t()`) has no
+server handle of its own: its value is its base's handle followed by view
+ops whose parameters, such as the index `i`, are attributes of graph
+nodes. When such a view was a captured step's argument, the recorded graph
+read the base with the position baked in, and the plan bound the base as a
+fixed input. `_sig` compares only shapes and dtypes, so after two calls
+with `X[0]`, `step(X[3])` replayed `X[0]` and returned its results with no
+error. On a small MLP training step on the CPU worker, eager calls took
+20 ms and replays 0.8 ms, so running every changed view eagerly would cost
+a loop over dataset slices most of capture's gain.
+
+**Decision.**
+
+- Each call, recorded or replayed, copies every view argument into a new
+  tensor (one `clone` per view, flushed before the step) and binds the
+  copy's handle as that argument. The copy is seeded as the view's value
+  in the base's view cache for the step's trace, so the step reads it.
+  The graph no longer holds the view's position, and one plan serves every
+  view of the same shape.
+- A write through the view still goes to the base, as in eager mode, and
+  `value_of` does not start a chain that reaches `as_strided` from the
+  copy, since `as_strided` addresses the base's storage. A plan is pinned to
+  a view argument's base and view chain when the step writes to the base,
+  reads the base (directly, through `as_strided`, or as another argument),
+  or the view requires grad (a backward in the step runs the view op's
+  backward, such as `select_backward(..., i)`). A pinned plan replays only
+  for the same base and chain; another view is recorded eagerly, and if
+  the views keep changing the step warns that it runs eagerly.
+
+**Alternatives.** Pin every view argument: no copies, but a loop over
+`X[i]` runs eagerly every call (20 ms instead of 1.5 ms in the test
+above) without a warning, since each call looks new. Refuse view arguments
+with `CaptureError`: explicit, but breaks steps that run today, and the
+`clone()` the user then adds costs the same as the copy. Pin a view that
+repeats and copy one that changes: no copy for a fixed view, but two kinds
+of plan, and a fixed view passed every call is rare. The user chose the
+copy.
+
+**Consequences.** A step with view arguments costs one more Execute and
+a device copy of each view per call: on the MLP above, 1.5 ms per replay
+instead of 0.8 ms with whole tensors, against 20 ms eager. Each distinct
+view registers one small graph (the `clone` with the view's position), as
+eager mode already does for its whole step. A step that writes a
+different view every call stays eager; passing the whole tensor and a
+device index tensor (`X[idx] += 1`) replays.

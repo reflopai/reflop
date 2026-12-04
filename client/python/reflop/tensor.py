@@ -560,10 +560,14 @@ def value_of(t: RemoteTensor) -> Value:
         return hit[1]
     v = st.value
     cur_meta = st.meta
+    # reflop.capture seeds a view argument's value with a copy ("copy"):
+    # as_strided addresses the base's storage, so a chain that reaches it
+    # must not start from the copy.
+    strided = [f in (aten.as_strided.default, aten.as_strided_.default) for f, _, _ in t._rf_chain]
     for i, (func, rest, k) in enumerate(t._rf_chain):
         prefix = t._rf_chain[: i + 1]
         cached = st.view_cache.get(prefix)
-        if cached is not None and cached[0] == tag:
+        if cached is not None and cached[0] == tag and not (len(cached) > 3 and any(strided[i + 1:])):
             v, cur_meta = cached[1], cached[2]
             continue
         a, kw = _rebind(func, [cur_meta, *rest])
