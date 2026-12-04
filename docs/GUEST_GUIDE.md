@@ -338,6 +338,13 @@ your Python function is not run. Rules (checked, not assumed):
   default). A longer one runs eagerly and warns.
 - The returned tensors are the same objects every call, with new contents (like
   CUDA graphs). Clone them if you need to keep a value.
+- A view of a device tensor may be an argument (`step(X[i])`, a slice of a
+  dataset on the server). Each call copies it into a tensor of its own, so
+  the replay reads the view you pass. If the step writes to the view
+  (`x.add_(1)`) or the view requires grad, the view's position is part of the
+  graph: the step replays only for the same view, and runs other views
+  eagerly and warns. To write a different row each call, pass the whole
+  tensor and the index as a device tensor (`X[idx] += 1`).
 - CPU tensor arguments may be moved inside the step (`x.to(dev)`, as above) or
   before the call (`step(x.to(dev), y.to(dev))`). Inside the step, each replay
   uploads the new argument.

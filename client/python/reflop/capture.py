@@ -15,6 +15,9 @@ Execute that binds the new arguments. Requirements (checked, not assumed):
 
 - tensor arguments (also inside lists, tuples and dicts) keep their shapes
   and dtypes (else it re-captures);
+- a view argument (X[i]) is copied each call, so replays read the view
+  passed; a step that writes to it, reads its base, or takes a view that
+  requires grad replays only that same view (ADR-085);
 - values that change every step must live in tensors, not Python numbers:
   use `capturable=True` (or `fused=True`) optimizers and tensor learning
   rates; a step whose Python scalars drift is refused with an explanation;
@@ -93,6 +96,9 @@ _WHY = {
                "calling the step",
     "view": "the step uploads a slice or view of a CPU argument (for example x[:, :8].to(dev)); upload the whole "
             "argument and slice it on the device",
+    "pinned": "a view argument changes every call (for example step(X[i])) and its position is part of the "
+              "graph: the step writes to the tensor it is a view of (x.add_(1)), reads that tensor itself, or the "
+              "view requires grad. Pass the whole tensor and the index as a device tensor (X[idx]) instead",
     "const": "a CPU tensor uploaded inside the step changes every call but is not one of the step's arguments "
              "(for example it is computed from an argument on the CPU); compute it on the device, or pass it in "
              "as an argument",
@@ -148,28 +154,82 @@ class Captured:
             return list(ss.values())
         return list(_session._sessions.values()) or [_session.current()]
 
-    def _arg_handles(self, args) -> list:
+    def _arg_handles(self, args, copies: dict) -> list:
+        """Each tensor argument's server handle, or ("cpu", None).
+
+        A view argument (X[i], X[a:b], x.t()) has no handle of its own: its
+        value is its base's handle plus view ops whose parameters (the index
+        i) would be baked into the graph, and a replay with another view of
+        the same shape would read the recorded one. So each call copies it
+        into a tensor of its own, whose handle the graph binds like any
+        argument. The copy is seeded as the view's value for this trace, so
+        the step reads it; `copies` keeps it alive (index -> copy) until the
+        Execute that reads it is sent. A write through the view still goes
+        to the base (tensor.py's write path) and pins the plan to this view
+        (_pins)."""
         from .tensor import RemoteTensor, value_of
 
+        ts = _arg_tensors(args)
+        made: dict = {}
+        for i, a in enumerate(ts):
+            if isinstance(a, RemoteTensor) and a._rf_chain:
+                key = (id(a._rf_storage), a._rf_chain)
+                if key not in made:
+                    with torch.no_grad():
+                        made[key] = a.detach().clone()
+                copies[i] = made[key]
         hs = []
-        for a in _arg_tensors(args):
+        for i, a in enumerate(ts):
             if isinstance(a, RemoteTensor):
                 sess = a._rf_storage.session
+                src = copies.get(i, a)
                 with sess.lock:
-                    v = value_of(a)
+                    v = value_of(src)
                     if v.kind != HANDLE:
                         sess.flush()
-                        v = value_of(a)
+                        v = value_of(src)
                 hs.append(("handle", v.handle))
             else:
                 hs.append(("cpu", None))
+        for i, c in copies.items():
+            a = ts[i]
+            st = a._rf_storage
+            # After the flushes above, so the tag holds for the step's trace.
+            st.view_cache[a._rf_chain] = ((st.version, st.session.epoch), c._rf_storage.value, c._rf_meta, "copy")
         return hs
+
+    @staticmethod
+    def _pins(ts, copies, built, owners) -> list:
+        """View arguments the plan is only valid for, because the view's
+        position is baked into the graph: those whose base the step writes,
+        or reads other than through the copy (as_strided, or the base passed
+        or used directly), and those that require grad (a backward inside
+        the step runs the view op's backward, select_backward(..., i)). A
+        replay needs the same base and the same view."""
+        inputs = built.input_values
+        written = {id(st) for st in owners}
+        pins = []
+        for i in copies:
+            st = ts[i]._rf_storage
+            base = st.value
+            if ts[i].requires_grad or id(st) in written or (base is not None and any(
+                    v is base or (v.kind == HANDLE == base.kind and v.handle == base.handle) for v in inputs)):
+                pins.append((i, st, ts[i]._rf_chain))
+        return pins
+
+    def _pins_hold(self, args) -> bool:
+        pins = self.plan.get("pins")
+        if not pins:
+            return True
+        ts = _arg_tensors(args)
+        return all(ts[i]._rf_storage is st and ts[i]._rf_chain == chain for i, st, chain in pins)
 
     def _record(self, args):
         cands = self._candidates(args)
         for c in cands:
             c.flush()
-        arg_h = self._arg_handles(args)
+        copies: dict = {}  # view arguments' copies, alive until the plan is built
+        arg_h = self._arg_handles(args, copies)
         ts = _arg_tensors(args)
         cpu_args = [i for i, (k, _) in enumerate(arg_h) if k == "cpu"]
         before = {i: _state(ts[i]) for i in cpu_args}
@@ -260,8 +320,9 @@ class Captured:
                 specs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_REBIND, handle=sp.handle))
             else:
                 specs.append(sp)
+        owners = [st for st, _ in plan["owners"]]
         return out, {"sess": sess, "hash": built.graph_hash, "graph": built.graph, "sources": sources, "specs": specs,
-                     "owners": [st for st, _ in plan["owners"]], "attn": dict(seen[id(sess)])}
+                     "owners": owners, "attn": dict(seen[id(sess)]), "pins": self._pins(ts, copies, built, owners)}
 
     @staticmethod
     def _same(a, b) -> bool:
@@ -276,6 +337,9 @@ class Captured:
                 return p["split"]
         if a is None or b is None or a["sess"] is not b["sess"]:
             return "nothing"
+        pa, pb = a.get("pins", []), b.get("pins", [])
+        if len(pa) != len(pb) or any(x[0] != y[0] or x[1] is not y[1] or x[2] != y[2] for x, y in zip(pa, pb)):
+            return "pinned"
         if a["hash"] != b["hash"] or len(a["sources"]) != len(b["sources"]):
             return "graph"
         for x, y in zip(a["sources"], b["sources"]):
@@ -301,7 +365,7 @@ class Captured:
 
     def _call(self, args):
         sig = _sig(args)
-        if self.plan is not None and sig == self.sig:
+        if self.plan is not None and sig == self.sig and self._pins_hold(args):
             if self.tune is not None:
                 return self._tune_replay(args)
             return self._replay(self.plan["sess"], args)
@@ -351,7 +415,8 @@ class Captured:
         if len(sess.trace):
             sess.flush()
         sess.raise_async()
-        arg_h = self._arg_handles(args)
+        copies: dict = {}
+        arg_h = self._arg_handles(args, copies)
         ts = _arg_tensors(args)
         values = []
         from .trace import Value

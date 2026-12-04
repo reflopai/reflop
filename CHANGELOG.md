@@ -14,6 +14,16 @@
   rules. Training steps of MLP, transformer and LSTM models count within
   0.1% of before; CNN steps count about 1.6 to 2.5 times more, because a
   convolution's backward now counts about twice its forward.
+- `reflop.capture` with a view of a device tensor as an argument
+  (`step(X[i])`, `step(X[a:b].t())`) returned the recorded view's results
+  for every later view of the same shape: after two calls with `X[0]`,
+  `step(X[3])` computed on `X[0]` without an error. The view's position was
+  baked into the graph. Each call now copies a view argument into a tensor
+  of its own that the replay binds, so loops over slices of a dataset on
+  the server keep replaying (ADR-085). A step whose graph still depends on
+  the view's position replays only for the same view and runs other views
+  eagerly: it writes to the tensor the view belongs to, reads that tensor,
+  or takes a view that requires grad.
 
 ## 0.6.2 (2026-12-04)
 
