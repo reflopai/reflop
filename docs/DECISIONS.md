@@ -3691,3 +3691,46 @@ view registers one small graph (the `clone` with the view's position), as
 eager mode already does for its whole step. A step that writes a
 different view every call stays eager; passing the whole tensor and a
 device index tensor (`X[idx] += 1`) replays.
+
+## ADR-086: reflop.capture replays write the arguments they are passed
+
+**Context.** A captured plan stored the flush's outputs as they were for
+the recording call: each output named a server handle and a client
+storage. When the step wrote to a tensor argument in place, or a
+`backward()` in it wrote an argument's `.grad`, the replay wrote into the
+recorded argument's handle. `step(a)` then `step(b)` updated `a` twice and
+never changed `b`, without an error. A returned argument was the recorded
+tensor object, too. Separately, the graph reads a single input for two
+arguments that are the same tensor, so a plan recorded as `step(p, p)`
+replayed `step(p, q)` as `step(p, p)`.
+
+**Decision.**
+
+- When a plan is recorded, each output whose storage is a whole remote
+  argument or an argument's `.grad` is marked with that reference, and so
+  is each graph input that reads an argument's `.grad`. A replay writes
+  into, and reads from, the storage of the call's own argument, rebinding
+  its handle as the eager flush would, and bumps that storage's version.
+- A returned argument, or a view of one, is rebuilt on the call's argument.
+  Other returned tensors stay the same objects, as before.
+- The plan stores, for each tensor argument, the first argument that is
+  the same tensor (the same storage and view for remote tensors, the same
+  memory and layout for CPU tensors). A call replays only with the same
+  pattern, and only when every referenced argument is still a whole remote
+  tensor (and has a `.grad`) of the recorded layout. Other calls are
+  recorded eagerly, and the plan is kept.
+
+**Alternatives.** Pin a plan to the arguments it writes, as ADR-085 pins
+written views: simple, but a loop that alternates two buffers, or a
+hand-written optimizer step that takes its parameters as arguments, would
+run eagerly with no gain. Refuse steps that write their arguments with
+`CaptureError`: breaks steps that work when called with one argument.
+Rebinding costs nothing per replay beyond a few lookups.
+
+**Consequences.** Steps that write, return or repeat their arguments are
+correct for any argument of the recorded shape. A call that passes a new
+pattern of repeated arguments, a view or CPU tensor where the plan wrote a
+whole remote tensor, or an argument without a `.grad` where the plan reads
+one, runs eagerly once and keeps the plan. Replay counts of the usual
+training steps (model parameters held outside the arguments) are
+unchanged.

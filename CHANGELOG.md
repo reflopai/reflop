@@ -24,6 +24,16 @@
   the view's position replays only for the same view and runs other views
   eagerly: it writes to the tensor the view belongs to, reads that tensor,
   or takes a view that requires grad.
+- `reflop.capture` replays wrote to the arguments of the recording call. A
+  step that changes its argument in place (`w.add_(1)`) and is called as
+  `step(a)` then `step(b)` changed `a` again and left `b` as it was; a
+  `backward()` inside the step added the gradient to the recorded
+  argument's `.grad`; and a step that returned its argument returned the
+  recorded one. A plan recorded with the same tensor passed twice,
+  `step(p, p)`, computed `step(p, p)` when called as `step(p, q)`. A replay
+  now writes and returns the arguments it is passed and their `.grad`, and
+  replays only when the same arguments repeat as in the recording; other
+  calls run eagerly (ADR-086).
 
 ## 0.6.2 (2026-12-04)
 

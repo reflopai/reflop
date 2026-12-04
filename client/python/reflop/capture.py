@@ -27,7 +27,11 @@ Execute that binds the new arguments. Requirements (checked, not assumed):
 - the step fits in one graph (the server's max_nodes, 1,000,000 by
   default); a longer step stays eager;
 - the returned tensors are the same objects every call (their contents
-  change), as with CUDA graphs;
+  change), as with CUDA graphs, except a returned argument or a view of
+  one, which is the argument of that call;
+- a replay writes the tensor arguments it is passed and their .grad, not
+  those of the recording call, and replays only when the same arguments
+  repeat (step(p, p) is not replayed as step(p, q)) (ADR-086);
 - CPU work inside the step is not replayed: a CPU argument modified in place
   before `.to(dev)` (or another CPU tensor uploaded inside the step that
   changes every call) keeps the step eager. reflop.capture warns once, with
@@ -43,7 +47,7 @@ import statistics
 import warnings
 
 import torch
-from torch.utils._pytree import tree_flatten
+from torch.utils._pytree import tree_flatten, tree_unflatten
 
 from . import session as _session
 from ._pb import compute_pb2 as cpb
@@ -52,6 +56,10 @@ from .trace import CPU, DATASET, HANDLE, SCALAR
 
 class CaptureError(RuntimeError):
     pass
+
+
+def _layout(t) -> tuple:
+    return tuple(t.shape), t.stride(), t.dtype
 
 
 def _arg_tensors(args):
@@ -217,12 +225,99 @@ class Captured:
                 pins.append((i, st, ts[i]._rf_chain))
         return pins
 
-    def _pins_hold(self, args) -> bool:
-        pins = self.plan.get("pins")
-        if not pins:
-            return True
+    @staticmethod
+    def _aliases(ts) -> tuple:
+        """For each tensor argument, the first argument that is the same
+        tensor. A graph reads one input for arguments that were the same
+        tensor when it was recorded (step(x, x)), so a replay needs the same
+        pattern."""
+        from .tensor import RemoteTensor
+
+        keys = [("r", id(t._rf_storage), t._rf_chain) if isinstance(t, RemoteTensor)
+                else ("c", t.data_ptr(), tuple(t.shape), t.stride(), t.dtype) for t in ts]
+        return tuple(keys.index(k) for k in keys)
+
+    @staticmethod
+    def _ref(ts, ref):
+        """The tensor a plan reference names in this call: an argument, or
+        its .grad (None if missing, or not a whole remote tensor)."""
+        from .tensor import RemoteTensor
+
+        kind, i = ref
+        t = ts[i]
+        if not isinstance(t, RemoteTensor) or t._rf_chain:
+            return None
+        if kind == "grad":
+            t = t.grad
+            if not isinstance(t, RemoteTensor) or t._rf_chain:
+                return None
+        return t
+
+    def _grad_handle(self, ts, i):
+        """The server handle of argument i's .grad, or None."""
+        from .tensor import value_of
+
+        g = self._ref(ts, ("grad", i))
+        if g is None:
+            return None
+        sess = g._rf_storage.session
+        with sess.lock:
+            v = value_of(g)
+            if v.kind != HANDLE:
+                sess.flush()
+                v = value_of(g)
+        return v.handle if v.kind == HANDLE else None
+
+    @staticmethod
+    def _arg_outputs(ts, owners, out) -> tuple[list, list, dict]:
+        """Which stored outputs (specs and owners, by position) are a tensor
+        argument or its .grad written in place, and which returned tensors
+        are one of those or a view of one. A replay writes and returns the
+        tensors of the call it serves, not those of the recording call."""
+        refs: dict = {}
+        for kind in ("arg", "grad"):
+            for i in reversed(range(len(ts))):
+                t = Captured._ref(ts, (kind, i))
+                if t is not None:
+                    refs[id(t._rf_storage)] = (kind, i)
+        written = [refs.get(id(st)) for st in owners]
+        returned = []
+        for pos, leaf in enumerate(tree_flatten(out)[0]):
+            ref = refs.get(id(getattr(leaf, "_rf_storage", None)))
+            if ref is not None:
+                whole = leaf is Captured._ref(ts, ref)
+                returned.append((pos, ref, None if whole else (leaf._rf_meta, leaf._rf_chain)))
+        metas = {ref: _layout(Captured._ref(ts, ref)) for ref in {*filter(None, written), *(r[1] for r in returned)}}
+        return written, returned, metas
+
+    def _binds(self, args) -> bool:
+        """Whether this call's arguments fit the plan."""
         ts = _arg_tensors(args)
-        return all(ts[i]._rf_storage is st and ts[i]._rf_chain == chain for i, st, chain in pins)
+        plan = self.plan
+        if self._aliases(ts) != plan.get("alias", self._aliases(ts)):
+            return False
+        for ref, meta in plan.get("metas", {}).items():
+            t = self._ref(ts, ref)
+            # A CPU tensor or a view now, or no .grad yet: record instead.
+            if t is None or _layout(t) != meta or t._rf_storage.handle is None:
+                return False
+        for src in plan["sources"]:
+            if src[0] == "grad" and self._ref(ts, src) is None:
+                return False
+        return all(ts[i]._rf_storage is st and ts[i]._rf_chain == chain for i, st, chain in plan.get("pins", ()))
+
+    def _out(self, ts):
+        """The plan's returned tensors, with the arguments of this call."""
+        from .tensor import RemoteTensor
+
+        returned = self.plan.get("returned")
+        if not returned:
+            return self.out
+        leaves, spec = tree_flatten(self.out)
+        for pos, ref, view in returned:
+            t = self._ref(ts, ref)
+            leaves[pos] = t if view is None else RemoteTensor(view[0], t._rf_storage, view[1])
+        return tree_unflatten(leaves, spec)
 
     def _record(self, args):
         cands = self._candidates(args)
@@ -233,6 +328,10 @@ class Captured:
         ts = _arg_tensors(args)
         cpu_args = [i for i, (k, _) in enumerate(arg_h) if k == "cpu"]
         before = {i: _state(ts[i]) for i in cpu_args}
+        grads = {}  # an argument's .grad that the step reads (backward accumulates into it)
+        for i in reversed(range(len(ts))):
+            if (h := self._grad_handle(ts, i)) is not None:
+                grads[h] = i
         logs = {}
         epochs = {}
         seen = {}
@@ -281,6 +380,8 @@ class Captured:
                     if k == "handle" and h == v.handle:
                         src = ("arg", i)
                         break
+                if src is None and v.handle in grads:
+                    src = ("grad", grads[v.handle])
                 if src is None and v.handle in uploads:
                     # x.to(dev) inside the step: rebind the argument each replay.
                     t, st, dt = uploads[v.handle]
@@ -321,8 +422,10 @@ class Captured:
             else:
                 specs.append(sp)
         owners = [st for st, _ in plan["owners"]]
+        written, returned, metas = self._arg_outputs(ts, owners, out)
         return out, {"sess": sess, "hash": built.graph_hash, "graph": built.graph, "sources": sources, "specs": specs,
-                     "owners": owners, "attn": dict(seen[id(sess)]), "pins": self._pins(ts, copies, built, owners)}
+                     "owners": owners, "attn": dict(seen[id(sess)]), "pins": self._pins(ts, copies, built, owners),
+                     "alias": self._aliases(ts), "written": written, "returned": returned, "metas": metas}
 
     @staticmethod
     def _same(a, b) -> bool:
@@ -340,6 +443,10 @@ class Captured:
         pa, pb = a.get("pins", []), b.get("pins", [])
         if len(pa) != len(pb) or any(x[0] != y[0] or x[1] is not y[1] or x[2] != y[2] for x, y in zip(pa, pb)):
             return "pinned"
+        if a.get("alias") != b.get("alias") or a.get("written") != b.get("written"):
+            return "handle"
+        if [r[:2] for r in a.get("returned", ())] != [r[:2] for r in b.get("returned", ())]:
+            return "graph"
         if a["hash"] != b["hash"] or len(a["sources"]) != len(b["sources"]):
             return "graph"
         for x, y in zip(a["sources"], b["sources"]):
@@ -353,7 +460,7 @@ class Captured:
                 return "scalar"
             if x[0] == "const" and not torch.equal(x[1].payload, y[1].payload):
                 return "const"
-            if x[0] in ("arg", "upload", "handle") and x[1:] != y[1:]:
+            if x[0] in ("arg", "grad", "upload", "handle") and x[1:] != y[1:]:
                 return "handle"
         return None
 
@@ -365,7 +472,7 @@ class Captured:
 
     def _call(self, args):
         sig = _sig(args)
-        if self.plan is not None and sig == self.sig and self._pins_hold(args):
+        if self.plan is not None and sig == self.sig and self._binds(args):
             if self.tune is not None:
                 return self._tune_replay(args)
             return self._replay(self.plan["sess"], args)
@@ -429,6 +536,8 @@ class Captured:
                     values.append(Value(HANDLE, None, handle=arg_h[i][1]))
                 else:
                     values.append(sess.cpu_value(ts[i]))
+            elif kind == "grad":
+                values.append(Value(HANDLE, None, handle=self._grad_handle(ts, src[1])))
             elif kind == "upload":
                 values.append(sess.cpu_value(ts[src[1]].to(src[2])))
             elif kind == "handle":
@@ -444,18 +553,26 @@ class Captured:
             sess.register_graph(self.plan["graph"], self.plan["hash"])
         ex = cpb.Execute(graph_hash=self.plan["hash"], timed=timed)
         temp = sess.bind_inputs(ex, values)
-        ex.outputs.extend(self.plan["specs"])
+        # Specs and owners come in the same order; the arguments written in
+        # place are this call's (_arg_outputs).
+        written = list(self.plan.get("written", ()))
+        written += [None] * (len(self.plan["specs"]) - len(written))
+        ex.outputs.extend(sp if ref is None else
+                          cpb.OutputSpec(kind=cpb.OutputSpec.KIND_REBIND, handle=self._ref(ts, ref)._rf_storage.handle)
+                          for sp, ref in zip(self.plan["specs"], written))
         fut = sess.conn.request(cpb.Envelope(execute=ex))
         self._last_fut = fut
         sess._track(fut, "execute")
         sess.stats["executes"] += 1
         sess.pending_free.extend(temp)
         sess._send_frees()
-        for st in self.plan["owners"]:
+        for st, ref in zip(self.plan["owners"], written):
+            if ref is not None:
+                st = self._ref(ts, ref)._rf_storage
             st.version += 1
             st.view_cache.clear()
         self.replays += 1
-        return self.out
+        return self._out(ts)
 
 
     # ------------------------------------------------------------ attention trial (ADR-072)
@@ -492,13 +609,15 @@ class Captured:
             return out
         durations, peak = _timings(t["futs"])
         if durations is None:  # an execute failed: its error surfaces as usual
-            return self._decide("op")
+            self._decide("op")
+            return out
         # The first replay after switching graphs runs up to 13 % slower (the
         # 2026-11-30 measurement), so it is not counted.
         t["times"][t["mode"]] = statistics.median(durations[1:])
         if len(t["times"]) == 1:
             if not _decomposition_fits(sess, t["counts"], peak):
-                return self._decide("op")
+                self._decide("op")
+                return out
             t["mode"] = self.mode = "decomp"
             self.plan = self.prev = None  # record the step again, decomposed
             return out
@@ -506,9 +625,10 @@ class Captured:
         # by another Guest on the GPU, keeps reflop.sdpa, which every eager
         # measurement favoured (ADR-071).
         times = t["times"]
-        return self._decide("decomp" if times["decomp"] < times["op"] * (1 - TUNE_MARGIN) else "op")
+        self._decide("decomp" if times["decomp"] < times["op"] * (1 - TUNE_MARGIN) else "op")
+        return out
 
-    def _decide(self, winner: str):
+    def _decide(self, winner: str) -> None:
         t = self.tune
         sess = self.plan["sess"]
         for k in t["keys"]:
@@ -521,7 +641,6 @@ class Captured:
             t["final"] = True
             self.mode = None
             self.plan = self.prev = None
-        return self.out
 
 
 TUNE_REPLAYS = 4  # timed replays per variant after the first; 3 picked a 7 % difference 30/30 (ADR-072)
