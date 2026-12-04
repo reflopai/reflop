@@ -337,7 +337,13 @@ your Python function is not run. Rules (checked, not assumed):
 - A step can have up to the server's `max_nodes` operations (1,000,000 by
   default). A longer one runs eagerly and warns.
 - The returned tensors are the same objects every call, with new contents (like
-  CUDA graphs). Clone them if you need to keep a value.
+  CUDA graphs). Clone them if you need to keep a value. A returned argument, or
+  a view of one, is the argument of that call.
+- A step may write to its tensor arguments in place (`w.add_(1)`, or a
+  `backward()` that fills `w.grad`). A replay writes the arguments you pass,
+  so `step(a)` then `step(b)` changes `b`. A replay also needs the same
+  arguments repeated as when it was recorded: a step recorded as `step(p, p)`
+  runs `step(p, q)` eagerly.
 - A view of a device tensor may be an argument (`step(X[i])`, a slice of a
   dataset on the server). Each call copies it into a tensor of its own, so
   the replay reads the view you pass. If the step writes to the view
