@@ -309,6 +309,12 @@ that connects while you are paused or yielding is told so when it connects.
 These events are informational only: nothing in them makes a Guest's client do
 anything.
 
+Pause and resume take effect in the order you give them, and auto-yield's
+pauses and resumes join the same order: the last one wins. A `resume` given
+while `pause --now` is still suspending workers waits for the suspend and
+then resumes them; a `pause` given right after a `resume` leaves reFLOP
+paused (ADR-091).
+
 `reflopd pause --now` gives you the GPU back without ending sessions (ADR-030).
 The NVIDIA driver moves each GPU worker's memory into host RAM, inside that
 worker's own process, and `reflopd resume` moves it back. On an RTX 5070 this

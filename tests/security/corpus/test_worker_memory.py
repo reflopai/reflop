@@ -11,7 +11,12 @@ sending anything (about 4x).
 
 from __future__ import annotations
 
+import os
+import socket
+import subprocess
+import sys
 import tracemalloc
+from pathlib import Path
 
 import pytest
 import torch
@@ -75,6 +80,64 @@ def test_a_failed_stream_releases_its_reservation():
     out = _send(sess, 1, _handle(1), 40 * MiB, 3 * CHUNK, b"\1" * CHUNK, False)  # out of order
     assert _body(out) == "error" and out[0].error.code == cpb.ERROR_PROTOCOL
     assert _body(_send(sess, 2, _handle(2), 40 * MiB, 0, b"\1" * CHUNK, False)) is None
+
+
+def test_an_aborted_stream_releases_its_reservation():
+    """reflopd sends UploadAbort for the unfinished uploads of a connection
+    that has gone; before, their buffers stayed until the session ended."""
+    sess = make_session("cpu", host_budget=64 * MiB)
+    assert _send(sess, 1, _handle(1), 40 * MiB, 0, b"\1" * CHUNK, False) == []
+    sess.abort_uploads([1, 99])  # 99: an upload that already ended
+    assert sess.uploads == {}
+    assert _body(_send(sess, 2, _handle(2), 40 * MiB, 0, b"\1" * CHUNK, False)) is None
+
+
+def test_the_worker_process_handles_upload_abort():
+    """The real control loop: after UploadAbort the budget is free again, and
+    the worker keeps serving (an unknown control message would end it)."""
+    from reflop.connection import default_limits
+    from reflop_worker._pb import capabilities_pb2 as kpb
+    from reflop_worker._pb import graph_pb2 as gpb
+    from reflop_worker._pb import worker_pb2 as wpb
+    from reflop_worker.wire import Channel
+
+    ctrl, ctrl_w = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    fdp, fdp_w = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    a, b = ctrl_w.fileno(), fdp_w.fileno()
+    # The worker finds its channels on fds 3 and 4, as reflopd passes them.
+    launch = ("import os, runpy, sys; os.dup2(int(sys.argv[1]), 3); os.dup2(int(sys.argv[2]), 4); "
+              "runpy.run_module('reflop_worker', run_name='__main__')")
+    root = Path(__file__).resolve().parents[3]
+    env = dict(os.environ, PYTHONPATH=str(root / "server/worker"), CUDA_VISIBLE_DEVICES="")
+    p = subprocess.Popen([sys.executable, "-c", launch, str(a), str(b)], env=env, pass_fds=(a, b),
+                         stderr=subprocess.PIPE)
+    ctrl_w.close()
+    fdp_w.close()
+    ch = Channel(ctrl, 64 << 20)
+    ctrl.settimeout(120)
+    try:
+        init = wpb.WorkerInit(seed=0, host_memory_budget_bytes=64 * MiB)
+        init.device.kind = gpb.DEVICE_CPU
+        init.limits.CopyFrom(default_limits(kpb))
+        ch.send(wpb.WorkerEnvelope(init=init))
+        assert ch.recv().WhichOneof("body") == "ready"
+
+        def chunk(rid, h):
+            up = cpb.UploadTensor(handle=h, meta=_meta(torch.uint8, (40 * MiB,)), offset=0, data=b"\1" * CHUNK)
+            ch.send(wpb.WorkerEnvelope(client=cpb.Envelope(request_id=rid, upload_tensor=up)))
+
+        chunk(1, _handle(1))
+        ch.send(wpb.WorkerEnvelope(upload_abort=wpb.UploadAbort(request_ids=[1])))
+        chunk(2, _handle(2))  # over the budget unless stream 1 is gone
+        ch.send(wpb.WorkerEnvelope(stats_request=wpb.StatsRequest()))
+        got = ch.recv()
+        assert got.WhichOneof("body") == "stats", got
+    finally:
+        p.kill()
+        _, err = p.communicate(timeout=30)
+        ctrl.close()
+        fdp.close()
+    assert b"unexpected control message" not in err, err.decode(errors="replace")
 
 
 def test_one_upload_larger_than_the_budget_is_refused():

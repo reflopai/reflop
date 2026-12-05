@@ -216,6 +216,8 @@ def main() -> None:
                 session.writer.on_go(env.snapshot_go)
             elif which == "stats_request":
                 ch.send(wpb.WorkerEnvelope(stats=session.stats()))
+            elif which == "upload_abort":
+                session.abort_uploads(env.upload_abort.request_ids)
             else:
                 fatal(f"unexpected control message {which}", cpb.ERROR_PROTOCOL)
         except FatalError as e:

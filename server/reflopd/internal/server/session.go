@@ -60,6 +60,7 @@ type Session struct {
 	executes       uint64
 	flops          uint64
 	statsWait      []chan *pb.WorkerStats
+	statsAsked     bool // a StatsRequest is on its way to the worker or not yet answered
 	lastStats      *pb.WorkerStats
 
 	// Snapshots and checkpoints (snapshots.go).
@@ -222,12 +223,31 @@ func (s *Server) resume(c *clientConn, id []byte) (*Session, error) {
 	return sess, nil
 }
 
+// detach leaves the session to wait for its client to come back. Uploads the
+// connection had not finished can never finish (a new connection uses new
+// request ids): forget them, and tell the worker to free their buffers.
 func (s *Session) detach(c *clientConn) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.conn == c {
-		s.conn = nil
-		s.detached = time.Now()
+	if s.conn != c {
+		s.mu.Unlock()
+		return
+	}
+	s.conn = nil
+	s.detached = time.Now()
+	s.dropHeldOfLocked(c)
+	var abort []uint64
+	for key, id := range s.streams {
+		if key[0] == c.gen {
+			delete(s.streams, key)
+			delete(s.routes, id)
+			abort = append(abort, id)
+		}
+	}
+	s.mu.Unlock()
+	if len(abort) > 0 && s.worker != nil {
+		// Not under s.mu, and not on the connection's goroutine: Send
+		// waits while the worker is busy.
+		go s.worker.Send(&pb.WorkerEnvelope{Body: &pb.WorkerEnvelope_UploadAbort{UploadAbort: &pb.UploadAbort{RequestIds: abort}}})
 	}
 }
 
@@ -255,6 +275,14 @@ func (s *Session) forward(c *clientConn, env *pb.Envelope) error {
 }
 
 func (s *Session) dispatch(c *clientConn, env *pb.Envelope) error {
+	s.mu.Lock()
+	gone := s.conn != c
+	s.mu.Unlock()
+	if gone {
+		// A held request whose connection went away while release
+		// forwarded the queue (see detach).
+		return nil
+	}
 	switch b := env.Body.(type) {
 	case *pb.Envelope_Execute:
 		if err := s.ensureDatasets(b.Execute); err != nil {
@@ -278,6 +306,10 @@ func (s *Session) dispatch(c *clientConn, env *pb.Envelope) error {
 		return s.nativeBaseline(c, env, b.NativeBaseline)
 	}
 	s.mu.Lock()
+	if s.conn != c {
+		s.mu.Unlock()
+		return nil
+	}
 	key := [2]uint64{c.gen, env.RequestId}
 	id, streaming := s.streams[key]
 	if !streaming {
@@ -348,6 +380,7 @@ func (s *Session) readWorker() {
 		case *pb.WorkerEnvelope_Stats:
 			s.mu.Lock()
 			s.lastStats = b.Stats
+			s.statsAsked = false
 			waiters := s.statsWait
 			s.statsWait = nil
 			s.mu.Unlock()
@@ -371,6 +404,14 @@ func (s *Session) deliver(env *pb.Envelope) {
 	}
 	if env.End {
 		delete(s.routes, env.RequestId)
+		if r.kind == "upload" {
+			// An upload the worker ended early (a bad chunk) leaves no
+			// stream behind: the client's next request with this id is new.
+			key := [2]uint64{r.gen, r.rid}
+			if s.streams[key] == env.RequestId {
+				delete(s.streams, key)
+			}
+		}
 	}
 	conn := s.conn
 	if r.kind == "execute" && env.End {
@@ -483,14 +524,25 @@ func (s *Session) isClosed() bool {
 	return s.closed
 }
 
-// stats asks the worker for live statistics.
+// stats asks the worker for live statistics. It never waits longer than
+// timeout: a worker that does not read its socket (a long kernel, a full
+// buffer) must not hang `reflopd top`. At most one request is in flight;
+// until the worker answers it, callers get the last statistics.
 func (s *Session) stats(timeout time.Duration) *pb.WorkerStats {
 	ch := make(chan *pb.WorkerStats, 1)
 	s.mu.Lock()
 	s.statsWait = append(s.statsWait, ch)
+	send := !s.statsAsked
+	s.statsAsked = true
 	s.mu.Unlock()
-	if err := s.worker.Send(&pb.WorkerEnvelope{Body: &pb.WorkerEnvelope_StatsRequest{StatsRequest: &pb.StatsRequest{}}}); err != nil {
-		return nil
+	if send {
+		go func() {
+			if err := s.worker.Send(&pb.WorkerEnvelope{Body: &pb.WorkerEnvelope_StatsRequest{StatsRequest: &pb.StatsRequest{}}}); err != nil {
+				s.mu.Lock()
+				s.statsAsked = false
+				s.mu.Unlock()
+			}
+		}()
 	}
 	select {
 	case st := <-ch:
@@ -498,6 +550,12 @@ func (s *Session) stats(timeout time.Duration) *pb.WorkerStats {
 	case <-time.After(timeout):
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		for i, w := range s.statsWait {
+			if w == ch {
+				s.statsWait = append(s.statsWait[:i], s.statsWait[i+1:]...)
+				break
+			}
+		}
 		return s.lastStats
 	}
 }

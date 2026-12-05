@@ -132,6 +132,12 @@ message SnapshotGo {
 
 message StatsRequest {}
 
+// UploadAbort drops unfinished upload streams (session-internal request
+// ids) whose client connection has gone; their chunks never come.
+message UploadAbort {
+  repeated uint64 request_ids = 1;
+}
+
 message WorkerStats {
   uint64 device_memory_allocated = 1;
   uint64 device_memory_reserved = 2;
@@ -152,6 +158,7 @@ message WorkerEnvelope {
     SnapshotRead snapshot_read = 6;
     StatsRequest stats_request = 7;
     SnapshotGo snapshot_go = 8;
+    UploadAbort upload_abort = 9;
     // worker → reflopd
     WorkerReady ready = 20;
     WorkerStats stats = 21;

@@ -64,8 +64,15 @@ func (s *Session) holdLocked(env *pb.Envelope, c *clientConn) (reject string) {
 
 // release forwards the held requests in order. Requests that arrive while it
 // runs are queued behind them (s.releasing), so nothing overtakes a held one.
+// Only one release runs per session: a second one, from a resume that came
+// while the first still dispatches, returns at once and leaves the queue to
+// it. It stops when execution is paused again; the next resume goes on.
 func (s *Session) release() {
 	s.mu.Lock()
+	if s.releasing {
+		s.mu.Unlock()
+		return
+	}
 	if len(s.held) == 0 {
 		s.heldFullLogged = false
 		s.mu.Unlock()
@@ -75,9 +82,11 @@ func (s *Session) release() {
 	s.mu.Unlock()
 	for {
 		s.mu.Lock()
-		if len(s.held) == 0 || s.closed {
+		if len(s.held) == 0 || s.closed || s.srv.paused.Load() {
 			s.releasing = false
-			s.heldFullLogged = false
+			if len(s.held) == 0 {
+				s.heldFullLogged = false
+			}
 			s.mu.Unlock()
 			return
 		}
@@ -89,6 +98,23 @@ func (s *Session) release() {
 		s.srv.heldBytes.Add(-h.size)
 		_ = s.dispatch(h.conn, h.env)
 	}
+}
+
+// dropHeldOfLocked drops the held requests of connection c, which has gone:
+// its client already counts them as failed, and their answers would reach
+// nobody. s.mu is held.
+func (s *Session) dropHeldOfLocked(c *clientConn) {
+	kept := s.held[:0]
+	for _, h := range s.held {
+		if h.conn == c {
+			s.heldBytes -= h.size
+			s.srv.heldBytes.Add(-h.size)
+			continue
+		}
+		kept = append(kept, h)
+	}
+	clear(s.held[len(kept):])
+	s.held = kept
 }
 
 // dropHeldLocked empties the queue of a session that ended and returns what
