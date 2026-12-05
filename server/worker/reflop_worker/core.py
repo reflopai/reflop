@@ -334,6 +334,13 @@ class Session:
         self.handles.put_new(st["handle"], t)
         return cpb.Uploaded(handle=st["handle"])
 
+    def abort_uploads(self, rids) -> None:
+        """Drop unfinished uploads whose client connection has gone
+        (reflopd sends UploadAbort); their buffers count against the host
+        memory budget until then."""
+        for rid in rids:
+            self.uploads.pop(rid, None)
+
     def fetch(self, rid: int, f: cpb.Fetch, send) -> None:
         tensors = [self.handles.get(h) for h in f.handles]
         total = sum(t.numel() * t.element_size() for t in tensors)

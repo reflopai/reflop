@@ -771,7 +771,17 @@ func (s *Session) dropRoute(id uint64) {
 	s.mu.Unlock()
 }
 
+// reply answers a snapshot, checkpoint, restore or recovery request when it
+// ends, which can be long after it started. Like deliver, it answers only
+// the connection that sent the request, and only while it is still the
+// session's: after a reconnect, the old request is gone.
 func (s *Session) reply(c *clientConn, rid uint64, env *pb.Envelope) {
+	s.mu.Lock()
+	cur := s.conn
+	s.mu.Unlock()
+	if cur != c {
+		return
+	}
 	out := &pb.Envelope{RequestId: rid, End: true, Body: env.Body}
 	_ = c.send(out)
 }

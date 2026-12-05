@@ -906,6 +906,52 @@ func (*StatsRequest) Descriptor() ([]byte, []int) {
 	return file_reflop_v1_worker_proto_rawDescGZIP(), []int{11}
 }
 
+// UploadAbort drops unfinished upload streams (session-internal request
+// ids) whose client connection has gone; their chunks never come.
+type UploadAbort struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestIds    []uint64               `protobuf:"varint,1,rep,packed,name=request_ids,json=requestIds,proto3" json:"request_ids,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UploadAbort) Reset() {
+	*x = UploadAbort{}
+	mi := &file_reflop_v1_worker_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UploadAbort) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UploadAbort) ProtoMessage() {}
+
+func (x *UploadAbort) ProtoReflect() protoreflect.Message {
+	mi := &file_reflop_v1_worker_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UploadAbort.ProtoReflect.Descriptor instead.
+func (*UploadAbort) Descriptor() ([]byte, []int) {
+	return file_reflop_v1_worker_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *UploadAbort) GetRequestIds() []uint64 {
+	if x != nil {
+		return x.RequestIds
+	}
+	return nil
+}
+
 type WorkerStats struct {
 	state                 protoimpl.MessageState `protogen:"open.v1"`
 	DeviceMemoryAllocated uint64                 `protobuf:"varint,1,opt,name=device_memory_allocated,json=deviceMemoryAllocated,proto3" json:"device_memory_allocated,omitempty"`
@@ -920,7 +966,7 @@ type WorkerStats struct {
 
 func (x *WorkerStats) Reset() {
 	*x = WorkerStats{}
-	mi := &file_reflop_v1_worker_proto_msgTypes[12]
+	mi := &file_reflop_v1_worker_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -932,7 +978,7 @@ func (x *WorkerStats) String() string {
 func (*WorkerStats) ProtoMessage() {}
 
 func (x *WorkerStats) ProtoReflect() protoreflect.Message {
-	mi := &file_reflop_v1_worker_proto_msgTypes[12]
+	mi := &file_reflop_v1_worker_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -945,7 +991,7 @@ func (x *WorkerStats) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkerStats.ProtoReflect.Descriptor instead.
 func (*WorkerStats) Descriptor() ([]byte, []int) {
-	return file_reflop_v1_worker_proto_rawDescGZIP(), []int{12}
+	return file_reflop_v1_worker_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *WorkerStats) GetDeviceMemoryAllocated() uint64 {
@@ -1002,6 +1048,7 @@ type WorkerEnvelope struct {
 	//	*WorkerEnvelope_SnapshotRead
 	//	*WorkerEnvelope_StatsRequest
 	//	*WorkerEnvelope_SnapshotGo
+	//	*WorkerEnvelope_UploadAbort
 	//	*WorkerEnvelope_Ready
 	//	*WorkerEnvelope_Stats
 	//	*WorkerEnvelope_Fatal
@@ -1013,7 +1060,7 @@ type WorkerEnvelope struct {
 
 func (x *WorkerEnvelope) Reset() {
 	*x = WorkerEnvelope{}
-	mi := &file_reflop_v1_worker_proto_msgTypes[13]
+	mi := &file_reflop_v1_worker_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1025,7 +1072,7 @@ func (x *WorkerEnvelope) String() string {
 func (*WorkerEnvelope) ProtoMessage() {}
 
 func (x *WorkerEnvelope) ProtoReflect() protoreflect.Message {
-	mi := &file_reflop_v1_worker_proto_msgTypes[13]
+	mi := &file_reflop_v1_worker_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1038,7 +1085,7 @@ func (x *WorkerEnvelope) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkerEnvelope.ProtoReflect.Descriptor instead.
 func (*WorkerEnvelope) Descriptor() ([]byte, []int) {
-	return file_reflop_v1_worker_proto_rawDescGZIP(), []int{13}
+	return file_reflop_v1_worker_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *WorkerEnvelope) GetBody() isWorkerEnvelope_Body {
@@ -1120,6 +1167,15 @@ func (x *WorkerEnvelope) GetSnapshotGo() *SnapshotGo {
 	return nil
 }
 
+func (x *WorkerEnvelope) GetUploadAbort() *UploadAbort {
+	if x != nil {
+		if x, ok := x.Body.(*WorkerEnvelope_UploadAbort); ok {
+			return x.UploadAbort
+		}
+	}
+	return nil
+}
+
 func (x *WorkerEnvelope) GetReady() *WorkerReady {
 	if x != nil {
 		if x, ok := x.Body.(*WorkerEnvelope_Ready); ok {
@@ -1193,6 +1249,10 @@ type WorkerEnvelope_SnapshotGo struct {
 	SnapshotGo *SnapshotGo `protobuf:"bytes,8,opt,name=snapshot_go,json=snapshotGo,proto3,oneof"`
 }
 
+type WorkerEnvelope_UploadAbort struct {
+	UploadAbort *UploadAbort `protobuf:"bytes,9,opt,name=upload_abort,json=uploadAbort,proto3,oneof"`
+}
+
 type WorkerEnvelope_Ready struct {
 	// worker → reflopd
 	Ready *WorkerReady `protobuf:"bytes,20,opt,name=ready,proto3,oneof"`
@@ -1225,6 +1285,8 @@ func (*WorkerEnvelope_SnapshotRead) isWorkerEnvelope_Body() {}
 func (*WorkerEnvelope_StatsRequest) isWorkerEnvelope_Body() {}
 
 func (*WorkerEnvelope_SnapshotGo) isWorkerEnvelope_Body() {}
+
+func (*WorkerEnvelope_UploadAbort) isWorkerEnvelope_Body() {}
 
 func (*WorkerEnvelope_Ready) isWorkerEnvelope_Body() {}
 
@@ -1321,14 +1383,17 @@ const file_reflop_v1_worker_proto_rawDesc = "" +
 	"\x04code\x18\x03 \x01(\x0e2\x14.reflop.v1.ErrorCodeR\x04code\x12\x16\n" +
 	"\x06reason\x18\x04 \x01(\tR\x06reason\x12\x16\n" +
 	"\x06target\x18\x05 \x01(\rR\x06target\"\x0e\n" +
-	"\fStatsRequest\"\xef\x01\n" +
+	"\fStatsRequest\".\n" +
+	"\vUploadAbort\x12\x1f\n" +
+	"\vrequest_ids\x18\x01 \x03(\x04R\n" +
+	"requestIds\"\xef\x01\n" +
 	"\vWorkerStats\x126\n" +
 	"\x17device_memory_allocated\x18\x01 \x01(\x04R\x15deviceMemoryAllocated\x124\n" +
 	"\x16device_memory_reserved\x18\x02 \x01(\x04R\x14deviceMemoryReserved\x12$\n" +
 	"\x0ehost_rss_bytes\x18\x03 \x01(\x04R\fhostRssBytes\x12\x18\n" +
 	"\ahandles\x18\x04 \x01(\rR\ahandles\x12\x16\n" +
 	"\x06graphs\x18\x05 \x01(\rR\x06graphs\x12\x1a\n" +
-	"\bexecutes\x18\x06 \x01(\x04R\bexecutes\"\xb5\x05\n" +
+	"\bexecutes\x18\x06 \x01(\x04R\bexecutes\"\xf2\x05\n" +
 	"\x0eWorkerEnvelope\x12+\n" +
 	"\x04init\x18\x01 \x01(\v2\x15.reflop.v1.WorkerInitH\x00R\x04init\x12-\n" +
 	"\x06client\x18\x02 \x01(\v2\x13.reflop.v1.EnvelopeH\x00R\x06client\x12;\n" +
@@ -1338,7 +1403,8 @@ const file_reflop_v1_worker_proto_rawDesc = "" +
 	"\rsnapshot_read\x18\x06 \x01(\v2\x17.reflop.v1.SnapshotReadH\x00R\fsnapshotRead\x12>\n" +
 	"\rstats_request\x18\a \x01(\v2\x17.reflop.v1.StatsRequestH\x00R\fstatsRequest\x128\n" +
 	"\vsnapshot_go\x18\b \x01(\v2\x15.reflop.v1.SnapshotGoH\x00R\n" +
-	"snapshotGo\x12.\n" +
+	"snapshotGo\x12;\n" +
+	"\fupload_abort\x18\t \x01(\v2\x16.reflop.v1.UploadAbortH\x00R\vuploadAbort\x12.\n" +
 	"\x05ready\x18\x14 \x01(\v2\x16.reflop.v1.WorkerReadyH\x00R\x05ready\x12.\n" +
 	"\x05stats\x18\x15 \x01(\v2\x16.reflop.v1.WorkerStatsH\x00R\x05stats\x12(\n" +
 	"\x05fatal\x18\x16 \x01(\v2\x10.reflop.v1.ErrorH\x00R\x05fatal\x12;\n" +
@@ -1357,7 +1423,7 @@ func file_reflop_v1_worker_proto_rawDescGZIP() []byte {
 	return file_reflop_v1_worker_proto_rawDescData
 }
 
-var file_reflop_v1_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_reflop_v1_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_reflop_v1_worker_proto_goTypes = []any{
 	(*WorkerInit)(nil),     // 0: reflop.v1.WorkerInit
 	(*SandboxReport)(nil),  // 1: reflop.v1.SandboxReport
@@ -1371,47 +1437,49 @@ var file_reflop_v1_worker_proto_goTypes = []any{
 	(*SnapshotCut)(nil),    // 9: reflop.v1.SnapshotCut
 	(*SnapshotGo)(nil),     // 10: reflop.v1.SnapshotGo
 	(*StatsRequest)(nil),   // 11: reflop.v1.StatsRequest
-	(*WorkerStats)(nil),    // 12: reflop.v1.WorkerStats
-	(*WorkerEnvelope)(nil), // 13: reflop.v1.WorkerEnvelope
-	(*Device)(nil),         // 14: reflop.v1.Device
-	(*Numerics)(nil),       // 15: reflop.v1.Numerics
-	(*Limits)(nil),         // 16: reflop.v1.Limits
-	(*DeviceInfo)(nil),     // 17: reflop.v1.DeviceInfo
-	(*RuntimeInfo)(nil),    // 18: reflop.v1.RuntimeInfo
-	(*TensorMeta)(nil),     // 19: reflop.v1.TensorMeta
-	(ErrorCode)(0),         // 20: reflop.v1.ErrorCode
-	(*Envelope)(nil),       // 21: reflop.v1.Envelope
-	(*Error)(nil),          // 22: reflop.v1.Error
+	(*UploadAbort)(nil),    // 12: reflop.v1.UploadAbort
+	(*WorkerStats)(nil),    // 13: reflop.v1.WorkerStats
+	(*WorkerEnvelope)(nil), // 14: reflop.v1.WorkerEnvelope
+	(*Device)(nil),         // 15: reflop.v1.Device
+	(*Numerics)(nil),       // 16: reflop.v1.Numerics
+	(*Limits)(nil),         // 17: reflop.v1.Limits
+	(*DeviceInfo)(nil),     // 18: reflop.v1.DeviceInfo
+	(*RuntimeInfo)(nil),    // 19: reflop.v1.RuntimeInfo
+	(*TensorMeta)(nil),     // 20: reflop.v1.TensorMeta
+	(ErrorCode)(0),         // 21: reflop.v1.ErrorCode
+	(*Envelope)(nil),       // 22: reflop.v1.Envelope
+	(*Error)(nil),          // 23: reflop.v1.Error
 }
 var file_reflop_v1_worker_proto_depIdxs = []int32{
-	14, // 0: reflop.v1.WorkerInit.device:type_name -> reflop.v1.Device
-	15, // 1: reflop.v1.WorkerInit.numerics:type_name -> reflop.v1.Numerics
-	16, // 2: reflop.v1.WorkerInit.limits:type_name -> reflop.v1.Limits
+	15, // 0: reflop.v1.WorkerInit.device:type_name -> reflop.v1.Device
+	16, // 1: reflop.v1.WorkerInit.numerics:type_name -> reflop.v1.Numerics
+	17, // 2: reflop.v1.WorkerInit.limits:type_name -> reflop.v1.Limits
 	1,  // 3: reflop.v1.WorkerReady.sandbox:type_name -> reflop.v1.SandboxReport
-	17, // 4: reflop.v1.WorkerReady.devices:type_name -> reflop.v1.DeviceInfo
-	18, // 5: reflop.v1.WorkerReady.runtime_info:type_name -> reflop.v1.RuntimeInfo
-	15, // 6: reflop.v1.WorkerReady.numerics:type_name -> reflop.v1.Numerics
-	19, // 7: reflop.v1.DatasetTensor.meta:type_name -> reflop.v1.TensorMeta
+	18, // 4: reflop.v1.WorkerReady.devices:type_name -> reflop.v1.DeviceInfo
+	19, // 5: reflop.v1.WorkerReady.runtime_info:type_name -> reflop.v1.RuntimeInfo
+	16, // 6: reflop.v1.WorkerReady.numerics:type_name -> reflop.v1.Numerics
+	20, // 7: reflop.v1.DatasetTensor.meta:type_name -> reflop.v1.TensorMeta
 	4,  // 8: reflop.v1.DatasetOpen.tensors:type_name -> reflop.v1.DatasetTensor
 	3,  // 9: reflop.v1.DatasetOpen.shards:type_name -> reflop.v1.DatasetShard
-	20, // 10: reflop.v1.SnapshotGo.code:type_name -> reflop.v1.ErrorCode
+	21, // 10: reflop.v1.SnapshotGo.code:type_name -> reflop.v1.ErrorCode
 	0,  // 11: reflop.v1.WorkerEnvelope.init:type_name -> reflop.v1.WorkerInit
-	21, // 12: reflop.v1.WorkerEnvelope.client:type_name -> reflop.v1.Envelope
+	22, // 12: reflop.v1.WorkerEnvelope.client:type_name -> reflop.v1.Envelope
 	5,  // 13: reflop.v1.WorkerEnvelope.dataset_open:type_name -> reflop.v1.DatasetOpen
 	6,  // 14: reflop.v1.WorkerEnvelope.dataset_close:type_name -> reflop.v1.DatasetClose
 	7,  // 15: reflop.v1.WorkerEnvelope.snapshot_write:type_name -> reflop.v1.SnapshotWrite
 	8,  // 16: reflop.v1.WorkerEnvelope.snapshot_read:type_name -> reflop.v1.SnapshotRead
 	11, // 17: reflop.v1.WorkerEnvelope.stats_request:type_name -> reflop.v1.StatsRequest
 	10, // 18: reflop.v1.WorkerEnvelope.snapshot_go:type_name -> reflop.v1.SnapshotGo
-	2,  // 19: reflop.v1.WorkerEnvelope.ready:type_name -> reflop.v1.WorkerReady
-	12, // 20: reflop.v1.WorkerEnvelope.stats:type_name -> reflop.v1.WorkerStats
-	22, // 21: reflop.v1.WorkerEnvelope.fatal:type_name -> reflop.v1.Error
-	9,  // 22: reflop.v1.WorkerEnvelope.snapshot_cut:type_name -> reflop.v1.SnapshotCut
-	23, // [23:23] is the sub-list for method output_type
-	23, // [23:23] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	12, // 19: reflop.v1.WorkerEnvelope.upload_abort:type_name -> reflop.v1.UploadAbort
+	2,  // 20: reflop.v1.WorkerEnvelope.ready:type_name -> reflop.v1.WorkerReady
+	13, // 21: reflop.v1.WorkerEnvelope.stats:type_name -> reflop.v1.WorkerStats
+	23, // 22: reflop.v1.WorkerEnvelope.fatal:type_name -> reflop.v1.Error
+	9,  // 23: reflop.v1.WorkerEnvelope.snapshot_cut:type_name -> reflop.v1.SnapshotCut
+	24, // [24:24] is the sub-list for method output_type
+	24, // [24:24] is the sub-list for method input_type
+	24, // [24:24] is the sub-list for extension type_name
+	24, // [24:24] is the sub-list for extension extendee
+	0,  // [0:24] is the sub-list for field type_name
 }
 
 func init() { file_reflop_v1_worker_proto_init() }
@@ -1422,7 +1490,7 @@ func file_reflop_v1_worker_proto_init() {
 	file_reflop_v1_graph_proto_init()
 	file_reflop_v1_capabilities_proto_init()
 	file_reflop_v1_compute_proto_init()
-	file_reflop_v1_worker_proto_msgTypes[13].OneofWrappers = []any{
+	file_reflop_v1_worker_proto_msgTypes[14].OneofWrappers = []any{
 		(*WorkerEnvelope_Init)(nil),
 		(*WorkerEnvelope_Client)(nil),
 		(*WorkerEnvelope_DatasetOpen)(nil),
@@ -1431,6 +1499,7 @@ func file_reflop_v1_worker_proto_init() {
 		(*WorkerEnvelope_SnapshotRead)(nil),
 		(*WorkerEnvelope_StatsRequest)(nil),
 		(*WorkerEnvelope_SnapshotGo)(nil),
+		(*WorkerEnvelope_UploadAbort)(nil),
 		(*WorkerEnvelope_Ready)(nil),
 		(*WorkerEnvelope_Stats)(nil),
 		(*WorkerEnvelope_Fatal)(nil),
@@ -1442,7 +1511,7 @@ func file_reflop_v1_worker_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_reflop_v1_worker_proto_rawDesc), len(file_reflop_v1_worker_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   14,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -19,6 +19,20 @@ Fixes in the client and the daemon. The Guest protocol is unchanged; every
   repeat and match native training (ADR-090).
 - The live suite's a15 reference runs LSTM and GRU without cuDNN, as
   reFLOP's worker does, and compares like with like.
+- One Guest worker that stopped reading its control socket stopped
+  auto-yield and rail checks for every session, because the GPU monitor
+  waited on it to resume, release or report stats. The monitor no longer
+  waits on any worker (ADR-091).
+- A `reflopd resume` given while `pause --now` was still suspending workers
+  could end a session, or leave a worker suspended while reflopd showed
+  nothing paused. Pause and resume now take effect in the order given; the
+  last one wins (ADR-091).
+- When a Guest's connection dropped mid-upload, its queued requests and the
+  partial upload stayed with the session, and the upload kept counting
+  against the host RAM budget, until the session ended. They are now
+  dropped with the connection (ADR-091).
+- A snapshot reply meant for a Guest's old connection could be sent on its
+  new one. It is now dropped.
 - SSH pipe mode at Level 1 never reached the daemon: the forced command
   `sudo reflopd --system invite --via ssh` wrote lacked `REFLOP_SYSTEM=1`,
   and the Guest got "reflopd is not running". The line now carries it and

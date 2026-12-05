@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -401,6 +402,13 @@ func (w *Worker) readStderr(r *os.File, report chan<- sandbox.HelperReport) {
 		w.mu.Unlock()
 		w.Spec.Log("worker %s: %s", w.Spec.Name, line)
 	}
+}
+
+// NewPipe returns a Worker without a process that writes to w and reads
+// from r. Tests use it in place of a spawned worker; only Send, Recv and
+// Done work.
+func NewPipe(r io.Reader, w io.Writer) *Worker {
+	return &Worker{r: wire.NewReader(r, 64<<20), w: wire.NewWriter(w, 64<<20), done: make(chan struct{})}
 }
 
 // Send writes one envelope.

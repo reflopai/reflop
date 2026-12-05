@@ -103,6 +103,15 @@ type Server struct {
 	events       *broadcaster
 	throttles    map[string]*bucket
 
+	// Pause and resume ordering (control.go). pauseMu orders the decisions
+	// and the writes of paused; suspendMu serializes the slow work that
+	// carries them out (suspending and resuming workers).
+	pauseMu    sync.Mutex
+	decision   uint64 // the newest pause or resume decision
+	lastPause  uint64
+	lastResume uint64
+	suspendMu  sync.Mutex
+
 	// Disk bytes reserved by snapshot and checkpoint writes in progress.
 	diskMu       sync.Mutex
 	diskReserved uint64

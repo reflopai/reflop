@@ -44,7 +44,7 @@ func (s *Server) monitor(ctx context.Context) {
 			s.autoYield()
 		} else if !cfg.Yield.Auto && s.yielding.Load() {
 			s.yielding.Store(false)
-			s.Resume("auto-yield off")
+			go s.resumeSharing(s.decideResume(), "auto-yield off")
 		}
 	}
 }
@@ -196,22 +196,25 @@ func (s *Server) watchdog() {
 }
 
 // autoYield pauses Guests while non-reflop processes use the GPU (§9.7).
+// It runs on the monitor goroutine, so the slow parts (suspending and
+// resuming workers, releasing held work) run on their own goroutines; the
+// decision numbers keep them in order (control.go).
 func (s *Server) autoYield() {
 	busy := s.foreignGPUProcesses()
 	switch {
 	case busy && !s.yielding.Load():
 		s.yielding.Store(true)
-		s.paused.Store(true)
+		seq := s.decidePause()
 		s.events.publish(pb.Event_KIND_YIELDING, "the Owner is using the GPU; Guest work is paused")
 		s.audit.Write(audit.Record{Identity: "owner", Event: "yield", Fields: map[string]any{"busy": true}})
 		if s.cfg().Yield.Suspend {
 			// Owner option (ADR-030): also give the GPU memory back. A
 			// session that cannot be suspended stays paused, not killed.
-			go s.suspendAll(false, "auto-yield")
+			go s.suspendAll(seq, false, "auto-yield")
 		}
 	case !busy && s.yielding.Load():
 		s.yielding.Store(false)
-		s.Resume("auto-yield")
+		go s.resumeSharing(s.decideResume(), "auto-yield")
 	}
 }
 
