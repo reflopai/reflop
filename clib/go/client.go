@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -19,7 +20,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -129,10 +132,18 @@ type conn struct {
 	rw     io.ReadWriteCloser
 	r      *wire.Reader
 	w      *wire.Writer
-	nextID uint64
 	caps   *pb.ServerCapabilities
 	device *pb.Device
 	chunk  int
+
+	// mu serializes request/response exchanges: a session may be used from
+	// several threads, and there is one reader. It guards nextID and broken.
+	mu     sync.Mutex
+	nextID uint64
+	// broken is why the connection can no longer be used (lost, timed out
+	// or closed); every later exchange returns it.
+	broken  error
+	closing atomic.Bool // reflop_close has started
 
 	// Byte sizes of the handles this connection made (uploads and graph
 	// outputs), so a size-only reflop_fetch needs no request, and of each
@@ -229,17 +240,106 @@ func (c *conn) free(h []byte) error {
 		delete(c.sizes, [16]byte(h))
 		c.sizesMu.Unlock()
 	}
-	_, err := c.call(&pb.Envelope{Body: &pb.Envelope_Free{Free: &pb.Free{Handles: [][]byte{h}}}})
+	_, err := c.callTimeout(&pb.Envelope{Body: &pb.Envelope_Free{Free: &pb.Free{Handles: [][]byte{h}}}}, controlTimeout)
 	return err
 }
 
+// pipeRW is an ssh child process. Its stdout and stderr are pipes this
+// process owns, not exec's, so reaping ssh never closes stdout under a
+// reader that still has frames to read.
 type pipeRW struct {
 	io.Reader
-	io.WriteCloser
-	cmd *exec.Cmd
+	in     io.WriteCloser
+	out    *os.File
+	cmd    *exec.Cmd
+	exited chan struct{} // closed once ssh is reaped
+	stderr *sshStderr
+	once   sync.Once
 }
 
-func (p *pipeRW) Close() error { p.WriteCloser.Close(); return p.cmd.Process.Kill() }
+func (p *pipeRW) Write(b []byte) (int, error) { return p.in.Write(b) }
+
+// Close kills ssh and reaps it, so no zombie or pipe is left behind.
+func (p *pipeRW) Close() error {
+	p.once.Do(func() {
+		p.in.Close()
+		p.cmd.Process.Kill() // fails harmlessly if ssh already exited
+		<-p.exited
+		p.out.Close()
+	})
+	return nil
+}
+
+// sshStderr keeps the last lines ssh wrote to stderr, as the Python
+// client's SshStderr does (ADR-026): why ssh failed (host key, "Permission
+// denied (publickey)", DNS) is only said there. The text is untrusted:
+// bounded, sanitized, and only ever shown in an error message.
+type sshStderr struct {
+	mu    sync.Mutex
+	lines []string
+	done  chan struct{} // closed at EOF
+}
+
+const sshStderrLines, sshStderrLineBytes = 8, 300
+
+func newSSHStderr(r io.ReadCloser) *sshStderr {
+	e := &sshStderr{done: make(chan struct{})}
+	go func() {
+		defer close(e.done)
+		defer r.Close()
+		var partial []byte
+		buf := make([]byte, 4096)
+		for {
+			n, err := r.Read(buf)
+			partial = append(partial, buf[:n]...)
+			for {
+				i := bytes.IndexByte(partial, '\n')
+				if i < 0 {
+					break
+				}
+				e.add(partial[:i])
+				partial = partial[i+1:]
+			}
+			// Keep the start of an overlong line, drop the rest of it.
+			if len(partial) > sshStderrLineBytes {
+				partial = partial[:sshStderrLineBytes:sshStderrLineBytes]
+			}
+			if err != nil {
+				e.add(partial)
+				return
+			}
+		}
+	}()
+	return e
+}
+
+func (e *sshStderr) add(raw []byte) {
+	if len(raw) > sshStderrLineBytes {
+		raw = raw[:sshStderrLineBytes]
+	}
+	line := strings.TrimSpace(sanitize(strings.ToValidUTF8(string(raw), "\uFFFD")))
+	if line == "" {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.lines = append(e.lines, line)
+	if len(e.lines) > sshStderrLines {
+		e.lines = e.lines[len(e.lines)-sshStderrLines:]
+	}
+}
+
+// text is the kept lines joined by "; ". It waits up to wait for ssh to
+// finish writing: its stdout can close before its stderr is read.
+func (e *sshStderr) text(wait time.Duration) string {
+	select {
+	case <-e.done:
+	case <-time.After(wait):
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return strings.Join(e.lines, "; ")
+}
 
 func dial(e *serverEntry, fp []byte) (io.ReadWriteCloser, error) {
 	if e.Transport == "ssh" {
@@ -264,19 +364,7 @@ func dial(e *serverEntry, fp []byte) (io.ReadWriteCloser, error) {
 			return nil, errors.New("servers.json: no SSH target")
 		}
 		args = append(args, "--", e.Addresses[0], "reflop-stdio")
-		cmd := exec.Command(bin, args...)
-		in, err := cmd.StdinPipe()
-		if err != nil {
-			return nil, err
-		}
-		out, err := cmd.StdoutPipe()
-		if err != nil {
-			return nil, err
-		}
-		if err := cmd.Start(); err != nil {
-			return nil, err
-		}
-		return &pipeRW{Reader: bufio.NewReader(out), WriteCloser: in, cmd: cmd}, nil
+		return startSSH(bin, args)
 	}
 	cfg := &tls.Config{
 		MinVersion:         tls.VersionTLS13,
@@ -305,6 +393,49 @@ func dial(e *serverEntry, fp []byte) (io.ReadWriteCloser, error) {
 	return nil, fmt.Errorf("could not reach the server: %v", last)
 }
 
+func startSSH(bin string, args []string) (*pipeRW, error) {
+	cmd := exec.Command(bin, args...)
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		in.Close()
+		return nil, err
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		in.Close()
+		outR.Close()
+		outW.Close()
+		return nil, err
+	}
+	cmd.Stdout, cmd.Stderr = outW, errW
+	err = cmd.Start()
+	outW.Close()
+	errW.Close()
+	if err != nil {
+		in.Close()
+		outR.Close()
+		errR.Close()
+		return nil, err
+	}
+	p := &pipeRW{Reader: bufio.NewReader(outR), in: in, out: outR, cmd: cmd, exited: make(chan struct{}),
+		stderr: newSSHStderr(errR)}
+	go func() { cmd.Wait(); close(p.exited) }()
+	return p, nil
+}
+
+// How long a control request may wait for its answer (ADR-094), as in the
+// Python client. Register, execute, upload and fetch have no limit: they
+// can wait for other Guests, an Owner pause or a large tensor.
+var (
+	handshakeTimeout = 60 * time.Second
+	openTimeout      = 300 * time.Second
+	controlTimeout   = 60 * time.Second // free and close
+)
+
 func connect(server, device string) (*conn, error) {
 	e, err := loadServer(server)
 	if err != nil {
@@ -328,10 +459,16 @@ func connect(server, device string) (*conn, error) {
 		return nil, err
 	}
 	c := &conn{rw: rw, r: wire.NewReader(rw, maxFrame+(1<<20)), w: wire.NewWriter(rw, maxFrame), chunk: 4 << 20}
-	hr, err := c.call(&pb.Envelope{Body: &pb.Envelope_Hello{Hello: &pb.Hello{ProtocolVersions: []uint32{1},
-		OpsetVersions: []uint32{1}, ClientKind: "c", ClientVersion: version}}})
+	hr, err := c.callTimeout(&pb.Envelope{Body: &pb.Envelope_Hello{Hello: &pb.Hello{ProtocolVersions: []uint32{1},
+		OpsetVersions: []uint32{1}, ClientKind: "c", ClientVersion: version}}}, handshakeTimeout)
 	if err != nil {
 		rw.Close()
+		var lost *lostError
+		if e.Transport == "ssh" && errors.As(err, &lost) && !lost.timedOut {
+			return nil, fmt.Errorf("ssh to %s closed before the reflop handshake%s. If sshd rejected this machine's "+
+				"key, the Owner has probably unpaired you: run `reflop unpair %s` to forget this server. "+
+				"`reflop doctor` checks the connection", e.Addresses[0], lost.diag, e.Name)
+		}
 		return nil, err
 	}
 	h := hr.GetHelloResponse()
@@ -341,8 +478,8 @@ func connect(server, device string) (*conn, error) {
 	}
 	pub := key.Public().(ed25519.PublicKey)
 	msg := append(append(append([]byte("reflop-auth-v1\x00"), h.ServerNonce...), fp...), pub...)
-	ar, err := c.call(&pb.Envelope{Body: &pb.Envelope_Authenticate{Authenticate: &pb.Authenticate{
-		PublicKey: pub, Signature: ed25519.Sign(key, msg)}}})
+	ar, err := c.callTimeout(&pb.Envelope{Body: &pb.Envelope_Authenticate{Authenticate: &pb.Authenticate{
+		PublicKey: pub, Signature: ed25519.Sign(key, msg)}}}, handshakeTimeout)
 	if err != nil {
 		rw.Close()
 		var re *remoteError
@@ -374,7 +511,8 @@ func connect(server, device string) (*conn, error) {
 		}
 		return nil, fmt.Errorf("the server has no %s device", device)
 	}
-	if _, err := c.call(&pb.Envelope{Body: &pb.Envelope_OpenSession{OpenSession: &pb.OpenSession{Device: c.device}}}); err != nil {
+	if _, err := c.callTimeout(&pb.Envelope{Body: &pb.Envelope_OpenSession{OpenSession: &pb.OpenSession{Device: c.device}}},
+		openTimeout); err != nil {
 		rw.Close()
 		return nil, err
 	}
@@ -399,26 +537,118 @@ type remoteError struct {
 
 func (e *remoteError) Error() string { return fmt.Sprintf("[%s] %s", e.Code.String(), e.Msg) }
 
+// lostError is a connection that can no longer be used: the server went
+// away, or did not answer in time and was cut off.
+type lostError struct {
+	err      error
+	diag     string // " (ssh: ...)" or ""
+	timedOut bool
+}
+
+func (e *lostError) Error() string {
+	if e.timedOut {
+		return e.err.Error()
+	}
+	return "connection lost: " + e.err.Error() + e.diag
+}
+
+func (e *lostError) Unwrap() error { return e.err }
+
+var errClosed = errors.New("the session is closed")
+
+// exchange runs one request/response exchange with a fresh request id,
+// one at a time per connection (#96). With a timeout, a server that does
+// not answer in time gets its connection closed, which unblocks the read
+// (#101). A transport failure breaks the connection for good: the stream
+// may stop mid-frame, and a timed-out answer may still arrive.
+func (c *conn) exchange(timeout time.Duration, f func(id uint64) error) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.broken != nil {
+		return c.broken
+	}
+	c.nextID++
+	var fired chan struct{}
+	var timer *time.Timer
+	if timeout > 0 {
+		fired = make(chan struct{})
+		timer = time.AfterFunc(timeout, func() { c.rw.Close(); close(fired) })
+	}
+	err := f(c.nextID)
+	if timer != nil && !timer.Stop() {
+		<-fired
+		c.broken = &lostError{err: fmt.Errorf("the server did not answer within %s; the connection is closed", timeout),
+			timedOut: true}
+		return c.broken
+	}
+	if l := (*lostError)(nil); errors.As(err, &l) {
+		c.broken = l
+		if c.closing.Load() {
+			c.broken = errClosed // reflop_close cut this call off
+		}
+		return c.broken
+	}
+	return err
+}
+
+// lost wraps a read or write failure, with what ssh said about it.
+func (c *conn) lost(err error) error {
+	l := &lostError{err: err}
+	if p, ok := c.rw.(*pipeRW); ok {
+		if t := p.stderr.text(time.Second); t != "" {
+			l.diag = " (ssh: " + t + ")"
+		}
+	}
+	return l
+}
+
+// shutdown closes the connection. Exchanges waiting for it then fail.
+func (c *conn) shutdown() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.broken = errClosed
+	c.rw.Close()
+}
+
+// closeSession ends the server session and closes the connection. It
+// returns within about controlTimeout: if another thread's call still
+// holds the connection by then, the connection is closed under it and
+// that call fails with errClosed.
+func (c *conn) closeSession() {
+	c.closing.Store(true)
+	cut := time.AfterFunc(controlTimeout, func() { c.rw.Close() })
+	defer cut.Stop()
+	c.callTimeout(&pb.Envelope{Body: &pb.Envelope_CloseSession{CloseSession: &pb.CloseSession{}}}, controlTimeout)
+	c.shutdown()
+}
+
 // call sends a request and waits for its (single or stream) response.
-func (c *conn) call(env *pb.Envelope) (*pb.Envelope, error) {
-	frames, err := c.stream(env)
+func (c *conn) call(env *pb.Envelope) (*pb.Envelope, error) { return c.callTimeout(env, 0) }
+
+func (c *conn) callTimeout(env *pb.Envelope, timeout time.Duration) (*pb.Envelope, error) {
+	var frames []*pb.Envelope
+	err := c.exchange(timeout, func(id uint64) error {
+		env.RequestId = id
+		var err error
+		frames, err = c.stream(env)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
 	return frames[len(frames)-1], nil
 }
 
+// stream sends env and reads its response frames; the caller holds c.mu.
 func (c *conn) stream(env *pb.Envelope) ([]*pb.Envelope, error) {
-	c.nextID++
-	env.RequestId = c.nextID
 	if err := c.w.Write(env); err != nil {
-		return nil, err
+		return nil, c.lost(err)
 	}
 	var out []*pb.Envelope
 	for {
 		r := &pb.Envelope{}
 		if err := c.r.Read(r); err != nil {
-			return nil, fmt.Errorf("connection lost: %w", err)
+			return nil, c.lost(err)
 		}
 		if r.GetEvent() != nil || r.RequestId != env.RequestId {
 			continue // events are informational; unknown ids are ignored
@@ -437,17 +667,25 @@ func (c *conn) stream(env *pb.Envelope) ([]*pb.Envelope, error) {
 // metadata declares, so a hostile server cannot make the caller buffer
 // without bound or pass off a partial tensor (SEC_SWEEP M3).
 func (c *conn) fetch(h []byte) ([]byte, error) {
-	c.nextID++
-	id := c.nextID
+	var data []byte
+	err := c.exchange(0, func(id uint64) error {
+		var err error
+		data, err = c.fetchLocked(id, h)
+		return err
+	})
+	return data, err
+}
+
+func (c *conn) fetchLocked(id uint64, h []byte) ([]byte, error) {
 	if err := c.w.Write(&pb.Envelope{RequestId: id, Body: &pb.Envelope_Fetch{Fetch: &pb.Fetch{Handles: [][]byte{h}}}}); err != nil {
-		return nil, err
+		return nil, c.lost(err)
 	}
 	var data []byte
 	want := int64(-1)
 	for {
 		r := &pb.Envelope{}
 		if err := c.r.Read(r); err != nil {
-			return nil, fmt.Errorf("connection lost: %w", err)
+			return nil, c.lost(err)
 		}
 		if r.GetEvent() != nil || r.RequestId != id {
 			continue
@@ -542,8 +780,11 @@ func uploadChunk(l *pb.Limits) int {
 
 func (c *conn) upload(meta *pb.TensorMeta, data []byte) ([16]byte, error) {
 	h := c.newHandle()
-	c.nextID++
-	id := c.nextID
+	err := c.exchange(0, func(id uint64) error { return c.uploadLocked(id, h, meta, data) })
+	return h, err
+}
+
+func (c *conn) uploadLocked(id uint64, h [16]byte, meta *pb.TensorMeta, data []byte) error {
 	sum := sha256.Sum256(data)
 	for off := 0; ; off += c.chunk {
 		end := off + c.chunk
@@ -558,7 +799,7 @@ func (c *conn) upload(meta *pb.TensorMeta, data []byte) ([16]byte, error) {
 			u.Sha256 = sum[:]
 		}
 		if err := c.w.Write(&pb.Envelope{RequestId: id, Body: &pb.Envelope_UploadTensor{UploadTensor: u}}); err != nil {
-			return h, err
+			return c.lost(err)
 		}
 		if u.Final {
 			break
@@ -567,16 +808,16 @@ func (c *conn) upload(meta *pb.TensorMeta, data []byte) ([16]byte, error) {
 	for {
 		r := &pb.Envelope{}
 		if err := c.r.Read(r); err != nil {
-			return h, err
+			return c.lost(err)
 		}
 		if r.RequestId != id {
 			continue
 		}
 		if e := r.GetError(); e != nil {
-			return h, fmt.Errorf("[%s] %s", e.Code.String(), sanitize(e.Message))
+			return fmt.Errorf("[%s] %s", e.Code.String(), sanitize(e.Message))
 		}
 		c.setSize(h, uint64(len(data)))
-		return h, nil
+		return nil
 	}
 }
 

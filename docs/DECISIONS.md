@@ -4078,3 +4078,50 @@ already make.
 fail but can no longer corrupt the Guest's memory through these paths. A
 caller that ignored a failed `reflop_graph_input` now gets an error at the
 next call instead of a graph that silently uses input 0.
+
+## ADR-094: a libreflop session serializes its calls, and control requests time out
+
+**Context.** libreflop exchanges requests and responses synchronously on
+one connection with one reader. Nothing stopped two threads from using a
+session at once: they raced on the request id and the reader, so a reply
+could reach the wrong caller or be skipped, leaving its caller waiting for
+good. A graph builder had the same race. Separately, no read had a time
+limit: a server that kept the connection open but stopped answering
+blocked every call, `reflop_close` and the C++ `Session` destructor
+included. The Python client already shares a session between threads and
+bounds its control requests.
+
+**Decision.**
+
+- Each session has a lock held for a whole request/response exchange, and
+  each graph builder has a lock held for every call on it. Threads may
+  share either. `reflop.h` and `clib/README.md` say so.
+- The handshake (Hello, Authenticate) and `reflop_free` wait at most 60
+  seconds, OpenSession 300 seconds, and CloseSession 60 seconds, as in the
+  Python client. On a timeout the connection is closed, which unblocks the
+  read on TLS and SSH alike, and every later call on the session returns
+  the timeout error. `reflop_close` closes the connection whether or not
+  the server answered, and within 60 seconds even when another thread's
+  call still holds the session; that call fails with "the session is
+  closed".
+- Register, execute, upload and fetch have no time limit.
+- A read or write failure also breaks the session for good: the stream may
+  have stopped mid-frame.
+
+**Alternatives.** Documenting that a session is single-threaded: keeps the
+code as it was, but the Python client shares sessions, so C and C++ users
+would assume the same and get silent data swaps. Pipelining requests from
+several threads on one connection: more parallelism, but it needs a reader
+goroutine that routes replies by request id, and the server runs one
+session's requests in order anyway; a session per thread gives real
+parallelism. A liveness check on long calls (a Ping after 30 seconds of
+silence, failing after about 120): would bound execute and fetch too, but
+reflopd delays reading under the upload-bandwidth quota and on a stalled
+host, which would cause false timeouts, and the Python client has no such
+check. A read deadline only on TLS: leaves SSH, where the common hang is.
+
+**Consequences.** Threads sharing a session no longer get each other's
+results; they wait for each other instead. `reflop_close` returns within
+about 60 seconds whatever the server does. A server that hangs during an
+execute or a fetch still blocks that call until another thread calls
+`reflop_close` on the session.

@@ -111,6 +111,21 @@ Every function returns 0 on success and a negative value on failure;
 `reflop_last_error()` describes the last failure on the calling thread. The
 pointer stays valid until the next failing call on that thread.
 
+Threads may share a session or a graph builder. Calls on one session run one
+at a time, as with the Python client; open a session per thread to send
+requests in parallel. The handshake, `reflop_free` and `reflop_close` wait at
+most 60 seconds for the server (opening the session, 300 seconds). After a
+timeout the connection is closed and every later call on the session fails.
+`reflop_close` always closes the connection, within about 60 seconds, so a
+C++ `Session` destructor returns even when the server has stopped answering.
+Uploads, fetches, registration and execution have no time limit: they may
+wait for other Guests, an Owner pause or a large tensor. To give up on one,
+call `reflop_close` from another thread; the call then fails with "the
+session is closed".
+
+Over SSH, an error says what `ssh` printed (for example `Permission denied
+(publickey)`), sanitized and cut short.
+
 `reflop_upload` requires `nbytes` to equal the shape times the dtype size.
 `reflop_fetch` needs a non-NULL `nbytes`, which receives the tensor size. Pass
 `buf = NULL, cap = 0` to ask for the size only. If the tensor is larger than

@@ -61,6 +61,20 @@ unchanged; every 0.6 and 0.5 client works with this daemon.
 - libreflop: moving a `reflop::Graph` dropped its input and output counts,
   so `Session::run` asked for no outputs. Move assignment now exists and
   frees the graph it replaces.
+- libreflop: two threads using one session raced on the request id and
+  the one reader, so a reply could go to the wrong caller (two fetches
+  could swap their data) or a caller could wait forever. Threads sharing a
+  graph builder raced the same way. Calls on one session, and on one
+  builder, now run one at a time (ADR-094).
+- libreflop: a server that stopped answering blocked every call forever,
+  `reflop_close` and the C++ `Session` destructor included. The handshake,
+  `reflop_free` and `reflop_close` now wait at most 60 seconds (opening
+  the session, 300), as in the Python client, and `reflop_close` closes the
+  connection either way (ADR-094).
+- libreflop: SSH sessions left a zombie `ssh` process and a pipe behind,
+  and ssh's own errors were discarded, so `Permission denied (publickey)`
+  read as "connection lost: EOF". ssh is now reaped, and its last lines,
+  sanitized, are part of the error, as in the Python client.
 
 ## 0.6.3 (2026-12-05)
 

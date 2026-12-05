@@ -10,6 +10,14 @@
  * Every function returns 0 on success and a negative value on error; the
  * message is available from reflop_last_error(): per thread, sanitized, and
  * valid until the next failing call on the same thread.
+ *
+ * Threads may share a session or a graph builder: calls on one session run
+ * one at a time, and so do calls on one graph builder. Open a session per
+ * thread to run requests in parallel. Handshake, reflop_free and
+ * reflop_close give up when the server does not answer in time (60 s;
+ * opening the session 300 s), and the session is unusable afterwards.
+ * Uploads, fetches, registration and execution have no time limit;
+ * reflop_close from another thread ends them.
  */
 #ifndef REFLOP_H
 #define REFLOP_H
