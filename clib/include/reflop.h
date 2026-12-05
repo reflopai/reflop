@@ -32,7 +32,7 @@ typedef struct { uint8_t bytes[32]; } reflop_graph_id; /* registered graph hash 
 
 /* A value inside a graph under construction: a graph input or a node output. */
 typedef struct {
-  int32_t node;   /* -1 for graph inputs */
+  int32_t node;   /* -1 for graph inputs; below -1 is an error (see reflop_graph_input) */
   uint32_t index; /* input index, or output index of the node */
 } reflop_value;
 
@@ -63,6 +63,8 @@ int reflop_free(reflop_session s, reflop_handle h);
 /* Graph builder. */
 reflop_graph reflop_graph_new(void);
 void reflop_graph_free(reflop_graph g);
+/* On error the result has node < -1 (currently -2) and reflop_last_error()
+ * says why. Check it: every call that takes a reflop_value refuses it. */
 reflop_value reflop_graph_input(reflop_graph g, reflop_dtype dtype, int ndim, const int64_t *shape);
 
 /* Add one node: op name is the fully qualified overload ("aten.mm.default").

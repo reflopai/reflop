@@ -131,3 +131,30 @@ func TestExecuteWithAnUnexpectedOutputCountRecordsNoSizes(t *testing.T) {
 		t.Fatal("recorded a size for an output of unknown dtype")
 	}
 }
+
+// The chunk size comes from the server. Only what an honest reflopd can
+// send is used: 1<<63 used to become a negative int and panic the host
+// program, and a chunk over a frame failed every large upload.
+func TestUploadChunkOnlyTakesWhatReflopdCanSend(t *testing.T) {
+	const def = 4 << 20
+	for _, tc := range []struct {
+		in   uint64
+		want int
+	}{
+		{0, def}, {1, def}, {4<<10 - 1, def}, {4 << 10, 4 << 10}, {1 << 20, 1 << 20},
+		{maxFrame / 2, maxFrame / 2}, {maxFrame/2 + 1, def}, {maxFrame, def}, {1 << 63, def}, {^uint64(0), def},
+	} {
+		if got := uploadChunk(&pb.Limits{UploadChunkBytes: tc.in}); got != tc.want {
+			t.Errorf("uploadChunk(%d) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+	if got := uploadChunk(nil); got != def {
+		t.Errorf("uploadChunk(nil) = %d, want %d", got, def)
+	}
+
+	c, _ := fakeServer(t)
+	c.chunk = uploadChunk(&pb.Limits{UploadChunkBytes: 1 << 63})
+	if _, err := c.upload(&pb.TensorMeta{Dtype: pb.DType_DTYPE_UINT8, Shape: []int64{5000}}, make([]byte, 5000)); err != nil {
+		t.Fatal(err)
+	}
+}

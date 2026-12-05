@@ -359,9 +359,7 @@ func connect(server, device string) (*conn, error) {
 		return nil, errors.New("the authenticated identity or GPU does not match the pairing")
 	}
 	c.caps = result.Capabilities
-	if l := c.caps.GetLimits(); l != nil && l.UploadChunkBytes > 0 {
-		c.chunk = int(l.UploadChunkBytes)
-	}
+	c.chunk = uploadChunk(c.caps.GetLimits())
 	for _, want := range kinds(device, e.GPUUUID != "") {
 		for _, d := range c.caps.GetDevices() {
 			if d.Device.Kind == want && c.device == nil {
@@ -527,6 +525,19 @@ func (c *conn) newHandle() [16]byte {
 			return h
 		}
 	}
+}
+
+// uploadChunk is the upload chunk size the server asks for, if an honest
+// reflopd could ask for it ([4 KiB, maxFrame/2], as its config allows), and
+// 4 MiB otherwise. The value comes from the server: a huge one would turn
+// negative as an int and crash the host program, one above a frame would
+// fail every large upload, and a tiny one would send a frame per byte.
+func uploadChunk(l *pb.Limits) int {
+	const def, lo, hi = 4 << 20, 4 << 10, maxFrame / 2
+	if n := l.GetUploadChunkBytes(); n >= lo && n <= hi {
+		return int(n)
+	}
+	return def
 }
 
 func (c *conn) upload(meta *pb.TensorMeta, data []byte) ([16]byte, error) {
