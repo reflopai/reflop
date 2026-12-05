@@ -242,6 +242,68 @@ def test_the_multi_output_path_keeps_the_output_check(sess, fn, message):
     ok_after(sess)
 
 
+def _program(sess, g):
+    return sess.programs[register(sess, g).graph_registered.graph_hash]
+
+
+# x (3, 2) -> x.t() -> relu -> as_strided((6,), (1,)): relu's input is not
+# contiguous, so V4 lays its output out like x.t(), and V5 counts a copy.
+TRANSPOSED_RELU = [("aten.t.default", [tin(0)]), ("aten.relu.default", [tnode(0)]),
+                   ("aten.as_strided.default", [tnode(1), ints(6), ints(1), NONE])]
+
+
+def test_an_output_in_other_strides_is_copied_where_counted(sess):
+    # GH#123: a kernel may lay out its output other than its meta kernel;
+    # the next node (here as_strided) reads the strides V4 inferred.
+    g = graph(sess, [(F32, (3, 2))], TRANSPOSED_RELU, [(F32, (6,))])
+    x = torch.randn(3, 2)
+    assert isinstance(run(sess, g, [x]), cpb.ExecuteResult)
+    _break(sess, g, 1, lambda t: torch.relu(t).contiguous())
+    r = run(sess, g, [x])
+    assert isinstance(r, cpb.ExecuteResult), r
+    assert torch.equal(decode(r.returned[0]), torch.relu(x).reshape(-1))
+
+
+def test_an_output_in_other_strides_fails_where_not_counted(sess):
+    g = graph(sess, [(F32, (2, 3))], [("aten.relu.default", [tin(0)]),
+                                      ("aten.as_strided.default", [tnode(0), ints(6), ints(1), NONE])], [(F32, (6,))])
+    x = torch.randn(2, 3)
+    assert isinstance(run(sess, g, [x]), cpb.ExecuteResult)
+    _break(sess, g, 0, lambda t: torch.relu(t).t().contiguous().t())
+    err = run(sess, g, [x])
+    expect(err, cpb.ERROR_INTERNAL, cpb.STAGE_E3_EXECUTE)
+    assert "strides [1, 2], validated [3, 1]" in err.message and err.node_index == 0
+    ok_after(sess)
+
+
+def test_strides_of_size_one_dims_are_not_a_difference(sess):
+    g = graph(sess, [(F32, (1, 3))], [("aten.relu.default", [tin(0)]),
+                                      ("aten.as_strided.default", [tnode(0), ints(3), ints(1), NONE])], [(F32, (3,))])
+    x = torch.randn(1, 3)
+    assert isinstance(run(sess, g, [x]), cpb.ExecuteResult)
+    _break(sess, g, 0, lambda t: torch.relu(t).as_strided((1, 3), (1, 1)))
+    r = run(sess, g, [x])
+    assert isinstance(r, cpb.ExecuteResult), r
+    assert torch.equal(decode(r.returned[0]), torch.relu(x).reshape(-1))
+
+
+def test_the_peak_counts_the_copies_of_outputs():
+    from reflop_worker import cost
+
+    sess = make_session("cpu")
+    counted = _program(sess, graph(sess, [(F32, (3, 2))], TRANSPOSED_RELU, [(F32, (6,))]))
+    plain = _program(sess, graph(sess, [(F32, (2, 3))], [("aten.relu.default", [tin(0)]),
+                                                         ("aten.as_strided.default", [tnode(0), ints(6), ints(1), NONE])],
+                                 [(F32, (6,))]))
+    assert [cost.relayouts(n, counted.metas) for n in counted.nodes] == [False, True, False]
+    assert not any(cost.relayouts(n, plain.metas) for n in plain.nodes)
+    assert counted.peak_bytes == plain.peak_bytes + 24
+    # The FFT kernels' layouts depend on the build: always counted.
+    fft = _program(sess, graph(sess, [(F32, (4, 6))], [("aten._fft_r2c.default", [tin(0), ints(1), I(0), B(True)])],
+                               [(torch.complex64, (4, 4))]))
+    assert cost.relayouts(fft.nodes[0], fft.metas)
+
+
 @pytest.mark.parametrize("alpha,passed", [(I(1), False), (I(2), True), (F(1.0), True), (F(0.5), True)])
 def test_default_keyword_constants_are_left_out(sess, alpha, passed):
     g = graph(sess, [(F32, (3,)), (F32, (3,))], [("aten.add.Tensor", [tin(0), tin(1), alpha])], [(F32, (3,))])

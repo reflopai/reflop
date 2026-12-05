@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""outmeta.py against the kernels (#25 E): for each op it fixes up, the meta
-output after fixup() has the dtype and shape of every output that the CPU
-and CUDA kernels return. E3 rejects an execute whose consumed outputs differ
-from V4's metas, and E1 rejects a handle bound with metas other than the
-worker's, so a wrong rule here breaks real programs."""
+"""outmeta.py against the kernels (#25 E, GH#123): for each op it fixes up,
+the meta output after fixup() has the dtype, shape and strides of every
+output that the CPU and CUDA kernels return. E3 rejects an execute whose
+consumed outputs differ from V4's metas, E1 rejects a handle bound with
+metas other than the worker's, and a layout V4 did not predict costs a copy
+or an error (ADR-088), so a wrong rule here breaks real programs."""
 
 from __future__ import annotations
 
@@ -51,6 +52,28 @@ def _gn_bw(x, st, p, mask=(True, True, True)):
     return (A.native_group_norm_backward.default,
             [T(2, 4, 3, dt=x), T(2, 4, 3, dt=x), T(2, 2, dt=st), (T(2, 2).abs() + 0.5).to(st),
              None if p is None else T(4, dt=p), 2, 4, 3, 2, list(mask)])
+
+
+def CL(*shape, dt=f32):
+    """T in channels_last (4-d) or channels_last_3d (5-d)."""
+    return T(*shape, dt=dt).contiguous(memory_format=torch.channels_last if len(shape) == 4 else torch.channels_last_3d)
+
+
+def _conv(x, w, transposed=False, groups=1, stride=1):
+    k = w.dim() - 2
+    return (A.convolution.default, [x, w, None, [stride] * k, [1] * k, [1] * k, transposed, [0] * k, groups])
+
+
+def _conv_bw(g, x, w, transposed=False, mask=(True, True, True)):
+    k = w.dim() - 2
+    return (A.convolution_backward.default,
+            [g, x, w, [w.shape[1] if transposed else w.shape[0]], [1] * k, [1] * k, [1] * k, transposed, [0] * k, 1,
+             list(mask)])
+
+
+def _bn_bw_4d(x, g, train):
+    return (A.native_batch_norm_backward.default,
+            [g, x, T(3), T(3), T(3).abs() + 0.5, T(3), T(3).abs() + 0.5, train, 1e-5, [True, True, True]])
 
 
 CPU, CUDA = ("cpu",), ("cuda",)
@@ -151,6 +174,45 @@ CASES = {
     "foreach_pow bool,bool": (A._foreach_pow.Scalar, [[T(3) > 0, T(2)], True]),
     "foreach_pow bool,int": (A._foreach_pow.Scalar, [[T(3) > 0], 2]),
     "foreach_pow list bool,bool": (A._foreach_pow.ScalarList, [[T(3) > 0, T(3) > 0, T(2)], [True, 2, False]]),
+    # Layouts (GH#123): channels_last convolutions keep channels_last ...
+    "conv2d cl input": _conv(CL(2, 4, 6, 6), T(3, 4, 3, 3)),
+    "conv2d cl weight": _conv(T(2, 4, 6, 6), CL(3, 4, 3, 3)),
+    "conv2d cl bf16": _conv(CL(2, 4, 6, 6, dt=torch.bfloat16), CL(3, 4, 3, 3, dt=torch.bfloat16)),
+    "conv2d cl f64": _conv(CL(2, 4, 6, 6, dt=f64), CL(3, 4, 3, 3, dt=f64)),
+    "conv2d cl transposed": _conv(CL(2, 4, 6, 6), T(4, 3, 3, 3), transposed=True, stride=2),
+    "conv2d cl groups": _conv(CL(2, 4, 6, 6), T(8, 1, 3, 3), groups=4),
+    "conv2d cl one channel": _conv(CL(2, 1, 6, 6), CL(3, 1, 3, 3)),
+    "conv2d contiguous": _conv(T(2, 4, 6, 6), T(3, 4, 3, 3)),
+    "conv3d cl batch": _conv(CL(2, 4, 5, 5, 5), T(3, 4, 3, 3, 3)),
+    # ... except mkldnn's size heuristic picks the native CPU kernel
+    "conv3d cl small": _conv(CL(1, 4, 5, 5, 5), T(3, 4, 3, 3, 3)),
+    "conv3d cl f16": _conv(CL(2, 4, 5, 5, 5, dt=f16), T(3, 4, 3, 3, 3, dt=f16)),
+    "conv_bw cl": _conv_bw(T(2, 3, 6, 6), CL(2, 4, 6, 6), T(3, 4, 3, 3)),
+    "conv_bw cl grad only": _conv_bw(CL(2, 3, 6, 6), T(2, 4, 6, 6), CL(3, 4, 3, 3), mask=(False, True, False)),
+    "conv_bw cl transposed": _conv_bw(T(2, 3, 6, 6), CL(2, 4, 6, 6), T(4, 3, 3, 3), transposed=True),
+    # cuDNN's grad_weight follows input's channels-last copy, here contiguous
+    "conv_bw cl 1x1 input": _conv_bw(T(2, 3, 1, 1), T(2, 4, 1, 1), CL(3, 4, 3, 3)),
+    "conv_bw cl one channel transposed": _conv_bw(T(2, 3, 6, 6), T(2, 1, 6, 6), CL(1, 3, 3, 3), transposed=True),
+    "bn_bw cl train": _bn_bw_4d(CL(2, 3, 4, 4), T(2, 3, 4, 4), True),
+    "bn_bw cl eval": _bn_bw_4d(CL(2, 3, 4, 4), CL(2, 3, 4, 4), False),
+    "hardswish_bw cl grad": (A.hardswish_backward.default, [CL(2, 3, 4, 4), T(2, 3, 4, 4)]),
+    "hardswish_bw transposed": (A.hardswish_backward.default, [T(4, 3).mT, T(4, 3).mT]),
+    "reflection_pad2d cl": (A.reflection_pad2d.default, [CL(2, 3, 4, 4), [1, 1, 2, 2]]),
+    "reflection_pad3d cl": (A.reflection_pad3d.default, [CL(2, 3, 4, 4, 4), [1, 1, 1, 1, 1, 1]]),
+    "replication_pad2d cl": (A.replication_pad2d.default, [CL(2, 3, 4, 4), [1, 1, 2, 2]]),
+    "replication_pad3d cl": (A.replication_pad3d.default, [CL(2, 3, 4, 4, 4), [1, 1, 1, 1, 1, 1]]),
+    "channel_shuffle cl": (A.channel_shuffle.default, [CL(2, 4, 3, 3), 2]),
+    "max_unpool2d cl": (A.max_unpool2d.default, [CL(2, 3, 4, 4), torch.zeros(2, 3, 4, 4, dtype=i64), [8, 8]]),
+    "pixel_unshuffle cl": (A.pixel_unshuffle.default, [CL(2, 4, 4, 4), 2]),
+    # ... and with contiguous inputs, LAPACK, nonzero_static and MKL's FFT
+    "svd": (A._linalg_svd.default, [T(2, 3, 3, dt=f64), False, True]),
+    "svd full wide": (A._linalg_svd.default, [T(2, 4, dt=f64), True, True]),
+    "svd values": (A._linalg_svd.default, [T(3, 3, dt=f64), False, False]),
+    "nonzero_static": (A.nonzero_static.default, [T(3, 4) > 0, {"size": 5}]),
+    "nonzero_static padded": (A.nonzero_static.default, [T(2, 3, 4) > 0, {"size": 30, "fill_value": 7}]),
+    "fft_r2c dims 0,1": (A._fft_r2c.default, [T(3, 4, 5, 6), [0, 1], 0, True]),
+    "fft_r2c dims 2,0": (A._fft_r2c.default, [T(3, 4, 5, 6).transpose(0, 3), [2, 0], 0, False]),
+    "fft_r2c last": (A._fft_r2c.default, [T(3, 4), [1], 0, True]),
 }
 for _mode in (0, 1, 2):
     for _pad in (-1, 2):
@@ -177,6 +239,12 @@ def _on(v, dev):
     return v
 
 
+def _layout(t):
+    # The strides that matter: the executor gives a size-1 dim, or an empty
+    # output, V4's strides without a copy.
+    return None if t.numel() == 0 else tuple(st for n, st in zip(t.shape, t.stride()) if n != 1)
+
+
 def _split(args):
     return (args[:-1], args[-1]) if args and isinstance(args[-1], dict) else (args, {})
 
@@ -188,12 +256,12 @@ def test_fixup_matches_kernel(case, dev):
     if devs and dev not in devs[0]:
         pytest.skip(f"{dev} kernels refuse these arguments")
     pos, kw = _split([_on(v, dev) for v in args])
-    want = [(t.dtype, tuple(t.shape)) for t in _flat(op(*pos, **kw))]
+    want = [(t.dtype, tuple(t.shape), _layout(t)) for t in _flat(op(*pos, **kw))]
     pos, kw = _split([_on(v, "meta") for v in args])
     a = {x.name: None for x in op._schema.arguments} | dict(zip((x.name for x in op._schema.arguments), pos)) | kw
     got = _flat(outmeta.fixup(f"aten.{op.__name__}", op(*pos, **kw), a, dev == "cuda"))
     assert all(t.device.type == "meta" for t in got)
-    assert [(t.dtype, tuple(t.shape)) for t in got] == want
+    assert [(t.dtype, tuple(t.shape), _layout(t)) for t in got] == want
 
 
 def test_every_fixup_has_a_case():

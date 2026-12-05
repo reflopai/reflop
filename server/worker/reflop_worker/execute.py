@@ -15,7 +15,7 @@ import time
 import torch
 from torch.utils._pytree import tree_flatten
 
-from . import dtypes, natives, validators, writes
+from . import cost, dtypes, natives, validators, writes
 from ._pb import compute_pb2 as cpb
 from ._pb import graph_pb2 as gpb
 from .errors import FatalError, ReflopError
@@ -269,6 +269,30 @@ def _tensors(out) -> list | tuple:
     return [x for x in tree_flatten(out)[0] if isinstance(x, Tensor)]
 
 
+def _dense(m) -> bool:
+    """Whether m's elements fill its extent once (any dim order)."""
+    step = 1
+    for st, n in sorted((st, n) for n, st in zip(m.shape, m.stride()) if n != 1):
+        if st != step:
+            return False
+        step *= n
+    return True
+
+
+def _relayout(node, t, lay):
+    """t, an output whose strides differ from the ones V4 inferred, in those
+    strides (GH#123). Strides of size-1 dims address nothing, so those are
+    set on a view, as are an empty tensor's. Otherwise t is copied, where V5 counted the copy
+    (cost.relayouts), or the execute fails."""
+    st, copy = lay
+    if not t.numel() or all(a == b for n, a, b in zip(t.shape, t.stride(), st) if n != 1):
+        return t.as_strided(t.shape, st, t.storage_offset())
+    if copy:
+        return torch.empty_strided(t.shape, st, dtype=t.dtype, device=t.device).copy_(t)
+    raise ReflopError(cpb.ERROR_INTERNAL, f"{node.op.name}: output has strides {list(t.stride())}, validated "
+                      f"{list(st)}", E3, node.index, node.op.id)
+
+
 def _is_default(spec, val) -> bool:
     """Whether a constant argument is the schema's default, so that leaving
     it out of the call changes nothing. The type must match too: 1 and 1.0
@@ -406,7 +430,10 @@ class Executor:
         (SIMPLE_MULTI, node, fn, ptmpl, ktmpl, dyn, pairs, outs, free) for a
         node that is simple but for having several outputs; and (FULL, node,
         fn, native, ptmpl, ktmpl, dyn, outs, check, uninit, free, pre, post,
-        wplan, ranged) for every other node.
+        wplan, ranged) for every other node. Each entry of out/outs is
+        (slot, dtype, shape, used, lay): lay is None, or the strides V4
+        inferred and whether a kernel's other layout may be copied into
+        them (_relayout).
 
         fn is the OpOverload's own C++ entry point (OpOverload._op), the
         call OpOverload.__call__ makes after a check for Python dispatch
@@ -459,10 +486,21 @@ class Executor:
                     if kind != 4:
                         dyn.append((False, key, kind, val))
             outs = []
+            # Kernels can lay out new tensors other than the meta kernels
+            # (GH#123): each used output of an op that returns new tensors is
+            # held in the layout V4 inferred, which the client shares.
+            # lay = (strides, whether the executor may copy into them).
+            fresh = (isinstance(node.op.fn, torch._ops.OpOverload)
+                     and not any(r.alias_info is not None for r in node.op.fn._schema.returns))
+            relayout = cost.relayouts(node, prog.metas)
             for k in range(node.outputs):
                 r = Ref(node.index, k)
                 m = prog.metas[r]
-                outs.append((slot(r), m.dtype, tuple(m.shape), r in prog.last_use))
+                used = r in prog.last_use
+                lay = None
+                if fresh and used:
+                    lay = (m.stride(), relayout and _dense(m))
+                outs.append((slot(r), m.dtype, tuple(m.shape), used, lay))
             native, check = natives.is_native(node.op), validators.has_runtime(node.op)
             uninit, wplan = bool(node.op.flags & FLAG_UNINIT), writes.plan(node.op)
             pre, post = PRE.get(node.op.name), POST.get(node.op.name)
@@ -470,7 +508,7 @@ class Executor:
             fn = node.op.fn._op if isinstance(node.op.fn, torch._ops.OpOverload) else node.op.fn
             # propagate_range sets ranges on integer outputs only (set_range),
             # so a float view or reshape has nothing to propagate.
-            ranged = node.op.name in RANGE_SOURCES and any(dt in validators.INT_DTYPES for _, dt, _, _ in outs)
+            ranged = node.op.name in RANGE_SOURCES and any(o[1] in validators.INT_DTYPES for o in outs)
             if (outs and not (native or check or uninit or ranged)
                     and wplan is None and pre is None and post is None):
                 # A simple node: nothing to do around the kernel but the
@@ -558,7 +596,7 @@ class Executor:
                                     pos[key] = v
                             out = fn(*pos, **kw)
                         if kind_ == SIMPLE:
-                            s, dt, shape, used = outs
+                            s, dt, shape, used, lay = outs
                             if not isinstance(out, Tensor):
                                 flat = [x for x in tree_flatten(out)[0] if isinstance(x, Tensor)]
                                 if len(flat) != 1:
@@ -570,17 +608,21 @@ class Executor:
                                 raise ReflopError(cpb.ERROR_INTERNAL, f"{node.op.name}: output is {out.dtype}"
                                                   f"{list(out.shape)}, validated {dt}{list(shape)}", E3,
                                                   node.index, node.op.id)
+                            if lay is not None and out.stride() != lay[0]:
+                                out = _relayout(node, out, lay)
                             env[s] = out
                         else:
                             flat = _tensors(out)
                             if len(flat) != len(outs):
                                 raise ReflopError(cpb.ERROR_INTERNAL, f"{node.op.name}: produced {len(flat)} "
                                                   f"outputs, validated {len(outs)}", E3, node.index, node.op.id)
-                            for t, (s, dt, shape, used) in zip(flat, outs):
+                            for t, (s, dt, shape, used, lay) in zip(flat, outs):
                                 if used and (t.dtype != dt or t.shape != shape):
                                     raise ReflopError(cpb.ERROR_INTERNAL, f"{node.op.name}: output is {t.dtype}"
                                                       f"{list(t.shape)}, validated {dt}{list(shape)}", E3,
                                                       node.index, node.op.id)
+                                if lay is not None and t.stride() != lay[0]:
+                                    t = _relayout(node, t, lay)
                                 env[s] = t
                         for f in free:
                             env[f] = None
@@ -618,7 +660,7 @@ class Executor:
                         propagate_range(node, pos, flat)
                     if post is not None:
                         post(node, pos, kw, flat)
-                    for t, (s, dt, shape, used) in zip(flat, outs):
+                    for t, (s, dt, shape, used, lay) in zip(flat, outs):
                         # V4 gives every output the shape and dtype the device's
                         # kernel returns (outmeta.py). Anything consumed must
                         # match; an unused output that does not is never read.
@@ -626,6 +668,8 @@ class Executor:
                             raise ReflopError(cpb.ERROR_INTERNAL, f"{node.op.name}: output is {t.dtype}"
                                               f"{list(t.shape)}, validated {dt}{list(shape)}", E3,
                                               node.index, node.op.id)
+                        if lay is not None and t.stride() != lay[0]:
+                            t = _relayout(node, t, lay)
                         if uninit:
                             t.zero_()  # never return stale memory (I13)
                         env[s] = t
