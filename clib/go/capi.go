@@ -95,6 +95,9 @@ func newID() uint64 {
 
 //export reflop_connect
 func reflop_connect(server *C.char, device *C.char, out *C.reflop_session) C.int {
+	if out == nil {
+		return fail(errNullOut)
+	}
 	srv, dev := "", "auto"
 	if server != nil {
 		srv = C.GoString(server)
@@ -133,6 +136,10 @@ type badErr string
 func (e badErr) Error() string { return "invalid " + string(e) + " handle" }
 func errBad(what string) error { return badErr(what) }
 
+// errNullOut is checked before any work: a NULL out found after a connect,
+// upload or register would leave a session or handle nobody can name.
+var errNullOut = errors.New("out is NULL")
+
 const maxDims = 64
 
 func meta(dtype C.reflop_dtype, ndim C.int, shape *C.int64_t) (*pb.TensorMeta, error) {
@@ -153,6 +160,9 @@ func meta(dtype C.reflop_dtype, ndim C.int, shape *C.int64_t) (*pb.TensorMeta, e
 //export reflop_upload
 func reflop_upload(s C.reflop_session, dtype C.reflop_dtype, ndim C.int, shape *C.int64_t, data unsafe.Pointer,
 	nbytes C.size_t, out *C.reflop_handle) C.int {
+	if out == nil {
+		return fail(errNullOut)
+	}
 	c, found := sess(s)
 	if !found {
 		return fail(errBad("session"))
@@ -293,7 +303,13 @@ func reflop_op_begin(g C.reflop_graph, op *C.char) C.int {
 
 //export reflop_arg_tensor
 func reflop_arg_tensor(g C.reflop_graph, v C.reflop_value) C.int {
-	return withGraph(g, func(b *builder) error { return b.push(&pb.Arg{Value: &pb.Arg_Tensor{Tensor: ref(gv(v))}}) })
+	return withGraph(g, func(b *builder) error {
+		r, err := ref(gv(v))
+		if err != nil {
+			return err
+		}
+		return b.push(&pb.Arg{Value: &pb.Arg_Tensor{Tensor: r}})
+	})
 }
 
 //export reflop_arg_tensors
@@ -304,7 +320,11 @@ func reflop_arg_tensors(g C.reflop_graph, vs *C.reflop_value, n C.int) C.int {
 	return withGraph(g, func(b *builder) error {
 		l := &pb.TensorList{}
 		for _, v := range unsafe.Slice(vs, int(n)) {
-			l.Items = append(l.Items, ref(gv(v)))
+			r, err := ref(gv(v))
+			if err != nil {
+				return err
+			}
+			l.Items = append(l.Items, r)
 		}
 		return b.push(&pb.Arg{Value: &pb.Arg_Tensors{Tensors: l}})
 	})
@@ -376,13 +396,15 @@ func reflop_graph_output(g C.reflop_graph, v C.reflop_value, dtype C.reflop_dtyp
 		if err != nil {
 			return err
 		}
-		b.output(gv(v), m)
-		return nil
+		return b.output(gv(v), m)
 	})
 }
 
 //export reflop_register
 func reflop_register(s C.reflop_session, g C.reflop_graph, out *C.reflop_graph_id) C.int {
+	if out == nil {
+		return fail(errNullOut)
+	}
 	c, found := sess(s)
 	if !found {
 		return fail(errBad("session"))

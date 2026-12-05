@@ -32,6 +32,11 @@ size_t n;
 reflop_fetch(s, out[0], c, sizeof c, &n);
 ```
 
+Every call returns 0 on success, and `reflop_last_error()` says why one
+failed; the example skips the checks for brevity. `reflop_graph_input`
+returns a value with `node < -1` on error, and every call that takes that
+value refuses it.
+
 The C++ header wraps the same calls:
 
 ```cpp

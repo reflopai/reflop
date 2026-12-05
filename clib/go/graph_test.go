@@ -11,7 +11,13 @@ import (
 	pb "github.com/reflopai/reflop/pkg/reflopv1"
 )
 
-func tensorArg(v value) *pb.Arg { return &pb.Arg{Value: &pb.Arg_Tensor{Tensor: ref(v)}} }
+func tensorArg(v value) *pb.Arg {
+	r, err := ref(v)
+	if err != nil {
+		panic(err)
+	}
+	return &pb.Arg{Value: &pb.Arg_Tensor{Tensor: r}}
+}
 
 func mustNoErr(t *testing.T, err error) {
 	t.Helper()
@@ -120,5 +126,24 @@ func TestPinnedHostArgs(t *testing.T) {
 	}
 	if _, err := pinnedHostArgs(&serverEntry{Fingerprint: fp, SSHHostKeys: []string{"ssh-ed25519 AAAAB3NzaC1yc2EAAAADAQAB"}}); err == nil {
 		t.Fatal("key whose type does not match its data accepted")
+	}
+}
+
+// reflop_graph_input returns node -2 on error. It used to read as graph
+// input 0, so an unchecked failure built a graph that used the wrong tensor.
+func TestErrorValueIsRefused(t *testing.T) {
+	bad := value{node: -2}
+	if _, err := ref(bad); err == nil {
+		t.Fatal("ref took node -2")
+	}
+	b := newBuilder()
+	if err := b.output(bad, &pb.TensorMeta{Dtype: pb.DType_DTYPE_FLOAT32}); err == nil {
+		t.Fatal("output took node -2")
+	}
+	if len(b.g.Outputs) != 0 || len(b.g.OutputMeta) != 0 {
+		t.Fatal("a refused output was recorded")
+	}
+	if r, err := ref(value{node: -1, index: 3}); err != nil || r.GetGraphInput() != 3 {
+		t.Fatalf("graph input 3: %v, %v", r, err)
 	}
 }

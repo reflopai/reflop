@@ -45,11 +45,17 @@ func (b *builder) input(meta *pb.TensorMeta) value {
 	return value{-1, uint32(len(b.g.Inputs) - 1)}
 }
 
-func ref(v value) *pb.ValueRef {
-	if v.node < 0 {
-		return &pb.ValueRef{Ref: &pb.ValueRef_GraphInput{GraphInput: v.index}}
+// ref turns a value into a reference. node is -1 for a graph input and the
+// node index otherwise; anything below -1 is the error value
+// reflop_graph_input returns, which would otherwise read as input 0.
+func ref(v value) (*pb.ValueRef, error) {
+	switch {
+	case v.node < -1:
+		return nil, fmt.Errorf("invalid value (node %d): reflop_graph_input failed", v.node)
+	case v.node == -1:
+		return &pb.ValueRef{Ref: &pb.ValueRef_GraphInput{GraphInput: v.index}}, nil
 	}
-	return &pb.ValueRef{Ref: &pb.ValueRef_NodeOutput{NodeOutput: &pb.NodeOutput{Node: uint32(v.node), Output: v.index}}}
+	return &pb.ValueRef{Ref: &pb.ValueRef_NodeOutput{NodeOutput: &pb.NodeOutput{Node: uint32(v.node), Output: v.index}}}, nil
 }
 
 func (b *builder) begin(name string) error {
@@ -108,7 +114,12 @@ func (b *builder) end() (value, error) {
 	return value{int32(len(b.g.Nodes) - 1), 0}, nil
 }
 
-func (b *builder) output(v value, meta *pb.TensorMeta) {
-	b.g.Outputs = append(b.g.Outputs, ref(v))
+func (b *builder) output(v value, meta *pb.TensorMeta) error {
+	r, err := ref(v)
+	if err != nil {
+		return err
+	}
+	b.g.Outputs = append(b.g.Outputs, r)
 	b.g.OutputMeta = append(b.g.OutputMeta, meta)
+	return nil
 }

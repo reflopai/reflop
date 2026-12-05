@@ -75,7 +75,18 @@ class Graph {
   ~Graph() { if (g_) reflop_graph_free(g_); }
   Graph(const Graph &) = delete;
   Graph &operator=(const Graph &) = delete;
-  Graph(Graph &&o) noexcept : g_(std::exchange(o.g_, 0)) {}
+  Graph(Graph &&o) noexcept
+      : g_(std::exchange(o.g_, 0)), inputs_(std::exchange(o.inputs_, 0)),
+        outputs_(std::exchange(o.outputs_, 0)) {}
+  Graph &operator=(Graph &&o) noexcept {
+    if (this != &o) {
+      if (g_) reflop_graph_free(g_);
+      g_ = std::exchange(o.g_, 0);
+      inputs_ = std::exchange(o.inputs_, 0);
+      outputs_ = std::exchange(o.outputs_, 0);
+    }
+    return *this;
+  }
 
   reflop_value input(reflop_dtype dt, std::vector<int64_t> shape) {
     reflop_value v = reflop_graph_input(g_, dt, static_cast<int>(shape.size()), shape.data());
@@ -114,11 +125,19 @@ class Session {
     return h;
   }
 
+  // The size comes from the server: refuse one that is not a whole number of
+  // T, and pass the vector's real capacity, never the size reported.
   template <typename T> std::vector<T> fetch(reflop_handle h) {
     size_t n = 0;
     check(reflop_fetch(s_, h, nullptr, 0, &n));
+    if (n % sizeof(T) != 0)
+      throw Error("reflop: the tensor has " + std::to_string(n) + " bytes, not a whole number of " +
+                  std::to_string(sizeof(T)) + "-byte elements");
     std::vector<T> out(n / sizeof(T));
-    check(reflop_fetch(s_, h, out.data(), n, &n));
+    const size_t cap = out.size() * sizeof(T);
+    check(reflop_fetch(s_, h, out.data(), cap, &n));
+    if (n != cap)
+      throw Error("reflop: the tensor changed size between the size query and the fetch");
     return out;
   }
 

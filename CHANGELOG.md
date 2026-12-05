@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-Fixes in the client and the daemon. The Guest protocol is unchanged; every
-0.6 and 0.5 client works with this daemon.
+Fixes in the client, the daemon and libreflop. The Guest protocol is
+unchanged; every 0.6 and 0.5 client works with this daemon.
 
 - `model.to(reflop_device)` split a parameter shared by two modules, such
   as a language model's tied embedding and output weights, into one
@@ -44,6 +44,23 @@ Fixes in the client and the daemon. The Guest protocol is unchanged; every
   `reflop` user did not exist, and left root-owned files in the service's
   directories. It now refuses and says to run `sudo reflopd install
   --system`. `reflopd doctor` flags root at Level 1 too.
+- libreflop: `reflop::Session::fetch<T>` wrote past its vector when the
+  server reported a size that is not a whole number of `T`, and trusted a
+  size that changed between the size query and the fetch. It now throws in
+  both cases and passes the vector's real size as the capacity (ADR-093).
+- libreflop: an upload chunk size from the server above 2^63 crashed the
+  host program, and one above a frame failed every large upload. Only
+  sizes an honest reflopd can send (4 KiB to half a frame) are used; others
+  fall back to 4 MiB (ADR-093).
+- libreflop: `reflop_connect`, `reflop_upload` and `reflop_register` with a
+  NULL `out` crashed after doing the work. They now return -1 first.
+- libreflop: the error value of `reflop_graph_input` (`node` -2) was read as
+  graph input 0, so an unchecked failure built a graph on the wrong tensor.
+  `reflop_arg_tensor`, `reflop_arg_tensors` and `reflop_graph_output` now
+  refuse it (ADR-093).
+- libreflop: moving a `reflop::Graph` dropped its input and output counts,
+  so `Session::run` asked for no outputs. Move assignment now exists and
+  frees the graph it replaces.
 
 ## 0.6.3 (2026-12-05)
 

@@ -33,8 +33,18 @@ $(BUILD)/mlp_forward: examples/mlp_forward.cpp include/reflop.hpp $(BUILD)/libre
 $(BUILD)/test_lasterror: tests/lasterror.c $(BUILD)/libreflop.so
 	$(CC) $(CFLAGS) -pthread -o $@ $< $(LDFLAGS) -lpthread
 
-test: $(BUILD)/test_lasterror
+$(BUILD)/test_api: tests/api.cpp include/reflop.hpp $(BUILD)/libreflop.so
+	$(CXX) $(CXXFLAGS) -o $@ $< $(LDFLAGS)
+
+# Links a stub reflop_fetch instead of libreflop.
+$(BUILD)/test_hpp_fetch: tests/hpp_fetch.cpp include/reflop.hpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) -o $@ $<
+
+test: $(BUILD)/test_lasterror $(BUILD)/test_api $(BUILD)/test_hpp_fetch
 	$(BUILD)/test_lasterror
+	$(BUILD)/test_api
+	$(BUILD)/test_hpp_fetch
 
 check: all
 	$(BUILD)/matmul

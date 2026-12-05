@@ -4041,3 +4041,40 @@ Owner's authorized_keys, and sshd ignores what the Guest asks to run
 they did; Level 1 SSH Guests need a new invite. An Owner who runs `sudo
 reflopd --system` before the system install gets an error instead of
 root-owned state.
+
+## ADR-093: libreflop treats sizes from the server as untrusted
+
+**Context.** libreflop runs inside the Guest's own program, so a fault in
+it crashes that program. Two values it took from the server were used
+unchecked. `reflop::Session::fetch<T>` sized its vector as `n / sizeof(T)`
+but passed `n` as the capacity, so a size that is not a whole number of
+`T` let the second fetch write past the vector. The upload chunk size in
+the server's limits was converted to `int` as it came: a value of 2^63 or
+more turned negative and panicked the upload loop. Separately,
+`reflop_graph_input` returns `node` -2 on error, and every call that takes
+a `reflop_value` read any negative node as graph input 0.
+
+**Decision.**
+
+- `fetch<T>` throws when the reported size is not a multiple of
+  `sizeof(T)`, passes the vector's byte size as the capacity, and throws
+  when the fetch returns another size than the query did.
+- The client uses the server's upload chunk size only within what reflopd's
+  own config accepts, 4 KiB to half of the 64 MiB frame. Any other value
+  falls back to the 4 MiB default.
+- `node` -1 is a graph input and `node` >= 0 a node output; anything below
+  -1 is an error value, refused by `reflop_arg_tensor`, `reflop_arg_tensors`
+  and `reflop_graph_output`. `reflop.h` documents it.
+
+**Alternatives.** Failing the connect on an out-of-range chunk size: safer
+against a misconfigured server, but a correct client has no use for the
+value beyond picking a chunk, and the default always works. Resizing the
+vector when the second fetch returns fewer bytes: hides a server that
+reports one size and sends another. Changing the error value to a
+separate flag in `reflop_value`: breaks the C ABI for a check callers can
+already make.
+
+**Consequences.** A hostile or broken server can make a fetch or a graph
+fail but can no longer corrupt the Guest's memory through these paths. A
+caller that ignored a failed `reflop_graph_input` now gets an error at the
+next call instead of a graph that silently uses input 0.
