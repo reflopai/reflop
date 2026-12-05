@@ -3851,3 +3851,39 @@ nodes with non-contiguous inputs are those V5 counts; if the Owner
 disables `aten.as_strided`, a channels_last handle is bound directly and a
 convolution on it fails rather than diverging. Checking strides costs
 about 60 ns per output.
+
+## ADR-089: reflop update installs the signed wheel and moves nothing else
+
+**Context.** Outside a uv project, `reflop update` installed the release's
+wheel after checking it against the signed `checksums.txt`, except for a uv
+tool, which reinstalled `reflop==X` from PyPI. In an activated venv with uv on PATH it ran
+`uv pip install --upgrade <wheel>`; uv's `--upgrade` is eager, unlike pip's
+default, and moved every dependency to its newest release (PyPI's torch over
+the Guest's CUDA or CPU build). Version checks dropped pre-release
+suffixes, so `0.7.0-rc1` counted as `0.7.0`.
+
+**Decision.**
+
+- A uv tool installs the release's wheel after checking it, from a file
+  kept in `$XDG_DATA_HOME/reflop/wheels` (`~/.local/share/...`, mode 0700),
+  as every other install that is not a uv project does. The tool's receipt
+  points at the file, so `uv tool upgrade --reinstall` keeps working; other
+  versions' wheels are removed after a successful install.
+- `uv pip install` gets no `--upgrade`: a newer wheel file replaces the
+  installed reflop on its own, and dependencies move only when the new
+  release needs newer ones, as with pip.
+- Versions are ordered as semver orders them (`0.7.0-rc.2 < 0.7.0-rc.10 <
+  0.7.0`, build metadata ignored) in both `reflop update` and `reflopd
+  update`. A `git describe` suffix (`v0.6.2-3-gabc[-dirty]`) counts as
+  commits after its tag, so a development `reflopd` is not "updated" back
+  to the tag it was built from.
+
+**Alternatives.** Installing from a temporary file, as the fallback for a
+release not yet on PyPI did: `uv tool upgrade --reinstall` and `--all`
+then fail for reflop once the file is gone. `--upgrade-package reflop`
+instead of no `--upgrade`: the same result with one more flag.
+
+**Consequences.** `uv tool list` shows reflop installed from a local file.
+`uv tool upgrade reflop` did not move to new releases before either (the
+receipt pinned `==X`); `reflop update` is the way to update. About one
+wheel's size stays on disk.

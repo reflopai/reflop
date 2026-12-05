@@ -9,6 +9,7 @@ package selfupdate
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -261,12 +262,21 @@ func firstLine(s string) string {
 	return s
 }
 
-// Version is a parsed release version (pre-release suffixes ignored).
-type Version struct{ Major, Minor, Patch int }
+// Version is a parsed version: a release, a pre-release ("0.7.0-rc1",
+// below 0.7.0 as in semver), or a `git describe` build ("v0.6.2-3-gabc",
+// Dev commits after its tag, so above it).
+type Version struct {
+	Major, Minor, Patch int
+	Pre                 string
+	Dev                 int
+}
 
-var versionRe = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)`)
+var (
+	versionRe  = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$`)
+	describeRe = regexp.MustCompile(`^(?:(.*)-)?(\d+)-g[0-9a-f]{4,}$`)
+)
 
-// Parse reads "v0.2.6", "0.2.6", "v0.2.6-3-gabc-dirty", ...
+// Parse reads "v0.2.6", "0.2.6", "v0.7.0-rc1", "v0.2.6-3-gabc-dirty", ...
 func Parse(s string) (Version, bool) {
 	m := versionRe.FindStringSubmatch(strings.TrimSpace(s))
 	if m == nil {
@@ -275,7 +285,14 @@ func Parse(s string) (Version, bool) {
 	a, _ := strconv.Atoi(m[1])
 	b, _ := strconv.Atoi(m[2])
 	c, _ := strconv.Atoi(m[3])
-	return Version{a, b, c}, true
+	v := Version{Major: a, Minor: b, Patch: c}
+	pre := strings.TrimSuffix(strings.TrimSuffix(m[4], "dirty"), "-")
+	if d := describeRe.FindStringSubmatch(pre); d != nil {
+		pre = d[1]
+		v.Dev, _ = strconv.Atoi(d[2])
+	}
+	v.Pre = pre
+	return v, true
 }
 
 // Less reports whether v is older than w.
@@ -286,7 +303,51 @@ func (v Version) Less(w Version) bool {
 	if v.Minor != w.Minor {
 		return v.Minor < w.Minor
 	}
-	return v.Patch < w.Patch
+	if v.Patch != w.Patch {
+		return v.Patch < w.Patch
+	}
+	if c := comparePre(v.Pre, w.Pre); c != 0 {
+		return c < 0
+	}
+	return v.Dev < w.Dev
 }
 
-func (v Version) String() string { return fmt.Sprintf("%d.%d.%d", v.Major, v.Minor, v.Patch) }
+// comparePre orders pre-release suffixes as semver does: none is highest;
+// dot-separated fields compare numerically when both are numbers, a number
+// is below a word, and a shorter list of equal fields is lower.
+func comparePre(a, b string) int {
+	if a == b {
+		return 0
+	}
+	if a == "" {
+		return 1
+	}
+	if b == "" {
+		return -1
+	}
+	fa, fb := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < len(fa) && i < len(fb); i++ {
+		na, errA := strconv.Atoi(fa[i])
+		nb, errB := strconv.Atoi(fb[i])
+		switch {
+		case errA == nil && errB == nil:
+			if na != nb {
+				return cmp.Compare(na, nb)
+			}
+		case errA == nil:
+			return -1
+		case errB == nil:
+			return 1
+		case fa[i] != fb[i]:
+			return strings.Compare(fa[i], fb[i])
+		}
+	}
+	return cmp.Compare(len(fa), len(fb))
+}
+
+func (v Version) String() string {
+	if v.Pre != "" {
+		return fmt.Sprintf("%d.%d.%d-%s", v.Major, v.Minor, v.Patch, v.Pre)
+	}
+	return fmt.Sprintf("%d.%d.%d", v.Major, v.Minor, v.Patch)
+}
