@@ -119,15 +119,17 @@ func reflop_connect(server *C.char, device *C.char, out *C.reflop_session) C.int
 
 //export reflop_close
 func reflop_close(s C.reflop_session) C.int {
-	c, found := sess(s)
+	// Forget the handle first: a second close, or a call that starts after
+	// this one, gets "invalid session handle". Calls already running finish
+	// before the close is sent, or fail with "the session is closed".
+	mu.Lock()
+	c, found := sessions[uint64(s)]
+	delete(sessions, uint64(s))
+	mu.Unlock()
 	if !found {
 		return fail(errBad("session"))
 	}
-	c.call(&pb.Envelope{Body: &pb.Envelope_CloseSession{CloseSession: &pb.CloseSession{}}})
-	c.rw.Close()
-	mu.Lock()
-	delete(sessions, uint64(s))
-	mu.Unlock()
+	c.closeSession()
 	return ok()
 }
 
@@ -279,7 +281,9 @@ func reflop_graph_input(g C.reflop_graph, dtype C.reflop_dtype, ndim C.int, shap
 		fail(err)
 		return C.reflop_value{node: -2}
 	}
+	b.mu.Lock()
 	v := b.input(m)
+	b.mu.Unlock()
 	return C.reflop_value{node: C.int32_t(v.node), index: C.uint32_t(v.index)}
 }
 
@@ -288,7 +292,10 @@ func withGraph(g C.reflop_graph, f func(*builder) error) C.int {
 	if !found {
 		return fail(errBad("graph"))
 	}
-	if err := f(b); err != nil {
+	b.mu.Lock()
+	err := f(b)
+	b.mu.Unlock()
+	if err != nil {
 		return fail(err)
 	}
 	return ok()
@@ -413,10 +420,16 @@ func reflop_register(s C.reflop_session, g C.reflop_graph, out *C.reflop_graph_i
 	if !found {
 		return fail(errBad("graph"))
 	}
-	if p := b.top(); p != nil {
+	b.mu.Lock()
+	p := b.top()
+	var gr *pb.Graph
+	if p == nil {
+		gr = proto.Clone(b.g).(*pb.Graph)
+	}
+	b.mu.Unlock()
+	if p != nil {
 		return fail(fmt.Errorf("%s is still open: call reflop_op_end before reflop_register", p.op.Name))
 	}
-	gr := proto.Clone(b.g).(*pb.Graph)
 	gr.Device = c.device
 	for _, n := range gr.Nodes {
 		for _, a := range n.Args {

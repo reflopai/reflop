@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/reflopai/reflop/pkg/opset"
 	pb "github.com/reflopai/reflop/pkg/reflopv1"
@@ -26,6 +27,7 @@ type pending struct {
 // g.op("inner")...end()). Arguments go to the innermost open node; a node is
 // appended when it ends, so inner nodes precede the nodes that use them.
 type builder struct {
+	mu      sync.Mutex // held by every reflop_* call on this builder
 	g       *pb.Graph
 	open    []*pending
 	outputs []value
