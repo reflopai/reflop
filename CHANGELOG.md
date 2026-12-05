@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+Client fixes. The protocol and the worker are unchanged.
+
+- `model.to(reflop_device)` split a parameter shared by two modules, such
+  as a language model's tied embedding and output weights, into one
+  parameter per module, and the copies trained apart: silently wrong
+  results. Moving back to the CPU split it the same way. A shared
+  parameter now stays one parameter in both directions, and it is uploaded
+  once (ADR-090).
+- On a session opened with `numerics={"deterministic": True}` on a GPU,
+  `F.interpolate` (bilinear, trilinear, bicubic), `F.pad(mode="replicate")`
+  and `F.max_pool3d(return_indices=True)` recorded the fused kernel, whose
+  backward adds with atomics and does not repeat. They now record the
+  deterministic decomposition native PyTorch takes on CUDA, so results
+  repeat and match native training (ADR-090).
+- The live suite's a15 reference runs LSTM and GRU without cuDNN, as
+  reFLOP's worker does, and compares like with like.
+
 ## 0.6.3 (2026-12-05)
 
 Fixes in the client, the worker and the updaters. Update both the daemon

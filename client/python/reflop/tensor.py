@@ -28,6 +28,7 @@ from . import _backward
 from . import _opset_generated as opset
 from . import _outmeta_generated as outmeta
 from . import attention as _attention
+from . import determinism as _determinism
 from . import rnn as _rnn
 from ._pb import graph_pb2 as gpb
 from .errors import ReflopError
@@ -226,6 +227,10 @@ class RemoteTensor(torch.Tensor):
         try:
             if func in _rnn.FUNCS:
                 r = _rnn.call(sess, func, args, kwargs)
+                if r is not NotImplemented:
+                    return r
+            if func in _determinism.FUNCS and _determinism.wanted(sess):
+                r = _determinism.call(func, args, kwargs)
                 if r is not NotImplemented:
                     return r
             return torch._C._disabled_torch_function_impl(func, types, args, kwargs)

@@ -905,6 +905,10 @@ Does not work:
 GPU results can differ from your CPU's in the last bits (TF32 is on for
 convolutions by default, and some GPU kernels are not deterministic).
 
+`model.to(dev)` keeps a parameter shared by two modules (tied embedding and
+output weights) as one parameter, as on CUDA, and so does moving it back.
+The parameters are new objects, so make the optimizer after the move.
+
 `x.to(dev)` of a CPU tensor that is not contiguous (a transpose, a slice, a
 channels_last tensor) gives a contiguous reFLOP tensor, as if you had called
 `.contiguous()` first, and its `stride()` says so. Pass `memory_format=` to
@@ -930,10 +934,16 @@ compare a reFLOP run with a native one, run the native code with the same
 settings; `reflop.numerics()` reports them. A server-CPU run also rounds
 like a native one only with the same number of threads (PyTorch's default
 on the Owner) and on the same CPU architecture. On the GPU, BatchNorm runs
-on PyTorch's own CUDA kernel, where native PyTorch picks cuDNN's; the two
-differ in the last bits, so compare with
-`torch.backends.cudnn.flags(enabled=False)` around the native BatchNorm
-layers.
+on PyTorch's own CUDA kernel, where native PyTorch picks cuDNN's, and
+LSTM and GRU run their steps on the server with matmuls that follow
+`tf32_matmul` (see [Recurrent layers](#recurrent-layers)), where cuDNN's
+RNNs follow `tf32_cudnn`. Compare with `torch.backends.cudnn.flags(enabled=False)`
+around the native BatchNorm and recurrent layers.
+
+With `deterministic` on a GPU session, `F.interpolate` (bilinear,
+trilinear, bicubic), `F.pad(mode="replicate")` and
+`F.max_pool3d(return_indices=True)` run the slower deterministic
+decompositions that native PyTorch uses on CUDA, so their backward repeats.
 
 An in-process session (`local=`) sets these switches for each of its
 requests and puts yours back afterwards, so it does not change the

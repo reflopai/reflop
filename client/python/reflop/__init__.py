@@ -40,6 +40,10 @@ from .device import register_early as _register_early  # noqa: E402
 
 _register_early()
 
+from ._tied import install as _install_tied  # noqa: E402
+
+_install_tied()
+
 __all__ = [
     "device", "numerics", "capture", "CaptureError", "fetch", "placement", "seed", "step_boundary", "synchronize", "close", "stats", "usage",
     "save", "load", "snapshots", "delete_snapshot", "checkpoint_tag", "checkpoint_state", "recover", "resume",
