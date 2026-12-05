@@ -427,13 +427,51 @@ func (s *Server) control(ctx context.Context, req ControlRequest) (any, error) {
 // suspend.LockTimeout, a driver without the API) is killed, as before; its
 // last checkpoint stays recoverable.
 func (s *Server) Pause(now bool, by string) PauseResult {
-	s.paused.Store(true)
+	seq := s.decidePause()
 	s.events.publish(pb.Event_KIND_PAUSED, "the Owner paused GPU sharing; queued work resumes later")
 	s.audit.Write(audit.Record{Identity: "owner", Event: "pause", Fields: map[string]any{"now": now, "by": by}})
 	if !now {
 		return PauseResult{}
 	}
-	return s.suspendAll(true, "the Owner paused GPU sharing now (pause --now)")
+	return s.suspendAll(seq, true, "the Owner paused GPU sharing now (pause --now)")
+}
+
+// Pause and resume decisions come from the control socket and from the
+// monitor's auto-yield, and the work that carries one out (suspending or
+// resuming workers) can take seconds. Each decision takes a number in
+// order; the work runs under suspendMu, one at a time, and skips a decision
+// that a newer opposite one has overtaken. The newest decision always wins,
+// whichever order the work runs in.
+
+// decidePause records a pause. New executes are held from now on.
+func (s *Server) decidePause() uint64 {
+	s.pauseMu.Lock()
+	defer s.pauseMu.Unlock()
+	s.decision++
+	s.lastPause = s.decision
+	s.paused.Store(true)
+	return s.decision
+}
+
+// decideResume records a resume. Execution stays paused until resume(seq)
+// has brought suspended workers back.
+func (s *Server) decideResume() uint64 {
+	s.pauseMu.Lock()
+	defer s.pauseMu.Unlock()
+	s.decision++
+	s.lastResume = s.decision
+	return s.decision
+}
+
+// overtaken says whether a decision newer than seq has replaced it: a
+// pause for a resume, a resume for a pause.
+func (s *Server) overtaken(seq uint64, resume bool) bool {
+	s.pauseMu.Lock()
+	defer s.pauseMu.Unlock()
+	if resume {
+		return s.lastPause > seq
+	}
+	return s.lastResume > seq
 }
 
 // PauseResult is what `reflopd pause --now` reports.
@@ -444,11 +482,17 @@ type PauseResult struct {
 	Notes     []string `json:"notes,omitempty"`
 }
 
-// suspendAll suspends every running GPU session. With kill, a session that
-// cannot be suspended is ended (pause --now); without, it keeps running
-// paused (auto-yield).
-func (s *Server) suspendAll(kill bool, why string) PauseResult {
+// suspendAll carries out the pause decision seq: it suspends every running
+// GPU session. With kill, a session that cannot be suspended is ended
+// (pause --now); without, it keeps running paused (auto-yield). It does
+// nothing when a resume came after seq.
+func (s *Server) suspendAll(seq uint64, kill bool, why string) PauseResult {
+	s.suspendMu.Lock()
+	defer s.suspendMu.Unlock()
 	var res PauseResult
+	if s.overtaken(seq, false) {
+		return res
+	}
 	sessions := s.allSessions()
 	procMem, smiOK := gpu.ProcessMemory()
 	headroom := uint64(0)
@@ -577,7 +621,17 @@ func (s *Server) suspendHelper(sess *Session) suspend.Helper {
 	return h
 }
 
-// resumeSuspended brings suspended workers back before held work is released.
+// resumeWorker thaws a frozen worker or moves a suspended worker's memory
+// back to the GPU (a variable for tests).
+var resumeWorker = func(s *Server, sess *Session, frozen bool) error {
+	if frozen {
+		return sess.worker.Freeze(false)
+	}
+	return s.suspendHelper(sess).Resume(sess.worker.PID())
+}
+
+// resumeSuspended brings suspended workers back before held work is
+// released. s.suspendMu is held, so no suspend is in flight.
 func (s *Server) resumeSuspended() {
 	var wg sync.WaitGroup
 	for _, sess := range s.allSessions() {
@@ -593,12 +647,7 @@ func (s *Server) resumeSuspended() {
 			sess.mu.Lock()
 			frozen := sess.frozen
 			sess.mu.Unlock()
-			var err error
-			if frozen {
-				err = sess.worker.Freeze(false)
-			} else {
-				err = s.suspendHelper(sess).Resume(sess.worker.PID())
-			}
+			err := resumeWorker(s, sess, frozen)
 			sess.mu.Lock()
 			sess.suspended, sess.frozen = false, false
 			now := time.Now()
@@ -618,13 +667,32 @@ func (s *Server) resumeSuspended() {
 }
 
 // Resume brings suspended workers back and releases queued work.
-func (s *Server) Resume(by string) {
-	s.resumeSuspended()
-	s.paused.Store(false)
+func (s *Server) Resume(by string) { s.resumeSharing(s.decideResume(), by) }
+
+// resumeSharing carries out the resume decision seq. It waits for a suspend in
+// flight (ADR-030: a suspended worker comes back, it is not ended) and does
+// nothing when a pause came after seq. Each session's held requests are
+// released on their own goroutine: a worker that does not read must not
+// hold up the others or the caller.
+func (s *Server) resumeSharing(seq uint64, by string) {
+	s.suspendMu.Lock()
+	stale := s.overtaken(seq, true)
+	if !stale {
+		s.resumeSuspended()
+		s.pauseMu.Lock()
+		if stale = s.lastPause > seq; !stale {
+			s.paused.Store(false)
+		}
+		s.pauseMu.Unlock()
+	}
+	s.suspendMu.Unlock()
+	s.audit.Write(audit.Record{Identity: "owner", Event: "resume", Fields: map[string]any{"by": by, "superseded": stale}})
+	if stale {
+		return
+	}
 	s.events.publish(pb.Event_KIND_RESUMED, "GPU sharing resumed")
-	s.audit.Write(audit.Record{Identity: "owner", Event: "resume", Fields: map[string]any{"by": by}})
 	for _, sess := range s.allSessions() {
-		sess.release()
+		go sess.release()
 	}
 }
 

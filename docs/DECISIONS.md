@@ -3944,3 +3944,57 @@ such sessions. The client depends on private `torch._decomp` names
 (`_upsample_linear`, `upsample_bicubic2d_default`, `_replication_pad`,
 `max_pool3d_with_indices`); the tests catch a rename.
 
+
+## ADR-091: pause and resume decisions are ordered, and the monitor never waits on a worker
+
+**Context.** Pause, resume and auto-yield had four bugs, found in a sweep.
+The GPU monitor ran resume and the release of held requests itself, and
+both send to the worker with a blocking write that has no deadline, as did
+the monitor's stats request. One worker that stopped reading its control
+socket stopped auto-yield and rail checks for every session. A `resume`
+could run while a `pause --now` was still suspending workers: it resumed a
+worker the suspend was about to lock, which ended that session (against
+ADR-030), or a late suspend left a worker locked while reflopd showed
+nothing paused. A Guest that lost its connection mid-upload left its held
+requests queued and its partial upload buffered in the worker, counted
+against the host budget, until the session ended. And a snapshot reply
+meant for a connection that had gone could be sent on the Guest's new
+connection.
+
+**Decision.**
+
+- Every pause and resume, manual or from auto-yield, takes a number under a
+  short lock (`pauseMu`) when it is decided. The slow part (suspend or
+  resume of the workers) runs under a second lock (`suspendMu`), one at a
+  time. The newest decision wins: a resume skips its work if a newer pause
+  exists, checked before the workers are resumed and again before `paused`
+  is cleared; a suspend skips if a newer resume exists. The audit log
+  records a skipped resume as superseded.
+- The monitor only decides. Suspend, resume and release run in goroutines,
+  release one per session, and a session has at most one releaser at a
+  time. A release stops when reflopd is paused again and keeps the rest of
+  the held queue. The stats request is sent from a goroutine, one at a time
+  per session; the monitor uses the last stats it has.
+- When a Guest's connection ends, the session drops that connection's held
+  requests, upload streams and routes, and tells the worker to drop the
+  partial uploads with a new internal message, `UploadAbort`. The client
+  already fails every pending request when it loses a connection and only
+  reconnects with nothing pending, so nothing it waits for is lost. A
+  dispatch or snapshot reply for a connection that is no longer the
+  session's current one is dropped.
+
+**Alternatives.** A deadline on every worker write: it bounds the wait but
+still stalls the monitor for the deadline, and a slow but healthy worker
+would be killed. One lock held across the whole of pause and resume: a
+resume would wait behind a suspend that can take seconds per worker, and
+the Owner's newest command would not win. Keeping a gone connection's held
+requests for a reconnect: the client has already failed them, so they
+would run for nobody. Letting the worker time out partial uploads itself:
+the buffer stays counted until then.
+
+**Consequences.** A quick pause, resume, pause leaves reflopd paused, as
+the Owner's last command says, and a resume that a newer pause overtook
+does nothing but log. A stuck worker no longer delays other sessions; it
+is still caught by the existing watchdog. The worker protocol gains
+`UploadAbort`; the worker ships inside reflopd, so the two never differ in
+version. The Guest protocol is unchanged.
