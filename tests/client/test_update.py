@@ -95,6 +95,24 @@ def test_never_downgrades(release, monkeypatch, capsys):
     assert "up to date" in capsys.readouterr().out
 
 
+def test_a_pre_release_updates_to_its_release(release, tmp_path, monkeypatch):
+    calls, _ = release
+    monkeypatch.setattr(sys, "prefix", "/home/u/.local/share/reflop/client-venv")
+    for cur in ("9.9.9-rc1", "9.9.9rc1"):
+        monkeypatch.setattr("reflop.__version__", cur)
+        calls.clear()
+        assert up.update() == 0 and len(calls) == 1
+
+
+def test_version_order():
+    order = ["0.6.2", "0.7.0-alpha", "0.7.0-alpha.1", "0.7.0-alpha.beta", "0.7.0-rc.2", "0.7.0-rc.10",
+             "0.7.0-rc1", "0.7.0", "0.7.1", "0.10.0", "1.0.0"]
+    keys = [up.version_key(v) for v in order]
+    assert keys == sorted(keys) and len(set(keys)) == len(keys)
+    assert up.version_key("v0.7.0+build.1") == up.version_key("0.7.0")
+    assert up.version_key("0.7") is None and up.version_key("dev") is None
+
+
 def test_uv_project_upgrades_the_lock_then_syncs(release, tmp_path, monkeypatch):
     calls, state = release
     proj = uv_project(tmp_path, monkeypatch)
@@ -144,25 +162,30 @@ def test_uv_project_waits_for_pypi(release, tmp_path, monkeypatch):
     assert calls == []
 
 
-def test_uv_tool_reinstalls_from_pypi(release, monkeypatch):
+def test_uv_tool_installs_the_verified_wheel(release, tmp_path, monkeypatch):
+    # The checked file, as for every other install; it stays for
+    # `uv tool upgrade --reinstall`.
     calls, state = release
     monkeypatch.setattr(sys, "prefix", "/home/u/.local/share/uv/tools/reflop")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    wheels = tmp_path / "reflop" / "wheels"
+    wheels.mkdir(parents=True)
+    (wheels / "reflop-0.1.6-py3-none-any.whl").write_bytes(b"old")
+    (wheels / "other.whl").write_bytes(b"x")
     assert up.update() == 0
-    # --refresh-package: uv's cached /simple/reflop/ may predate the release
-    # even though the JSON API already lists it (0.1.8: "there is no version
-    # of reflop==0.1.8").
-    assert calls == [["/usr/bin/uv", "tool", "install", "--force", "--refresh-package", "reflop", "reflop==9.9.9"]]
-    # Before PyPI has the release: the verified wheel from the release.
+    path = wheels / "reflop-9.9.9-py3-none-any.whl"
+    assert calls == [["/usr/bin/uv", "tool", "install", "--force", str(path)]]
+    assert path.read_bytes() == WHEEL
+    assert sorted(f.name for f in wheels.iterdir()) == ["other.whl", path.name]
+    # PyPI is not asked.
     calls.clear()
     state["pypi"] = None
-    assert up.update() == 0
-    assert calls[0][:4] == ["/usr/bin/uv", "tool", "install", "--force"] and calls[0][4].endswith(".whl")
-    # PyPI serving a different file: refused.
+    assert up.update() == 0 and calls == [["/usr/bin/uv", "tool", "install", "--force", str(path)]]
     calls.clear()
-    state["pypi"] = "f" * 64
-    with pytest.raises(RuntimeError, match="does not match"):
+    monkeypatch.setattr(up, "_get", lambda url: b"tampered")
+    with pytest.raises(RuntimeError, match="checksum mismatch"):
         up.update()
-    assert calls == []
+    assert calls == [] and path.read_bytes() == WHEEL
 
 
 def test_plain_venv_installs_the_verified_wheel(release, monkeypatch):
@@ -171,6 +194,9 @@ def test_plain_venv_installs_the_verified_wheel(release, monkeypatch):
     monkeypatch.setenv("VIRTUAL_ENV", "/home/u/proj/.venv")
     assert up.update() == 0
     assert calls[0][:3] == ["/usr/bin/uv", "pip", "install"] and calls[0][-1].endswith("reflop-9.9.9-py3-none-any.whl")
+    # uv's --upgrade is eager: it would move torch, numpy and every other
+    # dependency to its newest release.
+    assert not any(a.startswith("--upgrade") for a in calls[0])
     monkeypatch.setattr(up, "_get", lambda url: b"tampered")
     with pytest.raises(RuntimeError, match="checksum mismatch"):
         up.update()

@@ -997,7 +997,7 @@ with `reflop run`:
 | `reflop doctor` | check torch, its OpenMP runtimes, the key, the config and the connection |
 | `reflop key [--ssh] [--write-file]` | print or export the legacy machine key |
 | `reflop key --ssh --new` | create and print a new public key for a GPU's SSH invite |
-| `reflop update` | update the client to the newest signed release. In a uv project it upgrades `uv.lock` and syncs; elsewhere it installs the release's wheel |
+| `reflop update` | update the client to the newest signed release. In a uv project it upgrades `uv.lock` and syncs; elsewhere it installs the release's verified wheel and leaves your other packages (torch, numpy) as they are unless the new release needs newer ones. A `uv tool` install keeps that wheel in `~/.local/share/reflop/wheels` |
 
 `--server <name>` (or `REFLOP_SERVER`) selects a paired server for any command.
 `REFLOP_DEBUG=1` adds tracebacks and a log of each connection step

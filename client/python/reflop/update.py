@@ -4,8 +4,8 @@ reflop runs in. The release's checksums.txt must carry a valid signature by a
 reflop release key, and every file installed must match it (SEC_SWEEP M4).
 
 How depends on the install: a uv project upgrades uv.lock and syncs (from
-PyPI, after checking the locked hashes), a uv tool reinstalls from PyPI, and
-anything else installs the release's verified wheel."""
+PyPI, after checking the locked hashes); anything else, uv tools included,
+installs the release's verified wheel file (ADR-089)."""
 
 from __future__ import annotations
 
@@ -154,9 +154,18 @@ def _pypi() -> str:
     return check_base_url(v) if v else DEFAULT_PYPI
 
 
-def _vtuple(v: str) -> tuple[int, int, int] | None:
-    m = re.match(r"^(\d+)\.(\d+)\.(\d+)", v)
-    return (int(m[1]), int(m[2]), int(m[3])) if m else None
+_VERSION = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-?([0-9A-Za-z.-]+?))?(?:\+.*)?$")
+
+
+def version_key(v: str) -> tuple | None:
+    """A sort key for a release version, or None. A pre-release sorts below
+    its release and pre-release fields compare as semver says (0.7.0-rc.2 <
+    0.7.0-rc.10 < 0.7.0); build metadata (+...) is ignored."""
+    m = _VERSION.match(v.strip())
+    if not m:
+        return None
+    pre = tuple((0, int(f), "") if f.isdigit() else (1, 0, f) for f in m[4].split(".")) if m[4] else ()
+    return (int(m[1]), int(m[2]), int(m[3]), not pre, pre)
 
 
 def signed_sums(tag: str) -> dict[str, str]:
@@ -222,6 +231,12 @@ def install_kind(prefix: str) -> tuple[str, str | None]:
     return "venv", None
 
 
+def wheel_dir() -> str:
+    """Where a uv tool's wheel is kept: the tool's receipt points at it."""
+    base = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    return os.path.join(base, "reflop", "wheels")
+
+
 def _run(cmd: list[str]) -> int:
     print("reflop: " + " ".join(cmd))
     return subprocess.call(cmd)
@@ -260,6 +275,29 @@ def _update_uv_project(uv: str, proj: str, want: str, sums: dict[str, str]) -> i
     return _run([uv, "sync", "--project", proj, "--inexact"])
 
 
+def _update_uv_tool(uv: str, wheel: str, data: bytes) -> int:
+    """Install the verified wheel as a uv tool from a file in wheel_dir().
+    The file stays, so `uv tool upgrade --reinstall` keeps working.
+    Other versions' wheels go once the install succeeds."""
+    d = wheel_dir()
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=d, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, os.path.join(d, wheel))
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+    r = _run([uv, "tool", "install", "--force", os.path.join(d, wheel)])
+    if r == 0:
+        for name in os.listdir(d):
+            if name != wheel and name.startswith("reflop-") and name.endswith(".whl"):
+                os.unlink(os.path.join(d, name))
+    return r
+
+
 def update(check: bool = False, version: str | None = None) -> int:
     from . import __version__
 
@@ -269,7 +307,7 @@ def update(check: bool = False, version: str | None = None) -> int:
     if not TAG.match(tag):
         raise RuntimeError(f"invalid version {tag!r} (expected e.g. v0.2.6)")
     want = tag[1:]
-    cur, new = _vtuple(__version__), _vtuple(want)
+    cur, new = version_key(__version__), version_key(want)
     if not version and cur and new and cur >= new:
         print(f"reflop {__version__} is up to date (latest release: {want})")
         return 0
@@ -299,31 +337,22 @@ def update(check: bool = False, version: str | None = None) -> int:
             raise RuntimeError(f"PyPI's {wheel} does not match the signed release; not installing it")
         r = _update_uv_project(uv, proj, want, sums)
     else:
-        # A uv tool installed from PyPI stays a PyPI install, so `uv tool
-        # upgrade` keeps working. Otherwise (or before PyPI has it), install
-        # the release's verified wheel.
-        on_pypi = pypi_sha256(want, wheel) if kind == "uv-tool" and uv else None
-        if on_pypi is not None and on_pypi != digest:
-            raise RuntimeError(f"PyPI's {wheel} does not match the signed release; not installing it")
-        if on_pypi is not None:
-            # pypi_sha256 reads the per-version JSON API, which is fresh as
-            # soon as the upload lands. uv resolves from /simple/reflop/, which
-            # it caches for up to 10 minutes (max-age=600) and which may not
-            # list the release yet. `uv lock --upgrade-package` refreshes on
-            # its own; `uv tool install` needs to be told.
-            r = _run([uv, "tool", "install", "--force", "--refresh-package", "reflop", f"reflop=={want}"])
+        data = _get(f"{_releases()}/download/{tag}/{wheel}")
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise RuntimeError(f"checksum mismatch for {wheel}")
+        if kind == "uv-tool" and uv:
+            r = _update_uv_tool(uv, wheel, data)
         else:
-            data = _get(f"{_releases()}/download/{tag}/{wheel}")
-            if hashlib.sha256(data).hexdigest() != digest:
-                raise RuntimeError(f"checksum mismatch for {wheel}")
             with tempfile.TemporaryDirectory() as d:
                 path = os.path.join(d, wheel)
                 with open(path, "wb") as f:
                     f.write(data)
-                if kind == "uv-tool" and uv:
-                    cmd = [uv, "tool", "install", "--force", path]
-                elif uv and os.environ.get("VIRTUAL_ENV") == sys.prefix:
-                    cmd = [uv, "pip", "install", "--python", sys.executable, "--upgrade", path]
+                if uv and os.environ.get("VIRTUAL_ENV") == sys.prefix:
+                    # No --upgrade: uv's upgrades every dependency to its newest
+                    # release (torch from PyPI over a CUDA or CPU build); without
+                    # it, dependencies move only when the new reflop needs it,
+                    # as with pip's default "only-if-needed".
+                    cmd = [uv, "pip", "install", "--python", sys.executable, path]
                 else:
                     cmd = [sys.executable, "-m", "pip", "install", "--upgrade", path]
                 r = _run(cmd)

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- `reflop update` in an activated venv with `uv` installed upgraded every
+  dependency to its newest release: torch from PyPI over a CUDA or CPU
+  build, numpy across a major version. It now installs the new wheel
+  without `--upgrade`, so other packages move only when the release needs
+  newer ones, as with pip (ADR-089).
+- A pre-release (`0.7.0-rc1`) counted as equal to its release, so
+  `reflop update` and `reflopd update` said "up to date" when `0.7.0`
+  shipped. Versions are now ordered as semver orders them; a `reflopd`
+  built from a `git describe` version (`v0.6.2-3-gabc`) still counts as
+  newer than its tag.
+- For a `uv tool` install, `reflop update` installs the release's verified
+  wheel file, like every other install that is not a uv project. The wheel
+  is kept in
+  `~/.local/share/reflop/wheels`, so `uv tool upgrade --reinstall` keeps
+  working (ADR-089).
 - Ops whose kernels lay out their outputs otherwise than PyTorch's meta
   kernels left the server holding a layout the client did not know
   (GH#123): a channels_last model failed at `Flatten` after a convolution
