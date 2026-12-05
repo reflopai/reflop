@@ -1,9 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.6.4 (2026-12-06)
 
-Fixes in the client, the daemon and libreflop. The Guest protocol is
-unchanged; every 0.6 and 0.5 client works with this daemon.
+Fixes in the client, the daemon, the worker and libreflop. Update both the
+daemon and the client: the worker's validation and kernel-argument fixes,
+the GPU monitor, pause and resume, and worker start-up are in `reflopd`;
+shared parameters and deterministic decompositions are in the client.
+libreflop users rebuild it from source. The protocol is unchanged: every
+0.6 and 0.5 client works with this daemon, and this client works with 0.6
+daemons, without the daemon's fixes.
 
 - Unpacking a runtime could follow a symlink that an earlier entry of the
   same archive created, and write a later entry outside the runtime
