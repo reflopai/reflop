@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.6.3 (2026-12-05)
+
+Fixes in the client, the worker and the updaters. Update both the daemon
+and the client: the FLOP estimate, `_foreach_*.ScalarList` and the output
+layout check are in the worker, which ships inside `reflopd`; strides,
+`reflop.capture` and `reflop update` are in the client. The protocol is
+unchanged: every 0.6 and 0.5 client works with this daemon, and this client
+works with 0.6 daemons, without the worker's fixes.
 
 - `reflopd yield` with no flags shows the auto-yield setting (off, on, or
   on with `--suspend`), from `reflopd.toml` and what `yield --auto/--off`
