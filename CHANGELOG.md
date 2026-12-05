@@ -75,6 +75,30 @@ unchanged; every 0.6 and 0.5 client works with this daemon.
   and ssh's own errors were discarded, so `Permission denied (publickey)`
   read as "connection lost: EOF". ssh is now reaped, and its last lines,
   sanitized, are part of the error, as in the Python client.
+- Some kernels read an index, offset or statistics argument as if it were
+  contiguous, so an expanded or sliced view there gave wrong results:
+  `adaptive_max_pool3d_backward`, `max_unpool3d`, `_embedding_bag` and its
+  backwards, `native_layer_norm_backward`, `_weight_norm_interface` and its
+  backward, `_ctc_loss_backward` and `_fused_rms_norm_backward`. The worker
+  now passes those arguments contiguous, and a test over the whole opset
+  catches new cases (ADR-095).
+- `aten.uniform` and `aten.native_dropout` with `train=False` on an
+  expanded or sliced input failed with an internal error. They now run.
+- A scalar graph input, such as `p` given as a tensor, skipped the value
+  checks that a literal gets, so `pdist` ran with a negative or NaN `p`.
+  Those checks now run again once the value is known, before any kernel
+  (ADR-095).
+- On CUDA, `native_dropout` accepted `p` outside [0, 1] and returned wrong
+  values. It is now refused on both devices.
+- `Scalar[]` arguments given as lists of floats or ints skipped the list
+  length limit. They now obey it.
+- A damaged safetensors header could fail with an internal error instead
+  of a data error. It is now a data error.
+- The opset's validator names are checked against the worker's validators
+  at build time and at start; an unknown name used to mean no check.
+- `check_worker.py`, the CI check that the worker never runs client bytes
+  as code, now resolves import aliases and catches more equivalent forms of
+  the calls it bans.
 
 ## 0.6.3 (2026-12-05)
 

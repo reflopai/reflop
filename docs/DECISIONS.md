@@ -4125,3 +4125,79 @@ results; they wait for each other instead. `reflop_close` returns within
 about 60 seconds whatever the server does. A server that hangs during an
 execute or a fetch still blocks that call until another thread calls
 `reflop_close` on the session.
+
+## ADR-095: worker validation gaps closed, and strided arguments some kernels cannot take
+
+**Context.** A review of the worker's validation found gaps that failed
+open or let a check see the wrong value:
+
+- the validator names in `opset.yaml` were never checked against the
+  registry, so a misspelled name meant no validator;
+- static validators and prechecks run at V4, where a scalar graph input is
+  only a placeholder, so `pdist` could get a negative or NaN `p`;
+- `Scalar[]` arguments given as `floats` or `ints` skipped
+  `max_list_length`;
+- `native_dropout` refused `p` outside [0, 1] only on the CPU, while the
+  CUDA kernel returns wrong values for it;
+- `check_worker.py`, the CI gate for I1 and I2, missed equivalent forms of
+  the calls it bans (import aliases, `from` imports, `getattr` by another
+  name, `os.exec*` and `os.spawn*`, write flags to `os.open`);
+- `safetensors.parse_header` let errors other than `SafetensorsError`
+  escape on damaged headers;
+- the graph fuzzer never generated the fused natives or view wrappers, so
+  it could not find bugs that need a strided input.
+
+Once the fuzzer generated views, it found that several kernels read some
+tensor arguments as if they were contiguous. Given an expanded or sliced
+view there, they paired the wrong elements and gave wrong results: the
+indices of `adaptive_max_pool3d_backward` and `max_unpool3d`, the indices,
+offsets and bag sizes of the `_embedding_bag` family, the mean and rstd of
+`native_layer_norm_backward`, `_weight_norm_interface` and its backward,
+`_ctc_loss_backward`'s `neg_log_likelihood` and `_fused_rms_norm_backward`'s
+`rstd`. Separately, the meta kernels of `uniform` and of `native_dropout`
+with `train=False` keep an expanded or sliced input's strides, while the
+kernels return a contiguous output, so the executor refused the node.
+
+**Decision.**
+
+- `codegen/gen.py` and `validators.py` at import both refuse an opset that
+  names an unknown validator, and `check_static`/`check_runtime` raise
+  ERROR_INTERNAL for one rather than skipping it.
+- A node with a scalar graph input runs its static validator (unless it is
+  in `validators.SCALAR_FREE`, which reads no scalar's value) and its
+  precheck again at E2, after binding, before any kernel
+  (`meta.recheck_scalars`). A failure is ERROR_RUNTIME_CHECK.
+- `floats` and `ints` lists obey `max_list_length`.
+- `native_dropout` refuses `p` outside [0, 1] on both devices.
+- `check_worker.py` resolves import aliases to qualified names and bans by
+  name and prefix; `tests/security/static/test_check_worker.py` holds a
+  case for each evasion.
+- `parse_header` maps every parse error to `SafetensorsError`.
+- The graph fuzzer generates natives and wraps a quarter of tensor
+  arguments in a view.
+- `execute.CONTIGUOUS` lists, per op, the arguments its kernels read as if
+  contiguous; the worker passes those contiguous before the kernel.
+  `tests/security/corpus/test_strided_inputs.py` runs every parity seed
+  with each tensor argument as a slice view and as an expand view, and
+  requires the same result as the contiguous call and the strides V4
+  infers. A new op or a PyTorch upgrade that reads an argument this way
+  fails there. V5 already charges a copy of every non-contiguous input.
+- `outmeta.py` gives `uniform` and `native_dropout` the output layout of
+  `empty_like(input)`, as their kernels do.
+
+**Alternatives.** Making every non-contiguous input contiguous before
+every kernel, with an allowlist of ops that take views safely: simpler to
+reason about, but it copies on ops that do not need it and changes the
+layout that ops such as `as_strided` and `new_empty_strided` depend on;
+the per-op table plus a sweep over the whole opset finds the same set and
+keeps the cost where it is needed. Running every validator again at E2:
+simpler, but most read only tensor metadata, which V4 already saw.
+Dropping scalar graph inputs from ops with value checks: would break
+programs that pass a learning rate or a `p` as a tensor.
+
+**Consequences.** A misspelled validator fails the build and the worker's
+start. Programs that bind a bad scalar at execute time get
+ERROR_RUNTIME_CHECK instead of a wrong result. The ops in
+`execute.CONTIGUOUS` pay a copy for a strided argument. The stride sweep
+takes about 9 seconds on CPU and CUDA together. The fused natives
+already pass their arguments contiguous (ADR-079).

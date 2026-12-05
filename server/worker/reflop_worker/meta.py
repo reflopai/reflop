@@ -490,6 +490,7 @@ def infer(prog: Program, limits: cpb.Limits) -> None:
         elif inp.kind == gpb.GraphInput.KIND_DATASET_REF:
             metas[Ref(-1, i)] = DatasetMeta(inp.dtype, inp.shape)
     last_use: dict = {}
+    rechecks: list = []
 
     for node in prog.nodes:
         def resolve(a, node=node):
@@ -552,6 +553,8 @@ def infer(prog: Program, limits: cpb.Limits) -> None:
                                   "negative dimension", S, node.index, node.op.id) from None
             metas[Ref(node.index, k)] = m
         node.outputs = len(flat)
+        if _rechecked(node):
+            rechecks.append(node)
 
     for r, (dt, shape) in zip(prog.outputs, prog.output_meta):
         if r.node >= 0 and r.index >= prog.nodes[r.node].outputs:
@@ -565,3 +568,53 @@ def infer(prog: Program, limits: cpb.Limits) -> None:
         last_use[r] = len(prog.nodes)
     prog.metas = metas
     prog.last_use = last_use
+    prog.rechecks = rechecks
+
+
+def _takes_scalar(node) -> bool:
+    return any(isinstance(a, ScalarRef) or (isinstance(a, list) and any(isinstance(x, ScalarRef) for x in a))
+               for a in node.args)
+
+
+def _rechecked(node) -> bool:
+    """Whether V4's checks of node may depend on the value of a scalar graph
+    input, which V4 saw only as a placeholder. Fails closed: every static
+    validator but the ones that read no scalar value (SCALAR_FREE), and every
+    precheck."""
+    op = node.op
+    if not _takes_scalar(node):
+        return False
+    return (op.validator in validators.STATIC and op.validator not in validators.SCALAR_FREE) \
+        or op.name in prechecks.CHECKS
+
+
+def recheck_scalars(prog: Program, scalars: list) -> None:
+    """E2: the static validator and precheck of every node in prog.rechecks
+    again, on the V4 metas with the bound scalar values. Runs before any
+    kernel of the execute, so a bad value (pdist's p = -1) is refused, not
+    computed (BUGS.md #80)."""
+    cuda = prog.device.kind == gpb.DEVICE_CUDA
+    metas = prog.metas
+    for node in prog.rechecks:
+        def resolve(a):
+            if isinstance(a, Ref):
+                return metas[a]
+            if isinstance(a, ScalarRef):
+                return scalars[a.input]
+            if isinstance(a, list):
+                return [resolve(x) for x in a]
+            if a == "session-device":
+                return torch.device("meta")
+            return a
+
+        pos, kw = call_args(node, resolve)
+        try:
+            validators.check_static(node, pos, kw)
+            with torch.inference_mode():
+                prechecks.check(node.op.name, node.op.flags, validators._named(node, pos, kw), cuda)
+        except ReflopError as e:
+            raise ReflopError(cpb.ERROR_RUNTIME_CHECK, e.message, cpb.STAGE_E2_RUNTIME, node.index,
+                              node.op.id) from None
+        except Exception as e:  # noqa: BLE001 - as in V4: every refusal is structured
+            raise ReflopError(cpb.ERROR_RUNTIME_CHECK, f"{node.op.name}: {str(e)[:500]}", cpb.STAGE_E2_RUNTIME,
+                              node.index, node.op.id) from None

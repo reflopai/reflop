@@ -74,6 +74,7 @@ class Program:
     flops: int = 0
     peak_bytes: int = 0
     view_output_bytes: int = 0  # part of peak_bytes: copies of non-contiguous view outputs
+    rechecks: list = field(default_factory=list)  # nodes whose V4 checks read a scalar input's value
 
 
 def _base(t: str) -> str:
@@ -306,10 +307,11 @@ class Builder:
                     raise bad("list too long")
                 return [self._scalar_input(ni, op, spec, it, inputs, ("float", "int", "bool", "complex"))
                         for it in a.tensors.items]
-            if which == "floats":
-                return list(a.floats.values)
-            if which == "ints":
-                return list(a.ints.values)
+            if which in ("floats", "ints"):
+                vals = list(a.ints.values) if which == "ints" else list(a.floats.values)
+                if len(vals) > self.limits.max_list_length:
+                    raise bad("list too long")
+                return vals
             raise bad(f"expected a scalar list, got {which}")
         if core == "ScalarType":
             if which != "dtype" or a.dtype not in dtypes.PB_TO_TORCH:

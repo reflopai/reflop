@@ -1068,13 +1068,14 @@ def _multinomial(a, cuda):
 
 def _native_dropout(a, cuda):
     # train=None trains. The CPU kernel draws the mask with bernoulli_(1 - p)
-    # in input's dtype and scales it by a double; the CUDA kernel computes
-    # in floats only (it skips that for p == 1, which this refuses anyway).
+    # in input's dtype and scales it by a double, and refuses p outside
+    # [0, 1]; the CUDA kernel computes in floats only and returns wrong
+    # values for such a p (5, -3 or NaN), so the rule is the same on both.
     x, train = a["input"], a["train"]
     if train is False or not _numel(x):
         return
     _refuse("input", _dtype(x), "bic" if cuda else "bi")
-    if not cuda and not 0 <= a["p"] <= 1:
+    if not 0 <= a["p"] <= 1:
         _fail(f"p {a['p']} must be in [0, 1]")
 
 

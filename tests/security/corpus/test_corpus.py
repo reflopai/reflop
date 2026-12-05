@@ -678,6 +678,93 @@ def test_scalar_input_still_binds_non_allocating_op(sess):
     assert decode(e.execute_result.returned[0]).tolist() == [2.5, 5.0, 7.5]
 
 
+def _execute_scalar(sess, g, tensors, value):
+    r = register(sess, g)
+    assert r.WhichOneof("body") == "graph_registered", r
+    ex = cpb.Execute(graph_hash=r.graph_registered.graph_hash)
+    for t in tensors:
+        ex.bindings.append(tensor_binding(t))
+    b = cpb.Binding()
+    b.scalar.f = value
+    ex.bindings.append(b)
+    for _ in g.outputs:
+        ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_RETURN))
+    e = call(sess, cpb.Envelope(request_id=2, execute=ex))[0]
+    return e.error if e.WhichOneof("body") == "error" else e.execute_result
+
+
+@pytest.mark.parametrize("p", [-1.0, float("nan"), float("-inf")])
+def test_pdist_p_from_scalar_input_is_checked(sess, p):
+    # V4 checked pdist's p against the placeholder 1.0 and nothing checked
+    # the bound value: p = -1 returned zeros and NaN returned NaN (BUGS.md
+    # #80). The value is now checked before any kernel runs.
+    g = _scalar_graph(sess, [(torch.float32, (4, 3)), "float"], [("aten._pdist_forward.default", [tin(0), tin(1)])],
+                      [(torch.float32, (6,))])
+    x = torch.randn(4, 3)
+    err = _execute_scalar(sess, g, [x], p)
+    expect(err, E.ERROR_RUNTIME_CHECK, E.STAGE_E2_RUNTIME)
+    assert "p must be non-negative" in err.message
+    r = _execute_scalar(sess, g, [x], 3.0)
+    assert torch.allclose(decode(r.returned[0]), torch.pdist(x, 3.0), atol=1e-5)
+
+
+@pytest.mark.parametrize("p", [5.0, -3.0, float("nan")])
+def test_dropout_p_from_scalar_input_is_checked(sess, p):
+    # The CPU kernel refused these only inside bernoulli_; the CUDA kernel
+    # returned wrong values.
+    g = _scalar_graph(sess, [(torch.float32, (8,)), "float"],
+                      [("aten.native_dropout.default", [tin(0), tin(1), B(True)])], [(torch.float32, (8,))])
+    err = _execute_scalar(sess, g, [torch.ones(8)], p)
+    expect(err, E.ERROR_RUNTIME_CHECK, E.STAGE_E2_RUNTIME)
+    assert "must be in [0, 1]" in err.message
+    r = _execute_scalar(sess, g, [torch.ones(8)], 0.0)
+    assert decode(r.returned[0]).tolist() == [1.0] * 8
+    ok_after(sess)
+
+
+@pytest.mark.parametrize("ord_", [-1.0, float("inf")])
+def test_foreach_norm_ord_from_scalar_input_is_checked(sess, ord_):
+    # The precheck refuses these norms of an empty tensor; V4 ran it with
+    # the placeholder ord 1.
+    xs = gpb.Arg(tensors=gpb.TensorList(items=[tin(0).tensor]))
+    g = _scalar_graph(sess, [(torch.float32, (0,)), "float"], [("aten._foreach_norm.Scalar", [xs, tin(1), NONE])],
+                      [(torch.float32, ())])
+    err = _execute_scalar(sess, g, [torch.ones(0)], ord_)
+    expect(err, E.ERROR_RUNTIME_CHECK, E.STAGE_E2_RUNTIME)
+    assert "undefined" in err.message
+    r = _execute_scalar(sess, g, [torch.ones(0)], 2.0)
+    assert decode(r.returned[0]).item() == 0.0
+
+
+def test_scalar_recheck_runs_before_any_kernel(sess):
+    # The checks run once per execute, before node 0, and name the node.
+    g = _scalar_graph(sess, [(torch.float32, (4, 3)), "float"],
+                      [("aten.neg.default", [tin(0)]), ("aten._pdist_forward.default", [tnode(0), tin(1)])],
+                      [(torch.float32, (6,))])
+    err = _execute_scalar(sess, g, [torch.randn(4, 3)], -1.0)
+    expect(err, E.ERROR_RUNTIME_CHECK, E.STAGE_E2_RUNTIME)
+    assert err.has_node and err.node_index == 1
+    ok_after(sess)
+
+
+@pytest.mark.parametrize("which", ["floats", "ints"])
+def test_scalar_list_literal_respects_max_list_length(which):
+    # Scalar[] literals skipped the list cap every other list kind has
+    # (BUGS.md #81): 10**6 floats reached the validators.
+    sess = make_session("cpu", max_list_length=4)
+    vals = [1] * 5
+    lit = gpb.Arg(ints=gpb.Int64List(values=vals)) if which == "ints" else \
+        gpb.Arg(floats=gpb.DoubleList(values=vals))
+    xs = gpb.Arg(tensors=gpb.TensorList(items=[tin(0).tensor] * 2))
+    g = graph(sess, [(torch.float32, (3,))], [("aten._foreach_mul.ScalarList", [xs, lit])], [(torch.float32, (3,))])
+    r = register(sess, g)
+    expect(r.error, E.ERROR_INVALID_GRAPH, E.STAGE_V3_SCHEMA)
+    assert "list too long" in r.error.message
+    lit = gpb.Arg(floats=gpb.DoubleList(values=[2.0, 3.0]))
+    g = graph(sess, [(torch.float32, (3,))], [("aten._foreach_mul.ScalarList", [xs, lit])], [(torch.float32, (3,))])
+    assert decode(run(sess, g, [torch.ones(3)]).returned[0]).tolist() == [2.0] * 3
+
+
 # ---------------------------------------------------------------- uninitialized memory (I13)
 
 
