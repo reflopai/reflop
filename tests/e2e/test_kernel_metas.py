@@ -135,6 +135,10 @@ def _ctc(d):
     return [out.detach(), *_grads(out, lp)]
 
 
+def _bool(d):
+    return torch.tensor([True, False, True], device=d)
+
+
 def _direct(f):
     def case(d):
         out = f(d)
@@ -213,6 +217,10 @@ CASES = {
     "pixel_unshuffle empty": _direct(lambda d: F.pixel_unshuffle(torch.ones(1, 1, 0, 4, device=d), 2)),
     "affine_grid_generator empty": _direct(lambda d: A.affine_grid_generator(_t(d, 2, 2, 3), [2, 3, 0, 4], False)),
     "view_copy transposed": _direct(lambda d: torch.view_copy(_t(d, 3, 4).t(), [12])),
+    # GH#105: a bool tensor to a bool exponent stays bool.
+    "pow bool tensor bool exponent": _direct(lambda d: torch.pow(_bool(d), False)),
+    "pow bool tensor int exponent": _direct(lambda d: torch.pow(_bool(d), 1)),
+    "foreach_pow bool exponent": _direct(lambda d: torch._foreach_pow([_bool(d), _t(d, 3)], True)),
 }
 
 # The CUDA kernels refuse float32 parameters for a half or bfloat16 input.
