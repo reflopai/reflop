@@ -2,7 +2,11 @@
 
 package gpu
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestDetectDoesNotPanic(t *testing.T) {
 	inf := Detect()
@@ -36,5 +40,34 @@ func TestSelectGPUsByIndexAndUUID(t *testing.T) {
 	}
 	if _, err := Select(info, []string{"1"}, nil); err == nil {
 		t.Fatal("accepted a missing physical index")
+	}
+}
+
+// A GPU in PCI domain 1 must not take the minor of the domain-0 GPU at the
+// same bus, device and function.
+func TestMinorForBusComparesTheDomain(t *testing.T) {
+	dir := t.TempDir()
+	for name, minor := range map[string]string{"0000:01:00.0": "0", "0001:01:00.0": "1", "0000:41:00.0": "2"} {
+		if err := os.MkdirAll(filepath.Join(dir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		info := "Model: \t\t NVIDIA\nDevice Minor: \t " + minor + "\n"
+		if err := os.WriteFile(filepath.Join(dir, name, "information"), []byte(info), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for bus, want := range map[string]int{
+		"00000000:01:00.0": 0,
+		"00000001:01:00.0": 1,
+		"0001:01:00.0":     1,
+		"00000000:41:00.0": 2,
+		"00000000:41:00.1": -1,
+		"00000002:01:00.0": -1,
+		"01:00.0":          0,
+		"garbage":          -1,
+	} {
+		if got := minorIn(dir, bus); got != want {
+			t.Errorf("minorIn(%q) = %d, want %d", bus, got, want)
+		}
 	}
 }

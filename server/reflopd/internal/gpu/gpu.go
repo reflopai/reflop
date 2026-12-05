@@ -247,19 +247,50 @@ func parseMemoryUse(s string) (used, total uint64, ok bool) {
 
 // minorForBus maps a PCI bus id to the /dev/nvidiaN minor number using
 // /proc/driver/nvidia/gpus/<bus>/information.
-func minorForBus(bus string) int {
-	bus = strings.ToLower(bus)
-	ents, _ := os.ReadDir("/proc/driver/nvidia/gpus")
+func minorForBus(bus string) int { return minorIn("/proc/driver/nvidia/gpus", bus) }
+
+func minorIn(dir, bus string) int {
+	want, ok := pciAddr(bus)
+	if !ok {
+		return -1
+	}
+	ents, _ := os.ReadDir(dir)
 	for _, e := range ents {
-		n := strings.ToLower(e.Name())
-		if !strings.HasSuffix(bus, strings.TrimPrefix(n, "0000")) && !strings.HasSuffix(n, strings.TrimPrefix(bus, "0000")) {
+		if got, ok := pciAddr(e.Name()); !ok || got != want {
 			continue
 		}
-		if m := readMinor(filepath.Join("/proc/driver/nvidia/gpus", e.Name(), "information")); m >= 0 {
-			return m
-		}
+		return readMinor(filepath.Join(dir, e.Name(), "information"))
 	}
 	return -1
+}
+
+// pciAddr parses [domain:]bus:device.function in hex. nvidia-smi writes an
+// 8-digit domain (00000000:01:00.0) and /proc a 4-digit one (0000:01:00.0),
+// so they are compared as numbers, the domain included.
+func pciAddr(s string) ([4]uint64, bool) {
+	parts := strings.Split(strings.TrimSpace(s), ":")
+	if len(parts) == 2 {
+		parts = append([]string{"0"}, parts...)
+	}
+	if len(parts) != 3 {
+		return [4]uint64{}, false
+	}
+	dev, fn, ok := strings.Cut(parts[2], ".")
+	if !ok {
+		return [4]uint64{}, false
+	}
+	var a [4]uint64
+	for i, f := range []struct {
+		s    string
+		bits int
+	}{{parts[0], 32}, {parts[1], 8}, {dev, 8}, {fn, 8}} {
+		v, err := strconv.ParseUint(f.s, 16, f.bits)
+		if err != nil || f.s == "" {
+			return [4]uint64{}, false
+		}
+		a[i] = v
+	}
+	return a, true
 }
 
 func readMinor(path string) int {

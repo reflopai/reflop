@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -127,7 +128,15 @@ type Worker struct {
 // the worker's own memory limit; see Worker.SetMemoryMax.
 func (m *Manager) NewWorker(name string, maxPIDs uint32, memoryMax uint64) (*Worker, error) {
 	dir := filepath.Join(m.workers(), name)
-	if err := os.Mkdir(dir, 0o755); err != nil {
+	err := os.Mkdir(dir, 0o755)
+	if errors.Is(err, fs.ErrExist) {
+		// A leaf left by an earlier reflopd that died before removing it
+		// (the probe's name is fixed). Reuse the name once it holds no process.
+		if err = removeEmpty(dir); err == nil {
+			err = os.Mkdir(dir, 0o755)
+		}
+	}
+	if err != nil {
 		return nil, err
 	}
 	if err := write(dir, "pids.max", strconv.FormatUint(uint64(maxPIDs), 10)); err != nil {
@@ -147,6 +156,21 @@ func (m *Manager) NewWorker(name string, maxPIDs uint32, memoryMax uint64) (*Wor
 		return nil, err
 	}
 	return &Worker{Dir: dir, FD: fd}, nil
+}
+
+// removeEmpty removes a leftover worker leaf, refusing one with processes.
+func removeEmpty(dir string) error {
+	b, err := os.ReadFile(filepath.Join(dir, "cgroup.procs"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if strings.TrimSpace(string(b)) != "" {
+		return fmt.Errorf("worker cgroup %s still holds processes from an earlier run", dir)
+	}
+	if err := os.Remove(dir); err != nil {
+		return fmt.Errorf("remove leftover worker cgroup: %w", err)
+	}
+	return nil
 }
 
 // SetMemoryMax caps all workers together.

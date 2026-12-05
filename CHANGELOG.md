@@ -5,6 +5,30 @@
 Fixes in the client, the daemon and libreflop. The Guest protocol is
 unchanged; every 0.6 and 0.5 client works with this daemon.
 
+- Unpacking a runtime could follow a symlink that an earlier entry of the
+  same archive created, and write a later entry outside the runtime
+  directory. Every unpacking step now goes through the runtime directory
+  (Go's `os.Root`), an entry whose path passes through a symlink is
+  refused, and a file replaces a symlink of the same name instead of
+  writing through it (ADR-096).
+- A runtime install or worker update stopped part-way left a read-only
+  temporary directory, and every later attempt failed on it. It is now
+  made writable and removed, and a failure to remove it is reported.
+- A worker that failed to start, for example because its cgroup could not
+  be created, left its sockets and pipes open until the garbage collector
+  ran, and could leave the half-started process behind. Every failure now
+  closes them and kills and reaps the process (ADR-096).
+- On a host with GPUs in more than one PCI domain, a worker could be given
+  the device node of another GPU at the same bus address. PCI addresses
+  are now compared in full, domain included (ADR-096).
+- A worker cgroup left by a reflopd that stopped during its start-up probe
+  made the next start fail. An empty leftover is now removed; one that
+  still holds processes is reported (ADR-096).
+- The threat model now states that with `--accept-weak-isolation`, on a
+  host with neither Landlock nor user namespaces, a worker can lock other
+  CUDA processes of the Owner's account through the driver's checkpoint
+  API. The default sandbox blocks this; a new isolation probe checks it
+  (ADR-096).
 - `model.to(reflop_device)` split a parameter shared by two modules, such
   as a language model's tied embedding and output weights, into one
   parameter per module, and the copies trained apart: silently wrong
