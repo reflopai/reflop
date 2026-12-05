@@ -196,7 +196,10 @@ func EnsureWorker(root string) (string, error) {
 		return dir, nil
 	}
 	tmp := dir + ".tmp"
-	os.RemoveAll(tmp)
+	// A leftover from a run that stopped after makeReadOnly.
+	if err := Remove(tmp); err != nil {
+		return "", fmt.Errorf("remove stale %s: %w", tmp, err)
+	}
 	if err := os.MkdirAll(tmp, 0o700); err != nil {
 		return "", err
 	}
@@ -316,11 +319,14 @@ func (l *Lock) Install(ctx context.Context, root, variant string, progress Progr
 		}
 	}
 	tmp := filepath.Join(root, ".tmp-"+id)
-	os.RemoveAll(tmp)
+	// A leftover from a run that stopped after makeReadOnly.
+	if err := Remove(tmp); err != nil {
+		return Installed{}, fmt.Errorf("remove stale %s: %w", tmp, err)
+	}
 	if err := os.MkdirAll(tmp, 0o700); err != nil {
 		return Installed{}, err
 	}
-	defer os.RemoveAll(tmp)
+	defer Remove(tmp)
 	progress("unpacking Python %s", l.Python.Version)
 	if err := untarGz(filepath.Join(dl, arts[0].SHA256), tmp); err != nil {
 		return Installed{}, fmt.Errorf("python: %w", err)
@@ -356,7 +362,9 @@ func (l *Lock) Install(ctx context.Context, root, variant string, progress Progr
 	if err := makeReadOnly(tmp); err != nil {
 		return Installed{}, err
 	}
-	os.RemoveAll(final)
+	if err := Remove(final); err != nil {
+		return Installed{}, err
+	}
 	if err := os.Rename(tmp, final); err != nil {
 		return Installed{}, err
 	}
@@ -546,6 +554,10 @@ func safeJoin(root, name string) (string, error) {
 	return p, nil
 }
 
+// untarGz unpacks file into dst. Every write goes through an os.Root, so
+// no path can leave dst, and an entry whose parent path passes through a
+// symlink is refused: python-build-standalone has none, and they are what
+// would make the lexical check on a symlink's target wrong.
 func untarGz(file, dst string) error {
 	f, err := os.Open(file)
 	if err != nil {
@@ -556,6 +568,11 @@ func untarGz(file, dst string) error {
 	if err != nil {
 		return err
 	}
+	root, err := os.OpenRoot(dst)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	tr := tar.NewReader(zr)
 	for {
 		h, err := tr.Next()
@@ -569,16 +586,26 @@ func untarGz(file, dst string) error {
 		if err != nil {
 			return err
 		}
+		rel, err := filepath.Rel(dst, p)
+		if err != nil {
+			return err
+		}
+		if err := noSymlinkIn(root, filepath.Dir(rel)); err != nil {
+			return fmt.Errorf("%q: %w", h.Name, err)
+		}
 		switch h.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(p, 0o755); err != nil {
+			if err := root.MkdirAll(rel, 0o755); err != nil {
 				return err
 			}
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
 				return err
 			}
-			if err := writeFile(p, tr, os.FileMode(h.Mode)&0o755|0o644); err != nil {
+			if err := removeSymlink(root, rel); err != nil {
+				return err
+			}
+			if err := writeFileIn(root, rel, tr, os.FileMode(h.Mode)&0o755|0o644); err != nil {
 				return err
 			}
 		case tar.TypeSymlink:
@@ -590,11 +617,13 @@ func untarGz(file, dst string) error {
 			if !strings.HasPrefix(target, filepath.Clean(dst)+string(os.PathSeparator)) {
 				return fmt.Errorf("symlink %q escapes target", h.Name)
 			}
-			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
 				return err
 			}
-			os.Remove(p)
-			if err := os.Symlink(h.Linkname, p); err != nil {
+			if err := root.Remove(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			if err := root.Symlink(h.Linkname, rel); err != nil {
 				return err
 			}
 		default:
@@ -602,6 +631,51 @@ func untarGz(file, dst string) error {
 			return fmt.Errorf("unsupported entry type %c for %q", h.Typeflag, h.Name)
 		}
 	}
+}
+
+// noSymlinkIn fails if any existing component of dir (relative to root) is
+// a symlink.
+func noSymlinkIn(root *os.Root, dir string) error {
+	if dir == "." {
+		return nil
+	}
+	cur := ""
+	for _, c := range strings.Split(dir, string(os.PathSeparator)) {
+		cur = filepath.Join(cur, c)
+		fi, err := root.Lstat(cur)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if fi.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("path passes through the symlink %q", cur)
+		}
+	}
+	return nil
+}
+
+// removeSymlink removes name if it is a symlink, so a write replaces the
+// link rather than the file it points at.
+func removeSymlink(root *os.Root, name string) error {
+	fi, err := root.Lstat(name)
+	if err != nil || fi.Mode()&fs.ModeSymlink == 0 {
+		return nil
+	}
+	return root.Remove(name)
+}
+
+func writeFileIn(root *os.Root, name string, r io.Reader, mode os.FileMode) error {
+	f, err := root.OpenFile(name, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(f, r); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 func writeFile(p string, r io.Reader, mode os.FileMode) error {

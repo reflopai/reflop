@@ -4201,3 +4201,66 @@ ERROR_RUNTIME_CHECK instead of a wrong result. The ops in
 `execute.CONTIGUOUS` pay a copy for a strided argument. The stride sweep
 takes about 9 seconds on CPU and CUDA together. The fused natives
 already pass their arguments contiguous (ADR-079).
+
+## ADR-096: worker start-up and runtime unpacking clean up after themselves
+
+**Context.** A code sweep found five problems in how reflopd unpacks a
+runtime and starts a worker, and one open question about the CUDA driver.
+
+- The runtime unpacker checked each archive entry's path as text. An
+  archive could create a symlink and then write a later entry through it,
+  outside the runtime directory. Archives are hash-checked, so this needed
+  a bad archive, but nothing in the unpacker itself stopped it.
+- A temporary directory left read-only by a stopped install made every
+  later install fail, and the error from removing it was ignored.
+- `SpawnWithFilter` cleaned up by hand on each error path. Some paths
+  missed the sockets, the config pipe or the started process.
+- `minorForBus` matched a GPU's bus id to `/proc/driver/nvidia/gpus` by
+  suffix, so a GPU in PCI domain 1 matched the domain-0 GPU at the same
+  bus, device and function, and the worker got that GPU's device node.
+- The start-up probe's worker has a fixed name, so its cgroup leaf does
+  too. A leaf left by a reflopd that stopped mid-probe made `mkdir` fail
+  and reflopd refuse to start.
+- The driver's checkpoint API works between processes of one uid without
+  ptrace (ADR-030). A compromised worker has libcuda, the control device
+  and unrestricted `ioctl`, so it might lock other CUDA processes.
+
+**Decision.**
+
+- The unpacker opens the runtime directory as an `os.Root` and does every
+  mkdir, create, symlink and remove through it. An entry whose parent path
+  goes through a symlink is refused. A file entry replaces a symlink of
+  the same name. The textual check on symlink targets stays.
+- Install and worker update make a leftover temporary directory writable,
+  remove it, and fail if they cannot.
+- `SpawnWithFilter` wraps every descriptor in an `*os.File` as soon as it
+  exists and closes it with `defer`. One deferred cleanup kills and reaps
+  the process and removes its cgroup unless the worker was handed off.
+- Bus ids are parsed as domain, bus, device and function in hex and
+  compared as numbers. nvidia-smi writes an 8-digit domain and `/proc` a
+  4-digit one, so text comparison cannot work.
+- `NewWorker` removes an existing leaf whose `cgroup.procs` is empty and
+  creates it again. A leaf with processes is an error and is left alone.
+- On the CUDA question, measured on driver 595 with a sandboxed worker
+  and a CUDA process of the same uid outside it:
+  `cuCheckpointProcessLock` fails with CUresult 304 under Landlock alone,
+  under the user namespace alone, and under both. It succeeds only with
+  neither, which reflopd allows only with `--accept-weak-isolation` on a
+  host without user namespaces. That mode already gives the worker every
+  file of the Owner's account, so the threat model records it and nothing
+  else changes. The isolation probes gain `cuda_lock:<pid>`, run against a
+  CUDA process of the same uid whenever a GPU is present.
+
+**Alternatives.** Refusing every symlink in a runtime archive: the Python
+build has about a thousand of them. A PID namespace for workers, as the
+sweep suggested: it needs a user namespace, and a user namespace already
+blocks the call. Filtering the driver's checkpoint ioctl in seccomp: the
+command sits inside the driver's own control structure, which seccomp
+cannot read. A random suffix on the probe's name: it fixes only the probe,
+and leaves stale leaves behind.
+
+**Consequences.** A runtime archive cannot write outside its directory
+however its entries are ordered. A failed spawn releases everything it
+took. Hosts with several PCI domains give each worker its own GPU. A
+stale probe leaf no longer blocks start-up. In weak isolation without
+user namespaces, a worker can still stop the Owner's other CUDA programs.

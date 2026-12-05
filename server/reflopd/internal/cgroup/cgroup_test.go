@@ -85,3 +85,32 @@ func TestFreezeWaitsForTheKernel(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A leaf left by a reflopd that died mid-probe does not block the next
+// worker of that name; a leaf that still holds processes is not taken over.
+func TestNewWorkerReplacesAnEmptyLeftoverLeaf(t *testing.T) {
+	root := t.TempDir()
+	m := &Manager{Root: root}
+	if err := os.MkdirAll(filepath.Join(root, "workers", "probe"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w, err := m.NewWorker("probe", 64, 0)
+	if err != nil {
+		t.Fatalf("leftover empty leaf: %v", err)
+	}
+	unixClose(w)
+
+	busy := filepath.Join(root, "workers", "busy")
+	if err := os.Mkdir(busy, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(busy, "cgroup.procs"), []byte("4242\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.NewWorker("busy", 64, 0); err == nil || !strings.Contains(err.Error(), "still holds processes") {
+		t.Fatalf("leaf with processes: err = %v", err)
+	}
+	if read(t, filepath.Join(busy, "cgroup.procs")) != "4242" {
+		t.Fatal("leaf with processes was changed")
+	}
+}

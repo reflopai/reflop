@@ -165,25 +165,30 @@ func SpawnWithFilter(ctx context.Context, spec Spec, filter func(pid int) ([]byt
 			return nil, err
 		}
 	}
+	// Every fd is an *os.File closed on return: the child has its own
+	// copies once started, and net.FileConn dups the parent's ends.
 	ctrlPair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
 	}
+	ctrlF := os.NewFile(uintptr(ctrlPair[0]), "ctrl-parent")
+	childCtrl := os.NewFile(uintptr(ctrlPair[1]), "ctrl")
+	defer ctrlF.Close()
+	defer childCtrl.Close()
 	passPair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
-		unix.Close(ctrlPair[0])
-		unix.Close(ctrlPair[1])
 		return nil, err
 	}
+	passF := os.NewFile(uintptr(passPair[0]), "pass-parent")
+	childPass := os.NewFile(uintptr(passPair[1]), "pass")
+	defer passF.Close()
+	defer childPass.Close()
 	cfgR, cfgW, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
-	childCtrl := os.NewFile(uintptr(ctrlPair[1]), "ctrl")
-	childPass := os.NewFile(uintptr(passPair[1]), "pass")
-	defer childCtrl.Close()
-	defer childPass.Close()
 	defer cfgR.Close()
+	defer cfgW.Close()
 
 	// /proc/self/exe is the running binary even if the file on disk was
 	// replaced (an upgrade); reflopd's own Landlock rule covers exactly it.
@@ -212,6 +217,7 @@ func SpawnWithFilter(ctx context.Context, spec Spec, filter func(pid int) ([]byt
 	if err != nil {
 		return nil, err
 	}
+	defer stderrW.Close()
 	devnull, _ := os.Open(os.DevNull)
 	defer devnull.Close()
 	cmd := &exec.Cmd{
@@ -225,6 +231,28 @@ func SpawnWithFilter(ctx context.Context, spec Spec, filter func(pid int) ([]byt
 	}
 	attr := &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
 	var cgw *cgroup.Worker
+	var ctrlC, passC net.Conn
+	// Until the Worker owns them, an error return kills and reaps the child
+	// and releases its cgroup, the stderr pipe and the connections.
+	handedOff := false
+	defer func() {
+		if handedOff {
+			return
+		}
+		if cmd.Process != nil {
+			cmd.Process.Kill()
+			cmd.Wait()
+		}
+		if cgw != nil {
+			cgw.Remove()
+		}
+		stderrR.Close()
+		for _, c := range []net.Conn{ctrlC, passC} {
+			if c != nil {
+				c.Close()
+			}
+		}
+	}()
 	if spec.CG != nil {
 		cgw, err = spec.CG.NewWorker(spec.Name, spec.MaxPIDs, spec.MemoryMax)
 		if err != nil {
@@ -242,55 +270,32 @@ func SpawnWithFilter(ctx context.Context, spec Spec, filter func(pid int) ([]byt
 	}
 	cmd.SysProcAttr = attr
 	if err := cmd.Start(); err != nil {
-		stderrR.Close()
-		stderrW.Close()
-		if cgw != nil {
-			cgw.Remove()
-		}
 		return nil, fmt.Errorf("start worker: %w", err)
 	}
 	stderrW.Close()
-	// abort kills the child before it has its configuration (it is still in
-	// the sandbox helper, waiting on fd 5).
-	abort := func(err error) (*Worker, error) {
-		cfgW.Close()
-		cmd.Process.Kill()
-		cmd.Wait()
-		unix.Close(ctrlPair[0])
-		unix.Close(passPair[0])
-		if cgw != nil {
-			cgw.Remove()
-		}
-		return nil, err
-	}
+	// An error return from here kills the child before it has its
+	// configuration (it is still in the sandbox helper, waiting on fd 5).
 	if filter != nil && spec.Init != nil {
 		f, err := filter(cmd.Process.Pid)
 		if err != nil {
-			return abort(err)
+			return nil, err
 		}
 		spec.Init.SeccompFilter = f
 	}
 	if spec.Init != nil && spec.Init.RequireSeccomp && len(spec.Init.SeccompFilter) == 0 {
-		return abort(errors.New("seccomp is required but no filter was built; not starting the worker"))
+		return nil, errors.New("seccomp is required but no filter was built; not starting the worker")
+	}
+	if ctrlC, err = net.FileConn(ctrlF); err != nil {
+		return nil, err
+	}
+	if passC, err = net.FileConn(passF); err != nil {
+		return nil, err
 	}
 	b, _ := json.Marshal(cfg)
 	cfgW.Write(b)
 	cfgW.Close()
 
-	ctrlF := os.NewFile(uintptr(ctrlPair[0]), "ctrl-parent")
-	passF := os.NewFile(uintptr(passPair[0]), "pass-parent")
-	ctrlC, err := net.FileConn(ctrlF)
-	ctrlF.Close()
-	if err != nil {
-		cmd.Process.Kill()
-		return nil, err
-	}
-	passC, err := net.FileConn(passF)
-	passF.Close()
-	if err != nil {
-		cmd.Process.Kill()
-		return nil, err
-	}
+	handedOff = true
 	w := &Worker{
 		Spec: spec, cmd: cmd, ctrl: ctrlC.(*net.UnixConn), fdpass: passC.(*net.UnixConn), cg: cgw,
 		done: make(chan struct{}),

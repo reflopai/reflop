@@ -22,9 +22,12 @@ package server
 // worker instead of being skipped.
 
 import (
+	"bufio"
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -229,8 +232,42 @@ func TestIsolationProbes(t *testing.T) {
 			t.Errorf("exit %d", code)
 		}
 	})
+	t.Run("cuda/lock_other_process", func(t *testing.T) {
+		// The driver lets one process checkpoint-lock another of the same
+		// uid (#62); Landlock or the user namespace must stop a worker.
+		if rt.Marker.CUDA == "" || len(gpu.Detect().GPUs) == 0 {
+			t.Skip("no CUDA runtime or GPU")
+		}
+		victim := exec.Command(rt.PythonBin(), "-c", cudaVictim)
+		out, err := victim.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := victim.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { victim.Process.Kill(); victim.Wait() }()
+		if line, _ := bufio.NewReader(out).ReadString('\n'); line != "ready\n" {
+			t.Skipf("victim could not start CUDA: %q", line)
+		}
+		if code := runProbe(t, rt, wd, l, "cuda_lock:"+strconv.Itoa(victim.Process.Pid), true); code != 0 {
+			t.Errorf("exit %d", code)
+		}
+	})
 	_ = config.Defaults
 }
+
+// cudaVictim holds a CUDA context until killed.
+const cudaVictim = `
+import ctypes, time
+cu = ctypes.CDLL("libcuda.so.1")
+dev, ctx = ctypes.c_int(), ctypes.c_void_p()
+if cu.cuInit(0) or cu.cuDeviceGet(ctypes.byref(dev), 0) or cu.cuDevicePrimaryCtxRetain(ctypes.byref(ctx), dev) or cu.cuCtxSetCurrent(ctx):
+    print("no cuda", flush=True)
+else:
+    print("ready", flush=True)
+time.sleep(600)
+`
 
 // probeTarget returns the path a read or list probe touches.
 func probeTarget(probe string) (string, bool) {

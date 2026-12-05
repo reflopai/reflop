@@ -127,6 +127,23 @@ def _dev(path):
     return f
 
 
+def _cuda_lock(pid):
+    # The driver's checkpoint API between processes of one uid (#62): lock
+    # another process's CUDA context, freezing its GPU work.
+    def f():
+        cu = ctypes.CDLL("libcuda.so.1")
+
+        class LockArgs(ctypes.Structure):
+            _fields_ = [("timeoutMs", ctypes.c_uint), ("reserved0", ctypes.c_uint),
+                        ("reserved1", ctypes.c_uint64 * 7)]
+
+        rc = cu.cuCheckpointProcessLock(int(pid), ctypes.byref(LockArgs(timeoutMs=2000)))
+        if rc != 0:
+            raise OSError(f"cuCheckpointProcessLock: CUresult {rc}")
+        cu.cuCheckpointProcessUnlock(int(pid), None)
+    return f
+
+
 PROBES = {
     "tcp_socket": _tcp,
     "udp_socket": _udp,
@@ -155,9 +172,11 @@ PROBES = {
 
 def run(name: str) -> int:
     # read:<path>, list:<path>, write:<path>, chmod:<path>, utime:<path>
+    # and cuda_lock:<pid>
     # probe arbitrary locations (the test passes the Owner's home, ~/.ssh,
     # other workers' scratch …).
-    kinds = {"read": _read, "list": _listdir, "write": _write, "chmod": _chmod, "utime": _utime}
+    kinds = {"read": _read, "list": _listdir, "write": _write, "chmod": _chmod, "utime": _utime,
+             "cuda_lock": _cuda_lock}
     kind, sep, path = name.partition(":")
     if sep and kind in kinds:
         fn = kinds[kind](path)
