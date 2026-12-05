@@ -3887,3 +3887,60 @@ instead of no `--upgrade`: the same result with one more flag.
 `uv tool upgrade reflop` did not move to new releases before either (the
 receipt pinned `==X`); `reflop update` is the way to update. About one
 wheel's size stays on disk.
+
+## ADR-090: tied parameters and deterministic decompositions on the Guest
+
+**Context.** The live suite's a15 compares reFLOP training with native
+PyTorch. Two of its failures were reFLOP's. (1) `nn.Module._apply`, behind
+`.to()`, keeps a parameter shared by two modules only through `.data =` or
+`torch.utils.swap_tensors`. A reFLOP tensor and a local tensor cannot trade
+data, and PyTorch takes the swap path only behind a process-wide
+`torch.__future__` flag or for traceable wrapper subclasses, which a reFLOP
+tensor is not (it has no inner tensors). So `.to(reflop_device)` built one
+Parameter per module: a GPT's tied embedding and output weights trained
+apart. (2) Under `use_deterministic_algorithms`, PyTorch's Python code for
+`F.interpolate` (bilinear, trilinear, bicubic), `F.pad(mode="replicate")`
+and `F.max_pool3d(return_indices=True)` takes a decomposition on a CUDA
+tensor, whose backward uses `index_put` instead of atomics. That choice
+happens on the Guest, where a session's `deterministic` setting is not
+set, so reFLOP recorded the fused kernels; their CUDA backward does not
+repeat, and UNet drifted from native.
+
+**Decision.**
+
+- `import reflop` wraps `nn.Module._apply`. The outermost call notes which
+  parameters sit in more than one (module, name) slot, converts each of
+  them once when the conversion has a reFLOP tensor on either side, and
+  afterwards puts the one new Parameter back in every slot of a group the
+  conversion split. Modules without shared parameters, conversions without
+  reFLOP tensors and the `torch.__future__` swap path are left as they were.
+- On a session whose numerics have `deterministic` on and whose device is
+  CUDA, `RemoteTensor.__torch_function__` sends those three functions to
+  the decompositions PyTorch's own branch calls (`torch._decomp`).
+  `F.pad` and `F.max_pool3d` mirror the branch directly. `F.interpolate`
+  first runs on a meta tensor of the input's shape, away from other modes,
+  and the single aten op it reaches gives the output size and scales; any
+  other op (nearest, linear, antialias) keeps the fused path, as native
+  does. A CPU session keeps the fused kernels, as native CPU does.
+
+**Alternatives.** For tied weights: the swap path for reFLOP conversions,
+which keeps Parameter identity, but `swap_tensors` raises where `.to()`
+works today (weak references, a live autograd graph) and the flag is
+process-wide; declaring a reFLOP tensor traceable (`__tensor_flatten__`),
+a false claim to `torch.compile`; documenting a re-tie after `.to()`, as
+torch_xla does, which leaves silent wrong results for anyone who misses it.
+For the decompositions: turning the Guest's deterministic flag on around
+the call, which is process-wide, races other threads, and misses `F.pad`
+and `F.max_pool3d`, whose branch also needs `is_cuda`; a TorchFunctionMode
+that swaps the inner fused call, which cannot work because the outer
+function's own `__torch_function__` check catches the mode first; copying
+`F.interpolate`'s size computation, which drifts with PyTorch.
+
+**Consequences.** Parameters are still new objects after `.to()`, as
+before; an optimizer made before the move still needs to be made after.
+Deterministic CUDA sessions run these three functions as native does,
+slower than the fused kernels. Interpolate costs one meta run per call on
+such sessions. The client depends on private `torch._decomp` names
+(`_upsample_linear`, `upsample_bicubic2d_default`, `_replication_pad`,
+`max_pool3d_with_indices`); the tests catch a rename.
+

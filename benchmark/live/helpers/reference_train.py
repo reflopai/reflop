@@ -24,14 +24,16 @@ def apply_numerics(n: dict):
     torch.use_deterministic_algorithms(n["deterministic"], warn_only=True)
 
 
-def without_cudnn_batch_norm(model):
-    """Run BatchNorm on PyTorch's own CUDA kernel, as reFLOP's worker does, not cuDNN's. The two sum in another
-    order, about 1e-7 apart, and ResNet-18 at batch 8 turns that into 1.9% by the second step (GH#19)."""
+def without_cudnn(model):
+    """Run BatchNorm, LSTM and GRU on PyTorch's own CUDA code, as reFLOP's worker does, not cuDNN's. BatchNorm's
+    two kernels sum in another order, about 1e-7 apart, and ResNet-18 at batch 8 turns that into 1.9% by the second
+    step (GH#19). cuDNN's RNNs use TF32 under the default tf32_cudnn, where reFLOP's worker runs each layer's steps
+    itself in float32 (ADR-077); a15's GRU drifted past its tolerance."""
     for mod in model.modules():
-        if isinstance(mod, torch.nn.modules.batchnorm._BatchNorm):
-            def no_cudnn(t, forward=mod.forward):
+        if isinstance(mod, (torch.nn.modules.batchnorm._BatchNorm, torch.nn.RNNBase)):
+            def no_cudnn(*args, forward=mod.forward, **kwargs):
                 with torch.backends.cudnn.flags(enabled=False):
-                    return forward(t)
+                    return forward(*args, **kwargs)
             mod.forward = no_cudnn
     return model
 
@@ -47,7 +49,7 @@ def main():
     model.load_state_dict(inp["state"])
     model = model.to(dev)
     if dev.type == "cuda":
-        without_cudnn_batch_norm(model)
+        without_cudnn(model)
     opt = wl.optimizer(model.parameters(), req["optimizer"])
     # PyTorch's optimizers use their multi-tensor (foreach) code on CUDA and the single-tensor code for reFLOP's
     # tensors; the two leave different .grad behind (foreach SGD with Nesterov adds momentum into it).
