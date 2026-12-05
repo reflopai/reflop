@@ -17,6 +17,7 @@ import pytest
 import reflop
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 DEVICE = "cuda" if torch.cuda.is_available() and os.environ.get("REFLOP_TEST_DEVICE", "cuda") == "cuda" else "cpu"
 INDEX = 93
@@ -110,3 +111,50 @@ def test_a_capture_with_a_transposed_upload(dev):
     s = reflop.capture(lambda x: x.as_strided(x.shape, x.stride()) * 2)
     for _ in range(3):
         assert torch.equal(s(A.t().to(dev)).cpu(), A.t() * 2)
+
+
+# Kernels whose output layout differs from their meta kernel's (GH#123,
+# ADR-088): the client records the layout the server's kernel returns, so
+# strides, view and as_strided agree with PyTorch on the same device.
+LAYOUTS = {
+    "conv channels_last": lambda x: F.conv2d(x(2, 3, 5, 5).contiguous(memory_format=CL), x(4, 3, 3, 3)),
+    "reflection_pad2d channels_last": lambda x: F.pad(x(2, 3, 5, 5).contiguous(memory_format=CL), (1, 1, 1, 1),
+                                                      mode="reflect"),
+    "svd Vh": lambda x: torch.linalg.svd(x(2, 3, 3, dtype=torch.float64))[2],
+    "rfftn leading dims": lambda x: torch.view_as_real(torch.fft.rfftn(x(3, 4, 5, 6), dim=(0, 1))),
+    "nonzero_static": lambda x: torch.nonzero_static(x(3, 4) > 0, size=5),
+}
+
+
+@pytest.mark.parametrize("case", sorted(LAYOUTS))
+def test_a_kernel_layout_is_the_client_layout(dev, case):
+    def make(d):
+        g = torch.Generator().manual_seed(0)
+        return lambda *shape, dtype=torch.float32: torch.randn(shape, generator=g, dtype=dtype).to(d)
+
+    want, got = LAYOUTS[case](make(DEVICE)), LAYOUTS[case](make(dev))
+    assert got.stride() == want.stride()
+    torch.testing.assert_close(got.as_strided((got.numel(),), (1,)).cpu(), want.as_strided((want.numel(),), (1,)).cpu())
+    torch.testing.assert_close(got.reshape(-1).cpu(), want.reshape(-1).cpu())
+
+
+def test_a_channels_last_model_trains_across_steps(dev):
+    # Regression: the server's convolution output was channels_last where the
+    # client recorded it contiguous, so Flatten's view failed on the server.
+    def train(d):
+        torch.manual_seed(0)
+        m = nn.Sequential(nn.Conv2d(3, 8, 3, padding=1), nn.BatchNorm2d(8), nn.ReLU(), nn.Conv2d(8, 4, 3),
+                          nn.Flatten(), nn.Linear(4 * 6 * 6, 5)).to(d).to(memory_format=CL)
+        opt = torch.optim.SGD(m.parameters(), lr=0.1)
+        g = torch.Generator().manual_seed(1)
+        for _ in range(3):
+            x = torch.randn(2, 3, 8, 8, generator=g).to(d).contiguous(memory_format=CL)
+            opt.zero_grad()
+            m(x).square().mean().backward()
+            opt.step()
+        return [p.detach().cpu() for p in m.parameters()]
+
+    # Against the CPU: a local CUDA backward before reFLOP's trips GH#55. cuDNN
+    # convolutions use TF32.
+    for p, q in zip(train("cpu"), train(dev), strict=True):
+        torch.testing.assert_close(q, p, rtol=1e-3, atol=2e-3)

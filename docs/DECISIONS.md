@@ -3794,3 +3794,60 @@ nodes, executes and bytes on an MLP with SGD and Adam). Kernels whose
 output layout differs from their meta kernel's (convolution and
 `reflection_pad2d` on channels_last inputs) still give a server layout
 the client does not know; that is tracked separately.
+
+## ADR-088: kernel output layouts are the meta layouts
+
+**Context.** V4 infers each node's output metas, strides included, with
+PyTorch's meta kernels, and the client records the same (outmeta.py is
+shared). Some CPU and CUDA kernels lay out their outputs otherwise
+(GH#123): a convolution, its backward and `batch_norm`'s backward on
+channels_last inputs return channels_last where the meta kernels say
+contiguous; the CPU's pads, `channel_shuffle` and `max_unpool2d` follow
+their input's layout; CUDA `pixel_unshuffle` and eval-mode `batch_norm`
+backward return contiguous; CPU `_linalg_svd`'s Vh is column-major,
+`nonzero_static` is contiguous and `_fft_r2c` orders its batch dims by
+stride. The server then held a layout the client did not know: a later
+`view` (`Flatten` after a channels_last convolution) failed at E3, and
+`as_strided`, `.stride()` and views read other elements than PyTorch on the
+same device. Only the dtype and shape of outputs were checked.
+
+**Decision.**
+
+- outmeta.py has rules for the known differences, checked against the
+  kernels on both devices (test_outmeta.py compares strides, ignoring
+  those of size-1 dims). With contiguous inputs, the rules make every op
+  the corpus covers agree with its kernel.
+- The executor checks the strides of every new output a node returns.
+  Strides of size-1 dims and of empty tensors address nothing and are set
+  on a view. Any other difference is copied into the validated layout
+  where V5 counted the copy, and is an internal error (E3) elsewhere,
+  fail-closed rather than a silent divergence or an uncounted allocation.
+- V5 counts the copy (`ws = max(ws, output bytes)`; the kernel's workspace
+  is freed by then) at nodes that read a tensor that is not contiguous,
+  where kernels follow input layouts the meta kernels do not, and at the
+  FFT kernels, whose layouts depend on the build (MKL or pocketfft). The
+  CPU's `_fft_c2c` over every dim and `_fft_c2r` of a permuted input
+  differ from their meta kernels and are left to this copy.
+- Outputs that alias an input (in-place, `out=`, views) and natives are
+  not checked: their layout is their input's, and writes are copied with
+  `clone`.
+
+**Alternatives.** Strides on the wire (ADR-087's alternative): the client
+learns the layout only after the execute, but records metas, views and
+later graphs before it, so it would need a round trip per op. Copying
+every output into the meta layout: no rules needed, but a channels_last
+ResNet-50 bf16 step on CUDA took 111.5 ms instead of 65.9 ms. Rules alone:
+a kernel the rules miss (another build, a new PyTorch) diverges silently.
+Counting the copy at every node: every graph's peak would grow by its
+largest output, refusing graphs that fit. Copying without counting where
+V5 did not: allocation past the Owner's memory limit.
+
+**Consequences.** Channels_last models train and their outputs' strides
+match PyTorch on the same device. A kernel that disagrees with its meta at
+a node with contiguous inputs fails the execute instead of returning
+wrong strides; with the rules no corpus op does. The client binds only
+contiguous handles and reads others through `as_strided` (ADR-087), so
+nodes with non-contiguous inputs are those V5 counts; if the Owner
+disables `aten.as_strided`, a channels_last handle is bound directly and a
+convolution on it fails rather than diverging. Checking strides costs
+about 60 ns per output.

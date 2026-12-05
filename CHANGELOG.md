@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Ops whose kernels lay out their outputs otherwise than PyTorch's meta
+  kernels left the server holding a layout the client did not know
+  (GH#123): a channels_last model failed at `Flatten` after a convolution
+  with an internal error, and `.stride()`, `view` and `as_strided` of the
+  outputs of channels_last convolutions and their backward, `batch_norm`'s
+  backward, pads, `channel_shuffle`, `max_unpool2d`, `pixel_unshuffle`,
+  `linalg.svd`, `nonzero_static` and `fft.rfftn` disagreed with PyTorch on
+  the same device. The client now records the kernels' layouts, and the
+  worker checks each output's strides: a different layout is copied into
+  the recorded one where the memory estimate counts the copy, and fails
+  the execute otherwise (ADR-088).
 - Every `_foreach_*.ScalarList` op (`torch._foreach_mul(xs, [2.0, 3.0])`
   and the in-place forms) failed with an internal error on every execute,
   and so did `Adam`, `NAdam` and `RAdam` with `foreach=True`, whose step

@@ -183,7 +183,7 @@ class GraphCache:
             meta = {}
             for p in plans:
                 outs = (p[7],) if p[0] == SIMPLE else p[7]
-                for s, dt, shape, _used in outs:
+                for s, dt, shape, _used, _lay in outs:
                     meta[s] = (dt, shape)
             prog._cg_checks, prog._cg_meta = cp, meta
         if not cp:

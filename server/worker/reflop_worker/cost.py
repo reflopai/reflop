@@ -437,6 +437,32 @@ def input_copy_bytes(ins) -> int:
     return sum(_bytes(t) for t in ins if isinstance(t, torch.Tensor) and not t.is_contiguous())
 
 
+_BUILD_LAYOUTS = frozenset({torch.ops.aten._fft_r2c.default, torch.ops.aten._fft_c2r.default, torch.ops.aten._fft_c2c.default})
+
+
+def relayouts(node, metas) -> bool:
+    """Whether the executor may copy this node's outputs into the layouts V4
+    inferred (GH#123, ADR-088): a node that returns new tensors and reads a
+    tensor that is not contiguous. Kernels follow their inputs' layouts
+    (channels_last convolutions, pads, pixel_shuffle, ...) where the meta
+    kernels often do not; with contiguous inputs they agree (outmeta.py
+    covers the exceptions), and a mismatch there is an error. The FFT
+    kernels' layouts depend on the build (MKL or pocketfft on the CPU), so
+    they always may."""
+    fn = node.op.fn
+    if not isinstance(fn, torch._ops.OpOverload) or any(r.alias_info is not None for r in fn._schema.returns):
+        return False
+    if fn in _BUILD_LAYOUTS:
+        return True
+    for a in node.args:
+        for r in (a if isinstance(a, list) else (a,)):
+            if isinstance(r, Ref):
+                m = metas.get(r)
+                if isinstance(m, torch.Tensor) and not m.is_contiguous():
+                    return True
+    return False
+
+
 def analyze(prog: Program, input_bytes: int = 0) -> None:
     """Fill prog.flops and prog.peak_bytes."""
     metas = prog.metas
@@ -474,6 +500,10 @@ def analyze(prog: Program, input_bytes: int = 0) -> None:
         ws = w(node, ins, outs, device_type) if w else 0
         if not is_view and node.op.name not in COPIES_IN_WORKSPACE:
             ws += input_copy_bytes(ins)
+        if relayouts(node, metas):
+            # The executor's copies of outputs laid out other than V4 says,
+            # made after the kernel has freed its workspace.
+            ws = max(ws, sum(_bytes(m) for m in outs))
         peak = max(peak, live + ws)
         for r in expiring.get(node.index, []):
             if r.node >= 0:
