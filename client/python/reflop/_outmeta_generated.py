@@ -198,6 +198,24 @@ def _randperm(out, a, cuda):
     return _fix(out, dtype=torch.int64) if a["dtype"] is None else out
 
 
+def _bool_pow(x, e):
+    return isinstance(x, torch.Tensor) and x.dtype == torch.bool and isinstance(e, bool)
+
+
+def _pow_tensor_scalar(out, a, cuda):
+    # The kernels raise a bool tensor to a bool exponent in bool; the meta
+    # kernel says int64 (GH#105).
+    return _fix(out, dtype=torch.bool) if _bool_pow(a["self"], a["exponent"]) else out
+
+
+def _foreach_pow_scalar(out, a, cuda):
+    # As pow.Tensor_Scalar, for each tensor and its exponent (ScalarList) or
+    # the shared one (Scalar).
+    xs, e = a["self"], a["exponent"]
+    es = e if isinstance(e, (list, tuple)) else [e] * len(xs)
+    return [_fix(o, dtype=torch.bool) if _bool_pow(x, s) else o for o, x, s in zip(out, xs, es)]
+
+
 FIXUPS = {
     "aten.huber_loss.default": _self_dtype,
     "aten.soft_margin_loss.default": _self_dtype,
@@ -227,6 +245,9 @@ FIXUPS = {
     "aten.native_dropout.default": _native_dropout,
     "aten.native_dropout_backward.default": _native_dropout_backward,
     "aten.randperm.default": _randperm,
+    "aten.pow.Tensor_Scalar": _pow_tensor_scalar,
+    "aten._foreach_pow.Scalar": _foreach_pow_scalar,
+    "aten._foreach_pow.ScalarList": _foreach_pow_scalar,
 }
 
 

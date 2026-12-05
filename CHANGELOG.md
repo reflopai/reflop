@@ -45,6 +45,12 @@
   keep the layout they report on the server, also after `reflop.recover()`
   and `reflop.resume()` (ADR-087). `x.to(dev, memory_format=...)` keeps the
   format asked for.
+- `torch.pow` of a bool tensor with a bool exponent (`torch.pow(x, False)`),
+  and `torch._foreach_pow` with bool tensors and bool exponents, failed with
+  an INTERNAL error. PyTorch's meta kernels say the result is int64, but the
+  CPU and CUDA kernels return bool, so the worker refused the kernel's
+  output. The client and the worker now expect bool, as native PyTorch
+  returns (GH#105).
 
 ## 0.6.2 (2026-12-04)
 

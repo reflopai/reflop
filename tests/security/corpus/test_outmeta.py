@@ -145,6 +145,12 @@ CASES = {
     "dropout_bw f32": (A.native_dropout_backward.default, [T(3, 4), T(3, 4) > 0, 2.0]),
     "randperm": (A.randperm.default, [5, {"device": "device"}]),
     "randperm int32": (A.randperm.default, [5, {"dtype": i32, "device": "device"}]),
+    "pow bool,bool": (A.pow.Tensor_Scalar, [T(3) > 0, False]),
+    "pow bool,int": (A.pow.Tensor_Scalar, [T(3) > 0, 1]),
+    "pow i64,bool": (A.pow.Tensor_Scalar, [T(3, dt=i64), True]),
+    "foreach_pow bool,bool": (A._foreach_pow.Scalar, [[T(3) > 0, T(2)], True]),
+    "foreach_pow bool,int": (A._foreach_pow.Scalar, [[T(3) > 0], 2]),
+    "foreach_pow list bool,bool": (A._foreach_pow.ScalarList, [[T(3) > 0, T(3) > 0, T(2)], [True, 2, False]]),
 }
 for _mode in (0, 1, 2):
     for _pad in (-1, 2):
@@ -164,6 +170,8 @@ def _flat(out):
 def _on(v, dev):
     if isinstance(v, torch.Tensor):
         return v.to(dev)
+    if isinstance(v, list):
+        return [_on(x, dev) for x in v]
     if isinstance(v, dict):  # keyword-only arguments; "device" is the device under test
         return {k: dev if x == "device" else x for k, x in v.items()}
     return v
