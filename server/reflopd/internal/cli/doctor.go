@@ -44,6 +44,19 @@ func (r *report) info(f string, a ...any) { fmt.Fprintf(r.out, "  info  "+f+"\n"
 func (r *report) w(f string, a ...any)    { r.warn++; fmt.Fprintf(r.out, "  warn  "+f+"\n", a...) }
 func (r *report) bad(f string, a ...any)  { r.critical++; fmt.Fprintf(r.out, "  FAIL  "+f+"\n", a...) }
 
+// rootCheck fails doctor when it runs as root at either level: Level 1
+// runs as the reflop user, so root there means `--system` found no such
+// user, or REFLOP_SYSTEM=1 was set by hand.
+func rootCheck(r *report, system bool, euid int) {
+	switch {
+	case euid != 0:
+	case system:
+		r.bad("running as root: level 1 runs as the reflop user; run `sudo reflopd install --system` if that user is missing")
+	default:
+		r.bad("running as root: run reflopd as a normal user (level 0) or install the system service (level 1)")
+	}
+}
+
 func runDoctor(out io.Writer) error {
 	r := &report{out: out}
 	l, err := layout()
@@ -64,9 +77,7 @@ func runDoctor(out io.Writer) error {
 	} else {
 		r.ok("level 1: dedicated system user, hardened systemd unit")
 	}
-	if os.Geteuid() == 0 && !l.System {
-		r.bad("running as root: run reflopd as a normal user (level 0) or install the system service (level 1)")
-	}
+	rootCheck(r, l.System, os.Geteuid())
 
 	fmt.Fprintf(out, "sandbox layers (workers)\n")
 	abi := sandbox.LandlockABI()

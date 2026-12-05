@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-Client fixes. The protocol and the worker are unchanged.
+Fixes in the client and the daemon. The Guest protocol is unchanged; every
+0.6 and 0.5 client works with this daemon.
 
 - `model.to(reflop_device)` split a parameter shared by two modules, such
   as a language model's tied embedding and output weights, into one
@@ -18,6 +19,17 @@ Client fixes. The protocol and the worker are unchanged.
   repeat and match native training (ADR-090).
 - The live suite's a15 reference runs LSTM and GRU without cuDNN, as
   reFLOP's worker does, and compares like with like.
+- SSH pipe mode at Level 1 never reached the daemon: the forced command
+  `sudo reflopd --system invite --via ssh` wrote lacked `REFLOP_SYSTEM=1`,
+  and the Guest got "reflopd is not running". The line now carries it and
+  the daemon's run directory (`--run-dir`), which also fixes Level 0 when
+  sshd's session has another `XDG_RUNTIME_DIR` than the daemon. Lines
+  written before still lack both: invite Level 1 SSH Guests again
+  (ADR-092).
+- `sudo reflopd --system serve` (or `up`, `invite`, …) ran as root when the
+  `reflop` user did not exist, and left root-owned files in the service's
+  directories. It now refuses and says to run `sudo reflopd install
+  --system`. `reflopd doctor` flags root at Level 1 too.
 
 ## 0.6.3 (2026-12-05)
 
