@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Every `_foreach_*.ScalarList` op (`torch._foreach_mul(xs, [2.0, 3.0])`
+  and the in-place forms) failed with an internal error on every execute,
+  and so did `Adam`, `NAdam` and `RAdam` with `foreach=True`, whose step
+  sizes are such a list (GH#126). The client sends each element as a
+  scalar graph input; the executor now reads them from the bound scalars.
 - The worker's FLOP estimate, which the per-execute FLOP quota and
   `reflopd usage` count, covers the work each op does (ADR-084). It charged
   most ops by the size of their output, so a loss over a large input, a

@@ -221,6 +221,7 @@ CASES = {
     "pow bool tensor bool exponent": _direct(lambda d: torch.pow(_bool(d), False)),
     "pow bool tensor int exponent": _direct(lambda d: torch.pow(_bool(d), 1)),
     "foreach_pow bool exponent": _direct(lambda d: torch._foreach_pow([_bool(d), _t(d, 3)], True)),
+    "foreach_pow bool exponent list": _direct(lambda d: torch._foreach_pow([_bool(d), _t(d, 3)], [True, False])),
 }
 
 # The CUDA kernels refuse float32 parameters for a half or bfloat16 input.

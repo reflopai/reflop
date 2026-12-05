@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pytest
 import torch
-from helpers import B, I, call, graph, make_session, meta, register, tensor_binding, tin, tnode
+from helpers import NAME, B, I, call, graph, make_session, meta, register, tensor_binding, tin, tnode
 from reflop_worker import cudagraphs
 from reflop_worker._pb import compute_pb2 as cpb
 from reflop_worker._pb import graph_pb2 as gpb
@@ -128,6 +128,45 @@ def test_changed_scalars_take_the_normal_path(keep):
     assert sess.graphs.e[h].state == cudagraphs.GRAPH
     assert torch.equal(run(5.0), x * 5.0)
     assert sess.graphs.e[h].graph is None
+
+
+def test_scalar_lists_replay_and_change(keep):
+    # Scalar[] of scalar inputs (GH#126): the graph replays the
+    # recorded values, and a changed element takes the normal path.
+    sess = gsess()
+    g = gpb.Graph(opset_version=1, device=sess.gdevice)
+    g.inputs.append(gpb.GraphInput(kind=gpb.GraphInput.KIND_TENSOR, meta=meta(F32, (4, 4))))
+    g.inputs.append(gpb.GraphInput(kind=gpb.GraphInput.KIND_TENSOR, meta=meta(F32, (4, 4))))
+    for _ in range(2):
+        g.inputs.append(gpb.GraphInput(kind=gpb.GraphInput.KIND_SCALAR, meta=meta(torch.float64, ())))
+    tl = gpb.Arg(tensors=gpb.TensorList(items=[tin(0).tensor, tin(1).tensor]))
+    sl = gpb.Arg(tensors=gpb.TensorList(items=[tin(2).tensor, tin(3).tensor]))
+    g.nodes.append(gpb.Node(op_id=NAME["aten._foreach_mul.ScalarList"], args=[tl, sl]))
+    for k in range(2):
+        g.outputs.append(gpb.ValueRef(node_output=gpb.NodeOutput(node=0, output=k)))
+        g.output_meta.append(meta(F32, (4, 4)))
+    h = register(sess, g).graph_registered.graph_hash
+    x, y = torch.randn(4, 4), torch.randn(4, 4)
+
+    def run(a, b):
+        ex = cpb.Execute(graph_hash=h)
+        ex.bindings.append(tensor_binding(x))
+        ex.bindings.append(tensor_binding(y))
+        ex.bindings.append(cpb.Binding(scalar=cpb.InlineScalar(f=a)))
+        ex.bindings.append(cpb.Binding(scalar=cpb.InlineScalar(f=b)))
+        for _ in range(2):
+            ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_RETURN))
+        r = call(sess, cpb.Envelope(request_id=2, execute=ex))[0].execute_result
+        return [decode(t) for t in r.returned]
+
+    for _ in range(10):
+        p, q = run(2.0, 3.0)
+        assert torch.equal(p, x * 2.0) and torch.equal(q, y * 3.0)
+    assert sess.graphs.e[h].state == cudagraphs.GRAPH
+    p, q = run(2.0, 5.0)
+    assert torch.equal(p, x * 2.0) and torch.equal(q, y * 5.0)
+    assert sess.graphs.e[h].graph is None
+    ok_after(sess)
 
 
 def test_programs_with_value_checks_are_never_recorded(keep):
