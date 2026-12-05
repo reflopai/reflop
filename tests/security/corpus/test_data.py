@@ -29,6 +29,10 @@ CASES = {
     # No elements, but no tensor can have these dims (#25).
     "empty, dim past int64": st({"x": {"dtype": "U8", "shape": [0, 2**63], "data_offsets": [0, 0]}}),
     "empty, strides overflow": st({"x": {"dtype": "F32", "shape": [0, 2**40, 2**40], "data_offsets": [0, 0]}}),
+    # These raised TypeError, RecursionError and ValueError (BUGS.md #88).
+    "dtype list": st({"x": {"dtype": [], "shape": [1], "data_offsets": [0, 1]}}, b"\0"),
+    "deep nesting": st(b'{"x": ' + b"[" * 100000 + b"]" * 100000 + b"}"),
+    "int over 4300 digits": st(b'{"x": {"dtype": "U8", "shape": [' + b"9" * 5000 + b'], "data_offsets": [0, 1]}}'),
 }
 
 

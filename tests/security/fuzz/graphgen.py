@@ -271,7 +271,7 @@ class _Pool:
         from parity import all_cases
 
         cuda = os.environ.get("REFLOP_FUZZ_DEVICE") == "cuda"
-        self.calls = [c for c in all_cases(cuda=cuda) if not SPEC[c.op].name.startswith("reflop.")]
+        self.calls = all_cases(cuda=cuda)
         self.seeds = [c for c in self.calls if c.label == "seed"]
 
 
@@ -286,9 +286,10 @@ def _pool() -> _Pool:
 
 
 def composed_case(r: random.Random, sess) -> Case:
-    """Chain parity seeds: node j's tensor arguments come from graph inputs
-    (the seed's own tensors) or, where an earlier node output has the same
-    dtype and shape, from that output."""
+    """Chain parity seeds, natives too: node j's tensor arguments come from
+    graph inputs (the seed's own tensors), from a strided view of a graph
+    input holding them (_view_of), or, where an earlier node output has the
+    same dtype and shape, from that output."""
     # Mostly unmutated seeds (valid calls), so chains get past V4 and run.
     pool = _pool()
     calls = [r.choice(pool.seeds if r.random() < 0.7 else pool.calls) for _ in range(r.choice((1, 2, 2, 3, 4)))]
@@ -300,8 +301,6 @@ def composed_case(r: random.Random, sess) -> Case:
             inputs, nodes = encode(sess, call)
         except Exception:  # noqa: BLE001 - a seed the encoder cannot express
             continue
-        base = len(g.inputs)
-        node_base = len(g.nodes)
         remap_inputs = {}
         for k, t in enumerate(inputs):
             if isinstance(t, float):  # a lifted float (Call.lifted)
@@ -313,11 +312,14 @@ def composed_case(r: random.Random, sess) -> Case:
             match = [p for p in produced if p[2] == t.dtype and p[3] == tuple(t.shape)]
             if match and r.random() < 0.6:
                 remap_inputs[k] = r.choice(match)
+            elif t.dim() and r.random() < 0.25:
+                remap_inputs[k] = _view_of(r, g, sources, t)
             else:
                 remap_inputs[k] = len(g.inputs)
                 g.inputs.append(gpb.GraphInput(kind=gpb.GraphInput.KIND_TENSOR,
                                                meta=gpb.TensorMeta(dtype=TORCH_TO_PB[t.dtype], shape=list(t.shape))))
                 sources.append(t)
+        node_base = len(g.nodes)
         for n in nodes:
             n = _relink(n, remap_inputs, node_base)
             g.nodes.append(n)
@@ -325,7 +327,6 @@ def composed_case(r: random.Random, sess) -> Case:
         outs, err = infer_outputs(sess, call)
         if err is None:
             produced += [(last, k, dt, tuple(shape)) for k, (dt, shape) in enumerate(outs)]
-        del base
     if not g.nodes:
         return random_case(r, sess)
     last = len(g.nodes) - 1
@@ -334,6 +335,34 @@ def composed_case(r: random.Random, sess) -> Case:
         g.outputs.append(gpb.ValueRef(node_output=gpb.NodeOutput(node=n, output=k)))
     _set_output_meta(r, sess, g)
     return Case("composed", g, sources, _output_kinds(r, len(g.outputs)))
+
+
+def _view_of(r: random.Random, g: gpb.Graph, sources: list, t: torch.Tensor) -> tuple:
+    """A node whose output is a non-contiguous view of t's shape and dtype
+    over a new graph input: expanded (rows of t repeated), transposed or
+    every other row (both hold t's values). Kernels and natives that assume
+    contiguous input read out of bounds on these (BUGS.md #89)."""
+    kinds = ["slice"] + (["transpose"] if t.dim() >= 2 else []) + (["expand"] if any(d > 1 for d in t.shape) else [])
+    kind = r.choice(kinds)
+    if kind == "expand":
+        d = r.choice([i for i, n in enumerate(t.shape) if n > 1])
+        src = t.narrow(d, 0, 1).contiguous()
+        args = [gpb.Arg(ints=gpb.Int64List(values=list(t.shape))), gpb.Arg(b=False)]
+        op = "aten.expand.default"
+    elif kind == "transpose":
+        src = t.transpose(0, -1).contiguous()
+        args = [gpb.Arg(i=0), gpb.Arg(i=-1)]
+        op = "aten.transpose.int"
+    else:
+        src = torch.stack([t, t], 1).flatten(0, 1)
+        args = [gpb.Arg(i=0), gpb.Arg(i=0), gpb.Arg(none=True), gpb.Arg(i=2)]
+        op = "aten.slice.Tensor"
+    gi = len(g.inputs)
+    g.inputs.append(gpb.GraphInput(kind=gpb.GraphInput.KIND_TENSOR,
+                                   meta=gpb.TensorMeta(dtype=TORCH_TO_PB[src.dtype], shape=list(src.shape))))
+    sources.append(src)
+    g.nodes.append(gpb.Node(op_id=SPEC[op].id, args=[gpb.Arg(tensor=gpb.ValueRef(graph_input=gi)), *args]))
+    return (len(g.nodes) - 1, 0)
 
 
 def _relink(n: gpb.Node, remap_inputs: dict, node_base: int) -> gpb.Node:

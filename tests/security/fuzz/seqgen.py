@@ -142,7 +142,7 @@ def st_file(r: random.Random, items: list, damage: bool) -> bytes:
             b, e = hdr[k]["data_offsets"]
             hdr[k]["data_offsets"] = r.choice(([e, b], [b - 1, e], [b, e + 1], [b, e, e], [b + 0.0, e], [b], None))
         elif kind == 4 and k:
-            hdr[k]["dtype"] = r.choice(("F128", "", "f32", 5, "I64 ", "U16"))
+            hdr[k]["dtype"] = r.choice(("F128", "", "f32", 5, "I64 ", "U16", [], {}))
         elif kind == 5 and k:
             hdr[k]["extra"] = 1
         elif kind == 6:
@@ -150,7 +150,9 @@ def st_file(r: random.Random, items: list, damage: bool) -> bytes:
         elif kind == 7 and k:
             text = json.dumps(hdr)[:-1] + ", " + json.dumps(k) + ": " + json.dumps(hdr[k]) + "}"  # duplicate key
         elif kind == 8:
-            text = r.choice(("[]", "null", "{", "{}" + "\x00" * 3, '{"a": 1}', "\udcff"))
+            # Deep nesting and an int over Python's 4300 digits (BUGS.md #88).
+            text = r.choice(("[]", "null", "{", "{}" + "\x00" * 3, '{"a": 1}', "\udcff",
+                             '{"a": ' + "[" * 100000 + "]" * 100000 + "}", '{"a": ' + "9" * 5000 + "}"))
         elif kind == 9 and k:
             hdr[r.choice(("", "k" * 257, "__reflop__/x", "__metadata__x"))] = hdr.pop(k)
         elif kind == 10 and len(keys) >= 2:

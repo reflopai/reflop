@@ -15,7 +15,7 @@ import time
 import torch
 from torch.utils._pytree import tree_flatten
 
-from . import cost, dtypes, natives, validators, writes
+from . import cost, dtypes, meta, natives, validators, writes
 from ._pb import compute_pb2 as cpb
 from ._pb import graph_pb2 as gpb
 from .errors import FatalError, ReflopError
@@ -230,26 +230,61 @@ def _ctc_log_alpha(node, pos, kw, flat) -> None:
 POST = {"aten._ctc_loss.default": _ctc_log_alpha, "aten._ctc_loss.Tensor": _ctc_log_alpha}
 
 
-def _embedding_bag_contiguous(node, pos, kw, cuda) -> None:
-    """The CPU kernel's sum-mode fast path, which returns an empty
-    offset2bag, also depends on the strides of weight and
-    per_sample_weights. Metas carry no strides the worker checks (E1), so
-    pass both contiguous: then outmeta.py predicts the shape from the
-    dtype and padding_idx alone."""
-    if cuda:
-        return
-    names = [s.name for s in node.op.args if not s.kwarg_only]
-    for name in ("weight", "per_sample_weights"):
-        if name in names:
-            i = names.index(name)
+def _contiguous(node, pos, kw, names) -> None:
+    """Pass the named tensor arguments contiguous."""
+    args = [s.name for s in node.op.args if not s.kwarg_only]
+    for name in names:
+        if name in args:
+            i = args.index(name)
             if isinstance(pos[i], torch.Tensor):
                 pos[i] = pos[i].contiguous()
         elif isinstance(kw.get(name), torch.Tensor):
             kw[name] = kw[name].contiguous()
 
 
+# Arguments these kernels read as if they were contiguous, on the CPU, CUDA
+# or both: an expanded or sliced view of one paired the wrong elements and
+# gave wrong results (found by the graph fuzzer, ADR-095). The validators
+# check the view; the kernel gets a copy with exactly those elements. The
+# copy is budgeted (cost.input_copy_bytes) and costs nothing for a
+# contiguous argument. tests/security/corpus/test_strided_inputs.py runs
+# every seed with strided views of each argument, so a new op or a PyTorch
+# upgrade that needs an entry here fails it.
+CONTIGUOUS = {
+    "aten.adaptive_max_pool3d_backward.default": ("indices",),
+    "aten.max_unpool3d.default": ("indices",),
+    "aten._embedding_bag.default": ("indices", "offsets"),
+    "aten._embedding_bag_backward.default": ("bag_size",),
+    "aten._embedding_bag_dense_backward.default": ("bag_size", "maximum_indices"),
+    "aten.native_layer_norm_backward.default": ("mean", "rstd"),
+    "aten._fused_rms_norm_backward.default": ("rstd",),
+    "aten._weight_norm_interface.default": ("v", "g"),
+    "aten._weight_norm_interface_backward.default": ("grad_w",),
+    "aten._ctc_loss_backward.default": ("neg_log_likelihood",),
+    "aten._ctc_loss_backward.Tensor": ("neg_log_likelihood",),
+}
+
+
+def _contiguous_args(names):
+    def pre(node, pos, kw, cuda) -> None:
+        _contiguous(node, pos, kw, names)
+    return pre
+
+
+def _embedding_bag_contiguous(node, pos, kw, cuda) -> None:
+    """The CPU kernel's sum-mode fast path, which returns an empty
+    offset2bag, also depends on the strides of weight and
+    per_sample_weights. Metas carry no strides the worker checks (E1), so
+    pass both contiguous: then outmeta.py predicts the shape from the
+    dtype and padding_idx alone."""
+    _contiguous(node, pos, kw, CONTIGUOUS["aten._embedding_bag.default"])
+    if not cuda:
+        _contiguous(node, pos, kw, ("weight", "per_sample_weights"))
+
+
 # Kernel arguments adjusted before the kernel runs.
-PRE = {"aten._embedding_bag.default": _embedding_bag_contiguous}
+PRE = {**{op: _contiguous_args(names) for op, names in CONTIGUOUS.items()},
+       "aten._embedding_bag.default": _embedding_bag_contiguous}
 
 
 Tensor = torch.Tensor
@@ -538,6 +573,8 @@ class Executor:
                               f"{self.flops_quota}", cpb.STAGE_V5_SAFETY)
         plans, nslots, out_slots = self.compile(prog)
         env, scalars = self.bind(prog, ex, nslots)
+        if prog.rechecks:
+            meta.recheck_scalars(prog, scalars)
         # A timed execute (ADR-072) measures the plan itself, never a graph.
         if self.graphs is not None and not ex.timed:
             res = self.graphs.run(self, prog, ex, env, scalars)

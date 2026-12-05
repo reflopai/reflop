@@ -85,12 +85,14 @@ class LiveBytes(TorchDispatchMode):
             self.live -= e[1]
 
 
-def allowance(registered: cpb.GraphRegistered, case: Case) -> int:
+def allowance(registered: cpb.GraphRegistered, ex: cpb.Execute) -> int:
     """Transient memory V5 does not count, by design: a contiguous copy of
     each returned output while it is serialized, and a runtime check's
-    temporary over its input (both at most one tensor of the graph)."""
+    temporary over its input (both at most one tensor of the graph). Read
+    from the request, so corpus replays, which have no Case, are checked
+    too."""
     largest = max([_nbytes(m) for m in registered.output_meta] +
-                  [t.numel() * t.element_size() for t in case.inputs if isinstance(t, torch.Tensor)] + [0])
+                  [_nbytes(b.inline.meta) for b in ex.bindings if b.HasField("inline")] + [0])
     return 2 * largest + 4096
 
 
@@ -170,7 +172,7 @@ def decode(frame: bytes):
     return msg
 
 
-def run_frames(sess, frs: list[bytes], case: Case | None = None) -> list[str]:
+def run_frames(sess, frs: list[bytes]) -> list[str]:
     """Run decoded frames through the session; the findings, if any."""
     findings: list[str] = []
     registered = None
@@ -233,7 +235,7 @@ def run_frames(sess, frs: list[bytes], case: Case | None = None) -> list[str]:
             for t in res.returned:
                 if len(t.data) != _nbytes(t.meta):
                     findings.append(f"returned {len(t.data)} bytes for {t.meta.dtype}{list(t.meta.shape)}")
-            if case is not None and meter.peak > registered.peak_memory_bytes + allowance(registered, case):
+            if meter.peak > registered.peak_memory_bytes + allowance(registered, req.execute):
                 findings.append(f"execute held {meter.peak} bytes; V5 computed {registered.peak_memory_bytes}")
             _free_stored(sess, req.execute)
     return findings
@@ -293,7 +295,7 @@ def fuzz_graphs(sess, seed: int, start: int, end: int, *, first: bool = False, p
         c = graphgen.case(seed, i, sess)
         if out is not None:
             save(c, out / f"{tag}current.bin")
-        findings = run_frames(sess, frames(c), c)
+        findings = run_frames(sess, frames(c))
         if not findings and i % 50 == 0:
             gone = still_serving(sess)
             findings = [gone] if gone else []

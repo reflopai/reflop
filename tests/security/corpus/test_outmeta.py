@@ -79,6 +79,21 @@ def _bn_bw_4d(x, g, train):
 CPU, CUDA = ("cpu",), ("cuda",)
 
 
+class View:
+    """An argument passed as a view of a tensor, on each device and on meta."""
+
+    def __init__(self, base, view):
+        self.base, self.view = base, view
+
+
+def _sliced(*shape):
+    return View(T(shape[0] * 2, *shape[1:]), lambda t: t[::2])
+
+
+def _expanded(*shape):
+    return View(T(1, *shape[1:]), lambda t: t.expand(*shape))
+
+
 CASES = {
     "huber f32,f64": (A.huber_loss.default, [T(3, 4), T(3, 4, dt=f64), 1, 1.0]),
     "huber f32,f64 none": (A.huber_loss.default, [T(3, 4), T(3, 4, dt=f64), 0, 1.0]),
@@ -164,6 +179,11 @@ CASES = {
     "log_softmax_bw f32 grad of half": (A._log_softmax_backward_data.default, [T(3, 4), T(3, 4), 1, f16]) + (CUDA,),
     "dropout empty": (A.native_dropout.default, [T(0, 3), 0.5, True]),
     "dropout": (A.native_dropout.default, [T(3, 4), 0.5, True]),
+    "dropout eval sliced": (A.native_dropout.default, [_sliced(3, 4), 0.5, False]),
+    "dropout eval expanded": (A.native_dropout.default, [_expanded(3, 4), 0.5, False]),
+    "dropout sliced": (A.native_dropout.default, [_sliced(3, 4), 0.5, True]),
+    "uniform sliced": (A.uniform.default, [_sliced(3, 4), 0.0, 1.0]),
+    "uniform expanded": (A.uniform.default, [_expanded(3, 4), 0.0, 1.0]),
     "dropout_bw int grad": (A.native_dropout_backward.default, [T(3, 4, dt=i64), T(3, 4) > 0, 2.0]) + (CPU,),
     "dropout_bw f32": (A.native_dropout_backward.default, [T(3, 4), T(3, 4) > 0, 2.0]),
     "randperm": (A.randperm.default, [5, {"device": "device"}]),
@@ -230,6 +250,8 @@ def _flat(out):
 
 
 def _on(v, dev):
+    if isinstance(v, View):
+        return v.view(v.base.to(dev))
     if isinstance(v, torch.Tensor):
         return v.to(dev)
     if isinstance(v, list):

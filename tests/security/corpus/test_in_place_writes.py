@@ -17,7 +17,7 @@ from __future__ import annotations
 import pytest
 import torch
 from helpers import NONE, B, F, I, graph, make_session, register, tin, tnode
-from reflop_worker import writes
+from reflop_worker import natives, writes
 from reflop_worker._pb import compute_pb2 as cpb
 from reflop_worker.errors import ReflopError
 from reflop_worker.ops_generated import OPS
@@ -261,3 +261,46 @@ def test_every_op_that_writes_an_argument_is_known():
     found = {o.name for i, o in OPS.items() if o.fn is not None and writes.written(i) is not None
              and not o.flags & 512}  # BANNED ops never run
     assert found == {BN, BN_LEGIT, "aten.atan2.out"}
+
+
+# Natives with no parity seed: they read a dataset, check indices or
+# allocate, and are covered by their own tests.
+UNSEEDED = {"reflop.bounds_check.default", "reflop.dataset_gather.default", "reflop.randperm_seeded.default"}
+FUSED = ("reflop.fused_adam.default", "reflop.fused_adamw.default", "reflop.fused_sgd.default",
+         "reflop.fused_adagrad.default")
+OPS_BY_NAME = {o.name: o for o in OPS.values()}
+
+
+def _native_seeds(cuda):
+    from parity import Call, seeds
+
+    out = [c for c in seeds(refused=False, cuda=cuda) if natives.is_native(OPS_BY_NAME[c.op])]
+    # The seeds pass no grad_scale; with one the kernels unscale grads in
+    # place (BUGS.md #84).
+    out += [Call(c.op, c.args[:-2] + [torch.tensor([4.0]), torch.tensor([0.0])], "grad_scale")
+            for c in out if c.op in FUSED]
+    return out
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_no_native_writes_its_arguments(device):
+    # writes.written() reads schema alias info, which natives lack, so the
+    # test above cannot see a native that writes an argument: run each one
+    # and compare every input before and after (BUGS.md #84, #89).
+    from parity import _kw, native_args
+    from torch.utils._pytree import tree_flatten
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("no CUDA")
+    cases = _native_seeds(device == "cuda")
+    every = {o.name for o in OPS.values() if natives.is_native(o)}
+    assert every - {c.op for c in cases} == UNSEEDED
+    wrote = []
+    for c in cases:
+        pos, kw = _kw(c, native_args(c, device))
+        ins = [t for t in tree_flatten((pos, kw))[0] if isinstance(t, torch.Tensor)]
+        before = [t.clone() for t in ins]
+        natives.call(c.op, pos, kw, torch.device(device))
+        wrote += [f"{c.op} ({c.label}): input {i}" for i, (t, b) in enumerate(zip(ins, before))
+                  if not torch.equal(t.nan_to_num(), b.nan_to_num())]
+    assert not wrote, wrote

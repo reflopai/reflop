@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 import torch
-from helpers import NAME, B, I, graph, make_session, register, run, tin, tnode
+from helpers import NAME, B, I, decode, graph, make_session, register, run, tin, tnode
 from reflop_worker._pb import compute_pb2 as cpb
 from reflop_worker._pb import graph_pb2 as gpb
 from test_corpus import ok_after
@@ -125,3 +125,56 @@ def test_an_expanded_scalar_cannot_pass_the_rails():
     res = run(s, small, [torch.tensor(1.5)])
     assert isinstance(res, cpb.ExecuteResult), res
     _ = NAME
+
+
+@pytest.mark.parametrize("dev", ["cpu", "cuda"])
+@pytest.mark.parametrize("view", ["expand", "slice"])
+@pytest.mark.parametrize("op", ["aten.uniform.default", "aten.native_dropout.default"])
+def test_random_op_of_a_strided_input(dev, view, op):
+    # The meta kernels (native_dropout with train=False) kept the expanded or
+    # every-other-element strides the kernels' empty_like drops: E3 refused
+    # the output as INTERNAL (found by the graph fuzzer's view wrappers).
+    if dev == "cuda" and not torch.cuda.is_available():
+        pytest.skip("no CUDA")
+    s = make_session(dev)
+    if view == "expand":
+        src, v = (torch.float32, (1, 4)), ("aten.expand.default", [tin(0), gpb.Arg(ints=gpb.Int64List(values=[4, 4])),
+                                                                    B(False)])
+    else:
+        src, v = (torch.float32, (8, 4)), ("aten.slice.Tensor", [tin(0), I(0), I(0), gpb.Arg(none=True), I(2)])
+    if op == "aten.uniform.default":
+        args, outs = [tnode(0), gpb.Arg(f=0.0), gpb.Arg(f=1.0), gpb.Arg(none=True)], [(torch.float32, (4, 4))]
+    else:
+        args, outs = [tnode(0), gpb.Arg(f=0.5), B(False)], [(torch.float32, (4, 4)), (torch.bool, (4, 4))]
+    g = graph(s, [src], [v, (op, args)], outs, outputs=[(1, k) for k in range(len(outs))])
+    r = run(s, g, [torch.ones(src[1])])
+    assert isinstance(r, cpb.ExecuteResult), r
+    ok_after(s)
+
+
+@pytest.mark.parametrize("dev", ["cpu", "cuda"])
+@pytest.mark.parametrize("view", ["expand", "slice"])
+def test_adaptive_max_pool3d_backward_with_strided_indices(dev, view):
+    # The kernels read indices as if they were contiguous and gave a wrong
+    # gradient (found by the graph fuzzer's view wrappers, ADR-095).
+    if dev == "cuda" and not torch.cuda.is_available():
+        pytest.skip("no CUDA")
+    s = make_session(dev)
+    x = torch.randn(1, 2, 4, 4, 4)
+    o, idx = torch.ops.aten.adaptive_max_pool3d.default(x, [2, 2, 2])
+    if view == "expand":
+        isrc = idx[:, :1].contiguous()
+        iv = ("aten.expand.default", [tin(2), gpb.Arg(ints=gpb.Int64List(values=[1, 2, 2, 2, 2])), B(False)])
+        idx = isrc.expand(1, 2, 2, 2, 2)
+    else:
+        isrc = torch.stack([idx, torch.full_like(idx, 2**40)], 2).reshape(1, 4, 2, 2, 2)
+        iv = ("aten.slice.Tensor", [tin(2), I(1), I(0), gpb.Arg(none=True), I(2)])
+    g = graph(s, [(torch.float32, (1, 2, 2, 2, 2)), (torch.float32, (1, 2, 4, 4, 4)), (torch.int64, tuple(isrc.shape))],
+              [iv, ("aten.adaptive_max_pool3d_backward.default", [tin(0), tin(1), tnode(0)])],
+              [(torch.float32, (1, 2, 4, 4, 4))])
+    go = torch.randn(1, 2, 2, 2, 2)
+    r = run(s, g, [go, x, isrc])
+    assert isinstance(r, cpb.ExecuteResult), r
+    want = torch.ops.aten.adaptive_max_pool3d_backward.default(go, x, idx.contiguous())
+    assert torch.equal(decode(r.returned[0]), want)
+    ok_after(s)

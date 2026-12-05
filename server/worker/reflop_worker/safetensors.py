@@ -66,12 +66,26 @@ def parse_header(buf, total_len: int, max_numel: int = 1 << 40) -> tuple[int, di
         raise SafetensorsError("bad header length")
     try:
         hdr = json.loads(bytes(buf[8:8 + n]).decode("utf-8"), object_pairs_hook=_reject_dupes)
-    except (UnicodeDecodeError, json.JSONDecodeError) as e:
-        raise SafetensorsError(f"header is not valid JSON: {e}") from None
+    except SafetensorsError:
+        raise
+    # ValueError: bad UTF-8 or JSON, or an int over Python's 4300 digits;
+    # RecursionError: deep nesting.
+    except (ValueError, RecursionError) as e:
+        raise SafetensorsError(f"header is not valid JSON: {str(e)[:200]}") from None
     if not isinstance(hdr, dict):
         raise SafetensorsError("header must be a JSON object")
     data_start = 8 + n
-    data_len = total_len - data_start
+    try:
+        return data_start, _entries(hdr, total_len - data_start, max_numel)
+    except SafetensorsError:
+        raise
+    # Every check above should raise SafetensorsError; this keeps a missed
+    # case from reaching callers as an internal error.
+    except (ValueError, TypeError, RecursionError, OverflowError) as e:
+        raise SafetensorsError(f"bad header: {str(e)[:200]}") from None
+
+
+def _entries(hdr: dict, data_len: int, max_numel: int) -> dict:
     out = {}
     spans = []
     for name, info in hdr.items():
@@ -85,7 +99,7 @@ def parse_header(buf, total_len: int, max_numel: int = 1 << 40) -> tuple[int, di
             raise SafetensorsError("tensor name too long")
         if not isinstance(info, dict) or set(info) != {"dtype", "shape", "data_offsets"}:
             raise SafetensorsError(f"tensor {name!r}: unexpected fields")
-        dt = DTYPES.get(info["dtype"])
+        dt = DTYPES.get(info["dtype"]) if isinstance(info["dtype"], str) else None
         if dt is None:
             raise SafetensorsError(f"tensor {name!r}: dtype {info['dtype']!r} not allowed")
         shape = info["shape"]
@@ -115,7 +129,7 @@ def parse_header(buf, total_len: int, max_numel: int = 1 << 40) -> tuple[int, di
         end = e
     if end != data_len:
         raise SafetensorsError("trailing or unreferenced bytes after the tensor data")
-    return data_start, out
+    return out
 
 
 def resolved(t: torch.Tensor) -> torch.Tensor:

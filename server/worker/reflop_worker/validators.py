@@ -804,8 +804,26 @@ RUNTIME = {
     "probability": probability_runtime, "normal_std": normal_std_runtime,
 }
 
-# Every validator named in the opset must exist (checked at import and in CI).
+# Every validator named in the opset must exist: checked below at import, and
+# by codegen/gen.py, which reads the keys of the two tables above.
 KNOWN = set(STATIC) | set(RUNTIME)
+
+# Static validators that read no scalar argument's value, only tensors and
+# list lengths. When a node takes a scalar graph input, every other static
+# validator and every precheck runs again at E2 with the bound value
+# (meta.recheck_scalars), because V4 saw only a placeholder.
+SCALAR_FREE = {"foreach_lengths", "fused_optim", "rnn_stack"}
+
+
+def _check_opset() -> None:
+    from .ops_generated import OPS
+
+    unknown = sorted({op.validator for op in OPS.values() if op.validator and op.validator not in KNOWN})
+    if unknown:
+        raise ImportError(f"the opset names validators that do not exist: {unknown}")
+
+
+_check_opset()
 
 
 DIM_ARGS = {"dim", "dim0", "dim1", "dim2", "start_dim", "end_dim", "dims", "source", "destination"}
@@ -848,11 +866,18 @@ def check_dims(node, args, kwargs) -> None:
                               cpb.STAGE_V3_SCHEMA, node.index, node.op.id)
 
 
+def _unknown(node, name):
+    return ReflopError(cpb.ERROR_INTERNAL, f"{node.op.name}: unknown validator {name!r}", S, node.index,
+                       node.op.id)
+
+
 def check_static(node, args, kwargs) -> None:
     check_dims(node, args, kwargs)
     name = node.op.validator
     if name is None:
         return
+    if name not in KNOWN:
+        raise _unknown(node, name)
     f = STATIC.get(name)
     if f is not None:
         try:
@@ -869,6 +894,8 @@ def check_runtime(node, args, kwargs) -> None:
     name = node.op.validator
     if name is None:
         return
+    if name not in KNOWN:
+        raise _unknown(node, name)
     f = RUNTIME.get(name)
     if f is not None:
         try:

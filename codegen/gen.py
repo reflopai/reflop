@@ -19,6 +19,7 @@ at run time.
 from __future__ import annotations
 
 import argparse
+import ast
 import re
 import sys
 from pathlib import Path
@@ -33,6 +34,7 @@ DOC_OUT = ROOT / "docs/OPSET.md"
 GO_OUT = ROOT / "pkg/opset/table_generated.go"
 OUTMETA_SRC = ROOT / "server/worker/reflop_worker/outmeta.py"
 OUTMETA_OUT = ROOT / "client/python/reflop/_outmeta_generated.py"
+VALIDATORS_SRC = ROOT / "server/worker/reflop_worker/validators.py"
 
 FLAG_BITS = {"IDX": 1, "RNG": 2, "DDS": 4, "ALLOC": 8, "ENUM": 16, "UNINIT": 32, "FUNC": 64,
              "RESTRICTED": 128, "CLIENT": 256, "BANNED": 512, "FP8": 1024}
@@ -56,7 +58,23 @@ def load() -> dict:
             if need in e.get("flags", []) and "CLIENT" not in e.get("flags", []) and not e.get("validator") \
                     and not (need == "DDS"):
                 sys.exit(f"gen: {e['name']} has {need} but no validator (§8.2)")
+    known = validator_names()
+    for e in doc["ops"]:
+        if e.get("validator") and e["validator"] not in known:
+            sys.exit(f"gen: {e['name']} names validator {e['validator']!r}, which validators.py does not define")
     return doc
+
+
+def validator_names() -> set[str]:
+    """The keys of validators.py's STATIC and RUNTIME tables, read from its
+    source (gen.py runs without torch). A misspelled validator would
+    otherwise leave its op unchecked."""
+    names: set[str] = set()
+    for node in ast.parse(VALIDATORS_SRC.read_text()).body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in ("STATIC", "RUNTIME")
+                                                for t in node.targets):
+            names |= {k.value for k in node.value.keys}
+    return names
 
 
 def flag_value(flags: list[str]) -> int:

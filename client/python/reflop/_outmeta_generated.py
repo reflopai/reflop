@@ -292,8 +292,13 @@ def _softmax_backward(out, a, cuda):
 
 def _native_dropout(out, a, cuda):
     # The CPU kernel returns an empty input with a mask in input's dtype.
+    # The kernels' output is empty_like(input), contiguous for an expanded
+    # or sliced input; with train=False the meta kernel keeps input's
+    # strides instead (found by the graph fuzzer).
     x = a["input"]
-    return (out[0], _fix(out[1], dtype=x.dtype)) if not cuda and x.numel() == 0 else out
+    if x.numel() == 0:
+        return (out[0], _fix(out[1], dtype=x.dtype)) if not cuda else out
+    return (_like_self(out[0], {"self": x}, cuda), out[1])
 
 
 def _native_dropout_backward(out, a, cuda):
@@ -304,6 +309,13 @@ def _native_dropout_backward(out, a, cuda):
         return out
     dt = torch.result_type(a["grad_output"], a["mask"])
     return _fix(out, dtype=dt if dt.is_floating_point or dt.is_complex else torch.float32)
+
+
+def _like_self(out, a, cuda):
+    # The kernels fill empty_like(self): contiguous for an expanded or
+    # strided self, where the meta kernel keeps self's strides (found by
+    # the graph fuzzer).
+    return torch.empty_like(a["self"], dtype=out.dtype, device="meta")
 
 
 def _randperm(out, a, cuda):
@@ -358,6 +370,7 @@ FIXUPS = {
     "aten.native_dropout.default": _native_dropout,
     "aten.native_dropout_backward.default": _native_dropout_backward,
     "aten.randperm.default": _randperm,
+    "aten.uniform.default": _like_self,
     "aten.pow.Tensor_Scalar": _pow_tensor_scalar,
     "aten._foreach_pow.Scalar": _foreach_pow_scalar,
     "aten._foreach_pow.ScalarList": _foreach_pow_scalar,
