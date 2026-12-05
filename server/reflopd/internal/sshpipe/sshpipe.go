@@ -60,8 +60,11 @@ func ParseEd25519(line string) (ed25519.PublicKey, string, error) {
 }
 
 // AuthorizedKeysLine builds the exact restricted line. sshd runs the forced
-// command through the Owner's shell, so the reflopd path and REFLOP_HOME
-// are shell-quoted (SEC_SWEEP I1), then escaped for authorized_keys.
+// command through the Owner's shell, so the reflopd path, REFLOP_HOME and
+// the run directory are shell-quoted (SEC_SWEEP I1), then escaped for
+// authorized_keys. sshd's session does not have reflopd's environment, so
+// the command carries what decides where the daemon's sockets are: the
+// Level 1 switch and the run directory of the layout l (ADR-092).
 func AuthorizedKeysLine(reflopd, identityID, key string, l paths.Layout) (string, error) {
 	f := strings.Fields(key)
 	if len(f) < 2 {
@@ -74,6 +77,8 @@ func AuthorizedKeysLine(reflopd, identityID, key string, l paths.Layout) (string
 			return "", fmt.Errorf("REFLOP_HOME: %w", err)
 		}
 		env = "REFLOP_HOME=" + q + " "
+	} else if l.System {
+		env = "REFLOP_SYSTEM=1 "
 	}
 	exe, err := shellQuote(reflopd)
 	if err != nil {
@@ -83,6 +88,13 @@ func AuthorizedKeysLine(reflopd, identityID, key string, l paths.Layout) (string
 		return "", errors.New("identity id must be hex")
 	}
 	cmd := fmt.Sprintf("%s%s serve --stdio --identity %s", env, exe, identityID)
+	if l.Run != "" {
+		run, err := shellQuote(l.Run)
+		if err != nil {
+			return "", fmt.Errorf("run directory: %w", err)
+		}
+		cmd += " --run-dir " + run
+	}
 	return fmt.Sprintf(`restrict,command="%s" %s %s %s%s`, strings.ReplaceAll(cmd, `"`, `\"`), f[0], f[1], Marker, identityID), nil
 }
 

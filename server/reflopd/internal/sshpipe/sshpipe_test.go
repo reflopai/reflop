@@ -76,26 +76,7 @@ func TestForcedCommandQuoting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// What sshd does: take command="...", turning \" into ".
-	opts := optionsField(line)
-	start := strings.Index(opts, `command="`) + len(`command="`)
-	var cmd strings.Builder
-	for i := start; i < len(opts); i++ {
-		if opts[i] == '\\' && i+1 < len(opts) && opts[i+1] == '"' {
-			cmd.WriteByte('"')
-			i++
-			continue
-		}
-		if opts[i] == '"' {
-			break
-		}
-		cmd.WriteByte(opts[i])
-	}
-	c := exec.Command("/bin/sh", "-c", cmd.String())
-	c.Dir = dir
-	if b, err := c.CombinedOutput(); err != nil {
-		t.Fatalf("forced command failed: %v\n%s\ncommand: %s", err, b, cmd.String())
-	}
+	runForced(t, line, dir)
 	got, _ := os.ReadFile(out)
 	want := weird + "; touch pwned2\nserve\n--stdio\n--identity\n" + id + "\n"
 	if string(got) != want {
@@ -118,4 +99,69 @@ func scanLine(t *testing.T, line string) ([]Finding, error) {
 	ak := filepath.Join(t.TempDir(), "authorized_keys")
 	os.WriteFile(ak, []byte(line+"\n"), 0o600)
 	return Scan(ak)
+}
+
+// runForced runs an authorized_keys line's forced command as sshd does:
+// command="..." with \" turned into ", through sh, in a clean environment.
+func runForced(t *testing.T, line, dir string) {
+	t.Helper()
+	opts := optionsField(line)
+	start := strings.Index(opts, `command="`) + len(`command="`)
+	var cmd strings.Builder
+	for i := start; i < len(opts); i++ {
+		if opts[i] == '\\' && i+1 < len(opts) && opts[i+1] == '"' {
+			cmd.WriteByte('"')
+			i++
+			continue
+		}
+		if opts[i] == '"' {
+			break
+		}
+		cmd.WriteByte(opts[i])
+	}
+	c := exec.Command("/bin/sh", "-c", cmd.String())
+	c.Dir = dir
+	c.Env = []string{"PATH=/usr/bin:/bin"}
+	if b, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("forced command failed: %v\n%s\ncommand: %s", err, b, cmd.String())
+	}
+}
+
+// sshd runs the forced command without reflopd's environment. At Level 1
+// it lacked REFLOP_SYSTEM=1, so serve --stdio looked for the bridge socket
+// in the reflop user's XDG directories instead of /run/reflop, and at
+// Level 0 it could resolve another XDG_RUNTIME_DIR than the daemon's.
+func TestForcedCommandCarriesTheDaemonsLayout(t *testing.T) {
+	t.Setenv("REFLOP_HOME", "")
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "reflopd")
+	out := filepath.Join(dir, "args")
+	script := "#!/bin/sh\nprintf '%s\\n' \"system=$REFLOP_SYSTEM\" \"$@\" > " + out + "\n"
+	if err := os.WriteFile(exe, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	id := "09eff0b86efa2d80abf75f7dff02589f"
+	for _, tc := range []struct {
+		l    paths.Layout
+		want string
+	}{
+		{paths.Layout{System: true, Run: "/run/reflop"}, "system=1\nserve\n--stdio\n--identity\n" + id + "\n--run-dir\n/run/reflop\n"},
+		{paths.Layout{Run: "/home/o w/it's \"run\" $(x)"}, "system=\nserve\n--stdio\n--identity\n" + id + "\n--run-dir\n/home/o w/it's \"run\" $(x)\n"},
+	} {
+		line, err := AuthorizedKeysLine(exe, id, pub, tc.l)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runForced(t, line, dir)
+		got, _ := os.ReadFile(out)
+		if string(got) != tc.want {
+			t.Fatalf("reflopd saw:\n%s\nwant:\n%s", got, tc.want)
+		}
+		if fs, _ := scanLine(t, line); len(fs) != 0 {
+			t.Fatalf("doctor flags the line: %v", fs)
+		}
+	}
+	if _, err := AuthorizedKeysLine(exe, id, pub, paths.Layout{Run: "/run/x\ny"}); err == nil {
+		t.Fatal("newline in the run directory accepted")
+	}
 }

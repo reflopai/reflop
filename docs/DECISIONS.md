@@ -3998,3 +3998,46 @@ does nothing but log. A stuck worker no longer delays other sessions; it
 is still caught by the existing watchdog. The worker protocol gains
 `UploadAbort`; the worker ships inside reflopd, so the two never differ in
 version. The Guest protocol is unchanged.
+
+## ADR-092: the SSH forced command carries the daemon's layout
+
+**Context.** sshd runs a forced command in a clean environment, and
+`reflopd serve --stdio` resolved its run directory from that environment.
+At Level 1 the command had no `REFLOP_SYSTEM=1`, so it looked in the
+`reflop` user's XDG directories instead of `/run/reflop` and never found
+the bridge socket: SSH pipe mode at Level 1 did not work. At Level 0 the
+same mismatch happens when sshd's session gets another `XDG_RUNTIME_DIR`
+than the daemon (no pam_systemd, or a daemon started from a desktop
+session). Separately, `sudo reflopd --system <command>` went on as root
+when the `reflop` user did not exist.
+
+**Decision.**
+
+- `invite --via ssh` writes `REFLOP_SYSTEM=1` in front of the forced
+  command at Level 1, and `--run-dir <dir>` after it at both levels, `<dir>`
+  being the run directory of the inviting process's layout. Both are
+  shell-quoted like the reflopd path.
+- `serve --stdio --run-dir <dir>` uses `<dir>` while it holds the bridge
+  socket. When it does not and the directory sshd's session resolves does,
+  that one is used. `--run-dir` must be a clean absolute path and is
+  refused without `--stdio`.
+- As root, `reflopd --system` refuses every command except `install` and
+  `uninstall` when the `reflop` user does not exist. `doctor` fails when
+  it runs as root at either level.
+
+**Alternatives.** Only adding `REFLOP_SYSTEM=1`: fixes Level 1, leaves the
+Level 0 mismatch. A fixed run directory that does not depend on
+`XDG_RUNTIME_DIR`: changes where every existing Level 0 daemon puts its
+sockets, and a fixed path under `/tmp` is the predictable directory
+another bug is about. Writing the run directory with no fallback: a line
+goes stale when the Owner moves the daemon, for example to a systemd user
+session, and only a new invite would fix it. Rewriting existing
+authorized_keys lines on upgrade: reflopd would edit a file it only appends
+to today, for a case a new invite covers.
+
+**Consequences.** The run directory is not a Guest input: it comes from the
+Owner's authorized_keys, and sshd ignores what the Guest asks to run
+(invariant I7 holds). Lines written before this change keep working where
+they did; Level 1 SSH Guests need a new invite. An Owner who runs `sudo
+reflopd --system` before the system install gets an error instead of
+root-owned state.

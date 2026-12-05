@@ -38,6 +38,7 @@ type serveFlags struct {
 	weak       bool
 	stdio      bool
 	identity   string
+	runDir     string
 	foreground bool
 	noSandbox  bool
 }
@@ -61,6 +62,7 @@ service; use it directly to watch logs or in containers without systemd.
 	cmd.Flags().BoolVar(&f.weak, "accept-weak-isolation", false, "serve Guests even if Landlock or seccomp is unavailable (dangerous)")
 	cmd.Flags().BoolVar(&f.stdio, "stdio", false, "SSH pipe mode: speak the protocol on stdin/stdout")
 	cmd.Flags().StringVar(&f.identity, "identity", "", "SSH pipe mode: the identity id this key belongs to")
+	cmd.Flags().StringVar(&f.runDir, "run-dir", "", "SSH pipe mode: the daemon's run directory, written by invite")
 	cmd.Flags().BoolVar(&f.noSandbox, "no-self-sandbox", false, "do not apply Landlock/seccomp to reflopd itself (debugging)")
 	return cmd
 }
@@ -95,7 +97,10 @@ func runServe(f serveFlags) error {
 		return err
 	}
 	if f.stdio {
-		return runStdio(l, f.identity)
+		return runStdio(l, f.identity, f.runDir)
+	}
+	if f.runDir != "" {
+		return exitWith(ExitUsage, errors.New("--run-dir is only for --stdio"))
 	}
 	cfg, err := config.Load(l.ConfigFile(), filepath.Join(l.State, "settings.json"))
 	if err != nil {
@@ -246,7 +251,7 @@ func userService() bool {
 }
 
 // runStdio is SSH pipe mode (PLAN.md §15.4).
-func runStdio(l paths.Layout, identity string) error {
+func runStdio(l paths.Layout, identity, runDir string) error {
 	if len(identity) != 32 {
 		return exitWith(ExitUsage, errors.New("--stdio requires --identity <32 hex chars>"))
 	}
@@ -255,7 +260,35 @@ func runStdio(l paths.Layout, identity string) error {
 	if oc, ok := os.LookupEnv("SSH_ORIGINAL_COMMAND"); ok && oc != "" && oc != "reflop-stdio" {
 		return exitWith(ExitUsage, errors.New("this key can only be used by the reflop client"))
 	}
+	run, err := stdioRunDir(runDir, l.Run)
+	if err != nil {
+		return exitWith(ExitUsage, err)
+	}
+	l.Run = run
 	return server.ServeStdio(l, identity, os.Stdin, os.Stdout)
+}
+
+// stdioRunDir picks where SSH pipe mode looks for the daemon's bridge
+// socket. sshd's session can resolve a different run directory than the
+// daemon (another XDG_RUNTIME_DIR, or none), so invite writes the daemon's
+// own into the forced command (ADR-092). That one is used while it has the
+// socket; when it does not, for example after the Owner moved the daemon to
+// a systemd user session, the resolved one is. Both come from the Owner's
+// authorized_keys and environment, never from the Guest.
+func stdioRunDir(recorded, resolved string) (string, error) {
+	if recorded == "" {
+		return resolved, nil
+	}
+	if !filepath.IsAbs(recorded) || filepath.Clean(recorded) != recorded {
+		return "", fmt.Errorf("--run-dir must be a clean absolute path, not %q", recorded)
+	}
+	if fi, err := os.Stat(filepath.Join(recorded, "bridge.sock")); err == nil && fi.Mode()&os.ModeSocket != 0 {
+		return recorded, nil
+	}
+	if fi, err := os.Stat(filepath.Join(resolved, "bridge.sock")); err == nil && fi.Mode()&os.ModeSocket != 0 {
+		return resolved, nil
+	}
+	return recorded, nil
 }
 
 func upCmd() *cobra.Command {

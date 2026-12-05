@@ -176,11 +176,14 @@ reflopd through SSH. SSH then works as a pipe that can only start
    The line it adds:
 
    ```
-   restrict,command="/home/you/.local/bin/reflopd serve --stdio --identity 09ef…" ssh-ed25519 AAAA… reflop-identity=09ef…
+   restrict,command="/home/you/.local/bin/reflopd serve --stdio --identity 09ef… --run-dir /run/user/1000/reflop" ssh-ed25519 AAAA… reflop-identity=09ef…
    ```
 
-   A reflopd path or `REFLOP_HOME` with spaces or shell characters is quoted
-   in the forced command.
+   sshd runs the command without reflopd's environment, so the line names
+   the directory where the daemon's sockets are (`--run-dir`). If the daemon
+   later runs elsewhere, the command uses the directory sshd's session would
+   pick. A reflopd path, `REFLOP_HOME` or run directory with spaces or shell
+   characters is quoted in the forced command.
 
 3. The Guest pairs with the code it prints.
 
@@ -219,6 +222,13 @@ your own machines.
 SSH pipe mode at Level 1 needs a shell for the `reflop` user, because sshd runs
 forced commands through the user's shell: `sudo usermod -s /bin/sh reflop`. The
 `restrict` line still prevents interactive use.
+
+Up to 0.6.3, the line `sudo reflopd --system invite --via ssh` wrote could not
+reach the daemon: it lacked `REFLOP_SYSTEM=1`, so the Guest got "reflopd is
+not running". Invite those Guests again (ADR-092).
+
+`sudo reflopd --system` refuses every command but `install` and `uninstall`
+when the `reflop` user does not exist, rather than running them as root.
 
 Remove it with `sudo reflopd uninstall --system` (add `--purge` to delete data
 and the user).
