@@ -224,6 +224,8 @@ class GraphCache:
                         v = scalars[val]
                     elif kind == 3:
                         v = dev
+                    elif kind == 5:
+                        v = [scalars[i] for i in val]
                     else:
                         v = [None if x is None else get(x) for x in val]
                     if is_kw:

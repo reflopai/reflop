@@ -46,6 +46,59 @@ def test_fused_adamw(dev):
     assert abs(loss.item() - rl.item()) < tol()
 
 
+@pytest.mark.parametrize("opt", [
+    lambda p: torch.optim.Adam(p, 1e-2, foreach=True),
+    lambda p: torch.optim.NAdam(p, 1e-2, foreach=True),
+    lambda p: torch.optim.RAdam(p, 1e-2, foreach=True),
+])
+def test_foreach_optimizers(dev, opt):
+    # Their step sizes are Scalar[] arguments (_foreach_addcdiv_.ScalarList),
+    # which failed with an internal error on every execute (GH#126).
+    m, r = mk().to(dev), mk()
+    o, ro = opt(m.parameters()), opt(r.parameters())
+    for _ in range(3):
+        loss = F.cross_entropy(m(X.to(dev)), Y.to(dev))
+        o.zero_grad()
+        loss.backward()
+        o.step()
+        rl = F.cross_entropy(r(X), Y)
+        ro.zero_grad()
+        rl.backward()
+        ro.step()
+    assert abs(loss.item() - rl.item()) < tol()
+    for p, q in zip(m.parameters(), r.parameters(), strict=True):
+        torch.testing.assert_close(p.cpu(), q, rtol=tol(), atol=tol())
+
+
+_SCALAR_LIST_OPS = [
+    lambda xs, s: torch._foreach_add(xs, s),
+    lambda xs, s: torch._foreach_sub(xs, s),
+    lambda xs, s: torch._foreach_mul(xs, s),
+    lambda xs, s: torch._foreach_div(xs, s),
+    lambda xs, s: torch._foreach_addcmul(xs, xs, xs[::-1], s),
+    lambda xs, s: torch._foreach_addcdiv(xs, xs, xs[::-1], s),
+    lambda xs, s: torch._foreach_lerp(xs, xs[::-1], s),
+    lambda xs, s: torch._foreach_maximum(xs, s),
+    lambda xs, s: torch._foreach_minimum(xs, s),
+    lambda xs, s: torch._foreach_clamp_min(xs, s),
+    lambda xs, s: torch._foreach_clamp_max(xs, s),
+    lambda xs, s: torch._foreach_pow(xs, s),
+    lambda xs, s: (torch._foreach_mul_(xs, s), xs)[1],
+]
+
+
+@pytest.mark.parametrize("fn", _SCALAR_LIST_OPS)
+def test_foreach_scalar_lists(dev, fn):
+    # Every element is a scalar graph input; values change between calls.
+    for s in ([0.5, 2, -1.5], [3.0, -1, 0.25], [1, 2, float("inf")]):
+        xs = [torch.randn(4, 3, generator=torch.Generator().manual_seed(k)) for k in range(3)]
+        want = fn([x.clone() for x in xs], s)
+        got = fn([x.to(dev) for x in xs], s)
+        for a, b in zip(got, want, strict=True):
+            assert a.dtype == b.dtype
+            torch.testing.assert_close(a.cpu(), b, rtol=tol(), atol=tol(), equal_nan=True)
+
+
 def test_capture_with_capturable_adamw(dev):
     m, r = mk().to(dev), mk()
     o = torch.optim.AdamW(m.parameters(), 1e-2, capturable=True)

@@ -132,6 +132,71 @@ def test_scalar_inputs_on_the_short_path(sess):
     assert [p[0] for p in ps] == [SIMPLE, SIMPLE] and [p[6] for p in ps] == [None, None]
 
 
+def _scalar_list_graph(sess, op, kinds, n_tensors):
+    """op(tensors..., [scalar inputs]) over n_tensors (3,) tensor lists."""
+    g = gpb.Graph(opset_version=1, device=sess.gdevice)
+    g.inputs.append(gpb.GraphInput(kind=gpb.GraphInput.KIND_TENSOR, meta=meta(F32, (3,))))
+    g.inputs.append(gpb.GraphInput(kind=gpb.GraphInput.KIND_TENSOR, meta=meta(F32, (3,))))
+    for dt in kinds:
+        g.inputs.append(gpb.GraphInput(kind=gpb.GraphInput.KIND_SCALAR, meta=meta(dt, ())))
+    lists = [tlist(tin(0), tin(1))] * n_tensors
+    g.nodes.append(gpb.Node(op_id=NAME[op], args=[*lists, tlist(*(tin(2 + i) for i in range(len(kinds))))]))
+    for k in range(2):
+        g.outputs.append(gpb.ValueRef(node_output=gpb.NodeOutput(node=0, output=k)))
+        g.output_meta.append(meta(F32, (3,)))
+    return g
+
+
+def _run_scalars(sess, h, xs, scalars):
+    ex = cpb.Execute(graph_hash=h)
+    for x in xs:
+        ex.bindings.append(tensor_binding(x))
+    for s in scalars:
+        b = cpb.Binding()
+        if isinstance(s, int):
+            b.scalar.i = s
+        else:
+            b.scalar.f = s
+        ex.bindings.append(b)
+    for _ in range(2):
+        ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_RETURN))
+    out = []
+    sess.handle(cpb.Envelope(request_id=2, execute=ex), out.append)
+    assert out[0].WhichOneof("body") == "execute_result", out[0]
+    return [decode(t) for t in out[0].execute_result.returned]
+
+
+@pytest.mark.parametrize("op,n,fn", [
+    ("aten._foreach_mul.ScalarList", 1, lambda xs, s: torch._foreach_mul(xs, s)),
+    ("aten._foreach_pow.ScalarList", 1, lambda xs, s: torch._foreach_pow(xs, s)),
+    ("aten._foreach_addcmul.ScalarList", 3, lambda xs, s: torch._foreach_addcmul(xs, xs, xs, s)),
+    ("aten._foreach_lerp.ScalarList", 2, lambda xs, s: torch._foreach_lerp(xs, xs, s)),
+])
+def test_scalar_lists_of_scalar_inputs(sess, op, n, fn):
+    # Scalar[] arguments from scalar graph inputs (the client lifts every
+    # element): the plan reads each from the execute's scalars (GH#126:
+    # this failed with an internal error on every execute).
+    g = _scalar_list_graph(sess, op, (torch.float64, torch.int64), n)
+    r = register(sess, g)
+    assert r.WhichOneof("body") == "graph_registered", r
+    h = r.graph_registered.graph_hash
+    xs = [torch.tensor([1.0, 2.0, 3.0]), torch.tensor([0.5, -1.0, 4.0])]
+    for s in ([2.5, 3], [-1.0, 0], [float("inf"), -2]):
+        got = _run_scalars(sess, h, xs, s)
+        want = fn([x.clone() for x in xs], s)
+        for a, b in zip(got, want, strict=True):
+            torch.testing.assert_close(a, b, equal_nan=True)
+    dyn = [d for p in sess.programs[h]._compiled[0] for d in p[6 if p[0] == FULL else 5]]
+    assert (False, n, 5, (2, 3)) in dyn
+    ok_after(sess)
+
+
+def test_a_scalar_list_of_another_length_is_refused(sess):
+    g = _scalar_list_graph(sess, "aten._foreach_mul.ScalarList", (torch.float64,), 1)
+    r = register(sess, g)
+    assert r.WhichOneof("body") == "error", r
+
+
 def _break(sess, g, i, fn):
     """Replace node i's kernel in the compiled plan: the executor's own
     check must refuse what it returns."""

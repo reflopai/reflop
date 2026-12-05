@@ -436,8 +436,11 @@ class Executor:
                     kind, val = 0, slot(a)
                 elif isinstance(a, ScalarRef):
                     kind, val = 1, a.input
-                elif isinstance(a, list) and any(isinstance(x, (Ref, ScalarRef)) for x in a):
-                    # Tensor lists: Ref or None (graph.py); a ScalarRef is never in one.
+                elif isinstance(a, list) and any(isinstance(x, ScalarRef) for x in a):
+                    # Scalar[] of scalar inputs: all ScalarRef (graph.py).
+                    kind, val = 5, tuple(x.input for x in a)
+                elif isinstance(a, list) and any(isinstance(x, Ref) for x in a):
+                    # Tensor lists: Ref or None (graph.py).
                     kind, val = 2, [None if x is None else slot(x) for x in a]
                 elif isinstance(a, str) and a == "session-device":
                     kind, val = 3, None
@@ -545,6 +548,8 @@ class Executor:
                                     v = scalars[val]
                                 elif kind == 3:
                                     v = dev
+                                elif kind == 5:
+                                    v = [scalars[i] for i in val]
                                 else:
                                     v = [None if x is None else env[x] for x in val]
                                 if is_kw:
@@ -591,6 +596,8 @@ class Executor:
                             v = scalars[val]
                         elif kind == 3:
                             v = dev
+                        elif kind == 5:
+                            v = [scalars[i] for i in val]
                         else:
                             v = [None if x is None else env[x] for x in val]
                         if is_kw:
