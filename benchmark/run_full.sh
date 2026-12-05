@@ -63,7 +63,10 @@ fi
 state=interrupted
 finish() {
   echo "######## owner cleanup ($(date +%H:%M:%S))"
-  "$PY" -m live.owner cleanup >> "$OUT/logs/owner_cleanup.log" 2>&1
+  if ! "$PY" -m live.owner cleanup >> "$OUT/logs/owner_cleanup.log" 2>&1; then
+    echo "owner cleanup did not restore everything (see $OUT/logs/owner_cleanup.log):"
+    grep -E "NOT RESTORED|Error" "$OUT/logs/owner_cleanup.log"
+  fi
   "$PY" -m live.manifest finish "$state" > /dev/null 2>&1
   rm -rf "$E2E_SCRATCH"
 }

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `reflopd yield` with no flags shows the auto-yield setting (off, on, or
+  on with `--suspend`), from `reflopd.toml` and what `yield --auto/--off`
+  saved.
+- The live suite (`benchmark/`) left the Owner changed: its cleanup ran
+  `reflopd resume` and `reflopd yield --off` after every run, undoing a
+  pause or auto-yield the Owner had set, and a12 left the checkpoint disk
+  interval at 5 minutes. It now saves the pause state, the auto-yield mode
+  and the checkpoint setting before the first change and restores exactly
+  those, only where they differ. It never turns checkpoints on to restore
+  their interval and never changes an auto-yield mode it cannot read
+  (reflopd 0.6.2 and older: a11's auto-yield cases skip). A setting it did
+  not restore is printed at the end of `run_full.sh`.
 - `reflop update` in an activated venv with `uv` installed upgraded every
   dependency to its newest release: torch from PyPI over a CUDA or CPU
   build, numpy across a major version. It now installs the new wheel

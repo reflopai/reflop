@@ -49,8 +49,12 @@ Guards in `live/owner.py`:
   that takes too long. "Other" means anyone but the default Guest (`E2E_GUEST_IDENTITY`, default `guest`) and
   the suite's own `e2e-*` identities, on any GPU.
 - Kills, quotas and unpairs only target those identities.
-- Every change is undone in a `finally`. `python -m live.owner cleanup` (from `benchmark/`, with
-  `PYTHONPATH=.`) undoes all of it again; `run_full.sh` runs it at the end, also after Ctrl-C.
+- The Owner's pause state, auto-yield mode and checkpoint setting are saved before the first change and put
+  back exactly in a `finally`, only where they differ. `python -m live.owner cleanup` (from `benchmark/`, with
+  `PYTHONPATH=.`) does it again and unpairs the `e2e-*` identities; `run_full.sh` runs it at the end, also after
+  Ctrl-C, and prints any setting it did not put back.
+- The suite never turns checkpoints on to restore their interval, and never changes an auto-yield mode it
+  cannot read: against reflopd 0.6.2 or older (no `reflopd yield` readout) a11's auto-yield cases skip.
 
 Run it against a test server, or when the Owner's other Guests are idle.
 

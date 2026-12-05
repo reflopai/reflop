@@ -286,6 +286,7 @@ print("hog done", flush=True)
 
 
 def auto_yield(suspend: bool):
+    before = owner.need_yield_state()
     owner.wait_quiet()
     hog = SCRATCH / "gpu_hog.py"
     hog.write_text(GPU_HOG.format(secs=15))
@@ -302,7 +303,7 @@ def auto_yield(suspend: bool):
         hp.wait(120)
         time.sleep(6)
     finally:
-        owner.yield_mode("off")
+        owner.restore_yield(before)
     rc = lr.finish(600)
     gap, at = max_gap(lr)
     ev = sorted({j["event"] for j in lr.json() if "event" in j})
@@ -333,8 +334,8 @@ def main():
         s.case("auto_yield", auto_yield, False, timeout=1200)
         s.case("auto_yield_suspend", auto_yield, True, timeout=1200)
     finally:
-        owner.resume()
-        owner.yield_mode("off")
+        for line in owner.restore(("paused", "yield")):
+            print("owner: " + (line.strip().splitlines() or [""])[-1], flush=True)
     s.finish()
 
 

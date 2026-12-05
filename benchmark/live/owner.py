@@ -5,8 +5,10 @@ Guards (agreed with the human):
   * anything that pauses or restarts Guest work first waits until no *other* identity (not `guest`,
     not `e2e-*`) has a live session, and is skipped if that does not happen in time;
   * kills only target our own sessions or e2e-* identities;
-  * every change is undone in a `finally` (resume, yield --off, checkpoints back to the initial
-    setting, quota clear, unpair e2e-*); `python -m live.owner cleanup` does all of it idempotently.
+  * the Owner's pause state, auto-yield mode and checkpoint setting are saved before the first change
+    (save_initial_state) and put back exactly in a `finally`, and only where they differ; quotas are
+    cleared and e2e-* identities unpaired. `python -m live.owner cleanup` does all of it idempotently.
+    A setting that cannot be read (auto-yield on reflopd <= 0.6.2) is never changed.
 
 Configuration (nothing touches an Owner unless one of these is set):
   E2E_OWNER_SSH=<host>   drive the Owner over `ssh <host>` (an ~/.ssh/config alias works)
@@ -38,6 +40,7 @@ PRE = ('export PATH="$HOME/.local/bin:$PATH" XDG_RUNTIME_DIR="/run/user/$(id -u)
        'reflopd.service}"; RH="${REFLOP_HOME:-$HOME/.local/share/reflop}"; ')
 STATE_FILE = LOGS / "owner_initial_state.json"
 LOG = LOGS / "owner_commands.log"
+NOT_RESTORED = "NOT RESTORED:"   # what restore() says about a setting it did not put back
 
 _avail: bool | None = None
 
@@ -228,10 +231,20 @@ def worker_pids(session_hex: str) -> list[int]:
     return [int(x) for x in r.stdout.split()]
 
 
+def paused_state() -> bool:
+    """Whether sharing is paused (`reflopd pause`); not auto-yield, which comes and goes on its own."""
+    return bool(json.loads(reflopd("status", "--json", check=True).stdout)["paused"])
+
+
 def checkpoints_state() -> dict:
+    """on, and the disk interval (None when the output has none we know): `reflopd checkpoints` prints
+    "checkpoints on: one every 1m0s kept in RAM, written to disk every 30m0s", "checkpoints off (when on: ...)", or
+    with RAM checkpoints off "checkpoints on: one every 30m0s, written to disk (RAM checkpoints off)"."""
     t = out("checkpoints")
-    m = re.search(r"interval[^0-9]*([0-9hms.]+)", t)
-    return {"on": t.strip().startswith("checkpoints on"), "interval": m.group(1) if m else None, "text": t.strip()}
+    st = re.search(r"^checkpoints (on|off)\b", t, re.M)
+    m = (re.search(r"written to disk every (\S+?)\)?$", t, re.M)
+         or re.search(r"one every (\S+?), written to disk \(RAM checkpoints off\)", t))
+    return {"on": bool(st) and st.group(1) == "on", "interval": m.group(1) if m else None, "text": t.strip()}
 
 
 def checkpoints(on: bool, interval: str | None = None) -> str:
@@ -244,7 +257,25 @@ def checkpoints(on: bool, interval: str | None = None) -> str:
 def yield_mode(mode: str) -> str:
     """mode: 'auto', 'auto-suspend' or 'off'."""
     args = {"auto": ["--auto"], "auto-suspend": ["--auto", "--suspend"], "off": ["--off"]}[mode]
-    return out("yield", *args)
+    r = reflopd("yield", *args, check=True)
+    return r.stdout + r.stderr
+
+
+def yield_state() -> str | None:
+    """'off', 'auto' or 'auto-suspend'; None when this reflopd cannot say (before `reflopd yield` showed it)."""
+    r = reflopd("yield")
+    m = re.match(r"auto-yield (on|off)( \(suspending)?", r.stdout.strip()) if r.returncode == 0 else None
+    if not m:
+        return None
+    return "off" if m.group(1) == "off" else "auto-suspend" if m.group(2) else "auto"
+
+
+def need_yield_state() -> str:
+    """The Owner's auto-yield mode, or Skip: the suite never changes a setting it cannot put back."""
+    y = yield_state()
+    if y is None:
+        raise Skip("this reflopd cannot show its auto-yield mode (`reflopd yield`), so the suite will not change it")
+    return y
 
 
 def quota_set(name: str, **kw) -> str:
@@ -341,26 +372,82 @@ def popen(cmd: str) -> subprocess.Popen:
 # ----------------------------------------------------------------------------- state save / restore
 
 def save_initial_state():
-    if not available() or STATE_FILE.exists():
+    """Record the Owner's settings before the suite changes any. run_full.sh saves once per run, before the first
+    suite; a suite run on its own (no E2E_RUN_ID) saves afresh, so an earlier ad-hoc run's state is never used."""
+    if not available() or (STATE_FILE.exists() and os.environ.get("E2E_RUN_ID")):
         return
-    st = {"checkpoints": checkpoints_state(), "users": users(), "time": time.time()}
+    st = {"paused": paused_state(), "yield": yield_state(), "checkpoints": checkpoints_state(), "users": users(),
+          "time": time.time()}
     STATE_FILE.write_text(json.dumps(st, indent=1))
 
 
-def cleanup(verbose=True):
-    """Undo everything this suite may have changed on the Owner. Idempotent."""
-    if not available():
-        return
-    log = []
-    log.append(resume())
-    log.append(yield_mode("off"))
-    want_on, interval = False, None
-    if STATE_FILE.exists():
-        st = json.loads(STATE_FILE.read_text())["checkpoints"]
-        want_on, interval = st["on"], st.get("interval")
+def initial_state() -> dict | None:
+    return json.loads(STATE_FILE.read_text()) if STATE_FILE.exists() else None
+
+
+def restore_pause(want: bool) -> list[str]:
+    if paused_state() == want:
+        return []
+    r = reflopd("pause" if want else "resume", timeout=180, check=True)
+    return [r.stdout]
+
+
+def restore_yield(want: str | None) -> list[str]:
+    """Back to `want`; None (unknown) is left alone, and so is a reflopd that cannot show its mode."""
+    if want is None:
+        return []
+    cur = yield_state()
+    if cur is None or cur == want:
+        return []
+    return [yield_mode(want)]
+
+
+def restore_checkpoints(want: dict) -> list[str]:
+    """Back to `want`'s on/off and disk interval. `checkpoints off` takes no interval, so an interval is set with
+    `on --interval`; while checkpoints are off that would turn them on, which this never does: it warns instead."""
     cur = checkpoints_state()
-    if cur["on"] != want_on:
-        log.append(checkpoints(want_on, interval))
+    iv = want.get("interval")
+    fix_iv = iv is not None and cur["interval"] != iv
+    log = []
+    if fix_iv and (cur["on"] or want["on"]):
+        log.append(out("checkpoints", "on", "--interval", iv, check=True))
+        cur["on"] = True
+    elif fix_iv:
+        log.append(f"NOT RESTORED: checkpoints are off and their disk interval is {cur['interval']}, not {iv}; to put it "
+                   f"back: reflopd checkpoints on --interval {iv} && reflopd checkpoints off")
+    if cur["on"] != want["on"]:
+        log.append(out("checkpoints", "on" if want["on"] else "off", check=True))
+    if iv is None and cur["interval"] is not None:
+        log.append("NOT RESTORED: the checkpoint interval before the suite is unknown; it is now " + cur["interval"])
+    return log
+
+
+def restore(what: tuple[str, ...] = ("paused", "yield", "checkpoints"), st: dict | None = None) -> list[str]:
+    """Put back the settings named in `what`, from `st` or the saved state; each is tried even when another fails.
+    A failure, or no saved state, is a NOT_RESTORED line, never a guess."""
+    st = st or initial_state()
+    if st is None:
+        return ["NOT RESTORED: no saved Owner state (" + str(STATE_FILE) + "): pause, auto-yield and checkpoints left as "
+                "they are"]
+    fns = {"paused": lambda: restore_pause(st["paused"]), "yield": lambda: restore_yield(st.get("yield")),
+           "checkpoints": lambda: restore_checkpoints(st["checkpoints"])}
+    log = []
+    for k in what:
+        if k not in st:
+            log.append(f"NOT RESTORED: no saved {k} state (saved by an older harness); left as it is")
+            continue
+        try:
+            log += fns[k]()
+        except Exception as e:  # noqa: BLE001
+            log.append(f"NOT RESTORED: could not restore {k}: {e}")
+    return log
+
+
+def cleanup(verbose=True) -> bool:
+    """Undo everything this suite may have changed on the Owner. Idempotent. False when something was not restored."""
+    if not available():
+        return True
+    log = restore()
     u = users()
     for name in sorted(set(re.findall(rf"^({PREFIX}-[a-z0-9_-]+)\s", u, re.M))):
         with contextlib.suppress(Exception):
@@ -369,12 +456,13 @@ def cleanup(verbose=True):
             log.append(unpair(name))
     if verbose:
         print("owner cleanup:\n" + "\n".join(x.strip() for x in log if x and x.strip()), flush=True)
+    return not any(x.startswith(NOT_RESTORED) for x in log)
 
 
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
     if cmd == "cleanup":
-        cleanup()
+        sys.exit(0 if cleanup() else 1)
     elif cmd == "save-state":
         save_initial_state()
     elif cmd == "status":
