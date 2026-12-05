@@ -946,16 +946,24 @@ func killCmd() *cobra.Command {
 func yieldCmd() *cobra.Command {
 	var auto, off, susp bool
 	cmd := &cobra.Command{
-		Use:   "yield --auto [--suspend] | --off",
-		Short: "Pause Guests automatically while you use the GPU",
+		Use:   "yield [--auto [--suspend] | --off]",
+		Short: "Pause Guests automatically while you use the GPU (no flags: show the setting)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if auto == off {
-				return exitWith(ExitUsage, errors.New("pass --auto or --off"))
-			}
 			l, err := layout()
 			if err != nil {
 				return err
+			}
+			if !auto && !off && !susp {
+				cfg, err := config.Load(l.ConfigFile(), settingsPath(l))
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "auto-yield %s\n", yieldState(cfg.Yield.Auto, cfg.Yield.Suspend))
+				return nil
+			}
+			if auto == off {
+				return exitWith(ExitUsage, errors.New("pass --auto or --off"))
 			}
 			s, err := config.LoadSettings(settingsPath(l))
 			if err != nil {
@@ -970,11 +978,7 @@ func yieldCmd() *cobra.Command {
 				return err
 			}
 			_ = control("yield", map[string]bool{"auto": auto, "suspend": susp}, nil)
-			msg := map[bool]string{true: "on", false: "off"}[auto]
-			if susp {
-				msg += " (suspending Guests: their GPU memory moves to host RAM while you use the GPU)"
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "auto-yield %s\n", msg)
+			fmt.Fprintf(cmd.OutOrStdout(), "auto-yield %s\n", yieldState(auto, susp))
 			return nil
 		},
 	}
@@ -982,6 +986,17 @@ func yieldCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&off, "off", false, "turn auto-yield off")
 	cmd.Flags().BoolVar(&susp, "suspend", false, "with --auto: also move paused Guests' GPU memory to host RAM (needs free host RAM)")
 	return cmd
+}
+
+// yieldState describes an auto-yield setting; suspend counts only with auto.
+func yieldState(auto, suspend bool) string {
+	if !auto {
+		return "off"
+	}
+	if suspend {
+		return "on (suspending Guests: their GPU memory moves to host RAM while you use the GPU)"
+	}
+	return "on"
 }
 
 func sayCmd() *cobra.Command {

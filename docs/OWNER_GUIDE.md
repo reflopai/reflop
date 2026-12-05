@@ -301,6 +301,7 @@ reflopd say "pausing in 10 minutes for a deadline run"
 reflopd yield --auto     # pause Guests whenever a non-reFLOP process uses the GPU
 reflopd yield --auto --suspend   # ... and suspend them too (off by default)
 reflopd yield --off
+reflopd yield            # show the setting
 ```
 
 Guests see pause, resume and your messages printed in their terminal. A Guest

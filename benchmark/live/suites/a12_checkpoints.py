@@ -177,8 +177,9 @@ def main():
                                                                 f"recover after reflopd kill: {r['owner_kill']}"),
                                                           r["owner_kill"]["recover_refused"]["recover_refused"][:200])[1])
     finally:
-        owner.checkpoints(initial["on"], initial.get("interval"))
-        owner.resume()
+        # Checkpoints are on here, so restoring the interval never turns them on behind the Owner's back.
+        for line in owner.restore(("checkpoints", "paused"), owner.initial_state() or {"checkpoints": initial}):
+            print("owner: " + (line.strip().splitlines() or [""])[-1], flush=True)
     s.finish()
 
 

@@ -139,3 +139,121 @@ def test_guest_identity_is_configurable(live, monkeypatch):
     monkeypatch.setenv("E2E_GUEST_IDENTITY", "mac")
     o = importlib.reload(live.owner)
     assert o.is_ours("mac@gpu-x") and not o.is_ours("guest")
+
+
+class FakeOwner:
+    """`reflopd` as owner.py sees it: the CLI's output formats, every command recorded."""
+
+    def __init__(self, paused=False, yield_mode="off", ck_on=False, interval="30m0s", ram=True, readout=True):
+        self.paused, self.yield_mode, self.ck_on, self.interval, self.ram = paused, yield_mode, ck_on, interval, ram
+        self.readout, self.calls, self.ck_history = readout, [], [ck_on]
+
+    def ck_text(self):
+        how = (f"one every 1m0s kept in RAM, written to disk every {self.interval}" if self.ram
+               else f"one every {self.interval}, written to disk (RAM checkpoints off)")
+        return f"checkpoints on: {how}\n" if self.ck_on else f"checkpoints off (when on: {how})\n"
+
+    def __call__(self, *args, timeout=120, check=False):
+        import subprocess
+
+        a = [str(x) for x in args]
+        self.calls.append(a)
+        rc, text = 0, ""
+        if a == ["status", "--json"]:
+            text = json.dumps({"paused": self.paused, "yielding": False, "sessions": []})
+        elif a[0] in ("pause", "resume"):
+            self.paused, text = a[0] == "pause", a[0] + "d\n"
+        elif a == ["yield"]:
+            rc, text = (0, "auto-yield " + {"off": "off", "auto": "on", "auto-suspend": "on (suspending Guests: ...)"}[
+                self.yield_mode] + "\n") if self.readout else (2, "Error: pass --auto or --off\n")
+        elif a[0] == "yield":
+            self.yield_mode = "off" if "--off" in a else "auto-suspend" if "--suspend" in a else "auto"
+        elif a[0] == "checkpoints" and len(a) > 1:
+            self.ck_on = a[1] == "on"
+            if "--interval" in a:
+                v = a[a.index("--interval") + 1]
+                self.interval = v + "0s" if v.endswith("m") else v
+            self.ck_history.append(self.ck_on)
+            text = ("WARNING: checkpoints wear out SSDs and use extra GPU memory.\n" if self.ck_on else "") + self.ck_text()
+        elif a == ["checkpoints"]:
+            text = self.ck_text()
+        elif a == ["users"]:
+            text = "NAME  KEY\nguest  ssh-ed25519\n"
+        r = subprocess.CompletedProcess(a, rc, text, "")
+        if check and rc:
+            raise RuntimeError(f"owner: exited {rc}")
+        return r
+
+    def changes(self):
+        reads = (["status", "--json"], ["yield"], ["checkpoints"], ["users"])
+        return [c for c in self.calls if c not in reads]
+
+
+@pytest.fixture
+def owner(live, monkeypatch):
+    def make(**kw):
+        f = FakeOwner(**kw)
+        monkeypatch.setattr(live.owner, "reflopd", f)
+        monkeypatch.setattr(live.owner, "available", lambda: True)
+        return f
+
+    monkeypatch.setenv("E2E_RUN_ID", "r1")
+    return make
+
+
+@pytest.mark.parametrize("ram", [True, False])
+def test_cleanup_puts_the_owner_back_exactly(live, owner, ram):
+    # Paused on purpose, auto-yield with suspend, checkpoints every 30m: what the suite changes comes back as it was.
+    f = owner(paused=True, yield_mode="auto-suspend", ck_on=True, interval="30m0s", ram=ram)
+    live.owner.save_initial_state()
+    f("resume"), f("yield", "--off"), f("checkpoints", "on", "--interval", "5m")
+    assert live.owner.cleanup(verbose=False)
+    assert (f.paused, f.yield_mode, f.ck_on, f.interval) == (True, "auto-suspend", True, "30m0s")
+
+
+def test_cleanup_changes_nothing_the_suite_left_alone(live, owner):
+    # Every run_full.sh run ends with cleanup, even one that touched no Owner setting.
+    f = owner(paused=True, yield_mode="auto", ck_on=False, interval="15m0s")
+    live.owner.save_initial_state()
+    f.calls.clear()
+    assert live.owner.cleanup(verbose=False)
+    assert f.changes() == []
+
+
+def test_checkpoints_are_never_turned_on_to_restore_the_interval(live, owner):
+    f = owner(ck_on=False, interval="30m0s")
+    live.owner.save_initial_state()
+    # a12 turned them on at 5m; its finally restores while they are on: off again, at 30m.
+    f("checkpoints", "on", "--interval", "5m")
+    assert not any(x.startswith(live.owner.NOT_RESTORED) for x in live.owner.restore(("checkpoints",)))
+    assert (f.ck_on, f.interval) == (False, "30m0s")
+    # Off at 5m (a12 killed after its `off`): cleanup says how to fix it, and does not turn them on.
+    f("checkpoints", "on", "--interval", "5m"), f("checkpoints", "off")
+    n = len(f.ck_history)
+    assert not live.owner.cleanup(verbose=False)
+    assert f.ck_history[n:] == [] and f.interval == "5m0s"
+    assert any("--interval 30m0s" in x for x in live.owner.restore(("checkpoints",)))
+
+
+def test_a_yield_mode_that_cannot_be_read_is_never_changed(live, owner):
+    f = owner(yield_mode="auto", readout=False)
+    live.owner.save_initial_state()
+    with pytest.raises(live.harness.Skip):
+        live.owner.need_yield_state()
+    assert live.owner.cleanup(verbose=False)
+    assert not any(c[0] == "yield" and len(c) > 1 for c in f.calls)
+
+
+def test_no_saved_state_changes_nothing(live, owner):
+    f = owner(paused=True, yield_mode="auto", ck_on=True)
+    assert not live.owner.cleanup(verbose=False)
+    assert f.changes() == []
+
+
+def test_an_ad_hoc_run_saves_afresh(live, owner, monkeypatch):
+    monkeypatch.delenv("E2E_RUN_ID")
+    f = owner(paused=False)
+    live.owner.save_initial_state()
+    f.paused = True
+    live.owner.save_initial_state()
+    assert live.owner.initial_state()["paused"] is True
