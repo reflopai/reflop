@@ -286,7 +286,9 @@ reflopd quota clear alice                            # remove all of them
 ```
 
 A quota of 0 is rejected: an unset quota means no limit, so 0 would read as
-"nothing" and act as "everything". To block a Guest, revoke them. The storage
+"nothing" and act as "everything". `reflopd.toml` is held to the same upper
+bounds as `quota set` (for example `execute_wall_ms` at most 2^40), and
+`[session] ttl` and `[yield] interval` must be positive. To block a Guest, revoke them. The storage
 quota counts uploads still in progress as well as stored datasets, and an
 upload with no progress for 7 days is deleted.
 
@@ -316,13 +318,18 @@ and set it again.
 reflopd pause            # new work waits; running work finishes
 reflopd pause --now      # also frees the GPU now: GPU workers are suspended, CPU workers frozen
 reflopd resume
-reflopd kill alice       # end alice's sessions (or pass a session id prefix)
+reflopd kill alice       # end alice's sessions (or pass a session id, 8+ characters)
 reflopd say "pausing in 10 minutes for a deadline run"
 reflopd yield --auto     # pause Guests whenever a non-reFLOP process uses the GPU
 reflopd yield --auto --suspend   # ... and suspend them too (off by default)
 reflopd yield --off
 reflopd yield            # show the setting
 ```
+
+`reflopd kill` takes a Guest's name first: `reflopd kill cafe` ends the
+sessions of the Guest named cafe, never sessions whose id starts with
+"cafe". A session id needs at least the 8 characters `reflopd status`
+prints.
 
 Guests see pause, resume and your messages printed in their terminal. A Guest
 that connects while you are paused or yielding is told so when it connects.

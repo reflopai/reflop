@@ -42,43 +42,49 @@ func checkpointsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			s, err := config.LoadSettings(settingsPath(l))
-			if err != nil {
-				return err
-			}
-			cur := config.Defaults().Checkpoints
-			if s.Checkpoints != nil {
-				cur = *s.Checkpoints
-			}
 			if len(args) == 0 {
+				s, err := config.LoadSettings(settingsPath(l))
+				if err != nil {
+					return err
+				}
+				cur := config.Defaults().Checkpoints
+				if s.Checkpoints != nil {
+					cur = *s.Checkpoints
+				}
 				if cmd.Flags().Changed("interval") || cmd.Flags().Changed("ram-interval") || cmd.Flags().Changed("ram") {
 					return exitWith(ExitUsage, errors.New("pass `on --interval DURATION` (or --ram-interval, --ram) to change the settings"))
 				}
 				printCheckpointState(out, cur)
 				return nil
 			}
-			switch args[0] {
-			case "on":
-				cur.Enabled = true
-				if cmd.Flags().Changed("interval") {
-					cur.Interval = config.Duration(interval)
-				}
-				if cmd.Flags().Changed("ram-interval") {
-					cur.RAMInterval = config.Duration(ramInterval)
-				}
-				if cmd.Flags().Changed("ram") {
-					cur.RAM = &ram
-				}
-			case "off":
-				cur.Enabled = false
-			default:
+			if args[0] != "on" && args[0] != "off" {
 				return exitWith(ExitUsage, fmt.Errorf("unknown argument %q: use on or off", args[0]))
 			}
-			if err := cur.Validate(); err != nil {
-				return exitWith(ExitUsage, err)
-			}
-			s.Checkpoints = &cur
-			if err := config.SaveSettings(settingsPath(l), s); err != nil {
+			var cur config.Checkpoints
+			err = config.UpdateSettings(settingsPath(l), func(s *config.Settings) error {
+				cur = config.Defaults().Checkpoints
+				if s.Checkpoints != nil {
+					cur = *s.Checkpoints
+				}
+				cur.Enabled = args[0] == "on"
+				if cur.Enabled {
+					if cmd.Flags().Changed("interval") {
+						cur.Interval = config.Duration(interval)
+					}
+					if cmd.Flags().Changed("ram-interval") {
+						cur.RAMInterval = config.Duration(ramInterval)
+					}
+					if cmd.Flags().Changed("ram") {
+						cur.RAM = &ram
+					}
+				}
+				if err := cur.Validate(); err != nil {
+					return exitWith(ExitUsage, err)
+				}
+				s.Checkpoints = &cur
+				return nil
+			})
+			if err != nil {
 				return err
 			}
 			notifyReload()

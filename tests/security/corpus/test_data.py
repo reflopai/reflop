@@ -21,6 +21,10 @@ CASES = {
     "overlap": st({"a": {"dtype": "U8", "shape": [4], "data_offsets": [0, 4]},
                    "b": {"dtype": "U8", "shape": [4], "data_offsets": [2, 6]}}, b"\0" * 6),
     "trailing": st({"x": {"dtype": "U8", "shape": [2], "data_offsets": [0, 2]}}, b"\0" * 5),
+    # The format has no holes; the daemon's parser refuses them too.
+    "gap": st({"a": {"dtype": "U8", "shape": [2], "data_offsets": [0, 2]},
+               "b": {"dtype": "U8", "shape": [2], "data_offsets": [4, 6]}}, b"\0" * 6),
+    "gap at start": st({"x": {"dtype": "U8", "shape": [2], "data_offsets": [2, 4]}}, b"\0" * 4),
     "object dtype": st({"x": {"dtype": "PY_OBJECT", "shape": [1], "data_offsets": [0, 1]}}, b"\0"),
     "bool as int": st({"x": {"dtype": "U8", "shape": [True], "data_offsets": [0, 1]}}, b"\0"),
     "duplicate": b"",

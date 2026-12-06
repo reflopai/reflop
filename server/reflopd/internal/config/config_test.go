@@ -3,9 +3,12 @@
 package config
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -179,5 +182,85 @@ func TestCapabilityToggles(t *testing.T) {
 		if want := k != "rnn_fused"; c.Ops.Capabilities[k] != want {
 			t.Errorf("%s = %v after turning rnn_fused off, want %v", k, c.Ops.Capabilities[k], want)
 		}
+	}
+}
+
+// A hand-edited reflopd.toml is held to the bounds `reflopd quota set`
+// applies: an execute_wall_ms past about 9.2e12 overflowed the watchdog's
+// time.Duration, which then killed every execute of that Guest at once. A
+// session TTL or yield interval of 0 or less is refused too.
+func TestConfigFileValuesAreRangeChecked(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "reflopd.toml")
+	settings := filepath.Join(dir, "settings.json")
+	for body, want := range map[string]string{
+		"[quotas.alice]\nexecute_wall_ms = 10000000000000\n":    "execute_wall_ms",
+		"[quotas.alice]\nexecute_flops = 9223372036854775807\n": "execute_flops",
+		"[quotas.alice]\nmax_sessions = 70000\n":                "max_sessions",
+		"[session]\nttl = \"0s\"\n":                             "session.ttl",
+		"[session]\nttl = \"-5m\"\n":                            "session.ttl",
+		"[yield]\ninterval = \"0s\"\n":                          "yield.interval",
+	} {
+		if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(cfg, settings); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: got %v, want an error about %s", body, err, want)
+		}
+	}
+	ok := fmt.Sprintf("[quotas.alice]\nexecute_wall_ms = %d\nexecute_flops = %d\nmax_sessions = %d\n[session]\nttl = \"10s\"\n",
+		MaxQuotaExecuteWallMS, MaxQuotaExecuteFLOPs, MaxQuotaSessions)
+	if err := os.WriteFile(cfg, []byte(ok), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(cfg, settings); err != nil {
+		t.Fatalf("the largest values were refused: %v", err)
+	}
+}
+
+// Owner commands that update settings.json at the same time keep every
+// change (each one used to read, change and rename the file unlocked).
+func TestUpdateSettingsKeepsConcurrentChanges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	const n = 32
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs <- UpdateSettings(path, func(s *Settings) error {
+				if s.Quotas == nil {
+					s.Quotas = map[string]Quota{}
+				}
+				s.Quotas[fmt.Sprintf("guest%d", i)] = Quota{MaxSessions: uint32(i + 1)}
+				time.Sleep(time.Millisecond) // widen the window a lost update needs
+				return nil
+			})
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := LoadSettings(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Quotas) != n {
+		t.Fatalf("%d of %d quotas survived", len(s.Quotas), n)
+	}
+	// An error from the change writes nothing.
+	if err := UpdateSettings(path, func(s *Settings) error {
+		s.Quotas = nil
+		return errors.New("refused")
+	}); err == nil {
+		t.Fatal("the change's error was dropped")
+	}
+	if s, _ := LoadSettings(path); len(s.Quotas) != n {
+		t.Fatal("a refused change was written")
 	}
 }
