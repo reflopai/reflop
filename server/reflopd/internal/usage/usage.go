@@ -14,16 +14,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/reflopai/reflop/server/reflopd/internal/audit"
+	"github.com/reflopai/reflop/server/reflopd/internal/auth"
 )
 
 // Totals is the cumulative usage of one identity.
 type Totals struct {
+	// Name is the identity's stored name (alice@<gpu-uuid> for a GPU
+	// pairing), kept for display: the ledger is keyed by identity id.
+	Name       string            `json:"name,omitempty"`
 	Executes   uint64            `json:"executes"`
 	DeviceUs   uint64            `json:"device_us"`
 	ByDevice   map[string]uint64 `json:"device_us_by_device,omitempty"`
@@ -71,7 +76,9 @@ func (t *Totals) clone() *Totals {
 	return &c
 }
 
-// Report is a usage snapshot.
+// Report is a usage snapshot. Identities is keyed by identity id (32 hex
+// characters), not by name: a name freed by `reflopd users delete` can be
+// invited again, and the new Guest must not inherit the old one's usage.
 type Report struct {
 	Since      time.Time          `json:"since"`
 	Until      time.Time          `json:"until"`
@@ -79,62 +86,159 @@ type Report struct {
 	Identities map[string]*Totals `json:"identities"`
 }
 
-// Get returns (creating) the totals of one identity.
-func (r *Report) Get(name string) *Totals {
+// Get returns (creating) the totals of identity id, recording its name.
+func (r *Report) Get(id, name string) *Totals {
 	if r.Identities == nil {
 		r.Identities = map[string]*Totals{}
 	}
-	t := r.Identities[name]
+	t := r.Identities[id]
 	if t == nil {
 		t = &Totals{}
-		r.Identities[name] = t
+		r.Identities[id] = t
+	}
+	if name != "" {
+		t.Name = name
 	}
 	return t
 }
 
-// Ledger is the daemon's persistent, cumulative per-identity account.
-type Ledger struct {
-	mu    sync.Mutex
-	path  string
-	rep   Report
-	dirty bool
+// Members lists the identities that exist (revoked ones included). Usage of
+// an identity that is not among them was deleted with `reflopd users delete`
+// or `reflopd unpair` and is forgotten; the audit log keeps its history.
+type Members func() ([]auth.Identity, error)
+
+// Keep drops the totals of every identity that no longer exists and
+// refreshes the names of the others. It reports the ids it dropped.
+func (r *Report) Keep(ids []auth.Identity) []string {
+	names := make(map[string]string, len(ids))
+	for _, id := range ids {
+		names[id.ID] = id.Name
+	}
+	var dropped []string
+	for k, t := range r.Identities {
+		n, ok := names[k]
+		if !ok {
+			delete(r.Identities, k)
+			dropped = append(dropped, k)
+			continue
+		}
+		t.Name = n
+	}
+	return dropped
 }
 
+// Ledger is the daemon's persistent, cumulative per-identity account.
+type Ledger struct {
+	mu      sync.Mutex
+	path    string
+	members Members
+	rep     Report
+	dirty   bool
+	// gone holds ids already forgotten, so a connection or session that
+	// ends after its identity was deleted does not bring it back.
+	gone map[string]bool
+}
+
+const ledgerVersion = 2
+
 type ledgerFile struct {
+	// Version 1 keyed Identities by identity name, version 2 by id.
 	Version    int                `json:"version"`
 	Since      time.Time          `json:"since"`
 	Identities map[string]*Totals `json:"identities"`
 }
 
-// Load reads a ledger file.
-func Load(path string) (Report, error) {
-	b, err := os.ReadFile(path)
+// Load reads a ledger file and returns the usage of the identities that
+// still exist. A version 1 ledger, keyed by name, is read as Open migrates
+// it, which may need the audit log (auditDir).
+func Load(path, auditDir string, members Members) (Report, error) {
+	ids, err := members()
 	if err != nil {
 		return Report{}, err
 	}
+	rep, _, err := load(path, auditDir, ids)
+	return rep, err
+}
+
+func load(path, auditDir string, ids []auth.Identity) (Report, bool, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return Report{}, false, err
+	}
 	var f ledgerFile
 	if err := json.Unmarshal(b, &f); err != nil {
-		return Report{}, err
+		return Report{}, false, err
 	}
-	if f.Identities == nil {
-		f.Identities = map[string]*Totals{}
+	if f.Version > ledgerVersion {
+		return Report{}, false, fmt.Errorf("%s: ledger version %d is newer than this reflopd (%d)", path, f.Version, ledgerVersion)
 	}
-	return Report{Since: f.Since, Source: "ledger", Identities: f.Identities}, nil
+	rep := Report{Since: f.Since, Source: "ledger", Identities: f.Identities}
+	migrated := false
+	if f.Version < 2 {
+		rep.Identities = byID(f.Identities, auditDir, ids)
+		migrated = true
+	}
+	if rep.Identities == nil {
+		rep.Identities = map[string]*Totals{}
+	}
+	changed := len(rep.Keep(ids)) > 0
+	return rep, migrated || changed, nil
+}
+
+// byID moves a version 1 ledger, keyed by name, to identity ids. A name no
+// identity has any more belonged to a deleted Guest: forgotten. A name whose
+// totals start before the identity now holding it was created was used by
+// an earlier, deleted Guest too; the two cannot be told apart in the
+// ledger, so the new identity gets what the audit log recorded for its id.
+func byID(byName map[string]*Totals, auditDir string, ids []auth.Identity) map[string]*Totals {
+	owner := make(map[string]auth.Identity, len(ids))
+	for _, id := range ids {
+		owner[id.Name] = id
+	}
+	out := map[string]*Totals{}
+	var logged *Report
+	for name, t := range byName {
+		id, ok := owner[name]
+		if !ok || t == nil {
+			continue
+		}
+		if !t.First.IsZero() && t.First.Before(id.Created) {
+			if logged == nil {
+				r, _ := fromAudit(auditDir, time.Time{}, time.Now(), false)
+				logged = &r
+			}
+			if lt := logged.Identities[id.ID]; lt != nil {
+				lt.Name = name
+				out[id.ID] = lt
+			}
+			continue
+		}
+		t.Name = name
+		out[id.ID] = t
+	}
+	return out
 }
 
 // Open loads the ledger at path. The first time (no file yet), it starts from
 // what the audit log still remembers so usage before the ledger existed is
-// not lost.
-func Open(path, auditDir string) (*Ledger, error) {
-	l := &Ledger{path: path}
-	rep, err := Load(path)
+// not lost. Usage of identities that members does not list is dropped, now
+// and whenever Forget runs.
+func Open(path, auditDir string, members Members) (*Ledger, error) {
+	ids, err := members()
+	if err != nil {
+		return nil, err
+	}
+	l := &Ledger{path: path, members: members, gone: map[string]bool{}}
+	rep, changed, err := load(path, auditDir, ids)
 	switch {
 	case err == nil:
 		l.rep = rep
+		l.dirty = changed
 	case errors.Is(err, os.ErrNotExist):
 		// Sessions the log never saw end belonged to a daemon that died;
 		// they no longer hold anything.
 		l.rep, _ = fromAudit(auditDir, time.Time{}, time.Now(), false)
+		l.rep.Keep(ids)
 		if l.rep.Since.IsZero() {
 			l.rep.Since = time.Now().UTC()
 		}
@@ -149,54 +253,104 @@ func Open(path, auditDir string) (*Ledger, error) {
 	return l, nil
 }
 
-// Execute records one finished execute.
-func (l *Ledger) Execute(name, device string, us, flops, peak uint64) {
+// Forget drops the usage of identities that no longer exist (the daemon
+// calls it when the Owner's commands change identities.json) and saves the
+// ledger if that changed it. A read error of the identities changes nothing.
+func (l *Ledger) Forget() error {
 	if l == nil {
+		return nil
+	}
+	ids, err := l.members()
+	if err != nil {
+		return err
+	}
+	l.mu.Lock()
+	dropped := l.rep.Keep(ids)
+	for _, k := range dropped {
+		l.gone[k] = true
+	}
+	if len(dropped) > 0 {
+		l.dirty = true
+	}
+	l.mu.Unlock()
+	if len(dropped) == 0 {
+		return nil
+	}
+	return l.Save()
+}
+
+// ForgetFile drops identity ids from the ledger file at path, for when
+// reflopd is not running; the daemon itself uses Forget. A missing file is
+// not an error.
+func ForgetFile(path string, ids ...string) error {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var f ledgerFile
+	if err := json.Unmarshal(b, &f); err != nil {
+		return err
+	}
+	if f.Version < 2 {
+		// A version 1 ledger is keyed by name; the next reflopd to open it
+		// migrates it and drops whatever no identity owns any more.
+		return nil
+	}
+	n := len(f.Identities)
+	for _, id := range ids {
+		delete(f.Identities, id)
+	}
+	if len(f.Identities) == n {
+		return nil
+	}
+	return writeLedger(path, f)
+}
+
+func (l *Ledger) record(id, name string, at func(*Totals)) {
+	if l == nil || id == "" {
 		return
 	}
 	l.mu.Lock()
-	l.rep.Get(name).execute(device, us, float64(flops), peak, time.Now().UTC())
-	l.dirty = true
+	if !l.gone[id] {
+		at(l.rep.Get(id, name))
+		l.dirty = true
+	}
 	l.mu.Unlock()
+}
+
+// Execute records one finished execute of identity id.
+func (l *Ledger) Execute(id, name, device string, us, flops, peak uint64) {
+	l.record(id, name, func(t *Totals) { t.execute(device, us, float64(flops), peak, time.Now().UTC()) })
 }
 
 // SessionOpen counts a new session.
-func (l *Ledger) SessionOpen(name string) {
-	if l == nil {
-		return
-	}
-	l.mu.Lock()
-	t := l.rep.Get(name)
-	t.Sessions++
-	t.seen(time.Now().UTC())
-	l.dirty = true
-	l.mu.Unlock()
+func (l *Ledger) SessionOpen(id, name string) {
+	l.record(id, name, func(t *Totals) {
+		t.Sessions++
+		t.seen(time.Now().UTC())
+	})
 }
 
 // SessionEnd adds an ended session's lifetime (time it held a worker).
-func (l *Ledger) SessionEnd(name string, held time.Duration) {
-	if l == nil {
-		return
-	}
-	l.mu.Lock()
-	t := l.rep.Get(name)
-	t.SessionUs += uint64(held.Microseconds())
-	t.seen(time.Now().UTC())
-	l.dirty = true
-	l.mu.Unlock()
+func (l *Ledger) SessionEnd(id, name string, held time.Duration) {
+	l.record(id, name, func(t *Totals) {
+		t.SessionUs += uint64(held.Microseconds())
+		t.seen(time.Now().UTC())
+	})
 }
 
 // Transfer adds a finished connection's traffic.
-func (l *Ledger) Transfer(name string, up, down uint64) {
-	if l == nil || up+down == 0 {
+func (l *Ledger) Transfer(id, name string, up, down uint64) {
+	if up+down == 0 {
 		return
 	}
-	l.mu.Lock()
-	t := l.rep.Get(name)
-	t.BytesUp += up
-	t.BytesDown += down
-	l.dirty = true
-	l.mu.Unlock()
+	l.record(id, name, func(t *Totals) {
+		t.BytesUp += up
+		t.BytesDown += down
+	})
 }
 
 // Snapshot returns a deep copy of the current totals.
@@ -220,20 +374,34 @@ func (l *Ledger) Save() error {
 		l.mu.Unlock()
 		return nil
 	}
-	b, err := json.MarshalIndent(ledgerFile{Version: 1, Since: l.rep.Since, Identities: l.rep.Identities}, "", " ")
+	f := ledgerFile{Version: ledgerVersion, Since: l.rep.Since, Identities: map[string]*Totals{}}
+	for k, v := range l.rep.Identities {
+		f.Identities[k] = v.clone()
+	}
 	l.dirty = false
 	l.mu.Unlock()
+	return writeLedger(l.path, f)
+}
+
+// saveMu keeps two Saves of one process from sharing the temporary file.
+var saveMu sync.Mutex
+
+func writeLedger(path string, f ledgerFile) error {
+	f.Version = ledgerVersion
+	b, err := json.MarshalIndent(f, "", " ")
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(l.path), 0o700); err != nil {
+	saveMu.Lock()
+	defer saveMu.Unlock()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp := l.path + ".tmp"
+	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, l.path)
+	return os.Rename(tmp, path)
 }
 
 // Run saves the ledger every interval until ctx is done, then once more.
@@ -256,8 +424,10 @@ func num(v any) float64 {
 	return f
 }
 
-// FromAudit totals the audit log between since and until. It covers only
-// what the log still retains; sessions still open at until count up to until.
+// FromAudit totals the audit log between since and until, per identity id.
+// It covers only what the log still retains; sessions still open at until
+// count up to until. The log keeps deleted identities' history, so callers
+// drop those with Report.Keep.
 func FromAudit(dir string, since, until time.Time) (Report, error) {
 	return fromAudit(dir, since, until, true)
 }
@@ -265,14 +435,17 @@ func FromAudit(dir string, since, until time.Time) (Report, error) {
 func fromAudit(dir string, since, until time.Time, countOpen bool) (Report, error) {
 	rep := Report{Since: since.UTC(), Until: until.UTC(), Source: "audit log", Identities: map[string]*Totals{}}
 	type open struct {
-		name   string
-		device string
-		start  time.Time
+		id, name string
+		device   string
+		start    time.Time
 	}
 	sessions := map[string]open{}
 	var first time.Time
 	err := audit.Scan(dir, since, func(r audit.Record) {
-		if r.Time.After(until) || r.Identity == "" {
+		// Every record of a Guest carries its id; one without (none are
+		// written so) could not be told apart from a later Guest of the
+		// same name.
+		if r.Time.After(until) || r.Identity == "" || r.ID == "" {
 			return
 		}
 		if first.IsZero() {
@@ -281,8 +454,8 @@ func fromAudit(dir string, since, until time.Time, countOpen bool) (Report, erro
 		switch r.Event {
 		case "session_open":
 			dev, _ := r.Fields["device"].(string)
-			sessions[r.Session] = open{r.Identity, dev, r.Time}
-			t := rep.Get(r.Identity)
+			sessions[r.Session] = open{r.ID, r.Identity, dev, r.Time}
+			t := rep.Get(r.ID, r.Identity)
 			t.Sessions++
 			t.seen(r.Time)
 		case "session_end":
@@ -292,13 +465,13 @@ func fromAudit(dir string, since, until time.Time, countOpen bool) (Report, erro
 				delete(sessions, r.Session)
 			}
 			if !start.IsZero() && r.Time.After(start) {
-				rep.Get(r.Identity).SessionUs += uint64(r.Time.Sub(start).Microseconds())
+				rep.Get(r.ID, r.Identity).SessionUs += uint64(r.Time.Sub(start).Microseconds())
 			}
 		case "execute":
-			rep.Get(r.Identity).execute(sessions[r.Session].device, uint64(num(r.Fields["us"])),
+			rep.Get(r.ID, r.Identity).execute(sessions[r.Session].device, uint64(num(r.Fields["us"])),
 				num(r.Fields["flops"]), uint64(num(r.Fields["peak"])), r.Time)
 		case "disconnect":
-			t := rep.Get(r.Identity)
+			t := rep.Get(r.ID, r.Identity)
 			t.BytesUp += uint64(num(r.Fields["bytes_up"]))
 			t.BytesDown += uint64(num(r.Fields["bytes_down"]))
 		}
@@ -308,12 +481,12 @@ func fromAudit(dir string, since, until time.Time, countOpen bool) (Report, erro
 	}
 	for _, o := range sessions {
 		if countOpen && until.After(o.start) {
-			rep.Get(o.name).SessionUs += uint64(until.Sub(o.start).Microseconds())
+			rep.Get(o.id, o.name).SessionUs += uint64(until.Sub(o.start).Microseconds())
 		}
 	}
-	for name, t := range rep.Identities {
+	for id, t := range rep.Identities {
 		if t.Executes == 0 && t.Sessions == 0 && t.BytesUp+t.BytesDown == 0 {
-			delete(rep.Identities, name)
+			delete(rep.Identities, id)
 		}
 	}
 	if rep.Since.IsZero() && !first.IsZero() {

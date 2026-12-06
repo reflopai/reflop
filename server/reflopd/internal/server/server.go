@@ -76,6 +76,7 @@ type Server struct {
 	runtime   runtime.Installed
 	workerDir string
 	gpuInfo   gpu.Info
+	gpuIndex  map[string]int // stable GPU UUID → physical index, for showing names
 	cg        *cgroup.Manager
 	userNS    bool
 	slots     atomic.Pointer[[]*DeviceSlot] // probed slots only; replaced, never modified
@@ -155,7 +156,7 @@ func New(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	ul, err := usage.Open(filepath.Join(l.State, "usage.json"), l.Audit())
+	ul, err := usage.Open(filepath.Join(l.State, "usage.json"), l.Audit(), ids.All)
 	if err != nil {
 		return nil, err
 	}
@@ -182,6 +183,10 @@ func (s *Server) cfg() config.Config {
 
 func (s *Server) logf(format string, args ...any) { s.logger.Printf(format, args...) }
 
+// shown is how the Owner sees an identity's name: alice@gpu0 rather than
+// alice@<gpu-uuid> (ADR-101). Guests and the audit log keep the stored name.
+func (s *Server) shown(name string) string { return auth.ShortName(name, s.gpuIndex) }
+
 // workerLog is where a worker's stderr lines go. Probe and self-test
 // workers are quiet: one that fails to start carries its last lines in its
 // error, and a GPU that is full would otherwise log them at every retry.
@@ -206,6 +211,11 @@ func (s *Server) Reload() error {
 	s.cfgMu.Unlock()
 	if err := s.ids.Reload(); err != nil {
 		return err
+	}
+	// A deleted identity's usage is forgotten (ADR-101); the audit log
+	// keeps its history.
+	if err := s.usage.Forget(); err != nil {
+		s.logf("usage ledger: %v", err)
 	}
 	// Revoked identities lose their sessions immediately (§15.1).
 	s.mu.Lock()
@@ -234,6 +244,12 @@ func (s *Server) Reload() error {
 // Prepare detects hardware, picks the installed runtime and probes devices.
 func (s *Server) Prepare(ctx context.Context) error {
 	s.gpuInfo = gpu.Detect()
+	s.gpuIndex = map[string]int{}
+	for _, g := range s.gpuInfo.GPUs {
+		if u := g.StableUUID(); u != "" {
+			s.gpuIndex[u] = g.Index
+		}
+	}
 	selected, err := gpu.Select(s.gpuInfo, s.opts.GPUs, s.cfg().Devices.CUDA)
 	if err != nil {
 		return err

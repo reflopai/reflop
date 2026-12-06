@@ -279,7 +279,7 @@ func usersCmd() *cobra.Command {
 				}
 				sort.Strings(vs)
 				name, uuid, _ := strings.Cut(id.Name, "@")
-				fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\n", name, uuid, len(id.Keys), strings.Join(vs, ","), id.Created.Format("2006-01-02"), identityState(id))
+				fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%s\t%s\n", name, gpuLabel(uuid), len(id.Keys), strings.Join(vs, ","), id.Created.Format("2006-01-02"), identityState(id))
 			}
 			if err := tw.Flush(); err != nil {
 				return err
@@ -299,10 +299,11 @@ func usersDeleteCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "delete <name>",
 		Aliases: []string{"rm"},
-		Short:   "Delete a revoked identity, its stored datasets and snapshots, and its quotas",
+		Short:   "Delete a revoked identity, its stored datasets and snapshots, its quotas and its usage",
 		Long: `Delete a revoked identity from reflopd. This removes it from ` + "`reflopd users`" + `,
-deletes its datasets and snapshots on disk, clears its quotas, and frees the
-name for a new invite. The audit log keeps its history.
+deletes its datasets and snapshots on disk, clears its quotas, removes it
+from ` + "`reflopd usage`" + `, and frees the name for a new invite. The audit log
+keeps its history.
 
 Only revoked identities can be deleted; revoke an active one first:
 
@@ -310,7 +311,7 @@ Only revoked identities can be deleted; revoke an active one first:
   reflopd users delete alice
 
 Without --gpu this deletes every identity of the Guest (one per GPU it
-paired with); with --gpu, only that GPU's.`,
+paired with); with --gpu, or a name as shown (alice@gpu0), only that GPU's.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			l, err := layout()
@@ -349,7 +350,8 @@ paired with); with --gpu, only that GPU's.`,
 	return cmd
 }
 
-// deleteIdentity removes a revoked identity, its data, quotas and SSH lines.
+// deleteIdentity removes a revoked identity, its data, quotas, usage and SSH
+// lines.
 func deleteIdentity(out io.Writer, l paths.Layout, ids *auth.Store, id auth.Identity) error {
 	name := id.Name
 	// The id comes from our own file, but it becomes a path to delete.
@@ -382,8 +384,10 @@ func deleteIdentity(out io.Writer, l paths.Layout, ids *auth.Store, id auth.Iden
 			fmt.Fprintf(out, "removed %d line(s) from %s\n", n, ak)
 		}
 	}
-	notifyReload()
-	fmt.Fprintf(out, "deleted %q, its stored datasets and snapshots, and its quotas\n", name)
+	if err := forgetUsage(l, id.ID); err != nil {
+		return fmt.Errorf("deleted %q, but its usage is still in %s: %w", shown(name), usagePath(l), err)
+	}
+	fmt.Fprintf(out, "deleted %q, its stored datasets and snapshots, its quotas and its usage\n", shown(name))
 	if cfg, err := config.Load(l.ConfigFile(), settingsPath(l)); err == nil {
 		if _, still := cfg.Quotas[name]; still {
 			fmt.Fprintf(out, "note: %s still sets quotas for %q; a new identity with that name would get them\n", l.ConfigFile(), name)
@@ -400,7 +404,7 @@ func revokeCmd() *cobra.Command {
 		Long: `Revoke a Guest. Its keys stop working and its sessions end now.
 
 Without --gpu this revokes every identity of the Guest (one per GPU it
-paired with); with --gpu, only that GPU's.`,
+paired with); with --gpu, or a name as shown (alice@gpu0), only that GPU's.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			l, err := layout()
@@ -419,14 +423,14 @@ paired with); with --gpu, only that GPU's.`,
 			tellGuest := false
 			for _, t := range targets {
 				if t.Revoked {
-					fmt.Fprintf(out, "%q was already revoked\n", t.Name)
+					fmt.Fprintf(out, "%q was already revoked\n", shown(t.Name))
 					continue
 				}
 				id, err := revokeIdentity(out, ids, t.Name)
 				if err != nil {
 					return err
 				}
-				fmt.Fprintf(out, "revoked %q\n", t.Name)
+				fmt.Fprintf(out, "revoked %q\n", shown(t.Name))
 				tellGuest = tellGuest || id.GuestUnpaired == nil
 			}
 			if tellGuest {
@@ -472,7 +476,7 @@ func printGuestUnpaired(out io.Writer, list []auth.Identity) {
 	var names []string
 	for _, id := range list {
 		if id.Revoked && id.GuestUnpaired != nil {
-			names = append(names, id.Name)
+			names = append(names, shown(id.Name))
 		}
 	}
 	if len(names) == 0 {
@@ -490,16 +494,18 @@ func unpairCmd() *cobra.Command {
 	var selector string
 	cmd := &cobra.Command{
 		Use:   "unpair <name>",
-		Short: "Forget a Guest: revoke it, then delete it, its datasets, snapshots and quotas",
+		Short: "Forget a Guest: revoke it, then delete it, its datasets, snapshots, quotas and usage",
 		Long: `Unpair a Guest: ` + "`reflopd revoke`" + ` and ` + "`reflopd users delete`" + ` in one step.
 Its keys stop working, its sessions end, its datasets and snapshots are
-deleted, and its name can be invited again. The audit log keeps its history.
+deleted, it leaves ` + "`reflopd usage`" + `, and its name can be invited again. The
+audit log keeps its history.
 
 The Guest forgets this pairing with ` + "`reflop unpair <name>`" + `. Either side may go
 first; after both, a new invite pairs them as if for the first time.
 
 Without --gpu this unpairs every identity of the Guest (one per GPU it
-paired with); with --gpu, only that GPU's. The question lists them.`,
+paired with); with --gpu, or a name as shown (alice@gpu0), only that GPU's.
+The question lists them.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := cmd.OutOrStdout()
@@ -533,7 +539,7 @@ paired with); with --gpu, only that GPU's. The question lists them.`,
 					if _, err := revokeIdentity(out, ids, name); err != nil {
 						return err
 					}
-					fmt.Fprintf(out, "revoked %q\n", name)
+					fmt.Fprintf(out, "revoked %q\n", shown(name))
 					var ok bool
 					if id, ok = ids.Get(name); !ok {
 						return fmt.Errorf("identity %q disappeared while unpairing", name)
@@ -543,9 +549,9 @@ paired with); with --gpu, only that GPU's. The question lists them.`,
 					return err
 				}
 				if id.GuestUnpaired != nil {
-					fmt.Fprintf(out, "unpaired %q; the Guest had already run `reflop unpair`, so a new invite pairs them again\n", name)
+					fmt.Fprintf(out, "unpaired %q; the Guest had already run `reflop unpair`, so a new invite pairs them again\n", shown(name))
 				} else {
-					fmt.Fprintf(out, "unpaired %q. On the Guest machine, run `reflop status` and `reflop unpair <name>`; then pair with a new invite\n", name)
+					fmt.Fprintf(out, "unpaired %q. On the Guest machine, run `reflop status` and `reflop unpair <name>`; then pair with a new invite\n", shown(name))
 				}
 			}
 			return nil
@@ -684,7 +690,7 @@ remove a quota.`,
 				return err
 			}
 			notifyReload()
-			fmt.Fprintf(cmd.OutOrStdout(), "quota for %q: %s\n", name, describeQuota(cur))
+			fmt.Fprintf(cmd.OutOrStdout(), "quota for %q: %s\n", shown(name), describeQuota(cur))
 			return nil
 		},
 	}
@@ -725,7 +731,7 @@ remove a quota.`,
 				return err
 			}
 			notifyReload()
-			fmt.Fprintf(cmd.OutOrStdout(), "cleared quotas for %q\n", name)
+			fmt.Fprintf(cmd.OutOrStdout(), "cleared quotas for %q\n", shown(name))
 			return nil
 		},
 	}
@@ -752,7 +758,7 @@ remove a quota.`,
 				return err
 			}
 			for _, n := range slices.Sorted(maps.Keys(cfg.Quotas)) {
-				fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", n, describeQuota(cfg.Quotas[n]))
+				fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", shown(n), describeQuota(cfg.Quotas[n]))
 				if orphanQuota(ids, n) {
 					fmt.Fprintf(cmd.OutOrStdout(), "  limits nobody: no identity is named %q. Remove it with "+
 						"`reflopd quota clear %s` and set it again (see `reflopd users`)\n", n, n)
@@ -1091,14 +1097,14 @@ func printStatus(out io.Writer, st server.StatusView, detail bool) error {
 	}
 	for _, s := range st.Sessions {
 		if detail {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%.2f\t%s\t%s\t%d\t%d\n", s.ID[:8], s.Identity, s.Device, s.Age, s.Executes,
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%.2f\t%s\t%s\t%d\t%d\n", s.ID[:8], shown(s.Identity), s.Device, s.Age, s.Executes,
 				float64(s.FLOPs)/1e12, humanBytes(s.HostMemory), humanBytes(s.DeviceAlloc), s.Handles, s.Graphs)
 		} else {
 			att := fmt.Sprint(s.Attached)
 			if s.Suspended {
 				att += " (suspended)"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\n", s.ID[:8], s.Identity, s.Device, s.Age, s.Executes, att)
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\n", s.ID[:8], shown(s.Identity), s.Device, s.Age, s.Executes, att)
 		}
 	}
 	return tw.Flush()
@@ -1117,7 +1123,9 @@ func auditCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			recs, err := audit.Query(l.Audit(), name, time.Now().Add(-since), limit)
+			// The log keeps every identity's history, deleted ones too.
+			match := func(r audit.Record) bool { return name == "" || matchesName(r.Identity, name) }
+			recs, err := audit.QueryFunc(l.Audit(), match, time.Now().Add(-since), limit)
 			if err != nil {
 				return err
 			}
@@ -1139,12 +1147,12 @@ func auditCmd() *cobra.Command {
 				if r.Session != "" {
 					sess = " " + r.Session[:8]
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "%s %-10s%s %s%s\n", r.Time.Local().Format("01-02 15:04:05"), r.Identity, sess, r.Event, fields)
+				fmt.Fprintf(cmd.OutOrStdout(), "%s %-10s%s %s%s\n", r.Time.Local().Format("01-02 15:04:05"), shown(r.Identity), sess, r.Event, fields)
 			}
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&name, "name", "", "only this identity")
+	cmd.Flags().StringVar(&name, "name", "", "only this Guest (every GPU) or identity (alice@gpu0)")
 	cmd.Flags().DurationVar(&since, "since", 24*time.Hour, "how far back")
 	cmd.Flags().IntVar(&limit, "limit", 200, "max records")
 	return cmd

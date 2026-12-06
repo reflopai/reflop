@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -49,6 +50,40 @@ func OfGuest(full, name string) bool {
 	}
 	base, uuid, scoped := strings.Cut(full, "@")
 	return scoped && base == name && strings.HasPrefix(uuid, "gpu-")
+}
+
+// shortNameRe matches name@gpuN, the way reflopd shows an identity paired
+// with physical GPU N.
+var shortNameRe = regexp.MustCompile(`^([a-z0-9][a-z0-9_-]{0,31})@gpu([0-9]{1,3})$`)
+
+// ShortName is how reflopd shows an identity: name@gpuN when it is paired
+// with the GPU whose stable UUID index maps to physical index N, else its
+// stored name. The stored name keeps the UUID (ADR-047): physical indexes
+// can change when GPUs are added, removed or reordered, so N is the index
+// now and the UUID stays what binds the pairing (ADR-101).
+func ShortName(full string, index map[string]int) string {
+	base, uuid, scoped := strings.Cut(full, "@")
+	if !scoped {
+		return full
+	}
+	if i, ok := index[uuid]; ok {
+		return fmt.Sprintf("%s@gpu%d", base, i)
+	}
+	return full
+}
+
+// ParseShortName splits name@gpuN as ShortName prints it. NameRe keeps
+// "@" out of names, so it never matches a stored name.
+func ParseShortName(s string) (name string, index int, ok bool) {
+	m := shortNameRe.FindStringSubmatch(s)
+	if m == nil {
+		return "", 0, false
+	}
+	n, err := strconv.Atoi(m[2])
+	if err != nil {
+		return "", 0, false
+	}
+	return m[1], n, true
 }
 
 // Key is one registered public key.
@@ -551,6 +586,23 @@ func (s *Store) List() []Identity {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+// All returns every identity, revoked ones included. Unlike List it fails
+// when identities.json cannot be read, so a caller that forgets whatever is
+// missing from it (the usage ledger) never mistakes a read error for "no
+// identities".
+func (s *Store) All() ([]Identity, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.refreshLocked(); err != nil {
+		return nil, err
+	}
+	out := make([]Identity, 0, len(s.db.Identities))
+	for _, id := range s.db.Identities {
+		out = append(out, *id)
+	}
+	return out, nil
 }
 
 // Get returns one identity by name.

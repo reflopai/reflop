@@ -4494,3 +4494,66 @@ errors are unchanged. Tests: `tests/client/test_eager_recording.py`
 opset overload, carried metas equal to recomputed ones for 20 view chains,
 writes through them, and every case where they must not be used).
 
+
+## ADR-101: Usage follows the identity, and reflopd shows alice@gpu0
+
+**Context.** `reflopd unpair` and `reflopd users delete` deleted an identity,
+its datasets, snapshots and quotas, but its usage stayed in `usage.json`
+and in `reflopd usage` for ever. The ledger was keyed by identity name, so a
+new Guest invited with a freed name inherited the old Guest's totals, and
+`reflop usage` showed them to the new Guest. Separately, an identity paired
+with a GPU is named `alice@<gpu-uuid>` (ADR-047), which `reflopd usage`,
+`status`, `top`, `audit` and every message printed in full
+(`baek@gpu-dbc9a66a-…`); on a machine with one to eight GPUs the index says
+which card it is.
+
+**Decision.** (The Owner chose this on 2026-12-06.)
+
+- The usage ledger is keyed by identity id (ledger version 2); each entry
+  keeps the identity's stored name for display. The daemon drops the usage
+  of every identity that no longer exists when it opens the ledger and
+  whenever the Owner's commands make it reload, saves the ledger at once,
+  and ignores usage booked afterwards for a dropped id (a connection that
+  closes late). `users delete` and `unpair` tell a running daemon to reload,
+  or edit the file of a stopped one. `reflopd usage`, with or without
+  `--since`, lists only identities that exist. A read error of
+  `identities.json` drops nothing (`auth.Store.All`).
+- The audit log is not changed: `reflopd audit` keeps showing a deleted
+  Guest's records until retention removes them. Audit-derived usage counts
+  by the id each record carries, so a re-invited name does not pick up its
+  predecessor's records.
+- A version 1 ledger moves to ids when a daemon opens it. A name no identity
+  holds is dropped. A name whose first use is older than the identity now
+  holding it was used by a deleted Guest too; the two cannot be split, so
+  the new identity gets what the audit log has for its id.
+- reflopd shows a GPU identity as `alice@gpu<N>`, N being the card's physical
+  index now (from the daemon, or from nvidia-smi when it is stopped):
+  `users` (GPU column), `usage`, `status`, `top`, `audit`, `quota show` and
+  the messages of `revoke`, `unpair`, `users delete`, `quota` and the daemon
+  log. Wherever a name is taken, `alice@gpu0` means `alice --gpu 0`
+  (`revoke`, `unpair`, `users delete`, `quota`, `usage`, `audit --name`,
+  `kill`), and `--gpu` takes `gpu0` as well as `0`. `audit --name alice`
+  covers every GPU, as `usage alice` does (ADR-062).
+
+**Alternatives.** Rename stored identities to `alice@gpu0`: the name binds
+state (quotas, audit records, the Guest's own copy) and an index can change
+when cards are added or removed, so the name would point at the wrong card,
+the problem ADR-047 avoided. Add a `--purge` flag that also rewrites the
+audit log: the log is the Owner's record of what Guests did, and an
+append-only log that the Owner's own tools rewrite is a worse record; the
+Owner chose to keep it. A separate `reflopd usage forget` command: deleting
+a Guest would still leave its usage behind unless the Owner remembered it.
+Keep the name key and only filter the display: a re-invited name would
+still inherit the old totals.
+
+**Consequences.** `reflopd usage --json` keys identities by id; each entry
+has `name` (the stored name). The live suite's helpers read it so. The
+Guest's protocol is unchanged: `AuthResult` and `UsageReport` still carry the
+stored name, and Guests see no physical index. An older reflopd reads a
+version 2 ledger's ids as names, so after a downgrade `reflopd usage` shows
+ids until `usage.json` is removed. Indexes in names change if cards are reordered; the UUID binding
+does not. Tests: `TestLedgerForgetsDeletedIdentities`,
+`TestForgetFileAndOpenDropDeleted`, `TestLedgerMigratesVersion1`,
+`TestReloadForgetsDeletedIdentityUsage`,
+`TestDeletedGuestLeavesUsageButNotTheAuditLog`, `TestShortName`,
+`TestAllReportsReadErrors`, `TestKillTargetsAGuestOnEveryGPU`.

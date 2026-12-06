@@ -229,7 +229,7 @@ func (s *Session) nativeBaseline(c *clientConn, env *pb.Envelope, req *pb.Native
 			srv.logf("native baselines: %v", err)
 		}
 		srv.logf("measured the native baseline of %s at batch %d on %s: %.3f ms/step (%.1f s, for %q)",
-			req.Workload, req.Batch, s.Device.Name, e.MsPerStep, time.Since(start).Seconds(), s.Identity.Name)
+			req.Workload, req.Batch, s.Device.Name, e.MsPerStep, time.Since(start).Seconds(), srv.shown(s.Identity.Name))
 		record(false, e)
 		s.reply(c, rid, result(e, false))
 	})
