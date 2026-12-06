@@ -356,16 +356,20 @@ class Session:
         e = self.async_error
         if e is not None:
             self.async_error = None
-            if isinstance(e, SessionLostError) and self.checkpoints is not None and self.checkpoints.saved:
-                raise SessionLostError(e.code, f"{e.message} (reflop.recover() continues from the last checkpoint)",
-                                       e.stage, e.node, e.op_name) from e
-            if isinstance(e, ReflopRemoteError):
-                # Requests are sent without waiting, so this can surface on a
-                # later line than the operation that caused it. Name the
-                # request and keep the class (OutOfMemoryError stays one).
-                what = _ASYNC_WHAT.get(self.async_what, "a request")
-                raise type(e)(e.code, f"{what} failed: {e.message}", e.stage, e.node, e.op_name) from e
-            raise e
+            self.raise_failed(e, self.async_what)
+
+    def raise_failed(self, e: BaseException, what: str | None) -> None:
+        """Raise the error of a request that failed without being waited for."""
+        if isinstance(e, SessionLostError) and self.checkpoints is not None and self.checkpoints.saved:
+            raise SessionLostError(e.code, f"{e.message} (reflop.recover() continues from the last checkpoint)",
+                                   e.stage, e.node, e.op_name) from e
+        if isinstance(e, ReflopRemoteError):
+            # Requests are sent without waiting, so this can surface on a
+            # later line than the operation that caused it. Name the
+            # request and keep the class (OutOfMemoryError stays one).
+            what = _ASYNC_WHAT.get(what, "a request")
+            raise type(e)(e.code, f"{what} failed: {e.message}", e.stage, e.node, e.op_name) from e
+        raise e
 
     def report_at_exit(self, wait: float) -> None:
         """At interpreter exit: wait up to `wait` seconds for requests in
@@ -421,10 +425,13 @@ class Session:
             self.capture_split = "long"
             self.flush()
 
-    def flush(self, returns: list[Value] | None = None, plan: dict | None = None) -> list[torch.Tensor]:
+    def flush(self, returns: list[Value] | None = None, plan: dict | None = None,
+              defer: bool = False) -> list:
         """Execute the pending trace. Live tensors become server handles; the
         values in `returns` come back as CPU tensors. With `plan`, the built
-        graph, output specs and freed handles are recorded (reflop.capture)."""
+        graph, output specs and freed handles are recorded (reflop.capture).
+        With `defer`, nothing waits: each value in `returns` comes back as an
+        AsyncRead whose fetch is already on its way (reflop.fetch_async)."""
         returns = returns or []
         with self.lock:
             self.raise_async()
@@ -471,12 +478,14 @@ class Session:
                     specs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_REBIND, handle=h))
                 outputs.append(v)
                 owners.append((st, h))
-            ret_pos, chunked, temporary = self._plan_returns(returns, outputs, specs) if returns else ([], {}, [])
+            ret_pos, chunked, temporary = (self._plan_returns(returns, outputs, specs, defer) if returns
+                                           else ([], {}, []))
             self.dirty = weakref.WeakSet()
             results: list = [None] * len(returns)
             try:
                 if outputs:
-                    self._execute(outputs, specs, owners, ret_pos, results, wait=bool(chunked), plan=plan)
+                    self._execute(outputs, specs, owners, ret_pos, results, wait=bool(chunked) and not defer,
+                                  plan=plan)
                 self.trace = Trace()
                 self.epoch += 1
                 if plan is not None:
@@ -484,6 +493,21 @@ class Session:
                     plan.setdefault("specs", specs)
                     plan.setdefault("owners", owners)
                 self._send_frees()
+                if defer:
+                    # The fetches go out now, before the frees below: the server
+                    # answers in order, so they read the handles first.
+                    for i, v in enumerate(returns):
+                        h = chunked.get(i, v.handle if v.kind == HANDLE else None)
+                        if h is not None:
+                            fut = self.conn.request_stream(cpb.Envelope(fetch=cpb.Fetch(handles=[h])))
+                            results[i] = AsyncRead(self, fut)
+                        elif v.kind == CPU:
+                            results[i] = AsyncRead(self, value=v.payload)
+                        elif v.kind == SCALAR:
+                            results[i] = AsyncRead(self, value=torch.tensor(v.payload))
+                        else:
+                            raise RuntimeError("cannot fetch a whole dataset")
+                    return results
                 for i, v in enumerate(returns):
                     if results[i] is not None:
                         continue
@@ -508,7 +532,10 @@ class Session:
                     except SessionLostError:
                         pass  # Preserve the read error if its connection was lost.
 
-    def _plan_returns(self, returns, outputs, specs):
+    def _plan_returns(self, returns, outputs, specs, defer=False):
+        """Where each returned value comes back: inline in the execute's
+        answer, or stored under a handle and fetched. With defer, always the
+        latter: a fetch does not need the execute's answer first."""
         from .client import MAX_FRAME, MAX_FRAME_CEILING
 
         # All inline tensors share one ExecuteResult frame. Leave room for
@@ -523,7 +550,7 @@ class Session:
             # Allow 24 bytes for protobuf tags and length prefixes around
             # the metadata, tensor bytes, and repeated TensorData entry.
             entry_size = nbytes + tensor_meta(v.meta).ByteSize() + 24
-            if entry_size <= budget or nbytes > self.limits.max_fetch_bytes:
+            if not defer and (entry_size <= budget or nbytes > self.limits.max_fetch_bytes):
                 # Let execute validation reject a tensor above the fetch limit
                 # before running its graph, as it does for any inline return.
                 budget -= entry_size
@@ -644,6 +671,9 @@ class Session:
         # stale. The server answers in order and the failure's callback has
         # run before this answer arrived: raise it instead of returning.
         self.raise_async()
+        return self._decode_fetch(frames, len(handles))
+
+    def _decode_fetch(self, frames, n: int) -> list[torch.Tensor]:
         parts: dict[int, list] = {}
         metas: dict[int, gpb.TensorMeta] = {}
         for env in frames:
@@ -652,7 +682,7 @@ class Session:
                 metas[c.index] = c.meta
             parts.setdefault(c.index, []).append(c.data)
         out = []
-        for i in range(len(handles)):
+        for i in range(n):
             if i not in metas:
                 raise ReflopError("the server's fetch response is missing a tensor")
             data = b"".join(parts.get(i, []))
@@ -662,6 +692,9 @@ class Session:
 
     def fetch(self, v: Value, meta=None) -> torch.Tensor:
         return self.flush([v])[0]
+
+    def fetch_async(self, v: Value) -> AsyncRead:
+        return self.flush([v], defer=True)[0]
 
     def fetch_scalar(self, v: Value) -> Any:
         return self.fetch(v).item()
@@ -690,3 +723,52 @@ class Session:
             store = self.checkpoints.store if self.checkpoints is not None else None
             if store is not None and not self.keep_checkpoint_on_close:
                 store.finish()  # closed on purpose: the checkpoint is gone
+
+
+class AsyncRead:
+    """A value on its way to the client (reflop.fetch_async). Its fetch was
+    sent when this was made; result() waits for it.
+
+    Requests are answered in order, so when the fetch's answer arrives, every
+    request sent before it has been answered and its callbacks have run. If
+    one of them failed, the value may be stale (ADR-033): result() raises
+    that error instead of returning it. A failure of a later request is left
+    for the next read or synchronize."""
+
+    def __init__(self, sess, fut=None, value: torch.Tensor | None = None) -> None:
+        self._sess = sess
+        self._fut = fut
+        self._value = value
+        self._error: BaseException | None = None
+        self._what: str | None = None
+        if fut is not None:
+            fut.add_done_callback(self._arrived)
+
+    def _arrived(self, fut) -> None:
+        self._error, self._what = self._sess.async_error, self._sess.async_what
+
+    def done(self) -> bool:
+        """Whether result() would return (or raise) without waiting."""
+        return self._fut is None or self._fut.done()
+
+    def result(self, timeout: float | None = None) -> torch.Tensor:
+        """The value as a CPU tensor, exact; waits for it. Raises the error of
+        a request sent before the read that failed, or the read's own."""
+        if self._value is not None:
+            return self._value
+        try:
+            frames = self._fut.result(timeout)
+        except BaseException:
+            if self._fut.done() and self._error is not None:
+                self._raise_earlier()
+            raise
+        if self._error is not None:
+            self._raise_earlier()
+        self._value = self._sess._decode_fetch(frames, 1)[0]
+        return self._value
+
+    def _raise_earlier(self):
+        e, sess = self._error, self._sess
+        if sess.async_error is e:
+            sess.async_error = None  # raised here, so not again at the next read
+        sess.raise_failed(e, self._what)

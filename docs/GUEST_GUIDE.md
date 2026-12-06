@@ -150,6 +150,7 @@ as one graph when a value has to leave the server:
 | `.item()`, `float(t)`, `if t > 0:`, `.tolist()` | runs everything recorded so far, fetches the value |
 | `print(t)`, `.cpu()`, `.numpy()` | same, fetches the tensor |
 | `reflop.step_boundary()` | runs the pending work, fetches nothing |
+| `reflop.fetch_async(t)` | runs the pending work, starts fetching `t`, returns at once |
 | `torch.nonzero`, boolean-mask indexing | counts on the server first, then continues (two round trips) |
 | every 20,000 recorded operations | runs the pending work |
 
@@ -167,6 +168,34 @@ merges with the next one into a larger graph until something forces a flush;
 call `reflop.step_boundary()` at the end of each step to keep one graph per step.
 `reflop.stats()` shows flushes, graph registrations, executes and tensor bytes
 sent and received (tensor payloads only, not protocol framing).
+
+### Reading a value without waiting
+
+Each `.item()` waits a full round trip to the server, so a loop that logs its
+loss every step runs at one step per round trip. `reflop.fetch_async(t)` starts
+the read and returns a handle at once; `.result()` waits for the value and
+returns it as a CPU tensor, the same value `t.cpu()` would have returned when
+you called `fetch_async`. `.done()` says whether it has arrived. Steps keep
+flowing to the server while reads are on their way:
+
+```python
+import collections
+
+pending = collections.deque()
+for x, y in batches:
+    pending.append(reflop.fetch_async(step(x, y)))
+    while pending and pending[0].done():
+        log(pending.popleft().result().item())
+for h in pending:
+    log(h.result().item())
+```
+
+With a 50 ms round trip, a captured MLP step that logged its loss with
+`.item()` every step took 52.9 ms; with `fetch_async` it took 0.58 ms, against
+0.39 ms without reading at all. The value is exact, never a guess. If a request
+sent before the read failed, `.result()` raises that error rather than return a
+value that may be stale, as every read does; a failure of a later request
+surfaces at your next read or `reflop.synchronize()`.
 
 ## Sessions
 

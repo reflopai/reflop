@@ -16,6 +16,7 @@ from .api import (
     delete_snapshot,
     device,
     fetch,
+    fetch_async,
     load,
     numerics,
     placement,
@@ -45,7 +46,7 @@ from ._tied import install as _install_tied  # noqa: E402
 _install_tied()
 
 __all__ = [
-    "device", "numerics", "capture", "CaptureError", "fetch", "placement", "seed", "step_boundary", "synchronize", "close", "stats", "usage",
+    "device", "numerics", "capture", "CaptureError", "fetch", "placement", "seed", "step_boundary", "synchronize", "fetch_async", "close", "stats", "usage",
     "save", "load", "snapshots", "delete_snapshot", "checkpoint_tag", "checkpoint_state", "recover", "resume",
     "ReflopError", "ReflopRemoteError", "OutOfMemoryError", "SessionLostError", "UnsupportedOperatorError",
     "dataset", "__version__",
