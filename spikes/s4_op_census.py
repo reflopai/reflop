@@ -29,9 +29,9 @@ orig_fb = T._run_locally
 orig_rec = None
 
 
-def spy_dispatch(sess, func, args, kwargs):
+def spy_dispatch(sess, func, args, kwargs, *rest):
     seen[str(func)] += 1
-    return orig_dispatch(sess, func, args, kwargs)
+    return orig_dispatch(sess, func, args, kwargs, *rest)
 
 
 def spy_fb(sess, func, args, kwargs, **kw):

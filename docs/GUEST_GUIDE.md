@@ -197,6 +197,31 @@ sent before the read failed, `.result()` raises that error rather than return a
 value that may be stale, as every read does; a failure of a later request
 surfaces at your next read or `reflop.synchronize()`.
 
+### Large eager models and Python's garbage collector
+
+An eager step makes Python objects for every operation it records, and they
+live until the recording is sent. With a large model, that makes Python's
+garbage collector run full collections every few steps, and each one walks
+every object in your program (PyTorch alone has a few hundred thousand). For
+an eager GPT step at batch 8 that was about a third of the client's time. If
+your eager steps are slow, freeze what exists once the model and optimizer
+are built:
+
+```python
+import gc
+
+model = Model().to(dev)
+opt = torch.optim.AdamW(model.parameters())
+gc.collect()
+gc.freeze()  # later collections skip everything that exists now
+```
+
+reFLOP does not do this for you: it changes how your whole program collects
+garbage, and an object that exists at the freeze is never freed by the
+collector, even if it later becomes unreachable through a reference cycle.
+Captured steps (`reflop.capture`) record nothing after the first calls and do
+not need it.
+
 ## Sessions
 
 The first `reflop.device()` call opens a session: a worker process on the

@@ -311,6 +311,8 @@ skipped.
 
 - Client: meta inference results are cached per (op, input metadata, int and
   bool arguments) for non-view, non-ALLOC, non-RNG ops (2.5× in eager mode).
+  View ops are not cached: a view carries the output metas of its chain
+  instead, so reading or writing through it runs no meta kernel (ADR-100).
 - `reflop.capture` (ADR-002).
 - Worker: validated programs are compiled into flat per-node plans once; no
   device synchronization at the end of an execute.
@@ -4428,3 +4430,67 @@ change. Tests: `tests/e2e/test_fetch_async.py` (returns before the answer,
 values equal blocking reads, every kind of value, earlier and later
 failures, temporary handles freed), in-process with delayed answers and
 against a running reflopd.
+
+## ADR-100: a cheaper eager recording path in the client
+
+**Context.** Eager steps are bound by recording on the client (GH#109): in the
+0.6.0 live run they kept a median 10.9 % of native throughput against 56.9 %
+captured. A profile of eager training steps (in-process CPU worker, the live
+suite's workloads) put about a third of the client's time in
+`torch.utils._pytree`, which walked each op's arguments and outputs about
+five times. Most of the rest was reading the C++ schema on every op
+(argument defaults, alias info, tags), parsing each opset entry's argument
+types, imports inside per-op functions, and running a meta kernel for every
+step of a view chain each time the view was read or written. An earlier
+attempt, a second cache for view metas (PR #50), saved 6–7 % and was
+closed: its hits did more work, not less.
+
+**Decision.** Only the client changes, and every change gives exactly what
+the code it replaces gave:
+
+- `reflop/_tree.py` flattens and maps plain tuples, lists and dicts itself, in
+  pytree's order, and hands every other pytree node (`torch.Size`,
+  namedtuples, structseqs, `OrderedDict`, registered types) to pytree.
+- `normalize`, the argument encoder and the dispatcher read each overload's
+  schema once: arguments and defaults (a fresh copy of a default list for
+  every call), argument types, and the op's kind (view, in-place view,
+  mutating, functional). `_SPECIALS` is still looked up on every op.
+- A view carries the output metas of every step of its chain
+  (`_rf_vmeta`), computed when the view is made. `value_of` and `write` use
+  them and run no meta kernel. They hold only for the chain tuple and the
+  storage meta object they were made with (checked by identity), so any
+  code that gives a tensor another chain, or its storage another meta
+  (`_upload_target`), falls back to running the meta kernels; so does a
+  replay past a prefix that `reflop.capture` seeded with a contiguous copy.
+- The meta cache key takes the common argument types by exact type; the
+  key is the same.
+- A trace node keeps only its name and encoded arguments, and the session
+  scan of `__torch_dispatch__` tells auto placement whether any client
+  tensor is present, so it does not walk the arguments again.
+
+**Alternatives.** A cache for view metas (PR #50, and again here): a hit
+costs about what the meta kernel does (1.3–2.2 µs), so it saves under 1 µs
+per view; not built. A native extension that builds and encodes the graph:
+of about 10 µs per recorded op, 2.5 µs is PyTorch's own dispatch to Python,
+which it cannot remove, and it would cut at most about 20 % more, for
+platform wheels, coupling to PyTorch's ABI and native builds that
+`verify-release.sh` must reproduce byte for byte. The user chose to stop at
+pure Python (2026-12-06). Freezing the garbage collector: a full collection
+walks every object in the Guest's process and cost an eager GPT step about
+a third of its recording time; `gc.freeze()` after setup removes it (GPT
+b8: 13.5 → 9.6 ms), but it changes collection for the whole program and
+objects that exist at the freeze are never collected. The user chose a tip
+in the Guest guide over doing it in `reflop.device()` (2026-12-06).
+
+**Consequences.** Client recording time per eager training step, main
+`f4a6a19` against this change (`tests/perf/bench_eager_recording.py`,
+in-process CPU worker, median of 7 × 30 steps, two alternating rounds):
+MLP b8 1.94–2.03 → 0.94–1.07 ms, MLP b128 1.91–2.08 → 0.94–0.95,
+attention b32 13.97–14.27 → 5.43–5.54, GPT b8 23.43–23.81 → 12.95–13.33,
+CNN b32 3.69–3.76 → 1.90–1.96, ResNet-18 b8 14.80–14.85 → 7.93–7.99,
+LoRA b32 4.20–4.25 → 1.88–1.94: 45–61 % less. Recorded graphs, values and
+errors are unchanged. Tests: `tests/client/test_eager_recording.py`
+(pytree parity on every node kind, schema reads and op kinds for every
+opset overload, carried metas equal to recomputed ones for 20 view chains,
+writes through them, and every case where they must not be used).
+

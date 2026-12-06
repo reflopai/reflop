@@ -72,13 +72,24 @@ class Value:
         return f"Value({self.kind}, node={self.node}.{self.index}, handle={self.handle and self.handle.hex()[:8]})"
 
 
-@dataclass
 class Node:
-    name: str               # opset name, e.g. "aten.add.Tensor"
-    func: Any               # OpOverload (for local reference execution)
-    args: list              # encoded args, see Trace.encode_arg
-    outs: list[Value]
-    rng: bool = False
+    """One recorded op: its opset name and encoded args (ArgEncoder.encode).
+
+    Only what the graph builder reads. A trace holds up to FLUSH_NODES of
+    these until the flush, and every object they keep alive is one more for
+    Python's garbage collector to walk in each full collection, which cost an
+    eager GPT step about a third of its recording time (GH#109). The outputs'
+    Values point to their node by index, so an output nothing reads is freed
+    at once."""
+
+    __slots__ = ("name", "args")
+
+    def __init__(self, name: str, args: list) -> None:
+        self.name = name
+        self.args = args
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"Node({self.name})"
 
 
 # Python floats in these schema types are lifted to SCALAR graph inputs so
@@ -94,11 +105,10 @@ class Trace:
     def __len__(self) -> int:
         return len(self.nodes)
 
-    def record(self, name: str, func: Any, args: list, out_metas: list, rng: bool = False) -> list[Value]:
+    def record(self, name: str, args: list, out_metas: list) -> list[Value]:
         idx = len(self.nodes)
-        outs = [Value(NODE, m, node=idx, index=i) for i, m in enumerate(out_metas)]
-        self.nodes.append(Node(name, func, args, outs, rng))
-        return outs
+        self.nodes.append(Node(name, args))
+        return [Value(NODE, m, node=idx, index=i) for i, m in enumerate(out_metas)]
 
 
 # ---------------------------------------------------------------- graph building

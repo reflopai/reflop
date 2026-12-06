@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Eager steps take less client time: recording an operation walks its
+  arguments without `torch.utils._pytree`, reads each operator's schema
+  once, and reads or writes through a view without running meta kernels
+  again. Client recording time per eager training step fell 45-61 %
+  (in-process CPU worker: MLP at batch 8 from 1.9-2.0 to 0.9-1.1 ms,
+  ResNet-18 at batch 8 from 14.8 to 7.9 ms, GPT at batch 8 from 23.4-23.8
+  to 13.0-13.3 ms). Recorded graphs and values are unchanged (ADR-100).
+  Client only. `tests/perf/bench_eager_recording.py` measures it.
+- The Guest guide shows how `gc.freeze()` after building a large model
+  cuts the time Python's garbage collector takes in eager steps.
 - `reflop.fetch_async(t)` starts reading a tensor and returns at once;
   `.result()` gives the exact value, `.done()` says whether it arrived. A
   loop can log its loss every step without waiting a round trip each time:

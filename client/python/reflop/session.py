@@ -251,9 +251,7 @@ class Session:
             from .trace import UnsupportedOperatorError
 
             raise UnsupportedOperatorError(f"{name} is not available on this server")
-        args = self.encoder.encode(name, entry, vals)
-        outs = self.trace.record(name, func, args, metas, bool(entry[1] & opset.FLAG_RNG))
-        return outs
+        return self.trace.record(name, self.encoder.encode(name, entry, vals), metas)
 
     def record_simple(self, name: str, func, vals: list, meta) -> list[Value]:
         return self.record_values(name, func, vals, [meta])
