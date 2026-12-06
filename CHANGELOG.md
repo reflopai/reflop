@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2026-12-06)
+
+New in the client: `reflop.fetch_async`, faster eager steps, and one
+operation per bidirectional LSTM or GRU layer. New in the daemon: the two
+bidirectional RNN operators, CUDA graph replay for captured steps that read
+a dataset, and a fix for CUDA graphs that kept rebound tensors alive.
+Update both the daemon and the client to get all of it. The protocol is
+unchanged: every 0.6 and 0.5 client works with this daemon, and this client
+works with 0.6 daemons, which keep one operation per RNN direction.
 
 - `reflop test --all` prints the upload and eager scores as numbers on a
   terminal too, each with its colored dot, as the capture column does. Before,
