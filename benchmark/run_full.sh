@@ -59,6 +59,8 @@ if [ $# -eq 0 ]; then sel=("${ALL[@]}"); else
   for want in "$@"; do for s in "${ALL[@]}"; do [[ $s == $want* ]] && sel+=("$s"); done; done
 fi
 [ ${#sel[@]} -gt 0 ] || { echo "no suite matches: $*"; rm -rf "$OUT" "$E2E_SCRATCH"; exit 2; }
+# Local mode: the Guest side must use only the throwaway daemon, checked before the first `reflop` command.
+"$PY" -m live.owner check-local || { rm -rf "$OUT" "$E2E_SCRATCH"; exit 1; }
 
 state=interrupted
 finish() {

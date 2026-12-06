@@ -4,7 +4,11 @@
 Guards (agreed with the human):
   * anything that pauses or restarts Guest work first waits until no *other* identity (not `guest`,
     not `e2e-*`) has a live session, and is skipped if that does not happen in time;
-  * kills only target our own sessions or e2e-* identities;
+  * kills only target our own sessions or e2e-* identities; a worker is found by its session's full id, and in
+    local mode only through E2E_OWNER_CGROUP (never the live reflopd's cgroup);
+  * with E2E_LOCAL=1 the Guest side must use a throwaway client home whose pairings are all with the throwaway
+    daemon (check_local_guest), so Guest load never reaches a live reflopd on this machine;
+  * files run on the Owner go to a private directory made by `mktemp -d`, removed when the suite ends;
   * the Owner's pause state, auto-yield mode and checkpoint setting are saved before the first change
     (save_initial_state) and put back exactly in a `finally`, and only where they differ; quotas are
     cleared and e2e-* identities unpaired. `python -m live.owner cleanup` does all of it idempotently.
@@ -15,12 +19,15 @@ Configuration (nothing touches an Owner unless one of these is set):
   E2E_LOCAL=1            the Owner is a throwaway reflopd on this machine, whose home is E2E_OWNER_HOME;
                          refused for the default home (~/.local/share/reflop), so a live daemon is never touched
   E2E_OWNER_BIN          with E2E_LOCAL=1, the directory of the reflopd to run (default: this checkout's bin/)
+  E2E_OWNER_CGROUP       the delegated cgroup of the reflopd under test (default: the reflopd.service unit's; none
+                         with E2E_LOCAL=1, so the cases that crash a worker through its cgroup skip)
   E2E_GUEST_IDENTITY     the default Guest's identity name on the Owner (default "guest")
   E2E_NO_OWNER=1         never touch the Owner (Owner suites skip)
 """
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import json
 import os
@@ -35,9 +42,12 @@ from live.harness import LOGS, PREFIX, REPO, Skip
 HOST = os.environ.get("E2E_OWNER_SSH", "")
 LOCAL = os.environ.get("E2E_LOCAL") == "1"
 OURS = (os.environ.get("E2E_GUEST_IDENTITY", "guest"),)   # the default Guest's identity on the Owner
+# The worker cgroups: the user unit's by default. Local mode has no default: the live reflopd on this machine runs
+# in that unit, and a throwaway daemon started by hand runs in no cgroup of its own.
+_CG_DEFAULT = "" if LOCAL else "/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/app.slice/reflopd.service"
 PRE = ('export PATH="$HOME/.local/bin:$PATH" XDG_RUNTIME_DIR="/run/user/$(id -u)"; '
-       'CG="${E2E_OWNER_CGROUP:-/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/app.slice/'
-       'reflopd.service}"; RH="${REFLOP_HOME:-$HOME/.local/share/reflop}"; ')
+       f'CG="${{E2E_OWNER_CGROUP:-{_CG_DEFAULT}}}"; RH="${{REFLOP_HOME:-$HOME/.local/share/reflop}}"; ')
+SESSION_ID = re.compile(r"[0-9a-f]{32}")   # a session's full id (16 bytes), which names its worker's cgroup leaf
 STATE_FILE = LOGS / "owner_initial_state.json"
 LOG = LOGS / "owner_commands.log"
 NOT_RESTORED = "NOT RESTORED:"   # what restore() says about a setting it did not put back
@@ -64,6 +74,46 @@ def local_home() -> str:
         raise RuntimeError("E2E_LOCAL=1 needs E2E_OWNER_HOME set to a throwaway reflopd home (not "
                            "~/.local/share/reflop); see benchmark/README.md")
     return os.path.realpath(os.path.expanduser(home))
+
+
+def default_client_home() -> str:
+    """The client home `reflop` uses without REFLOP_CLIENT_HOME (reflop.config.config_dir)."""
+    base = os.environ.get("XDG_CONFIG_HOME")
+    return os.path.realpath(os.path.join(base, "reflop") if base else os.path.expanduser("~/.config/reflop"))
+
+
+def check_local_guest() -> None:
+    """With E2E_LOCAL=1, refuse unless the Guest side talks only to the throwaway daemon: REFLOP_CLIENT_HOME must be
+    set to a home other than the default one, and every pairing in it must pin the throwaway daemon's key. Otherwise
+    a forgotten variable sends Guest suites (a14's GPU hog, a08's snapshot deletes, b04's soak) to whatever the
+    default pairing is, which on the Owner's workstation can be the live reflopd. Raises RuntimeError."""
+    if not LOCAL:
+        return
+    home = os.environ.get("REFLOP_CLIENT_HOME", "")
+    if not home or os.path.realpath(os.path.expanduser(home)) == default_client_home():
+        raise RuntimeError("E2E_LOCAL=1 needs REFLOP_CLIENT_HOME set to a throwaway client home paired with the "
+                           "throwaway daemon (not the default one); see benchmark/README.md")
+    from reflop.config import ClientConfig
+
+    cfg = ClientConfig.load()
+    try:
+        selected = cfg.get(None).name
+    except RuntimeError as e:
+        raise RuntimeError(f"E2E_LOCAL=1: no pairing to test in REFLOP_CLIENT_HOME={home}: {e}") from None
+    try:
+        r = subprocess.run(_argv("reflopd status --json"), capture_output=True, text=True, timeout=30,
+                           stdin=subprocess.DEVNULL)
+        fp = json.loads(r.stdout)["fingerprint"] if r.returncode == 0 else ""
+    except (subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+        fp = ""
+    if not re.fullmatch(r"[0-9a-f]{64}", fp or ""):
+        raise RuntimeError(f"E2E_LOCAL=1: cannot read the key of the throwaway daemon in {local_home()} "
+                           "(`reflopd status --json`); start it first")
+    other = sorted(n for n, e in cfg.servers.items() if e.fingerprint.lower() != fp)
+    if other:
+        raise RuntimeError(f"E2E_LOCAL=1: pairings in REFLOP_CLIENT_HOME={home} that are not the throwaway daemon "
+                           f"(key {fp[:16]}…): {', '.join(other)}" + (" (the one under test)" if selected in other
+                                                                     else ""))
 
 
 def _argv(cmd: str) -> list[str]:
@@ -208,26 +258,41 @@ def kill(target: str) -> str:
 
 
 def check_target(target: str):
-    """Only our own identities, or a session id prefix that belongs to one of them."""
+    """Only our own identities, or a session id prefix (8 characters at least) that belongs to one of them."""
     if is_ours(target):
         return
+    if len(target) < 8:
+        raise RuntimeError(f"refusing to act on {target!r}: not one of our identities, and too short for a session id")
     ss = [s for s in sessions() if s.get("session", "").startswith(target[:8])]
     if not ss or any(not is_ours(s.get("identity", "")) for s in ss):
         raise RuntimeError(f"refusing to act on {target!r}: not one of our sessions")
 
 
+def _session_id(session_hex: str) -> str:
+    """The full session id, or RuntimeError: a worker's cgroup leaf is named by it, so anything shorter or empty
+    could name another session's worker, or every worker."""
+    sid = session_hex.strip().lower()
+    if not SESSION_ID.fullmatch(sid):
+        raise RuntimeError(f"refusing worker access for {session_hex!r}: not a full session id")
+    return sid
+
+
 def kill_worker(session_hex: str, sig: str = "KILL") -> str:
     """Kill the worker process of one of our sessions (a crash, as far as reflopd can tell)."""
-    check_target(session_hex[:8])
-    sid = re.sub(r"[^0-9a-f]", "", session_hex.lower())
-    r = run(f'P=$(cat "$CG"/workers/{sid}*/cgroup.procs 2>/dev/null); echo "pids: $P"; '
+    sid = _session_id(session_hex)
+    check_target(sid)
+    if not re.fullmatch(r"[A-Z0-9]+", sig):
+        raise RuntimeError(f"bad signal {sig!r}")
+    r = run(f'[ -n "$CG" ] || {{ echo "no worker cgroup"; exit 0; }}; '
+            f'P=$(cat "$CG"/workers/{sid}/cgroup.procs 2>/dev/null); echo "pids: $P"; '
             f'[ -n "$P" ] && kill -{sig} $P; echo rc=$?')
     return r.stdout + r.stderr
 
 
 def worker_pids(session_hex: str) -> list[int]:
-    sid = re.sub(r"[^0-9a-f]", "", session_hex.lower())
-    r = run(f'cat "$CG"/workers/{sid}*/cgroup.procs 2>/dev/null')
+    """The worker processes of one session; none when no worker cgroup is known (local mode by default)."""
+    sid = _session_id(session_hex)
+    r = run(f'[ -n "$CG" ] && cat "$CG"/workers/{sid}/cgroup.procs 2>/dev/null')
     return [int(x) for x in r.stdout.split()]
 
 
@@ -351,16 +416,43 @@ def runtime_python() -> str:
     return p
 
 
-def push(local: str, remote_dir: str = "/tmp/reflop-e2e") -> str:
-    run(f"mkdir -p {remote_dir}")
+_remote_dir: str | None = None
+
+
+def remote_dir() -> str:
+    """A private directory on the Owner for files the suite runs there, outside the sandbox. `mktemp -d` makes a new
+    one (mode 0700, a random name) once per process, so no other local user can have made it first or change what
+    runs from it; it is removed when the process exits."""
+    global _remote_dir
+    if _remote_dir is None:
+        r = run('d=$(mktemp -d "${TMPDIR:-/tmp}/reflop-e2e.XXXXXXXX") && [ -O "$d" ] && [ ! -L "$d" ] && echo "$d"')
+        d = r.stdout.strip()
+        if r.returncode or not re.fullmatch(r"/[\w./-]*/reflop-e2e\.[A-Za-z0-9]{8}", d):
+            raise RuntimeError(f"owner: cannot make a private directory: {(r.stdout + r.stderr)[-300:]}")
+        _remote_dir = d
+        atexit.register(_remove_remote_dir)
+    return _remote_dir
+
+
+def _remove_remote_dir():
+    global _remote_dir
+    if _remote_dir:
+        with contextlib.suppress(Exception):
+            run(f"rm -rf {shlex.quote(_remote_dir)}", timeout=60)
+        _remote_dir = None
+
+
+def push(local: str) -> str:
+    """Copy a file into remote_dir() on the Owner; returns its path there."""
+    d = remote_dir()
     if LOCAL:
-        r = subprocess.run(["cp", local, remote_dir + "/"], capture_output=True, text=True, timeout=120)
+        r = subprocess.run(["cp", local, d + "/"], capture_output=True, text=True, timeout=120)
     else:
-        r = subprocess.run(["scp", "-q", "-o", "BatchMode=yes", local, f"{HOST}:{remote_dir}/"], capture_output=True,
+        r = subprocess.run(["scp", "-q", "-o", "BatchMode=yes", local, f"{HOST}:{d}/"], capture_output=True,
                            text=True, timeout=120)
     if r.returncode:
-        raise RuntimeError(f"scp failed: {r.stderr}")
-    return f"{remote_dir}/{os.path.basename(local)}"
+        raise RuntimeError(f"copy to the Owner failed: {r.stderr}")
+    return f"{d}/{os.path.basename(local)}"
 
 
 def popen(cmd: str) -> subprocess.Popen:
@@ -465,6 +557,12 @@ if __name__ == "__main__":
         sys.exit(0 if cleanup() else 1)
     elif cmd == "save-state":
         save_initial_state()
+    elif cmd == "check-local":
+        try:
+            check_local_guest()
+        except RuntimeError as e:
+            print(e, file=sys.stderr)
+            sys.exit(1)
     elif cmd == "status":
         print(status_text())
         print(json.dumps(sessions(), indent=1))

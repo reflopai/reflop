@@ -24,11 +24,17 @@ def sh(cmd, cwd=None, timeout=900, env=None):
                           shell=isinstance(cmd, str))
 
 
+def key_path() -> Path:
+    """Where `reflop key --write-file` writes and libreflop reads the private key (clib/go/client.go)."""
+    from reflop.config import config_dir
+
+    return config_dir() / "id_ed25519"
+
+
 def key_file():
     r = cli("key", "--write-file")
     check(r.returncode == 0, r.stderr)
-    home = os.environ.get("REFLOP_CLIENT_HOME")
-    p = (Path(home).expanduser() if home else Path.home() / ".config" / "reflop") / "id_ed25519"
+    p = key_path()
     check(p.exists(), f"{p} missing after --write-file")
     mode = oct(p.stat().st_mode & 0o777)
     check(mode == "0o600", f"key file mode {mode}")
@@ -128,10 +134,23 @@ def threads_last_error():
 
 def main():
     s = Suite("a10_capi", __doc__.splitlines()[0])
+    # libreflop reads the key from a file, so the suite writes one. On macOS the key otherwise lives only in the
+    # Keychain: a file this suite created is removed when it ends, also when it fails, and one that was there before
+    # is left alone.
+    key, had_key = key_path(), key_path().exists()
+    try:
+        cases(s)
+    finally:
+        if not had_key:
+            key.unlink(missing_ok=True)
+    s.finish()
+
+
+def cases(s):
     s.case("key_write_file", key_file)
     built = s.case("build_libreflop", build_lib, timeout=1500)
     if built["status"] != "pass":
-        s.finish()
+        return
     s.case("make_test", make_test, timeout=900)
     s.case("per_thread_last_error", threads_last_error, timeout=600)
     s.case("make_check_examples", make_check, timeout=900)
@@ -139,7 +158,6 @@ def main():
     s.case("c_matmul_auto_cuda_cpu", c_matmul, timeout=600)
     s.case("api_edge_cases", api_edges, s, timeout=900)
     s.case("relocated_program", relocated_program, timeout=300)
-    s.finish()
 
 
 if __name__ == "__main__":

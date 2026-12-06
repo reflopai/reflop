@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+- The live suite (`benchmark/`) could reach the live reflopd and the
+  Guest's real identity:
+  - In local mode (`E2E_LOCAL=1`), the worker-kill helpers looked in the
+    live `reflopd.service` cgroup and matched workers by a session id
+    prefix. They now need the full session id and, in local mode,
+    `E2E_OWNER_CGROUP`.
+  - Local mode checked only the Owner side. It now stops before any Guest
+    traffic unless `REFLOP_CLIENT_HOME` is a throwaway home whose pairings
+    all pin the throwaway daemon's key.
+  - Scripts run on the Owner went through a fixed, shared `/tmp/reflop-e2e`
+    that another local user could create first and fill. They now go to a
+    private `mktemp -d` directory.
+  - a10 left the Guest's private key in `~/.config/reflop/id_ed25519`
+    (outside the macOS Keychain). It now deletes the file it wrote.
+  - a01 published the first 60 characters of the Guest's SSH public key.
+    It now records the key's type and length, and the published reports
+    are scrubbed. `live.sanitize` also replaces SSH keys, invite codes,
+    MagicDNS names, shortened GPU UUIDs, `/root` and Windows home
+    directories and the local host name, and `check` reads every text file
+    of every report.
+
 ## 0.6.4 (2026-12-06)
 
 Fixes in the client, the daemon, the worker and libreflop. Update both the

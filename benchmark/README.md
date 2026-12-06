@@ -48,7 +48,10 @@ Guards in `live/owner.py`:
 - Anything that pauses or restarts Guest work first waits until no other Guest has a session, and skips if
   that takes too long. "Other" means anyone but the default Guest (`E2E_GUEST_IDENTITY`, default `guest`) and
   the suite's own `e2e-*` identities, on any GPU.
-- Kills, quotas and unpairs only target those identities.
+- Kills, quotas and unpairs only target those identities. A worker is found through its session's full id,
+  never a prefix.
+- Scripts that run on the Owner outside the sandbox (b02's native baseline, a11's GPU job) are copied to a new
+  private directory made with `mktemp -d`, which is removed when the suite ends.
 - The Owner's pause state, auto-yield mode and checkpoint setting are saved before the first change and put
   back exactly in a `finally`, only where they differ. `python -m live.owner cleanup` (from `benchmark/`, with
   `PYTHONPATH=.`) does it again and unpairs the `e2e-*` identities; `run_full.sh` runs it at the end, also after
@@ -75,7 +78,15 @@ E2E_LOCAL=1 E2E_OWNER_HOME=$E/home REFLOP_CLIENT_HOME=$E/client REFLOP_NO_KEYCHA
 ```
 
 Local mode runs this checkout's `bin/reflopd` for Owner commands (`E2E_OWNER_BIN` overrides). A daemon started
-this way is not in a systemd scope, so the a12 cases that crash a worker through its cgroup skip.
+this way is not in a systemd scope, so the a12 cases that crash a worker through its cgroup skip. Local mode
+never looks in the live `reflopd.service` cgroup; set `E2E_OWNER_CGROUP` to the throwaway daemon's delegated
+cgroup to run those cases.
+
+Before the first `reflop` command, local mode checks that the Guest side can only reach the throwaway daemon:
+`REFLOP_CLIENT_HOME` must be set and must not be the default client home, and every pairing in it must pin the
+throwaway daemon's key (from `reflopd status --json`, so the daemon must be running). Otherwise the run stops:
+a forgotten variable would send the Guest suites, a14's GPU hog included, to the default pairing, which on this
+machine can be the live reflopd. A suite run on its own does the same check.
 
 ## Suites
 
@@ -90,7 +101,7 @@ this way is not in a systemd scope, so the a12 cases that crash a worker through
 | a07_datasets | dataset build, push, ls, rm, loader semantics, training from datasets, resume, corruption, push throughput |
 | a08_snapshots | `reflop.save/load/snapshots/delete_snapshot`, the default session, bit-exact resume, fetch to safetensors |
 | a09_run_shim | `reflop run` on CUDA scripts, the torch.cuda API map, exit codes, signals, environment defaults |
-| a10_capi | libreflop: `make test` and `make check`, C and C++ programs, API edge cases, latency |
+| a10_capi | libreflop: `make test` and `make check`, C and C++ programs, API edge cases, latency. libreflop reads the private key from a file, so a10 writes one (`reflop key --write-file`) and deletes it at the end if it was not there before |
 | a11_owner_controls | say, top, usage, audit, pause and resume, `pause --now` (GPU suspend, CPU freeze), pause queue, kill, auto-yield |
 | a12_checkpoints | automatic checkpoints, interval rules, GPU and CPU worker crash → recover, `reflopd kill` → recover refused |
 | a13_identities_quotas | `e2e-*` identities: invites, isolation, quotas, unpair and pair again |
@@ -152,9 +163,11 @@ python -m live.sanitize check report/<date>
 ```
 
 `sanitize run` drops the logs, the status texts, process command lines and network peer details, and replaces
-IP addresses, home directories, GPU UUIDs and the run's own server and host names everywhere else. `check`
-fails on anything it would have replaced. It cannot know names a run never recorded, so read the report before
-you commit it. `tests/benchmark/test_live_suite.py` checks the committed reports in CI.
+IP addresses, home directories (`/root` and Windows ones included), GPU UUIDs (also cut short), SSH public keys,
+invite codes, Tailscale MagicDNS names, the run's own server and host names and this machine's host name
+everywhere else. Run it on the machine that ran the suite. `check` fails on any of these patterns in any text
+file. It cannot know names a run never recorded, so read the report before you commit it.
+`tests/benchmark/test_live_suite.py` checks every committed report in CI.
 
 ## Not covered
 
