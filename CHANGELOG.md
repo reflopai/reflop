@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The client checks values a server sends back. A read answered inline
+  (`.cpu()`, `.item()`) must carry exactly the bytes its dtype and shape
+  need: a server could make the Guest allocate a tensor of any size, or get
+  uninitialized memory back as a result, by sending a shape without data.
+  Every read, inline or fetched, must also have the dtype and shape the
+  client computed for it. A snapshot's description (`reflop.load`) and a
+  recovered session's tensor list (`reflop.resume`) must match their names.
+  A mismatch, an unknown dtype or a wrong count raises `ReflopError`
+  instead of returning a wrong tensor or a raw KeyError, IndexError or torch
+  error (ADR-103).
 - `reflopd kill <name>` no longer ends other Guests' sessions whose id
   starts with that name (a Guest named `a` or `cafe`). A target that names a
   Guest matches only that Guest, and a session id needs at least the 8

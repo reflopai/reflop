@@ -53,9 +53,9 @@ def test_selects_inline_and_chunked_returns_within_one_budget(small_frame_sessio
     fetched = []
     fetch = sess.fetch_handles
 
-    def track_fetch(handles):
+    def track_fetch(handles, expect=None):
         fetched.extend(handles)
-        return fetch(handles)
+        return fetch(handles, expect)
 
     monkeypatch.setattr(sess, "fetch_handles", track_fetch)
     budget = sess.limits.max_frame_bytes // 4

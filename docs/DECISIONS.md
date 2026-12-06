@@ -4606,3 +4606,50 @@ did not work before either. Tests: `TestKillTargetsAGuestOnEveryGPU`,
 `TestShortFieldsDoNotPanic`, `TestUsageDetailCoversEveryIdentity`,
 `TestQuoteArgsEscapesSystemdExpansions`, `TestUserUnitPinsTheLayout`,
 `TestSafetensorsEmptyTensorAtAnOffset` and the safetensors gap cases.
+
+## ADR-103: The client checks the values a server sends back
+
+**Context.** Fetch streams were bounded since SEC_SWEEP M3: each chunk must
+match the size its metadata declares and the total is capped. A read
+answered inline by an execute (`.cpu()`, `.item()` on a pending result) had
+none of those checks (2026-12-03 sweep G-4). A server that sent a shape with
+no data made the client run `torch.empty(shape)`: the server chose the size
+of a Guest allocation (4 GiB from one small frame) and the Guest got
+uninitialized memory back as the result, which a later upload would send to
+the server. Too few entries, an unknown dtype or a wrong data length raised
+IndexError, KeyError or a torch error. `reflop.load` and `reflop.resume`
+paired the server's tensor list with names through `zip()` (sweep H-15),
+which dropped names silently when the lists differed, and leaked the
+handles restored for them.
+
+**Decision.**
+
+- `connection.server_meta` reads every TensorMeta from a server: a known
+  dtype, no negative dimension, at most 64 of them, else ReflopError.
+  Fetch streams, inline returns, snapshot descriptions and recovered
+  sessions all use it.
+- A tensor is built only from exactly the bytes its meta declares; an empty
+  result is allowed only for a tensor with no elements.
+- An execute must return as many tensors as it asked for inline.
+- Every read, inline or fetched (`fetch_async` too), must have the dtype and
+  shape the client recorded for it. (The Owner chose this on 2026-12-06.)
+  The worker already refuses a kernel output that differs from its
+  validated meta, and the client computes metas with the same generated
+  rules (`outmeta.py`), so a server in good order never fails this check.
+  The message suggests updating reflopd.
+- `reflop.load` and `reflop.resume` refuse a description whose tensor list
+  does not match its names (or repeats a name) instead of truncating it.
+
+**Alternatives.** Check only the byte counts and return a well-formed
+tensor of another dtype or shape as the server sent it: a client paired
+with a reflopd older than an outmeta fix (GH#105's bool `pow` before 0.6.3)
+keeps running, but with a value of another type than the program computed,
+without notice. Count inline bytes against `max_response_bytes`: each one
+now has the size the client planned within its frame budget, so the frame
+cap already bounds them.
+
+**Consequences.** A program that worked against an older reflopd only
+because an operation came back with another dtype now stops with a
+ReflopError naming both types; updating reflopd fixes it. Tests:
+`tests/security/corpus/test_server_replies.py` (17 of its 19 cases fail on
+the client before this change; the 2 that pass check honest replies).

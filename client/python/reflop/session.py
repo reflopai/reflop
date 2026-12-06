@@ -136,14 +136,32 @@ def _close_at_exit() -> None:
 
 
 def _tensor_from_data(td: cpb.TensorData | None, meta: gpb.TensorMeta, data: bytes) -> torch.Tensor:
-    from .trace import PB_TO_DTYPE
+    """A tensor from a server's TensorMeta and bytes. The bytes must be
+    exactly what the meta declares: the server never chooses an allocation
+    larger than the data it sent, and no result is uninitialized memory."""
+    from .connection import server_meta
 
-    dt = PB_TO_DTYPE[meta.dtype]
-    shape = tuple(meta.shape)
-    if not data:
-        return torch.empty(shape, dtype=dt)
+    dt, shape, nbytes = server_meta(meta)
+    if len(data) != nbytes:
+        raise ReflopError(f"the server sent {len(data)} bytes for a {str(dt).removeprefix('torch.')}"
+                          f"{list(shape)} tensor, which has {nbytes}")
+    if nbytes == 0:
+        return torch.empty(shape, dtype=dt)  # no elements
     buf = bytearray(data)
     return torch.frombuffer(buf, dtype=torch.uint8).view(dt).reshape(shape).clone()
+
+
+def _as_expected(t: torch.Tensor, meta) -> torch.Tensor:
+    """t, if it has the dtype and shape this client recorded for it (meta).
+    The server computes them with the same rules (outmeta.py), so they differ
+    only with a bad server or one older than an outmeta fix this client has."""
+    if meta is not None and (t.dtype != meta.dtype or tuple(t.shape) != tuple(meta.shape)):
+        def name(dt, shape):
+            return f"{str(dt).removeprefix('torch.')}{list(shape)}"
+        raise ReflopError(f"the server returned a {name(t.dtype, t.shape)} tensor where this client expects "
+                          f"{name(meta.dtype, meta.shape)}. If reflopd is older than this client, ask the Owner to "
+                          "update it (reflopd update)")
+    return t
 
 
 def _flat(t: torch.Tensor) -> torch.Tensor:
@@ -502,7 +520,7 @@ class Session:
                         h = chunked.get(i, v.handle if v.kind == HANDLE else None)
                         if h is not None:
                             fut = self.conn.request_stream(cpb.Envelope(fetch=cpb.Fetch(handles=[h])))
-                            results[i] = AsyncRead(self, fut)
+                            results[i] = AsyncRead(self, fut, expect=v.meta)
                         elif v.kind == CPU:
                             results[i] = AsyncRead(self, value=v.payload)
                         elif v.kind == SCALAR:
@@ -514,9 +532,9 @@ class Session:
                     if results[i] is not None:
                         continue
                     if i in chunked:
-                        results[i] = self.fetch_handles([chunked[i]])[0]
+                        results[i] = self.fetch_handles([chunked[i]], expect=[v.meta])[0]
                     elif v.kind == HANDLE:
-                        results[i] = self.fetch_handles([v.handle])[0]
+                        results[i] = self.fetch_handles([v.handle], expect=[v.meta])[0]
                     elif v.kind == CPU:
                         results[i] = v.payload
                     elif v.kind == SCALAR:
@@ -600,9 +618,15 @@ class Session:
                     raise e from None
                 self.raise_async()  # an earlier failed request explains a failed execute
                 raise
+            returned = r.execute_result.returned
+            if len(returned) != len(ret_pos):
+                raise ReflopError(f"the server returned {len(returned)} tensors for an execute that asked for "
+                                  f"{len(ret_pos)}")
+            # The values asked for inline, in the order the server answers them.
+            expect = [v.meta for v, sp in zip(outputs, specs, strict=True) if sp.kind == cpb.OutputSpec.KIND_RETURN]
             for k, pos in enumerate(ret_pos):
-                td = r.execute_result.returned[k]
-                results[pos] = _tensor_from_data(td, td.meta, td.data)
+                td = returned[k]
+                results[pos] = _as_expected(_tensor_from_data(td, td.meta, td.data), expect[k])
                 self.stats["bytes_down"] += len(td.data)
         else:
             self._track(fut, "execute")
@@ -662,20 +686,22 @@ class Session:
 
     # -------------------------------------------------------------- fetch
 
-    def fetch_handles(self, handles: list[bytes]) -> list[torch.Tensor]:
+    def fetch_handles(self, handles: list[bytes], expect: list | None = None) -> list[torch.Tensor]:
         with self.lock:
-            return self._fetch_handles(handles)
+            return self._fetch_handles(handles, expect)
 
-    def _fetch_handles(self, handles: list[bytes]) -> list[torch.Tensor]:
+    def _fetch_handles(self, handles: list[bytes], expect: list | None = None) -> list[torch.Tensor]:
         frames = self.conn.request_stream(cpb.Envelope(fetch=cpb.Fetch(handles=handles))).result()
         # Executes are sent without waiting. One that failed left the handles it
         # would have rebound with their old contents, so this data may be
         # stale. The server answers in order and the failure's callback has
         # run before this answer arrived: raise it instead of returning.
         self.raise_async()
-        return self._decode_fetch(frames, len(handles))
+        return self._decode_fetch(frames, len(handles), expect)
 
-    def _decode_fetch(self, frames, n: int) -> list[torch.Tensor]:
+    def _decode_fetch(self, frames, n: int, expect: list | None = None) -> list[torch.Tensor]:
+        """The n fetched tensors; each must match expect[i], the meta this
+        client recorded for it, when given."""
         parts: dict[int, list] = {}
         metas: dict[int, gpb.TensorMeta] = {}
         for env in frames:
@@ -689,7 +715,7 @@ class Session:
                 raise ReflopError("the server's fetch response is missing a tensor")
             data = b"".join(parts.get(i, []))
             self.stats["bytes_down"] += len(data)
-            out.append(_tensor_from_data(None, metas[i], data))
+            out.append(_as_expected(_tensor_from_data(None, metas[i], data), expect[i] if expect else None))
         return out
 
     def fetch(self, v: Value, meta=None) -> torch.Tensor:
@@ -737,9 +763,10 @@ class AsyncRead:
     that error instead of returning it. A failure of a later request is left
     for the next read or synchronize."""
 
-    def __init__(self, sess, fut=None, value: torch.Tensor | None = None) -> None:
+    def __init__(self, sess, fut=None, value: torch.Tensor | None = None, expect=None) -> None:
         self._sess = sess
         self._fut = fut
+        self._expect = expect  # the meta this client recorded for the value
         self._value = value
         self._error: BaseException | None = None
         self._what: str | None = None
@@ -766,7 +793,7 @@ class AsyncRead:
             raise
         if self._error is not None:
             self._raise_earlier()
-        self._value = self._sess._decode_fetch(frames, 1)[0]
+        self._value = self._sess._decode_fetch(frames, 1, [self._expect])[0]
         return self._value
 
     def _raise_earlier(self):

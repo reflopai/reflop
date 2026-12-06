@@ -509,10 +509,12 @@ class _Binder:
     """Put restored server tensors into the new process's reflop tensors."""
 
     def __init__(self, sess, rec) -> None:
-        from .trace import PB_TO_DTYPE
+        from .connection import server_meta
 
         self.sess = sess
-        self.restored = {bytes(h): (PB_TO_DTYPE[m.dtype], tuple(m.shape)) for h, m in zip(rec.handles, rec.metas)}
+        if len(rec.handles) != len(rec.metas):
+            raise ReflopError("the server's recovered session lists handles and tensors that do not match")
+        self.restored = {bytes(h): server_meta(m)[:2] for h, m in zip(rec.handles, rec.metas, strict=True)}
         self.bound: dict[bytes, object] = {}  # handle -> Storage
         self.storage_of: dict[int, bytes] = {}  # id(Storage) -> handle
 
