@@ -112,3 +112,45 @@ func TestUsageDetailCoversEveryIdentity(t *testing.T) {
 	}
 	mustContain(t, out.String(), "on cuda:0: 2.0s", "on cuda:1: 1.0s")
 }
+
+// `reflopd audit`, `status` and `top` print text that Guest requests can
+// shape (worker error messages in audit fields, for one). Control
+// characters, line breaks and bidi controls never reach the terminal.
+func TestOwnerOutputDropsControlAndBidiCharacters(t *testing.T) {
+	const evil = "boom\x1b]0;owned\x07\x1b[2J\r\nfake line\u202e\u2066\u009b"
+	if got := clean(evil); got != "boom]0;owned[2J  fake line" {
+		t.Fatalf("clean = %q", got)
+	}
+	if got := clean("naïve 日本 a\tb"); got != "naïve 日本 a b" {
+		t.Fatalf("ordinary text changed: %q", got)
+	}
+
+	l, run := ownerHome(t)
+	al, err := audit.Open(l.Audit(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := al.Write(audit.Record{Identity: "alice", ID: strings.Repeat("a", 32), Session: strings.Repeat("5e", 16),
+		Event: "request_failed", Fields: map[string]any{"error": evil}}); err != nil {
+		t.Fatal(err)
+	}
+	al.Close()
+	out := run(ExitOK, "audit")
+	if strings.ContainsAny(out, "\x1b\x07\r\u202e\u2066\u009b") || strings.Count(out, "\n") != 1 {
+		t.Fatalf("audit printed control or bidi characters, or split the record:\n%q", out)
+	}
+	mustContain(t, out, "error=boom]0;owned[2J  fake line")
+
+	var buf bytes.Buffer
+	st := server.StatusView{Version: "0.7.1", Fingerprint: strings.Repeat("ab", 16), Devices: []string{"cuda:0 " + evil},
+		Sessions: []server.SessionView{{ID: strings.Repeat("5e", 16), Identity: "alice", Device: evil}}}
+	for _, detail := range []bool{false, true} {
+		buf.Reset()
+		if err := printStatus(&buf, st, detail); err != nil {
+			t.Fatal(err)
+		}
+		if strings.ContainsAny(buf.String(), "\x1b\x07\r\u202e\u2066\u009b") {
+			t.Fatalf("status printed control or bidi characters:\n%q", buf.String())
+		}
+	}
+}

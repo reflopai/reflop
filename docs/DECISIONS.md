@@ -4694,3 +4694,42 @@ per-request path (uploads write a record once, at their start). Tests:
 `tests/security/corpus/test_local_files.py` (three of its four cases fail
 before this change; the fourth adds the missing test that a readable key
 file is refused).
+
+## ADR-105: Text that Guests or servers shape is cleaned before a terminal or a file shows it
+
+**Context.** Invariant I9 has the client strip control sequences from
+server strings, but the 2026-12-03 code sweep found gaps: `reflop test`
+printed the server's device name and `reflop data push` its tensor names as
+sent (H-8); `reflop init` put server strings between quotes in
+`.reflop.toml`, so a name with `"]` and a newline added keys to a file
+called safe to commit (H-9); the Python `sanitize` kept several Unicode
+bidirectional controls and libreflop's kept all of them (H-13). On the
+Owner's side, `reflopd audit`, `status` and `top` printed fields with `%v`,
+and some fields hold text that Guest requests shaped, such as a worker's
+error message (B-9).
+
+**Decision.**
+
+- One set of bidirectional controls is stripped everywhere: U+061C,
+  U+200E-200F, U+202A-202E and U+2066-2069 (Python `sanitize`, libreflop's
+  `sanitize`, reflopd's `clean`).
+- reflopd's `clean` also drops C0 and C1 controls and DEL, and turns tabs and
+  line breaks into spaces. `audit` cleans each printed record, `status` and
+  `top` every string from the daemon. Without ESC no escape sequence can
+  start, so the rest of a sequence is shown as plain text.
+- The client sanitizes the device name in `reflop test`'s header and the
+  tensor names in `reflop data push`.
+- `reflop init` writes every string as a TOML basic string, escaping `"`,
+  `\` and control characters.
+
+**Alternatives.** Print audit fields with `%q`: safe, but every message
+would gain quotes and escapes the Owner has to read through. Strip only the
+characters known to be used in attacks (ESC, BEL): line breaks and bidi
+controls still let a record pass for two or reorder what is shown.
+
+**Consequences.** A worker error message with a newline shows as one line in
+`reflopd audit`. Tests: `TestOwnerOutputDropsControlAndBidiCharacters`,
+`TestSanitizeDropsBidiControls` (libreflop),
+`tests/security/corpus/test_untrusted_text.py` (11 of its 17 cases fail
+before this change; the other 6 check bidi controls the client already
+stripped).

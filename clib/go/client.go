@@ -824,7 +824,7 @@ func (c *conn) uploadLocked(id uint64, h [16]byte, meta *pb.TensorMeta, data []b
 func sanitize(s string) string {
 	out := make([]rune, 0, len(s))
 	for _, r := range s {
-		if r == '\n' || r == '\t' || (r >= 0x20 && r != 0x7f && !(r >= 0x80 && r <= 0x9f)) {
+		if r == '\n' || r == '\t' || (r >= 0x20 && r != 0x7f && !(r >= 0x80 && r <= 0x9f) && !isBidi(r)) {
 			out = append(out, r)
 		}
 	}
@@ -832,6 +832,12 @@ func sanitize(s string) string {
 		out = out[:2000]
 	}
 	return string(out)
+}
+
+// isBidi reports the Unicode bidirectional controls, which reorder how the
+// rest of a line is displayed (the Python client strips the same set).
+func isBidi(r rune) bool {
+	return r == 0x061c || r == 0x200e || r == 0x200f || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069)
 }
 
 var _ = x509.ParseCertificate
