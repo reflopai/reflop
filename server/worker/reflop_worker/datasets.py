@@ -42,6 +42,10 @@ class DatasetTensor:
             mx = max(int(p.max()) for p in parts if p.numel())
             self.value_range = (mn, mx)
 
+    def resident(self) -> bool:
+        """Whether gathers read a device copy (no host buffer in between)."""
+        return self._on_device is not None
+
     def nbytes(self) -> int:
         return self.shape.numel() * torch.empty((), dtype=self.dtype).element_size()
 

@@ -46,10 +46,13 @@ class HandleTable:
             raise ReflopError(cpb.ERROR_RESOURCE_LIMIT, f"more than {self.max} live handles", cpb.STAGE_E1_BINDINGS)
         self.t[h] = t
 
-    def replace(self, h: bytes, t: torch.Tensor) -> None:
-        if h not in self.t:
+    def replace(self, h: bytes, t: torch.Tensor) -> torch.Tensor:
+        """Point h at t; returns the tensor it held."""
+        old = self.t.get(h)
+        if old is None:
             raise ReflopError(cpb.ERROR_UNKNOWN_HANDLE, f"unknown handle {h.hex()[:8]}…", cpb.STAGE_E1_BINDINGS)
         self.t[h] = t
+        return old
 
     def free(self, h: bytes) -> bool:
         return self.t.pop(h, None) is not None

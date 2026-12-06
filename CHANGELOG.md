@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Captured training steps that read their batch from a dataset now get
+  CUDA graph replay, as ADR-076 meant: a bug turned every such program
+  off. In the worker, a 35-node program reading a resident dataset went
+  from 0.21 to 0.12 ms per execute. A dataset kept on the host is not
+  recorded (ADR-097).
+- A CUDA graph no longer keeps a tensor alive after its handle is rebound
+  or restored over from a snapshot.
 - The live suite (`benchmark/`) could reach the live reflopd and the
   Guest's real identity:
   - In local mode (`E2E_LOCAL=1`), the worker-kill helpers looked in the

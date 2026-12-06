@@ -497,8 +497,11 @@ class Session:
         if self.device.type == "cuda":
             torch.cuda.synchronize(self.device)
         # Commit: every check above passed, so none of these can fail.
+        old = [self.handles.t.get(h) for h in out]
         for h, t in out.items():
             self.handles.t[h] = t
+        if self.graphs is not None:
+            self.graphs.released(old)
         if RNG_CPU_KEY in states:
             torch.set_rng_state(states[RNG_CPU_KEY])
         if RNG_CUDA_KEY in states:

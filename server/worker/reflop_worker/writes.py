@@ -137,12 +137,15 @@ def adopt(node, pairs: list, env, moved: dict, stage) -> None:
                 env[k] = c
 
 
-def commit(moved: dict, handles) -> None:
-    """Point every handle that held a written tensor at its final copy."""
+def commit(moved: dict, handles) -> list:
+    """Point every handle that held a written tensor at its final copy.
+    Returns the tensors the handles held."""
     if not moved:
-        return
+        return []
     final = {id(root): c for root, c in moved.values()}
+    old = []
     for h, t in list(handles.t.items()):
         c = final.get(id(t))
         if c is not None:
-            handles.replace(h, c)
+            old.append(handles.replace(h, c))
+    return old
