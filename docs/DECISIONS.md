@@ -4653,3 +4653,44 @@ because an operation came back with another dtype now stops with a
 ReflopError naming both types; updating reflopd fixes it. Tests:
 `tests/security/corpus/test_server_replies.py` (17 of its 19 cases fail on
 the client before this change; the 2 that pass check honest replies).
+
+## ADR-104: Durable atomic writes, and authorized_keys written where it points
+
+**Context.** The 2026-12-03 code sweep found four places where a file was
+written less safely than its callers assumed. `config.WriteFileAtomic`
+synced the data and renamed it into place, but never synced the directory:
+after a power loss the rename could be lost, and a `reflopd revoke` that
+printed success could come back with the Guest active again. `selfupdate`
+did not sync the new reflopd before replacing the old one. `sshpipe` wrote
+`authorized_keys` with a rename, which replaced a symlinked file (a common
+dotfiles setup) with a new 0600 file: a later revoke then left the Guest's
+line in the real file, which sshd may still read. The client opened its key
+file with `O_CREAT|O_TRUNC`, so a leftover readable file kept its mode with
+the private key in it, and resume files went through a predictable
+`<name>.tmp-<pid>` that was opened following links.
+
+**Decision.**
+
+- `WriteFileAtomic` syncs the directory after the rename (`config.SyncDir`;
+  a filesystem that answers EINVAL needs no sync). `selfupdate.Install`
+  syncs the binary before the rename and the directory after it.
+- `sshpipe.Append` and `RemoveIdentity` resolve a symlinked
+  `authorized_keys` and rewrite the file it points to, atomically and with
+  that file's mode; a new file is 0600, and a link to nothing is refused.
+- The client writes its private key, the resume manifest and resume
+  checkpoint files into a new file from `mkstemp` (O_EXCL, 0600), syncs it
+  and renames it over the old one. Generation numbers in resume file names
+  are ASCII digits only.
+
+**Alternatives.** Refuse a symlinked `authorized_keys`: safe, but it breaks
+SSH pairing for Owners who keep their dotfiles in a repository, and sshd
+itself follows the link. `fchmod` the existing key file instead of
+replacing it: a crash mid-write would leave a truncated key, which the new
+file avoids.
+
+**Consequences.** Each atomic write costs one more fsync; none is on a
+per-request path (uploads write a record once, at their start). Tests:
+`TestAuthorizedKeysThroughASymlinkKeepsLinkAndMode`,
+`tests/security/corpus/test_local_files.py` (three of its four cases fail
+before this change; the fourth adds the missing test that a readable key
+file is refused).

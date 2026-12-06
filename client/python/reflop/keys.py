@@ -139,12 +139,27 @@ def load_or_create() -> Ed25519PrivateKey:
 
 
 def write_key_file(key: Ed25519PrivateKey) -> Path:
+    """Write the private key to its file, mode 0600 whatever was there.
+
+    The key goes into a new file (mkstemp: 0600, never an existing one) that
+    then replaces the old: opening the old file with O_CREAT would keep its
+    mode, so a leftover 0644 file would hold the key readable by others."""
     f = _key_file()
     f.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     data = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH, serialization.NoEncryption())
-    fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(data)
+    fd, tmp = tempfile.mkstemp(dir=f.parent, prefix=".id_ed25519-")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, f)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        raise
     return f
 
 
