@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.7.1 (2026-12-06)
+
+Fixes from the 2026-12-03 code sweep, and Guest identities that leave
+`reflopd usage` when they are deleted and are shown as `alice@gpu0`. Update
+both the daemon and the client. The protocol is unchanged, but this client
+checks that every value read back has the dtype and shape it computed: with
+a reflopd older than an operation's result-type fix it now raises a
+`ReflopError` that asks for a reflopd update, where it used to return the
+other type without notice. Three things behave differently for Owners:
+`reflopd usage --json` keys identities by id (each entry has its `name`);
+`reflopd kill` takes a session id of at least 8 characters, and a target
+that names a Guest only reaches that Guest; and the first start converts
+`usage.json` to a format older reflopd versions read as ids.
 
 - reflopd and libreflop are built with Go 1.27.4 (was 1.27.3), which fixes
   GO-2026-6859 in `net/http`. reflopd runs no HTTP server, so the bug could
