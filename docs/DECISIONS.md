@@ -4386,3 +4386,45 @@ overlapped, captured training bit for bit, 150 replays race nothing),
 `tests/client/test_rnn.py` (bit for bit against the per-direction nodes,
 fallback, dropout, double backward, capture), fuzz `rnn_bidir_case`,
 parity seeds.
+
+## ADR-099: reflop.fetch_async, an explicit read that does not wait
+
+**Context.** Captured steps are pipelined, but every host read (`.item()`,
+`.cpu()`, `print`) waits a full round trip, and most training loops log the
+loss every step (GH#110). Measured with a throwaway reflopd behind a proxy
+that adds 25 ms each way: a captured MLP at batch 8 took 52.92 ms per step
+when it read the loss every step, 5.85 ms every 10th step and 0.46 ms
+never. The number of requests in flight is not the limit: about 775 were
+pending at once, and the client is paced by the server.
+
+**Decision.** A client-only API, `reflop.fetch_async(t)`, chosen by the user
+(2026-12-06). It flushes the pending work as a read does, and sends a Fetch
+for `t` at once: a value still being computed is stored under a temporary
+handle in that execute (never returned inline, which would need the
+execute's answer first), and the temporary handle is freed after the fetch
+on the same connection. It returns an `AsyncRead`: `.result()` waits and
+returns the CPU tensor `t.cpu()` would have returned at that point, and
+`.done()` says whether it has arrived. Answers come in order, so when the
+fetch's answer arrives every earlier request has been answered: the handle
+records the session's pending error at that moment, and `.result()` raises
+it (once for the session) instead of returning data that may be stale, as
+ADR-033 requires of every read. A failure of a request sent after the read
+is left for the next read. `.item()` and `.cpu()` keep PyTorch's blocking
+behaviour. Tensors that are not on reFLOP come back as they are.
+
+**Alternatives.** `t.to("cpu", non_blocking=True)` filled in later, as CUDA
+does: no new API, but reading the tensor before a synchronize gives zeros or
+half-written values with no error. Rejected by the user. Both: more surface
+for the same gain. Several pending reads in one Fetch: the reads are already
+pipelined, so batching them saves little. Several replays per request (the
+issue's third idea): not needed while reads no longer wait.
+
+**Consequences.** Same proxy, logging the loss every step with `fetch_async`
+and taking each value once it has arrived: MLP b8 52.91 -> 0.58 ms per step
+(0.39 without reading), LSTM b128 55.06 -> 2.90 ms (2.52). Over loopback it
+costs about what reading every 10th step costs (MLP 0.24 against 0.20 ms
+without reading): each read is one more request. No protocol or server
+change. Tests: `tests/e2e/test_fetch_async.py` (returns before the answer,
+values equal blocking reads, every kind of value, earlier and later
+failures, temporary handles freed), in-process with delayed answers and
+against a running reflopd.

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `reflop.fetch_async(t)` starts reading a tensor and returns at once;
+  `.result()` gives the exact value, `.done()` says whether it arrived. A
+  loop can log its loss every step without waiting a round trip each time:
+  at 50 ms round trip a captured MLP step went from 52.9 ms with `.item()`
+  every step to 0.58 ms. A request that failed before the read makes
+  `.result()` raise, as every read does (ADR-099). Client only; works with
+  every 0.6 daemon.
 - A bidirectional LSTM or GRU layer is one operation (`reflop.lstm_bidir`,
   `reflop.gru_bidir`), and inside a captured step's CUDA graph its two
   directions run at the same time. Captured training of a bidirectional

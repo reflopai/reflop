@@ -128,6 +128,29 @@ def synchronize() -> None:
     _session.synchronize()
 
 
+def fetch_async(t: torch.Tensor):
+    """Start reading `t` to the client and return at once (GH#110).
+
+    Returns a handle: `.result()` waits for the value and returns it as a
+    CPU tensor, exactly what `t.cpu()` would have returned at this point;
+    `.done()` says whether it has arrived. Reading a value with `.item()` or
+    `.cpu()` waits a full round trip to the server; a loop that logs its
+    loss every step can start the read with `fetch_async` and look at the
+    value a few steps later, so steps keep flowing to the server meanwhile.
+
+    If a request sent before this read failed, `.result()` raises that
+    error instead of returning a value that may be stale, as every read
+    does. A tensor that is not on reFLOP comes back as it is (detached)."""
+    from .session import AsyncRead
+    from .tensor import RemoteTensor, value_of
+
+    if not isinstance(t, torch.Tensor):
+        raise TypeError(f"fetch_async takes a tensor, got {type(t).__name__}")
+    if not isinstance(t, RemoteTensor):
+        return AsyncRead(None, value=t.detach().cpu())
+    return t._rf_storage.session.fetch_async(value_of(t))
+
+
 def seed(n: int) -> None:
     """Seed every open session's RNG and remember the seed for future sessions."""
     _session.seed(n)
