@@ -136,7 +136,7 @@ func TestQuotaSetResolvesTheGuestsIdentity(t *testing.T) {
 
 	// One GPU: that identity, and the Owner is told which GPU.
 	out := run(ExitOK, "quota", "set", "alice", "--upload-bandwidth", "20MiB")
-	mustContain(t, out, "alice is paired with GPU 0", auth.ScopedName("alice", gpuA))
+	mustContain(t, out, "alice is paired with GPU 0", "(alice@gpu0)", `quota for "alice@gpu0"`)
 	// A revoked identity does not count: erin is only active on GPU 2.
 	mustContain(t, run(ExitOK, "quota", "set", "erin", "--max-sessions", "1"), "GPU 2")
 	// Paired before 0.2.10: the name itself.
@@ -190,7 +190,7 @@ func TestQuotaShowAndClearHandleQuotasThatLimitNobody(t *testing.T) {
 	}
 	run(ExitOK, "quota", "set", "alice", "--max-sessions", "2")
 	out := run(ExitOK, "quota", "show")
-	mustContain(t, out, "alice: 1 sessions\n  limits nobody", auth.ScopedName("alice", gpuA)+": 2 sessions")
+	mustContain(t, out, "alice: 1 sessions\n  limits nobody", "alice@gpu0: 2 sessions")
 	if strings.Count(out, "limits nobody") != 1 {
 		t.Fatalf("only the stale quota limits nobody:\n%s", out)
 	}

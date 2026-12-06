@@ -39,6 +39,7 @@ func exitWith(code int, err error) error { return &exitError{code, err} }
 
 // Main runs the CLI and returns the process exit code.
 func Main(args []string, stdout, stderr io.Writer) int {
+	resetGPUIndex()
 	root := newRoot(stdout, stderr)
 	root.SetArgs(args)
 	root.SetOut(stdout)

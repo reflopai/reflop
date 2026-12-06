@@ -355,6 +355,9 @@ def unpair_guest_first():
 
 def unpair_owner_first():
     owner.unpair(B)
+    # ADR-101: a deleted Guest leaves `reflopd usage` (the audit log keeps its history).
+    left = [v.get("name") for v in owner.usage_json()["identities"].values() if owner.guest_of(v.get("name") or "") == B]
+    check(not left, f"{B} is still in reflopd usage after unpair: {left}")
     r = cli("--server", "e2e", "status", guest=B)
     o = r.stdout + r.stderr
     check(r.returncode != 0 and "reflop unpair" in o, f"message after the Owner unpaired: {o[-300:]}")

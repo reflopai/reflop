@@ -102,9 +102,15 @@ func (l *Log) prune() {
 
 // Query reads records, newest last, optionally for one identity name.
 func Query(dir, identity string, since time.Time, limit int) ([]Record, error) {
+	return QueryFunc(dir, func(r Record) bool { return identity == "" || r.Identity == identity }, since, limit)
+}
+
+// QueryFunc reads the records match accepts, newest last: the last limit
+// of them when limit > 0.
+func QueryFunc(dir string, match func(Record) bool, since time.Time, limit int) ([]Record, error) {
 	var out []Record
 	err := Scan(dir, since, func(r Record) {
-		if identity == "" || r.Identity == identity {
+		if match(r) {
 			out = append(out, r)
 		}
 	})

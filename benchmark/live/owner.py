@@ -56,7 +56,7 @@ _avail: bool | None = None
 
 
 def guest_of(identity: str) -> str:
-    """The Guest an identity belongs to: alice for alice@gpu-<uuid> (one identity per GPU since reflopd 0.2.10)."""
+    """The Guest an identity belongs to: alice for alice@gpu-<uuid> or alice@gpu0 (one identity per GPU since reflopd 0.2.10)."""
     return identity.split("@", 1)[0]
 
 
@@ -371,8 +371,9 @@ def users() -> str:
 
 
 def _identity_gpus(name: str) -> list[str]:
-    """GPU UUIDs `name` is paired with (reflopd >= 0.2.10 scopes invites to a GPU); [""] for a host-wide pairing."""
-    gpus = [m.group(1) or "" for m in re.finditer(rf"^{re.escape(name)}\s+(gpu-[0-9a-f-]+)?", users(), re.M)]
+    """--gpu values for the GPUs `name` is paired with (reflopd >= 0.2.10 scopes invites to a GPU); [""] for a
+    host-wide pairing. `reflopd users` shows gpu0 since ADR-101 and the GPU's UUID before; --gpu takes both."""
+    gpus = [m.group(1) or "" for m in re.finditer(rf"^{re.escape(name)}\s+(gpu\d+|gpu-[0-9a-f-]+)?", users(), re.M)]
     return gpus or [""]
 
 
@@ -391,11 +392,13 @@ def usage_json(name: str | None = None) -> dict:
 
 
 def guest_usage(identity: str | None = None) -> dict:
-    """Usage of one identity: `identity` exactly, else the default Guest's (whichever GPU it is paired with)."""
+    """Usage of one identity: `identity` exactly, else the default Guest's (whichever GPU it is paired with).
+    Since ADR-101 `usage --json` keys identities by id and gives each one's stored name; before, it keyed them by name."""
     ids = usage_json()["identities"]
-    hits = [v for k, v in ids.items() if (k == identity if identity else guest_of(k) == OURS[0])]
+    named = {v.get("name") or k: v for k, v in ids.items()}
+    hits = [v for k, v in named.items() if (k == identity if identity else guest_of(k) == OURS[0])]
     if len(hits) != 1:
-        raise RuntimeError(f"{len(hits)} usage entries for {identity or OURS[0]}: {sorted(ids)}")
+        raise RuntimeError(f"{len(hits)} usage entries for {identity or OURS[0]}: {sorted(named)}")
     return hits[0]
 
 

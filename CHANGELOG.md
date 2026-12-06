@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Deleting a Guest with `reflopd unpair` or `reflopd users delete` now also
+  removes it from `reflopd usage` (and `usage.json`) for good. Usage is kept
+  per identity rather than per name, so a new Guest invited with a freed name
+  starts from zero instead of inheriting the old Guest's totals. The audit
+  log still keeps the deleted Guest's history (`reflopd audit --name alice`).
+  The first start of this reflopd moves `usage.json` to the new format and
+  drops Guests that were already deleted (ADR-101).
+- reflopd shows a Guest paired with GPU 0 as `alice@gpu0` instead of
+  `alice@gpu-<uuid>`: in `reflopd users`, `usage`, `status`, `top`, `audit`,
+  `quota show`, command messages and the daemon log. Commands take that name
+  too (`reflopd revoke alice@gpu0` is `reflopd revoke alice --gpu 0`), and
+  `--gpu` takes `gpu0` as well as `0`. Pairings stay bound to the card's
+  UUID, so they still follow the card if the indexes change.
+  `reflopd usage --json` now keys identities by id, each with its `name`.
 - `benchmark/report/2026-12-06-0.7.0-high-latency/` publishes a live run of
   0.7.0 against 0.6.0 at a higher latency, on purpose: the Guest's round trip
   to the GPU was 15.5 ms, about four times the LAN runs' 4.0 ms. 698 pass,

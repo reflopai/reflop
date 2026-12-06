@@ -92,6 +92,7 @@ func inviteGPU(gpus []server.GPUView, selector string) (server.GPUView, error) {
 			eligible = append(eligible, g)
 		}
 	}
+	selector = gpuSelector(selector)
 	if selector == "" {
 		switch len(eligible) {
 		case 0:
@@ -117,17 +118,14 @@ func scopedIdentityName(name, selector string) (string, error) {
 	if selector == "" {
 		return name, nil
 	}
+	selector = gpuSelector(selector)
 	// A physical UUID still identifies stored state after a card is removed.
 	if uuid := (gpu.GPU{UUID: selector}).StableUUID(); uuid != "" {
 		return auth.ScopedName(name, uuid), nil
 	}
-	gpus, err := ownerGPUs()
-	if err != nil {
-		return "", err
-	}
-	for _, g := range gpus {
-		if strconv.Itoa(g.Index) == selector && g.UUID != "" {
-			return auth.ScopedName(name, g.UUID), nil
+	for uuid, i := range gpuIndexOf() {
+		if strconv.Itoa(i) == selector {
+			return auth.ScopedName(name, uuid), nil
 		}
 	}
 	return "", exitWith(ExitUsage, fmt.Errorf("no GPU matches %q (see `reflopd gpu list`)", selector))
@@ -141,6 +139,10 @@ func scopedIdentityName(name, selector string) (string, error) {
 // identity, said on out; several or none are refused. A quota is therefore
 // never stored under a name no identity has, where it would limit nobody.
 func quotaIdentity(out io.Writer, ids *auth.Store, name, selector string) (string, error) {
+	name, selector, err := splitShown(name, selector)
+	if err != nil {
+		return "", err
+	}
 	if selector != "" {
 		scoped, err := scopedIdentityName(name, selector)
 		if err != nil {
@@ -186,7 +188,7 @@ func quotaIdentity(out io.Writer, ids *auth.Store, name, selector string) (strin
 		}
 		return name, nil
 	case len(onGPUs) == 1:
-		fmt.Fprintf(out, "%s is paired with %s: this applies to that identity (%s)\n", name, where(onGPUs[0]), onGPUs[0].Name)
+		fmt.Fprintf(out, "%s is paired with %s: this applies to that identity (%s)\n", name, where(onGPUs[0]), shown(onGPUs[0].Name))
 		return onGPUs[0].Name, nil
 	case len(onGPUs) > 1:
 		var b strings.Builder
@@ -204,8 +206,13 @@ func quotaIdentity(out io.Writer, ids *auth.Store, name, selector string) (strin
 // identity of that Guest: the one named exactly name (paired before 0.2.10,
 // or a full name such as alice@gpu-… copied from a hint) and each
 // name@<gpu-uuid>. `reflopd users` shows all of them as name, and cutting a
-// Guest off must not leave one of their identities working.
+// Guest off must not leave one of their identities working. alice@gpu0, as
+// reflopd shows names, is alice with --gpu 0.
 func guestIdentities(ids *auth.Store, name, selector string) ([]auth.Identity, error) {
+	name, selector, err := splitShown(name, selector)
+	if err != nil {
+		return nil, err
+	}
 	if selector != "" {
 		scoped, err := scopedIdentityName(name, selector)
 		if err != nil {
@@ -229,11 +236,11 @@ func guestIdentities(ids *auth.Store, name, selector string) ([]auth.Identity, e
 	return out, nil
 }
 
-// identityNames quotes each identity's full name for messages.
+// identityNames quotes each identity's name, as shown, for messages.
 func identityNames(list []auth.Identity) string {
 	q := make([]string, len(list))
 	for i, id := range list {
-		q[i] = strconv.Quote(id.Name)
+		q[i] = strconv.Quote(shown(id.Name))
 	}
 	return strings.Join(q, ", ")
 }

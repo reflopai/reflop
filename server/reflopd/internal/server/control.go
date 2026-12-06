@@ -309,26 +309,26 @@ func (s *Server) status(withStats bool) StatusView {
 }
 
 // usageNow is the ledger plus what live sessions and connections have used
-// so far (held time and traffic are only booked when they end). A non-empty
-// name restricts it to that identity.
-func (s *Server) usageNow(name string) usage.Report {
+// so far (held time and traffic are only booked when they end), keyed by
+// identity id. A non-empty id restricts it to that identity.
+func (s *Server) usageNow(id string) usage.Report {
 	rep := s.usage.Snapshot()
-	if name != "" {
-		t := rep.Identities[name]
+	if id != "" {
+		t := rep.Identities[id]
 		rep.Identities = map[string]*usage.Totals{}
 		if t != nil {
-			rep.Identities[name] = t
+			rep.Identities[id] = t
 		}
 	}
 	for _, sess := range s.allSessions() {
-		if name == "" || sess.Identity.Name == name {
-			rep.Get(sess.Identity.Name).SessionUs += uint64(time.Since(sess.created).Microseconds())
+		if sess.Identity.ID != "" && (id == "" || sess.Identity.ID == id) {
+			rep.Get(sess.Identity.ID, sess.Identity.Name).SessionUs += uint64(time.Since(sess.created).Microseconds())
 		}
 	}
 	s.mu.Lock()
 	for c := range s.conns {
-		if n := c.account.Load(); n != nil && (name == "" || *n == name) {
-			t := rep.Get(*n)
+		if a := c.account.Load(); a != nil && (id == "" || a.ID == id) {
+			t := rep.Get(a.ID, a.Name)
 			t.BytesUp += c.bytesUp.Load()
 			t.BytesDown += c.bytesDown.Load()
 		}
@@ -338,9 +338,9 @@ func (s *Server) usageNow(name string) usage.Report {
 }
 
 // guestUsage is what a Guest may see: its own totals only.
-func (s *Server) guestUsage(name string) *pb.UsageReport {
-	rep := s.usageNow(name)
-	t := rep.Get(name)
+func (s *Server) guestUsage(id, name string) *pb.UsageReport {
+	rep := s.usageNow(id)
+	t := rep.Get(id, name)
 	u := &pb.UsageReport{IdentityName: name, SinceUnix: rep.Since.Unix(), Executes: t.Executes, DeviceUs: t.DeviceUs,
 		Flops: t.FLOPs, PeakMemoryBytes: t.PeakMemory, Sessions: t.Sessions, SessionUs: t.SessionUs,
 		BytesUp: t.BytesUp, BytesDown: t.BytesDown}
@@ -512,7 +512,7 @@ func (s *Server) suspendAll(seq uint64, kill bool, why string) PauseResult {
 			return
 		}
 		res.Killed++
-		res.Notes = append(res.Notes, fmt.Sprintf("session %s of %q: killed (%s)", sess.hex()[:8], sess.Identity.Name, reason))
+		res.Notes = append(res.Notes, fmt.Sprintf("session %s of %q: killed (%s)", sess.hex()[:8], s.shown(sess.Identity.Name), reason))
 		s.audit.Write(audit.Record{Identity: sess.Identity.Name, ID: sess.Identity.ID, Session: sess.hex(), Event: "killed",
 			Fields: map[string]any{"reason": why + ": " + reason}})
 		go sess.close("killed by the Owner (pause --now): " + reason)
@@ -544,7 +544,7 @@ func (s *Server) suspendAll(seq uint64, kill bool, why string) PauseResult {
 			res.Frozen++
 			s.audit.Write(audit.Record{Identity: sess.Identity.Name, ID: sess.Identity.ID, Session: sess.hex(),
 				Event: "frozen", Fields: map[string]any{"by": why}})
-			s.logf("session %s of %q frozen until resume (CPU)", sess.hex()[:8], sess.Identity.Name)
+			s.logf("session %s of %q frozen until resume (CPU)", sess.hex()[:8], s.shown(sess.Identity.Name))
 			continue
 		}
 		pid := sess.worker.PID()
@@ -586,7 +586,7 @@ func (s *Server) suspendAll(seq uint64, kill bool, why string) PauseResult {
 			res.Suspended++
 			s.audit.Write(audit.Record{Identity: o.sess.Identity.Name, ID: o.sess.Identity.ID, Session: o.sess.hex(),
 				Event: "suspended", Fields: map[string]any{"by": why}})
-			s.logf("session %s of %q suspended: its GPU memory is in host RAM until resume", o.sess.hex()[:8], o.sess.Identity.Name)
+			s.logf("session %s of %q suspended: its GPU memory is in host RAM until resume", o.sess.hex()[:8], s.shown(o.sess.Identity.Name))
 			continue
 		}
 		o.sess.mu.Lock()
@@ -599,7 +599,7 @@ func (s *Server) suspendAll(seq uint64, kill bool, why string) PauseResult {
 		}
 		// Unknown driver state: the worker may be locked. End it either way.
 		res.Killed++
-		res.Notes = append(res.Notes, fmt.Sprintf("session %s of %q: killed (suspend failed: %v)", o.sess.hex()[:8], o.sess.Identity.Name, o.err))
+		res.Notes = append(res.Notes, fmt.Sprintf("session %s of %q: killed (suspend failed: %v)", o.sess.hex()[:8], s.shown(o.sess.Identity.Name), o.err))
 		go o.sess.close("suspend failed: " + firstLine(o.err.Error()))
 	}
 	if res.Suspended > 0 {
@@ -698,14 +698,16 @@ func (s *Server) resumeSharing(seq uint64, by string) {
 
 // Kill terminates sessions matching an identity name or session id prefix.
 func (s *Server) Kill(target, why string) int {
-	return s.kill(why, func(sess *Session) bool { return killTargets(sess, target) })
+	return s.kill(why, func(sess *Session) bool { return s.killTargets(sess, target) })
 }
 
 // killTargets says whether `reflopd kill target` ends sess: target is a
-// session id prefix or a Guest's name, which reaches the Guest's identity
-// on every GPU (ADR-062).
-func killTargets(sess *Session, target string) bool {
-	return target != "" && (auth.OfGuest(sess.Identity.Name, target) || strings.HasPrefix(sess.hex(), target))
+// session id prefix, a Guest's name, which reaches the Guest's identity
+// on every GPU (ADR-062), or one identity as the Owner sees it
+// (alice@gpu0, ADR-101) or as it is stored.
+func (s *Server) killTargets(sess *Session, target string) bool {
+	return target != "" && (auth.OfGuest(sess.Identity.Name, target) || s.shown(sess.Identity.Name) == target ||
+		strings.HasPrefix(sess.hex(), target))
 }
 
 func (s *Server) kill(why string, match func(*Session) bool) int {

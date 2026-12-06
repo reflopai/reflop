@@ -117,14 +117,14 @@ func (s *Server) openSession(c *clientConn, req *pb.OpenSession) (*Session, erro
 		if victim == nil {
 			break
 		}
-		s.logf("GPU full while starting a session for %q: ending detached session %s of %q", c.identity.Name, victim.hex()[:8], victim.Identity.Name)
+		s.logf("GPU full while starting a session for %q: ending detached session %s of %q", s.shown(c.identity.Name), victim.hex()[:8], s.shown(victim.Identity.Name))
 		s.audit.Write(audit.Record{Identity: victim.Identity.Name, ID: victim.Identity.ID, Session: victim.hex(), Event: "session_evicted",
 			Fields: map[string]any{"reason": "gpu_full", "for": c.identity.Name}})
 		victim.close("ended while detached: the GPU was needed for a new session")
 		w, err = s.spawnWorker(context.Background(), sess)
 	}
 	if err != nil {
-		s.logf("session for %q: %v", c.identity.Name, err)
+		s.logf("session for %q: %v", s.shown(c.identity.Name), err)
 		if isOOM(err) {
 			return nil, statusf(pb.ErrorCode_ERROR_OUT_OF_MEMORY, "the GPU has no free memory for a new session (other sessions or the Owner are using it): %v", firstLine(err.Error()))
 		}
@@ -138,7 +138,7 @@ func (s *Server) openSession(c *clientConn, req *pb.OpenSession) (*Session, erro
 		<-w.Done()
 		sess.lost(w.ExitReason())
 	}()
-	s.usage.SessionOpen(sess.Identity.Name)
+	s.usage.SessionOpen(sess.Identity.ID, sess.Identity.Name)
 	s.audit.Write(audit.Record{Identity: sess.Identity.Name, ID: sess.Identity.ID, Session: sess.hex(), Event: "session_open",
 		Fields: map[string]any{"device": slot.Name, "sandbox": w.Ready.GetSandbox(), "landlock_abi": w.Report.LandlockABI}})
 	return sess, nil
@@ -427,7 +427,7 @@ func (s *Session) deliver(env *pb.Envelope) {
 	}
 	if e := env.GetError(); e != nil {
 		if victim := s.evictionVictim(e); victim != nil {
-			s.srv.logf("GPU out of memory in session %s of %q: ending detached session %s of %q", s.hex()[:8], s.Identity.Name, victim.hex()[:8], victim.Identity.Name)
+			s.srv.logf("GPU out of memory in session %s of %q: ending detached session %s of %q", s.hex()[:8], s.srv.shown(s.Identity.Name), victim.hex()[:8], s.srv.shown(victim.Identity.Name))
 			s.srv.audit.Write(audit.Record{Identity: victim.Identity.Name, ID: victim.Identity.ID, Session: victim.hex(), Event: "session_evicted",
 				Fields: map[string]any{"reason": "gpu_full", "for": s.Identity.Name}})
 			victim.close("ended while detached: the GPU was needed by another session")
@@ -436,7 +436,7 @@ func (s *Session) deliver(env *pb.Envelope) {
 		s.srv.audit.Write(audit.Record{Identity: s.Identity.Name, ID: s.Identity.ID, Session: s.hex(), Event: "request_failed",
 			Fields: map[string]any{"kind": r.kind, "code": e.Code.String(), "stage": e.Stage.String(), "message": trunc(e.Message, 300)}})
 	} else if er := env.GetExecuteResult(); er != nil && env.End {
-		s.srv.usage.Execute(s.Identity.Name, s.Device.Name, er.DurationUs, er.Flops, er.PeakMemoryBytes)
+		s.srv.usage.Execute(s.Identity.ID, s.Identity.Name, s.Device.Name, er.DurationUs, er.Flops, er.PeakMemoryBytes)
 		s.srv.audit.Write(audit.Record{Identity: s.Identity.Name, ID: s.Identity.ID, Session: s.hex(), Event: "execute",
 			Fields: map[string]any{"us": er.DurationUs, "flops": er.Flops, "peak": er.PeakMemoryBytes}})
 	}
@@ -502,7 +502,7 @@ func (s *Session) lost(why string) {
 		h.conn.sendErr(h.env.RequestId, pb.ErrorCode_ERROR_SESSION_LOST, "session lost: "+why)
 	}
 	os.RemoveAll(s.srv.layout.SessionScratch(s.hex()))
-	s.srv.usage.SessionEnd(s.Identity.Name, time.Since(s.created))
+	s.srv.usage.SessionEnd(s.Identity.ID, s.Identity.Name, time.Since(s.created))
 	s.srv.audit.Write(audit.Record{Identity: s.Identity.Name, ID: s.Identity.ID, Session: s.hex(), Event: "session_end",
 		Fields: map[string]any{"reason": why, "executes": s.executes, "flops": s.flops}})
 }

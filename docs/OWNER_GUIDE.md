@@ -110,14 +110,24 @@ reflopd users delete alice
 
 A revoked identity stays in `reflopd users`, and its name cannot be invited
 again. `reflopd users delete` removes a revoked identity for good: it deletes
-the identity, its datasets and snapshots on disk, and its quotas, and frees the
-name. The audit log keeps its history. It refuses an identity that is still
-active; revoke it first.
+the identity, its datasets and snapshots on disk, its quotas and its usage
+(it leaves `reflopd usage`), and frees the name. A new Guest invited with
+that name starts from zero. The audit log keeps the deleted Guest's history
+until it ages out (`reflopd audit --name alice`). It refuses an identity
+that is still active; revoke it first.
 
 A Guest you invited to several GPUs has one identity per GPU, all listed
 under one name. `reflopd revoke`, `users delete` and `unpair` act on all of
 them; add `--gpu <index>` for one GPU only. `reflopd kill` and `reflopd usage`
 also cover every GPU.
+
+reflopd shows the identity of a Guest paired with GPU 0 as `alice@gpu0`, and
+takes that name wherever it takes one: `reflopd revoke alice@gpu0` is
+`reflopd revoke alice --gpu 0`. The number is the GPU's physical index today,
+as in `reflopd gpu list`. The pairing itself is bound to the card's UUID, so
+it follows the card if indexes change (a card added or removed); a pairing
+whose card is gone shows its UUID instead. `--gpu` takes `0` and `gpu0`
+alike.
 
 ### Unpairing a Guest
 
@@ -467,10 +477,16 @@ bob       1m50s        7%     59%   307.9       13481     7         3m06s       
   memory; **BUSY** is device time divided by session time.
 - **UP/DOWN** is traffic between the Guest and the server.
 
-Totals are kept per identity name in `usage.json` in the state directory and
-survive restarts. The first `reflopd` that has it starts the ledger from what
-the audit log still holds. `--since` recomputes from the audit log, so it only
-reaches back as far as the log's retention.
+Totals are kept per identity in `usage.json` in the state directory and
+survive restarts. They follow the identity, not the name: `reflopd unpair` and
+`reflopd users delete` take a Guest out of the list for good, and a new Guest
+invited with the same name starts from zero. The first `reflopd` that has the
+ledger starts it from what the audit log still holds. `--since` recomputes
+from the audit log, so it only reaches back as far as the log's retention; it
+too lists only Guests that still exist, while `reflopd audit` keeps showing a
+deleted Guest's records. `reflopd usage alice` shows every GPU alice is
+paired with, `reflopd usage alice@gpu0` one of them. In `--json`, identities
+are keyed by their id and carry their stored `name`.
 
 Guests see their own lifetime totals with `reflop usage` (and a summary in
 `reflop --server <name> status`); they never see other Guests or their share.

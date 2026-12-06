@@ -44,8 +44,8 @@ type clientConn struct {
 	bytesDown atomic.Uint64
 	eventsRID atomic.Uint64
 	events    eventQueue
-	account   atomic.Pointer[string] // identity name, readable from other goroutines
-	lastFrame int                    // bytes of the last frame read, with its length prefix
+	account   atomic.Pointer[auth.Identity] // the authenticated identity, readable from other goroutines
+	lastFrame int                           // bytes of the last frame read, with its length prefix
 }
 
 // handleConn serves one connection. adm (from admit) is released by the
@@ -88,7 +88,7 @@ func (c *clientConn) close() {
 		if c.identity != nil {
 			c.srv.audit.Write(audit.Record{Identity: c.identity.Name, ID: c.identity.ID, Event: "disconnect",
 				Fields: map[string]any{"bytes_up": c.bytesUp.Load(), "bytes_down": c.bytesDown.Load()}})
-			c.srv.usage.Transfer(c.identity.Name, c.bytesUp.Load(), c.bytesDown.Load())
+			c.srv.usage.Transfer(c.identity.ID, c.identity.Name, c.bytesUp.Load(), c.bytesDown.Load())
 		}
 	})
 }
@@ -231,7 +231,7 @@ func (c *clientConn) handshake() error {
 				case errors.As(err, &kr):
 					fields["reason"] = "key already registered to " + kr.Name
 					c.srv.logf("%s tried to pair with the key of %q again: that Guest forgot this server without "+
-						"telling it. To let them pair again, run: reflopd unpair %s", c.remote, kr.Name, kr.Name)
+						"telling it. To let them pair again, run: reflopd unpair %s", c.remote, c.srv.shown(kr.Name), c.srv.shown(kr.Name))
 				}
 				c.auditFailure("pair_failed", fields)
 				msg := auth.ErrInvite.Error()
@@ -242,7 +242,7 @@ func (c *clientConn) handshake() error {
 				return err
 			}
 			c.srv.audit.Write(audit.Record{Identity: id.Name, ID: id.ID, Event: "paired", Fields: map[string]any{"remote": c.remote}})
-			c.srv.logf("paired a new key for %q from %s", id.Name, c.remote)
+			c.srv.logf("paired a new key for %q from %s", c.srv.shown(id.Name), c.remote)
 			if err := c.send(&pb.Envelope{RequestId: env.RequestId, End: true, Body: &pb.Envelope_PairResult{
 				PairResult: &pb.PairResult{IdentityName: id.Name, IdentityId: id.IDBytes()}}}); err != nil {
 				return err
@@ -256,7 +256,7 @@ func (c *clientConn) handshake() error {
 				return err
 			}
 			c.identity = id
-			c.account.Store(&id.Name)
+			c.account.Store(id)
 			caps := c.srv.capabilitiesFor(id)
 			c.srv.audit.Write(audit.Record{Identity: id.Name, ID: id.ID, Event: "connect",
 				Fields: map[string]any{"remote": c.remote, "transport": c.transport}})
@@ -317,7 +317,7 @@ func (c *clientConn) loop() {
 		}
 		if err := c.route(env); err != nil {
 			if !errors.Is(err, errUnpaired) {
-				c.srv.logf("%s: %v", c.identity.Name, err)
+				c.srv.logf("%s: %v", c.srv.shown(c.identity.Name), err)
 			}
 			return
 		}
@@ -332,7 +332,7 @@ func (c *clientConn) route(env *pb.Envelope) error {
 	case *pb.Envelope_Unpair:
 		return c.unpair(rid)
 	case *pb.Envelope_GetUsage:
-		return c.send(&pb.Envelope{RequestId: rid, End: true, Body: &pb.Envelope_UsageReport{UsageReport: c.srv.guestUsage(c.identity.Name)}})
+		return c.send(&pb.Envelope{RequestId: rid, End: true, Body: &pb.Envelope_UsageReport{UsageReport: c.srv.guestUsage(c.identity.ID, c.identity.Name)}})
 	case *pb.Envelope_SubscribeEvents:
 		c.eventsRID.Store(rid)
 		c.srv.events.subscribe(c)
@@ -390,7 +390,7 @@ func (c *clientConn) unpair(rid uint64) error {
 	c.srv.audit.Write(audit.Record{Identity: id.Name, ID: id.ID, Event: "guest_unpaired",
 		Fields: map[string]any{"remote": c.remote, "keys": len(id.Keys)}})
 	c.srv.logf("%q ran `reflop unpair` from %s: its keys are revoked. To delete it and its data and free "+
-		"the name, run: reflopd unpair %s", id.Name, c.remote, id.Name)
+		"the name, run: reflopd unpair %s", c.srv.shown(id.Name), c.remote, c.srv.shown(id.Name))
 	c.srv.kill("the Guest unpaired", func(sess *Session) bool { return sess.Identity.ID == id.ID })
 	if err := c.send(&pb.Envelope{RequestId: rid, End: true, Body: &pb.Envelope_Unpaired{
 		Unpaired: &pb.Unpaired{IdentityName: id.Name}}}); err != nil {

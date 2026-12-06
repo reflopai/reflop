@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/reflopai/reflop/server/reflopd/internal/auth"
+	"github.com/reflopai/reflop/server/reflopd/internal/paths"
 	"github.com/reflopai/reflop/server/reflopd/internal/usage"
 )
 
@@ -34,8 +35,13 @@ the server's static FLOP estimate (it undercounts memory-bound work). SESSION
 TIME is how long the Guest's sessions held a worker (and its device memory);
 BUSY is DEVICE TIME / SESSION TIME.
 
-Without --since, totals are lifetime (kept in usage.json in the state
-directory). With --since, they are recomputed from the audit log, which
+Usage is kept per identity, not per name: a Guest deleted with ` + "`reflopd unpair`" + `
+or ` + "`reflopd users delete`" + ` leaves this list, and a new Guest invited with the
+same name starts from zero. The audit log keeps the deleted Guest's history.
+
+NAME is a Guest (every GPU it is paired with) or one identity as listed
+(alice@gpu0). Without --since, totals are lifetime (kept in usage.json in the
+state directory). With --since, they are recomputed from the audit log, which
 only covers its retention window.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -46,9 +52,9 @@ only covers its retention window.`,
 			name := ""
 			if len(args) == 1 {
 				name = args[0]
-				// The Guest's identity on every GPU (ADR-062).
-				for k := range rep.Identities {
-					if !auth.OfGuest(k, name) {
+				// The Guest's identity on every GPU (ADR-062), or one of them.
+				for k, t := range rep.Identities {
+					if !matchesName(t.Name, name) {
 						delete(rep.Identities, k)
 					}
 				}
@@ -69,27 +75,42 @@ only covers its retention window.`,
 	return cmd
 }
 
+func usagePath(l paths.Layout) string { return filepath.Join(l.State, "usage.json") }
+
 // loadUsage asks the running daemon (live totals), falls back to the saved
 // ledger when it is stopped, and to the audit log when there is no ledger,
-// the daemon predates usage accounting, or a window is asked for.
+// the daemon predates usage accounting, or a window is asked for. Whatever
+// the source, only identities that still exist are listed (ADR-101).
 func loadUsage(since time.Duration) (usage.Report, error) {
 	l, err := layout()
 	if err != nil {
 		return usage.Report{}, err
 	}
+	ids, err := auth.Open(l.Identities())
+	if err != nil {
+		return usage.Report{}, err
+	}
+	members, err := ids.All()
+	if err != nil {
+		return usage.Report{}, err
+	}
 	now := time.Now()
 	if since > 0 {
-		return usage.FromAudit(l.Audit(), now.Add(-since), now)
+		rep, err := usage.FromAudit(l.Audit(), now.Add(-since), now)
+		rep.Keep(members)
+		return rep, err
 	}
 	var rep usage.Report
 	err = control("usage", nil, &rep)
 	if err == nil {
 		rep.Source = "live from reflopd"
+		byIDFromOldDaemon(&rep, members)
+		rep.Keep(members)
 		return rep, nil
 	}
 	var ee *exitError
 	if errors.As(err, &ee) && ee.code == ExitNotRun {
-		if rep, err := usage.Load(filepath.Join(l.State, "usage.json")); err == nil {
+		if rep, err := usage.Load(usagePath(l), l.Audit(), ids.All); err == nil {
 			rep.Source = "saved ledger (reflopd is not running)"
 			rep.Until = now
 			return rep, nil
@@ -101,7 +122,39 @@ func loadUsage(since time.Duration) (usage.Report, error) {
 	}
 	rep, err = usage.FromAudit(l.Audit(), time.Time{}, now)
 	rep.Source = "audit log (no usage ledger yet; covers the log's retention window)"
+	rep.Keep(members)
 	return rep, err
+}
+
+// byIDFromOldDaemon rekeys a report from a reflopd started before ADR-101,
+// which keys usage by name, by the id of the identity holding that name now.
+func byIDFromOldDaemon(rep *usage.Report, members []auth.Identity) {
+	byName := make(map[string]string, len(members))
+	for _, id := range members {
+		byName[id.Name] = id.ID
+	}
+	for k, t := range rep.Identities {
+		if t.Name != "" {
+			continue
+		}
+		delete(rep.Identities, k)
+		if id, ok := byName[k]; ok {
+			t.Name = k
+			rep.Identities[id] = t
+		}
+	}
+}
+
+// forgetUsage removes a deleted identity from the usage ledger. A running
+// daemon holds the ledger and drops it when told to reload; a stopped one
+// leaves the file to change here (and drops it at start in any case).
+func forgetUsage(l paths.Layout, id string) error {
+	err := control("reload", nil, nil)
+	var ee *exitError
+	if err == nil || !errors.As(err, &ee) || ee.code != ExitNotRun {
+		return nil
+	}
+	return usage.ForgetFile(usagePath(l), id)
 }
 
 func printUsage(out io.Writer, rep usage.Report, detail bool, now time.Time) error {
@@ -110,10 +163,10 @@ func printUsage(out io.Writer, rep usage.Report, detail bool, now time.Time) err
 		return nil
 	}
 	fmt.Fprintf(out, "compute used since %s, %s\n", rep.Since.Local().Format("2006-01-02 15:04"), rep.Source)
-	names := make([]string, 0, len(rep.Identities))
+	keys := make([]string, 0, len(rep.Identities))
 	var total usage.Totals
-	for n, t := range rep.Identities {
-		names = append(names, n)
+	for k, t := range rep.Identities {
+		keys = append(keys, k)
 		total.DeviceUs += t.DeviceUs
 		total.FLOPs += t.FLOPs
 		total.Executes += t.Executes
@@ -122,12 +175,15 @@ func printUsage(out io.Writer, rep usage.Report, detail bool, now time.Time) err
 		total.BytesUp += t.BytesUp
 		total.BytesDown += t.BytesDown
 	}
-	sort.Slice(names, func(i, j int) bool {
-		a, b := rep.Identities[names[i]], rep.Identities[names[j]]
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := rep.Identities[keys[i]], rep.Identities[keys[j]]
 		if a.DeviceUs != b.DeviceUs {
 			return a.DeviceUs > b.DeviceUs
 		}
-		return names[i] < names[j]
+		if a.Name != b.Name {
+			return a.Name < b.Name
+		}
+		return keys[i] < keys[j]
 	})
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "IDENTITY\tDEVICE TIME\tSHARE\tBUSY\tEST. TFLOP\tEXECUTES\tSESSIONS\tSESSION TIME\tUP\tDOWN\tLAST ACTIVE")
@@ -136,22 +192,22 @@ func printUsage(out io.Writer, rep usage.Report, detail bool, now time.Time) err
 			pct(t.DeviceUs, total.DeviceUs), pct(t.DeviceUs, t.SessionUs), t.FLOPs/1e12, t.Executes, t.Sessions,
 			fmtUs(t.SessionUs), humanBytes(t.BytesUp), humanBytes(t.BytesDown), last)
 	}
-	for _, n := range names {
-		t := rep.Identities[n]
+	for _, k := range keys {
+		t := rep.Identities[k]
 		last := "-"
 		if !t.Last.IsZero() {
 			last = ago(now.Sub(t.Last))
 		}
-		row(n, t, last)
+		row(shown(t.Name), t, last)
 	}
-	if len(names) > 1 {
+	if len(keys) > 1 {
 		row("TOTAL", &total, "")
 	}
 	if err := tw.Flush(); err != nil {
 		return err
 	}
 	if detail {
-		t := rep.Identities[names[0]]
+		t := rep.Identities[keys[0]]
 		devs := make([]string, 0, len(t.ByDevice))
 		for d := range t.ByDevice {
 			devs = append(devs, d)

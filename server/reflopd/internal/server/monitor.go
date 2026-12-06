@@ -149,7 +149,7 @@ func (s *Server) ramRail() {
 		victim := sessions[0]
 		s.audit.Write(audit.Record{Identity: victim.Identity.Name, ID: victim.Identity.ID, Session: victim.hex(),
 			Event: "rail_hit", Fields: map[string]any{"rail": "host_ram", "available": m.Available}})
-		s.logf("host RAM floor reached (%d MiB available): killing session %s of %q", m.Available>>20, victim.hex()[:8], victim.Identity.Name)
+		s.logf("host RAM floor reached (%d MiB available): killing session %s of %q", m.Available>>20, victim.hex()[:8], s.shown(victim.Identity.Name))
 		go victim.close("host memory safety rail")
 	}
 }
