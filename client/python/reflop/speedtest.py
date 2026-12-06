@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 import torch
 
 from . import testzoo
+from .errors import sanitize
 
 # ----------------------------------------------------------------------------- progress
 
@@ -311,7 +312,7 @@ def where_of(dev, server: str | None = None) -> str:
     name = ""
     for d in sess.caps.devices:
         if d.device.kind == sess.gdevice.kind and d.device.index == sess.gdevice.index:
-            name = d.name
+            name = sanitize(d.name, 80)
     kind = "cuda" if sess.gdevice.kind == 1 else "cpu"
     return " ".join(x for x in (server, f"{kind}:{sess.gdevice.index}", name) if x)
 

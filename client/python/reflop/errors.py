@@ -12,6 +12,9 @@ import torch
 # escape sequences.
 _ESC = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[@-Z\\-_]")
 _CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\x80-\x9f]")
+# Unicode bidirectional controls: they reorder how the rest of a line is
+# displayed, so a message could show text in another order than it has.
+_BIDI = re.compile("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
 
 def sanitize(s: str, limit: int = 4000) -> str:
@@ -20,8 +23,7 @@ def sanitize(s: str, limit: int = 4000) -> str:
         s = str(s)
     s = _ESC.sub("", s)
     s = _CTRL.sub("", s)
-    s = s.replace("‮", "").replace("‭", "").replace("⁦", "").replace("⁧", "") \
-        .replace("⁨", "").replace("⁩", "")
+    s = _BIDI.sub("", s)
     return s[:limit]
 
 

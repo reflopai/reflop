@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `reflopd audit`, `status` and `top` drop control characters, line breaks
+  and Unicode bidirectional controls from what they print. Audit records
+  carry text that Guest requests shape (a worker's error message, for one),
+  which could otherwise move the cursor, set the terminal title, look like
+  extra lines or show text in another order.
+- The client strips every Unicode bidirectional control from server text
+  (U+061C, U+200E-200F, U+202A-202E, U+2066-2069); it kept U+202A-202C,
+  U+200E-200F and U+061C, and libreflop kept them all. `reflop test` and
+  `reflop data push` sanitize the device and tensor names they print, and
+  `reflop init` writes server strings into `.reflop.toml` as TOML strings: a
+  quote or newline in a device name could end the string and add keys to the
+  file.
 - reflopd's atomic writes (`identities.json`, `settings.json`, the server
   key, dataset records) also sync the directory after the rename, so a
   `reflopd revoke` that printed success cannot come back undone after a

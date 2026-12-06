@@ -208,3 +208,12 @@ func TestSSHFailureSaysWhy(t *testing.T) {
 		t.Errorf("control characters from ssh reached the error: %q", msg)
 	}
 }
+
+// Server text reaching a libreflop caller drops the Unicode bidirectional
+// controls, as the Python client does (sweep H-13).
+func TestSanitizeDropsBidiControls(t *testing.T) {
+	in := "a\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069b\x1b\u009b c\td\ne"
+	if got := sanitize(in); got != "ab c\td\ne" {
+		t.Fatalf("sanitize = %q", got)
+	}
+}

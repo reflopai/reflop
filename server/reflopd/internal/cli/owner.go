@@ -1098,14 +1098,16 @@ func printStatus(out io.Writer, st server.StatusView, detail bool) error {
 	if st.Yielding {
 		state = "yielding to the Owner"
 	}
-	fmt.Fprintf(out, "reflopd %s, up %s, %s (level %d)\n", st.Version, st.Uptime, state, st.Level)
-	fmt.Fprintf(out, "listen:   %s\n", strings.Join(st.Listen, ", "))
-	fmt.Fprintf(out, "key:      %s\n", head(st.Fingerprint, 16))
-	fmt.Fprintf(out, "runtime:  %s\n", st.Runtime)
-	fmt.Fprintf(out, "devices:  %s\n", strings.Join(st.Devices, "; "))
-	fmt.Fprintf(out, "sandbox:  %s\n", strings.Join(st.Sandbox, ", "))
+	// Every string from the daemon goes through clean: some of them carry
+	// text that Guest requests shaped.
+	fmt.Fprintf(out, "reflopd %s, up %s, %s (level %d)\n", clean(st.Version), clean(st.Uptime), state, st.Level)
+	fmt.Fprintf(out, "listen:   %s\n", strings.Join(cleanAll(st.Listen), ", "))
+	fmt.Fprintf(out, "key:      %s\n", clean(head(st.Fingerprint, 16)))
+	fmt.Fprintf(out, "runtime:  %s\n", clean(st.Runtime))
+	fmt.Fprintf(out, "devices:  %s\n", strings.Join(cleanAll(st.Devices), "; "))
+	fmt.Fprintf(out, "sandbox:  %s\n", strings.Join(cleanAll(st.Sandbox), ", "))
 	if st.Checkpoints != "" {
-		fmt.Fprintf(out, "checkpoints: %s\n", st.Checkpoints)
+		fmt.Fprintf(out, "checkpoints: %s\n", clean(st.Checkpoints))
 	}
 	fmt.Fprintf(out, "%d connection(s), %d session(s)\n", st.Connections, len(st.Sessions))
 	if len(st.Sessions) == 0 {
@@ -1118,6 +1120,7 @@ func printStatus(out io.Writer, st server.StatusView, detail bool) error {
 		fmt.Fprintln(tw, "SESSION\tIDENTITY\tDEVICE\tAGE\tEXECUTES\tATTACHED")
 	}
 	for _, s := range st.Sessions {
+		s.ID, s.Identity, s.Device, s.Age = clean(s.ID), clean(s.Identity), clean(s.Device), clean(s.Age)
 		if detail {
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%.2f\t%s\t%s\t%d\t%d\n", head(s.ID, 8), shown(s.Identity), s.Device, s.Age, s.Executes,
 				float64(s.FLOPs)/1e12, humanBytes(s.HostMemory), humanBytes(s.DeviceAlloc), s.Handles, s.Graphs)
@@ -1169,7 +1172,10 @@ func auditCmd() *cobra.Command {
 				if r.Session != "" {
 					sess = " " + head(r.Session, 8)
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "%s %-10s%s %s%s\n", r.Time.Local().Format("01-02 15:04:05"), shown(r.Identity), sess, r.Event, fields)
+				// Fields hold worker error messages and other text that
+				// Guest requests shaped.
+				line := fmt.Sprintf("%s %-10s%s %s%s", r.Time.Local().Format("01-02 15:04:05"), shown(r.Identity), sess, r.Event, fields)
+				fmt.Fprintln(cmd.OutOrStdout(), clean(line))
 			}
 			return nil
 		},

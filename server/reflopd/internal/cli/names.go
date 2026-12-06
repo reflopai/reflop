@@ -109,3 +109,34 @@ func splitShown(name, selector string) (string, string, error) {
 func matchesName(full, name string) bool {
 	return name != "" && (full == name || auth.OfGuest(full, name) || shown(full) == name)
 }
+
+// clean is text for the Owner's terminal from records and replies that
+// Guest requests can shape (audit fields, worker error messages, status):
+// it drops C0 and C1 control characters, DEL and the Unicode bidirectional
+// controls, and turns tabs and line breaks into spaces, so the text can
+// neither move the cursor or set the terminal title (ESC sequences need ESC)
+// nor pass for other lines or reorder what is shown.
+func clean(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '\t' || r == '\n' || r == '\r':
+			b.WriteByte(' ')
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+		case r == 0x061c || r == 0x200e || r == 0x200f || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069):
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// cleanAll is clean for each string.
+func cleanAll(ss []string) []string {
+	out := make([]string, len(ss))
+	for i, s := range ss {
+		out[i] = clean(s)
+	}
+	return out
+}
