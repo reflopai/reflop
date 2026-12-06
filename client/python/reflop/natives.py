@@ -63,10 +63,19 @@ _TEXT = {
     "gru_stack_backward": "gru_stack_backward(Tensor? grad_output, Tensor? grad_hy, Tensor input, Tensor hx, Tensor[] "
                           "weights, bool has_biases, float dropout, Tensor[] masks, Tensor output, Tensor ys, Tensor "
                           "workspace) -> (Tensor, Tensor, Tensor[])",
+    "lstm_bidir": "lstm_bidir(Tensor input, Tensor hx, Tensor cx, Tensor[] weights, bool has_biases) -> (Tensor, "
+                  "Tensor, Tensor, Tensor, Tensor)",
+    "lstm_bidir_backward": "lstm_bidir_backward(Tensor? grad_output, Tensor? grad_hy, Tensor? grad_cy, Tensor input, "
+                           "Tensor hx, Tensor cx, Tensor[] weights, bool has_biases, Tensor output, Tensor cs, "
+                           "Tensor workspace) -> (Tensor, Tensor, Tensor, Tensor[])",
+    "gru_bidir": "gru_bidir(Tensor input, Tensor hx, Tensor[] weights, bool has_biases) -> (Tensor, Tensor, Tensor)",
+    "gru_bidir_backward": "gru_bidir_backward(Tensor? grad_output, Tensor? grad_hy, Tensor input, Tensor hx, "
+                          "Tensor[] weights, bool has_biases, Tensor output, Tensor workspace) "
+                          "-> (Tensor, Tensor, Tensor[])",
 }
 
 _RNN = ("lstm", "lstm_backward", "gru", "gru_backward", "lstm_stack", "lstm_stack_backward", "gru_stack",
-        "gru_stack_backward")
+        "gru_stack_backward", "lstm_bidir", "lstm_bidir_backward", "gru_bidir", "gru_bidir_backward")
 
 
 def _likes(ts):

@@ -693,6 +693,65 @@ def rnn_sequence_static(node, a):
             _rnn_tensor(node, n, a[n], dt, shape)
 
 
+def rnn_bidir_static(node, a):
+    """reflop.lstm_bidir, reflop.gru_bidir and their backwards (GH#107): one
+    bidirectional layer of nn.LSTM/GRU, its two directions with every shape
+    fixed as for one layer (rnn_sequence_static), hx (and cx) (2, B, H), the
+    weights in nn.Module order (w_ih, w_hh[, b_ih, b_hh] forward, then the
+    same reversed), and the output and its gradient (T, B, 2H), the two
+    directions side by side."""
+    from . import natives
+
+    name = node.op.name
+    lstm = name.startswith("reflop.lstm")
+    x, hx = a["input"], a["hx"]
+    if not _is_t(x) or x.dim() != 3:
+        raise _bad(node, "input must be a 3-D tensor (sequence, batch, features)")
+    if x.dtype not in natives.RNN_DTYPES:
+        raise _bad(node, f"input must be float16, bfloat16, float32 or float64, got {x.dtype}")
+    if not _is_t(hx) or hx.dim() != 3:
+        raise _bad(node, "hx must be a 3-D tensor (directions, batch, hidden)")
+    T, B, i = x.shape
+    D, _, H = hx.shape
+    if D != 2:
+        raise _bad(node, f"hx must hold 2 directions, got {D}")
+    if min(T, B, i, H) < 1:
+        raise _bad(node, f"every dim must be at least 1: input {list(x.shape)}, hx {list(hx.shape)}")
+    if T > natives.MAX_STEPS:
+        raise _bad(node, f"{T} timesteps; the limit is {natives.MAX_STEPS}")
+    G = (4 if lstm else 3) * H
+    dt = x.dtype
+    _rnn_tensor(node, "hx", hx, dt, (2, B, H))
+    if lstm:
+        _rnn_tensor(node, "cx", a["cx"], dt, (2, B, H))
+    bias = a["has_biases"]
+    if not isinstance(bias, bool):
+        raise _bad(node, "has_biases must be a constant bool")
+    weights = a["weights"]
+    per = 4 if bias else 2
+    if not isinstance(weights, list) or len(weights) != 2 * per:
+        raise _bad(node, f"weights must hold {2 * per} tensors for 2 directions, has_biases={bias}")
+    for d, which in enumerate(("forward", "reverse")):
+        w = weights[d * per:(d + 1) * per]
+        _rnn_tensor(node, f"{which} w_ih", w[0], dt, (G, i))
+        _rnn_tensor(node, f"{which} w_hh", w[1], dt, (G, H))
+        if bias:
+            _rnn_tensor(node, f"{which} b_ih", w[2], dt, (G,))
+            _rnn_tensor(node, f"{which} b_hh", w[3], dt, (G,))
+    if name.endswith("_backward.default"):
+        shapes = {"output": (T, B, 2 * H), "workspace": (2, T, B, G if lstm else 5 * H)}
+        if lstm:
+            shapes["cs"] = (2, T, B, H)
+        for n, shape in shapes.items():
+            _rnn_tensor(node, n, a[n], dt, shape)
+        optional = {"grad_output": (T, B, 2 * H), "grad_hy": (2, B, H)}
+        if lstm:
+            optional["grad_cy"] = (2, B, H)
+        for n, shape in optional.items():
+            if a[n] is not None:
+                _rnn_tensor(node, n, a[n], dt, shape)
+
+
 def rnn_stack_static(node, a):
     """reflop.lstm_stack, reflop.gru_stack and their backwards (ADR-078): a
     unidirectional nn.LSTM/GRU of L layers, 2 <= L <= natives.MAX_LAYERS,
@@ -790,6 +849,7 @@ STATIC = {
     "ctc": ctc_static, "foreach_lengths": foreach_lengths_static,
     "fused_optim": fused_optim_static, "dataset_gather": dataset_gather_static, "alloc": alloc_static,
     "sdpa": sdpa_static, "rnn_sequence": rnn_sequence_static, "rnn_stack": rnn_stack_static,
+    "rnn_bidir": rnn_bidir_static,
 }
 
 RUNTIME = {
@@ -812,7 +872,7 @@ KNOWN = set(STATIC) | set(RUNTIME)
 # list lengths. When a node takes a scalar graph input, every other static
 # validator and every precheck runs again at E2 with the bound value
 # (meta.recheck_scalars), because V4 saw only a placeholder.
-SCALAR_FREE = {"foreach_lengths", "fused_optim", "rnn_stack"}
+SCALAR_FREE = {"foreach_lengths", "fused_optim", "rnn_stack", "rnn_bidir"}
 
 
 def _check_opset() -> None:

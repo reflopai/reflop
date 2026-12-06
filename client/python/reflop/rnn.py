@@ -17,9 +17,13 @@ layers side by side inside a CUDA graph. Its dropout between layers uses
 masks the client draws with the same native_dropout calls PyTorch would
 make, so the node draws no random numbers and the masks are the same.
 
-Dropout between layers (outside a stack), the bidirectional concatenation,
-batch_first and the autocast casts stay ordinary recorded ops, in
-PyTorch's order. Packed
+A bidirectional layer is one reflop.lstm_bidir (reflop.gru_bidir) node
+(GH#107): it returns both directions' outputs side by side, and the worker
+can run the two directions at the same time inside a CUDA graph. Servers
+without those ops get one node per direction and a recorded concatenation.
+
+Dropout between layers (outside a stack), batch_first and the autocast
+casts stay ordinary recorded ops, in PyTorch's order. Packed
 sequences, proj_size, empty dimensions, mixed dtypes and servers without
 the ops keep the unrolled path. With create_graph=True the backward
 records the unrolled layer's gradients as ordinary ops, so double backward
@@ -39,6 +43,8 @@ _OPS = {"lstm": ("reflop.lstm.default", "reflop.lstm_backward.default"),
         "gru": ("reflop.gru.default", "reflop.gru_backward.default")}
 _STACK_OPS = {"lstm": ("reflop.lstm_stack.default", "reflop.lstm_stack_backward.default"),
               "gru": ("reflop.gru_stack.default", "reflop.gru_stack_backward.default")}
+_BIDIR_OPS = {"lstm": ("reflop.lstm_bidir.default", "reflop.lstm_bidir_backward.default"),
+              "gru": ("reflop.gru_bidir.default", "reflop.gru_bidir_backward.default")}
 MAX_LAYERS = 16  # reflop_worker.natives.MAX_LAYERS
 _DTYPES = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
 MAX_STEPS = 1 << 20  # reflop_worker.natives.MAX_STEPS
@@ -125,7 +131,19 @@ def call(sess, func, args, kwargs):
         out = out.transpose(0, 1) if batch_first else out
         return (out, hy, cy) if kind == "lstm" else (out, hy)
     hs, cs = [], []
+    bidir_op = dirs == 2 and all(sess.op_enabled(n) for n in _BIDIR_OPS[kind])
     for layer in range(layers):
+        if bidir_op:
+            k = 2 * layer
+            y, hy, cy = _bidir(kind, x, h0[k:k + 2], None if c0 is None else c0[k:k + 2],
+                               params[k * per:(k + 2) * per], has_bias)
+            hs += [hy[0], hy[1]]
+            if kind == "lstm":
+                cs += [cy[0], cy[1]]
+            x = y
+            if p != 0 and train and layer < layers - 1:
+                x = torch.dropout(x, p, train)
+            continue
         outs = []
         for d in range(dirs):
             k = layer * dirs + d
@@ -234,6 +252,82 @@ def _recorded_stack_grads(kind, has_bias, p, masks, inputs, grads):
             hs.append(h)
             inp = torch.ops.aten.native_dropout_backward(y, masks[k], scale) if masks and k < layers - 1 else y
         outs = (y, torch.stack(hs), torch.stack(cs) if kind == "lstm" else None)
+        pairs = [(o, g) for o, g in zip(outs, grads) if g is not None and o is not None]
+        got = torch.autograd.grad([o for o, _ in pairs], [inputs[i] for i in need], [g for _, g in pairs],
+                                  create_graph=True, allow_unused=True)
+    res = [None] * len(inputs)
+    for i, g in zip(need, got):
+        res[i] = g
+    return res
+
+
+def _bidir(kind, x, h0, c0, params, has_bias):
+    """One bidirectional layer as one node: (output (T, B, 2H), hy (2, B, H),
+    cy (2, B, H) or None)."""
+    inputs = (x, h0, c0, *params)
+    if torch.is_grad_enabled() and any(t is not None and t.requires_grad for t in inputs):
+        r = _Bidir.apply(kind, has_bias, x, h0, c0, *params)
+        return r if kind == "lstm" else (r[0], r[1], None)
+    if kind == "lstm":
+        out = op("lstm_bidir")(x, h0, c0, list(params), has_bias)
+        return out[0], out[1], out[2]
+    out = op("gru_bidir")(x, h0, list(params), has_bias)
+    return out[0], out[1], None
+
+
+class _Bidir(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, kind, has_bias, x, h0, c0, *params):
+        lstm = kind == "lstm"
+        params = list(params)
+        if lstm:
+            out, hy, cy, cs, ws = op("lstm_bidir")(x, h0, c0, params, has_bias)
+        else:
+            out, hy, ws = op("gru_bidir")(x, h0, params, has_bias)
+            cy = cs = None
+        ctx.kind, ctx.has_bias, ctx.n = kind, has_bias, len(params)
+        ctx.set_materialize_grads(False)
+        ctx.save_for_backward(x, h0, c0, out, cs, ws, *params)
+        if lstm:
+            return out, hy, cy
+        return out, hy
+
+    @staticmethod
+    def backward(ctx, gout, ghy, gcy=None):
+        x, h0, c0, out, cs, ws, *params = ctx.saved_tensors
+        if gout is None and ghy is None and gcy is None:
+            return (None, None, None, None, None, *([None] * ctx.n))
+        if torch.is_grad_enabled():
+            g = _recorded_bidir_grads(ctx.kind, ctx.has_bias, (x, h0, c0, *params), (gout, ghy, gcy))
+            return (None, None, *g)
+        if ctx.kind == "lstm":
+            gx, gh, gc, gw = op("lstm_bidir_backward")(gout, ghy, gcy, x, h0, c0, params, ctx.has_bias, out, cs,
+                                                       ws)
+        else:
+            gx, gh, gw = op("gru_bidir_backward")(gout, ghy, x, h0, params, ctx.has_bias, out, ws)
+            gc = None
+        return (None, None, gx, gh, gc, *gw)
+
+
+def _recorded_bidir_grads(kind, has_bias, inputs, grads):
+    """create_graph=True: the unrolled layer's gradients, both directions, as
+    recorded ops."""
+    x, h0, c0, *params = inputs
+    per = 4 if has_bias else 2
+    need = [i for i, t in enumerate(inputs) if t is not None and t.requires_grad]
+    with torch.enable_grad():
+        ys, hs, cs = [], [], []
+        for d in range(2):
+            w = params[d * per:(d + 1) * per]
+            b = (w[2], w[3]) if has_bias else (None, None)
+            if kind == "lstm":
+                y, h, c = _unrolled("lstm", (x, h0[d], c0[d], w[0], w[1], *b), d == 1)
+                cs.append(c)
+            else:
+                y, h = _unrolled("gru", (x, h0[d], w[0], w[1], *b), d == 1)
+            ys.append(y)
+            hs.append(h)
+        outs = (torch.cat(ys, 2), torch.stack(hs), torch.stack(cs) if kind == "lstm" else None)
         pairs = [(o, g) for o, g in zip(outs, grads) if g is not None and o is not None]
         got = torch.autograd.grad([o for o, _ in pairs], [inputs[i] for i in need], [g for _, g in pairs],
                                   create_graph=True, allow_unused=True)
@@ -354,10 +448,34 @@ def stack_meta(name, a):
     return e(T, B, i), e(L, B, H), gw
 
 
+def bidir_meta(name, a):
+    lstm = name.startswith("lstm")
+    off = (3 if lstm else 2) if name.endswith("_backward") else 0
+    x, hx = a[off], a[off + 1]
+    weights = a[off + (3 if lstm else 2)]
+    T, B, i = x.shape
+    H = hx.shape[2]
+    G = (4 if lstm else 3) * H
+
+    def e(*shape):
+        return x.new_empty(shape)
+
+    if name == "lstm_bidir":
+        return e(T, B, 2 * H), e(2, B, H), e(2, B, H), e(2, T, B, H), e(2, T, B, G)
+    if name == "gru_bidir":
+        return e(T, B, 2 * H), e(2, B, H), e(2, T, B, 5 * H)
+    gw = [w.new_empty(w.shape) for w in weights]
+    if name == "lstm_bidir_backward":
+        return e(T, B, i), e(2, B, H), e(2, B, H), gw
+    return e(T, B, i), e(2, B, H), gw
+
+
 def meta(name, a):
     """Output shapes of the ops (the worker's are contiguous, input's dtype)."""
     if "stack" in name:
         return stack_meta(name, a)
+    if "bidir" in name:
+        return bidir_meta(name, a)
     lstm = name.startswith("lstm")
     backward = name.endswith("_backward")
     x, hx = (a[3], a[4]) if backward and lstm else (a[2], a[3]) if backward else (a[0], a[1])
@@ -505,10 +623,47 @@ def _ref_stack_backward(lstm, gout, ghy, gcy, x, hx, cx, weights, has_bias, drop
     return dy, torch.stack(gh), flat
 
 
+def _ref_bidir(lstm, x, hx, cx, weights, has_bias):
+    rs = [_ref_lstm(x, hx[d], cx[d], *_layer_ws(weights, has_bias, d), reverse=d == 1) if lstm
+          else _ref_gru(x, hx[d], *_layer_ws(weights, has_bias, d), reverse=d == 1) for d in range(2)]
+    out, hy = torch.cat([rs[0][0], rs[1][0]], 2), torch.stack([rs[0][1], rs[1][1]])
+    if lstm:
+        return out, hy, torch.stack([r[2] for r in rs]), torch.stack([r[3] for r in rs]), torch.stack([r[4] for r in rs])
+    return out, hy, torch.stack([r[2] for r in rs])
+
+
+def _ref_bidir_backward(lstm, gout, ghy, gcy, x, hx, cx, weights, has_bias, out, cs, ws):
+    H = hx.shape[2]
+    gx, gh, gc, gw = 0, [], [], []
+    for d in range(2):
+        w = _layer_ws(weights, has_bias, d)
+        y = out[..., d * H:(d + 1) * H]
+        gy = None if gout is None else gout[..., d * H:(d + 1) * H]
+        if lstm:
+            r = _ref_lstm_backward(gy, None if ghy is None else ghy[d], None if gcy is None else gcy[d], x, hx[d],
+                                   cx[d], w[0], w[1], y, cs[d], ws[d], d == 1)
+            gc.append(r[2])
+            g = list(r[3:])
+        else:
+            r = _ref_gru_backward(gy, None if ghy is None else ghy[d], x, hx[d], w[0], w[1], y, ws[d], d == 1)
+            g = list(r[2:])
+        gx = gx + r[0]
+        gh.append(r[1])
+        gw += g if has_bias else g[:2]
+    if lstm:
+        return gx, torch.stack(gh), torch.stack(gc), gw
+    return gx, torch.stack(gh), gw
+
+
 REFERENCE = {"lstm": _ref_lstm, "lstm_backward": _ref_lstm_backward, "gru": _ref_gru,
              "gru_backward": _ref_gru_backward,
              "lstm_stack": lambda *a: _ref_stack(True, *a),
              "gru_stack": lambda x, hx, *a: _ref_stack(False, x, hx, None, *a),
              "lstm_stack_backward": lambda *a: _ref_stack_backward(True, *a),
              "gru_stack_backward": lambda go, gh, x, hx, w, hb, p, m, out, ys, ws:
-                 _ref_stack_backward(False, go, gh, None, x, hx, None, w, hb, p, m, out, ys, None, ws)}
+                 _ref_stack_backward(False, go, gh, None, x, hx, None, w, hb, p, m, out, ys, None, ws),
+             "lstm_bidir": lambda *a: _ref_bidir(True, *a),
+             "gru_bidir": lambda x, hx, w, hb: _ref_bidir(False, x, hx, None, w, hb),
+             "lstm_bidir_backward": lambda *a: _ref_bidir_backward(True, *a),
+             "gru_bidir_backward": lambda go, gh, x, hx, w, hb, out, ws:
+                 _ref_bidir_backward(False, go, gh, None, x, hx, None, w, hb, out, None, ws)}

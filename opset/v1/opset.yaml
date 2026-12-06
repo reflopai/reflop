@@ -14786,3 +14786,153 @@ ops:
   impl: reflop
   cost: rnn
   since: 1
+- id: 593
+  name: reflop.lstm_bidir.default
+  tier: 2
+  category: rnn
+  capability: rnn_sequence
+  flags:
+  - FUNC
+  - RESTRICTED
+  validator: rnn_bidir
+  devices:
+  - cuda
+  - cpu
+  schema:
+    args:
+    - name: input
+      type: Tensor
+    - name: hx
+      type: Tensor
+    - name: cx
+      type: Tensor
+    - name: weights
+      type: Tensor[]
+    - name: has_biases
+      type: bool
+    returns:
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    text: reflop::lstm_bidir(Tensor input, Tensor hx, Tensor cx, Tensor[] weights, bool has_biases) -> (Tensor, Tensor,
+      Tensor, Tensor, Tensor)
+  impl: reflop
+  cost: rnn
+  since: 1
+- id: 594
+  name: reflop.lstm_bidir_backward.default
+  tier: 2
+  category: rnn
+  capability: rnn_sequence
+  flags:
+  - FUNC
+  - RESTRICTED
+  validator: rnn_bidir
+  devices:
+  - cuda
+  - cpu
+  schema:
+    args:
+    - name: grad_output
+      type: Tensor?
+    - name: grad_hy
+      type: Tensor?
+    - name: grad_cy
+      type: Tensor?
+    - name: input
+      type: Tensor
+    - name: hx
+      type: Tensor
+    - name: cx
+      type: Tensor
+    - name: weights
+      type: Tensor[]
+    - name: has_biases
+      type: bool
+    - name: output
+      type: Tensor
+    - name: cs
+      type: Tensor
+    - name: workspace
+      type: Tensor
+    returns:
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor[]
+    text: reflop::lstm_bidir_backward(Tensor? grad_output, Tensor? grad_hy, Tensor? grad_cy, Tensor input, Tensor hx, Tensor
+      cx, Tensor[] weights, bool has_biases, Tensor output, Tensor cs, Tensor workspace) -> (Tensor, Tensor, Tensor, Tensor[])
+  impl: reflop
+  cost: rnn
+  since: 1
+- id: 595
+  name: reflop.gru_bidir.default
+  tier: 2
+  category: rnn
+  capability: rnn_sequence
+  flags:
+  - FUNC
+  - RESTRICTED
+  validator: rnn_bidir
+  devices:
+  - cuda
+  - cpu
+  schema:
+    args:
+    - name: input
+      type: Tensor
+    - name: hx
+      type: Tensor
+    - name: weights
+      type: Tensor[]
+    - name: has_biases
+      type: bool
+    returns:
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor
+    text: reflop::gru_bidir(Tensor input, Tensor hx, Tensor[] weights, bool has_biases) -> (Tensor, Tensor, Tensor)
+  impl: reflop
+  cost: rnn
+  since: 1
+- id: 596
+  name: reflop.gru_bidir_backward.default
+  tier: 2
+  category: rnn
+  capability: rnn_sequence
+  flags:
+  - FUNC
+  - RESTRICTED
+  validator: rnn_bidir
+  devices:
+  - cuda
+  - cpu
+  schema:
+    args:
+    - name: grad_output
+      type: Tensor?
+    - name: grad_hy
+      type: Tensor?
+    - name: input
+      type: Tensor
+    - name: hx
+      type: Tensor
+    - name: weights
+      type: Tensor[]
+    - name: has_biases
+      type: bool
+    - name: output
+      type: Tensor
+    - name: workspace
+      type: Tensor
+    returns:
+    - type: Tensor
+    - type: Tensor
+    - type: Tensor[]
+    text: reflop::gru_bidir_backward(Tensor? grad_output, Tensor? grad_hy, Tensor input, Tensor hx, Tensor[] weights, bool
+      has_biases, Tensor output, Tensor workspace) -> (Tensor, Tensor, Tensor[])
+  impl: reflop
+  cost: rnn
+  since: 1

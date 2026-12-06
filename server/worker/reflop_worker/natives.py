@@ -288,8 +288,10 @@ RNN_CELL_OPS = ("aten._thnn_fused_lstm_cell.default", "aten._thnn_fused_lstm_cel
 RNN_DTYPES = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
 STACK_OPS = ("reflop.lstm_stack.default", "reflop.lstm_stack_backward.default", "reflop.gru_stack.default",
              "reflop.gru_stack_backward.default")
+BIDIR_OPS = ("reflop.lstm_bidir.default", "reflop.lstm_bidir_backward.default", "reflop.gru_bidir.default",
+             "reflop.gru_bidir_backward.default")
 SEQUENCE_OPS = ("reflop.lstm.default", "reflop.lstm_backward.default", "reflop.gru.default",
-                "reflop.gru_backward.default", *STACK_OPS)
+                "reflop.gru_backward.default", *STACK_OPS, *BIDIR_OPS)
 # The loop runs in the worker's Python, one iteration per timestep. An
 # unrolled layer needs a few nodes per step, so a graph could not hold more
 # than ~max_nodes / 30 steps (1,000,000 nodes by default); this is that
@@ -608,13 +610,17 @@ def prepare_streams(device, n: int, avoid=()) -> None:
 
 
 def stack_layers(prog) -> int:
-    """The most layers of any stack node in a program (0 without one)."""
+    """The streams the program's recurrent nodes run on side by side inside a
+    capture: the most layers of any stack node, 2 for a bidirectional layer
+    (its two directions), 0 without either."""
     n = 0
     for node in prog.nodes:
         if node.op.name in STACK_OPS:
             hx = node.args[4 if node.op.name.startswith("reflop.lstm") else 3] \
                 if node.op.name.endswith("_backward.default") else node.args[1]
             n = max(n, prog.metas[hx].shape[0])
+        elif node.op.name in BIDIR_OPS:
+            n = max(n, 2)
     return n
 
 
@@ -789,6 +795,104 @@ def gru_stack_backward(grad_output, grad_hy, input, hx, weights, has_biases, dro
                            workspace.contiguous())
 
 
+# ---------------------------------------------------------------- bidirectional layers (GH#107)
+#
+# reflop.lstm_bidir / reflop.gru_bidir run both directions of one
+# bidirectional layer as one node, each direction exactly as reflop.lstm/gru
+# runs it, so the results are those of the two per-direction nodes and the
+# concatenation the client recorded before. Inside a CUDA graph's capture
+# the reverse direction runs on a side stream next to the forward one (the
+# directions are independent); every other execute runs them one after the
+# other on the current stream, with the same kernels on the same data.
+
+
+def _both(t, run):
+    """[run(0), run(1)]: the forward and the reverse direction. With a side
+    stream, run(1) runs on it; it first waits for the current stream, and the
+    current stream waits for it before this returns. Everything run(d) makes
+    it also drops, or returns; what it reads stays referenced by the caller
+    until this returns (see _pipeline)."""
+    streams = _streams(t, 2)
+    if streams is None:
+        return [run(0), run(1)]
+    main, side = streams
+    side.wait_stream(main)
+    with torch.cuda.stream(side):
+        r1 = run(1)
+    r0 = run(0)
+    main.wait_stream(side)
+    return [r0, r1]
+
+
+def _bidir_forward(lstm_, x, hx, cx, weights, has_biases):
+    T, B = x.shape[0], x.shape[1]
+    H = hx.shape[2]
+    # Each direction stacks its steps' states straight into its half of
+    # these (made here, on the current stream, and returned).
+    ws = x.new_empty((2, T, B, (4 if lstm_ else 5) * H))
+    cs = x.new_empty((2, T, B, H)) if lstm_ else None
+
+    def run(d):
+        w_ih, w_hh, b_ih, b_hh = _layer_weights(weights, has_biases, d)
+        f = _Fwd(lstm_, hx[d], cx[d] if lstm_ else None, w_ih, w_hh, b_ih, b_hh, T, d == 1)
+        f.project_all(x)
+        f.chunk(0, T)
+        torch.stack(f.ws, out=ws[d])
+        if lstm_:
+            torch.stack(f.cs, out=cs[d])
+        return torch.stack(f.ys), f.h, f.c
+
+    r = _both(x, run)
+    output = torch.cat([r[0][0], r[1][0]], 2)
+    hy = torch.stack([r[0][1], r[1][1]])
+    if lstm_:
+        return output, hy, torch.stack([r[0][2], r[1][2]]), cs, ws
+    return output, hy, ws
+
+
+def _bidir_backward(lstm_, grad_output, grad_hy, grad_cy, x, hx, cx, weights, has_biases, output, cs, ws):
+    H = hx.shape[2]
+
+    def run(d):
+        w_ih, w_hh, _, _ = _layer_weights(weights, has_biases, d)
+        part = slice(d * H, (d + 1) * H)
+        y = output[..., part].contiguous()
+        gy = None if grad_output is None else grad_output[..., part].contiguous()
+        dx, b = _layer_backward(lstm_, gy, None if grad_hy is None else grad_hy[d],
+                                None if grad_cy is None else grad_cy[d], x, hx[d], cx[d] if lstm_ else None,
+                                w_ih, w_hh, y, cs[d] if lstm_ else None, ws[d], d == 1)
+        return dx, b.hx_grad(), b.gc, b.weight_grads(x, y)
+
+    r = _both(x, run)
+    gx = r[0][0] + r[1][0]
+    ghx = torch.stack([r[0][1], r[1][1]])
+    gw = []
+    for d in range(2):
+        gw += list(r[d][3]) if has_biases else list(r[d][3][:2])
+    if lstm_:
+        return gx, ghx, torch.stack([r[0][2], r[1][2]]), gw
+    return gx, ghx, gw
+
+
+def lstm_bidir(input, hx, cx, weights, has_biases):
+    return _bidir_forward(True, input.contiguous(), hx.contiguous(), cx.contiguous(), _cl(weights), has_biases)
+
+
+def lstm_bidir_backward(grad_output, grad_hy, grad_cy, input, hx, cx, weights, has_biases, output, cs, workspace):
+    return _bidir_backward(True, _c(grad_output), _c(grad_hy), _c(grad_cy), input.contiguous(), hx.contiguous(),
+                           cx.contiguous(), _cl(weights), has_biases, output.contiguous(), cs.contiguous(),
+                           workspace.contiguous())
+
+
+def gru_bidir(input, hx, weights, has_biases):
+    return _bidir_forward(False, input.contiguous(), hx.contiguous(), None, _cl(weights), has_biases)
+
+
+def gru_bidir_backward(grad_output, grad_hy, input, hx, weights, has_biases, output, workspace):
+    return _bidir_backward(False, _c(grad_output), _c(grad_hy), None, input.contiguous(), hx.contiguous(), None,
+                           _cl(weights), has_biases, output.contiguous(), None, workspace.contiguous())
+
+
 IMPL = {
     "dataset_gather": dataset_gather, "bounds_check": bounds_check, "nonzero_count": nonzero_count,
     "mask_count": mask_count, "randperm_seeded": randperm_seeded, "fused_adam": fused_adam,
@@ -798,6 +902,8 @@ IMPL = {
     "lstm": lstm, "lstm_backward": lstm_backward, "gru": gru, "gru_backward": gru_backward,
     "lstm_stack": lstm_stack, "lstm_stack_backward": lstm_stack_backward, "gru_stack": gru_stack,
     "gru_stack_backward": gru_stack_backward,
+    "lstm_bidir": lstm_bidir, "lstm_bidir_backward": lstm_bidir_backward, "gru_bidir": gru_bidir,
+    "gru_bidir_backward": gru_bidir_backward,
 }
 
 
@@ -878,7 +984,33 @@ def meta(name: str, pos, kw):
     # Checked by validators.rnn_stack_static first.
     if short in ("lstm_stack", "gru_stack", "lstm_stack_backward", "gru_stack_backward"):
         return stack_meta(short, a)
+    # Checked by validators.rnn_bidir_static first.
+    if short in ("lstm_bidir", "gru_bidir", "lstm_bidir_backward", "gru_bidir_backward"):
+        return bidir_meta(short, a)
     raise NotImplementedError(name)
+
+
+def bidir_meta(short, a):
+    """Output metas of the bidirectional ops (contiguous, the input's dtype)."""
+    lstm_ = short.startswith("lstm")
+    off = (3 if lstm_ else 2) if short.endswith("_backward") else 0
+    x, hx = a[off], a[off + 1]
+    weights = a[off + (3 if lstm_ else 2)]
+    T, B, i = x.shape
+    H = hx.shape[2]
+    G = (4 if lstm_ else 3) * H
+
+    def e(*shape):
+        return torch.empty(shape, dtype=x.dtype, device="meta")
+
+    if short == "lstm_bidir":
+        return e(T, B, 2 * H), e(2, B, H), e(2, B, H), e(2, T, B, H), e(2, T, B, G)
+    if short == "gru_bidir":
+        return e(T, B, 2 * H), e(2, B, H), e(2, T, B, 5 * H)
+    gw = [torch.empty(w.shape, dtype=x.dtype, device="meta") for w in weights]
+    if short == "lstm_bidir_backward":
+        return e(T, B, i), e(2, B, H), e(2, B, H), gw
+    return e(T, B, i), e(2, B, H), gw
 
 
 def stack_meta(short, a):

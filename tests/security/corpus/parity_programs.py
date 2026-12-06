@@ -440,6 +440,28 @@ def DIRECT():
             else:
                 out += [Call("reflop.gru_stack.default", [x, hL, w, bias, p_, m_]),
                         Call("reflop.gru_stack_backward.default", [gy, None, x, hL, w, bias, p_, m_, y, yL, wsL])]
+    # reflop.lstm_bidir/gru_bidir(_backward) (GH#107): one bidirectional
+    # layer, with and without biases, output gradients given or None.
+    h2, c2 = _g(2, B_, H_, seed=60), _g(2, B_, H_, seed=61)
+    y2, gy2 = _g(T_, B_, 2 * H_, seed=62), _g(T_, B_, 2 * H_, seed=63)
+    for G, cell in ((4, "lstm"), (3, "gru")):
+        ws2 = _g(2, T_, B_, (G if cell == "lstm" else 5) * H_, seed=64).sigmoid()
+        cs2 = _g(2, T_, B_, H_, seed=65)
+        for bias in (True, False):
+            w = []
+            for d in range(2):
+                w += [_g(G * H_, I_, seed=70 + d), _g(G * H_, H_, seed=72 + d)]
+                if bias:
+                    w += [_g(G * H_, seed=74 + d), _g(G * H_, seed=76 + d)]
+            if cell == "lstm":
+                out += [Call("reflop.lstm_bidir.default", [x, h2, c2, w, bias]),
+                        Call("reflop.lstm_bidir_backward.default", [gy2, h2, c2, x, h2, c2, w, bias, y2, cs2, ws2]),
+                        Call("reflop.lstm_bidir_backward.default", [None, None, None, x, h2, c2, w, bias, y2, cs2,
+                                                                    ws2])]
+            else:
+                out += [Call("reflop.gru_bidir.default", [x, h2, w, bias]),
+                        Call("reflop.gru_bidir_backward.default", [gy2, h2, x, h2, w, bias, y2, ws2]),
+                        Call("reflop.gru_bidir_backward.default", [gy2, None, x, h2, w, bias, y2, ws2])]
     # Composites the client sends whole (GH#87): PyTorch decomposes them
     # before the dispatcher, so no program records them.
     xp, y, y2, vv = _g(2, 3, 6), _g(3, 4), _g(3, 4, seed=1), _g(4, seed=2)

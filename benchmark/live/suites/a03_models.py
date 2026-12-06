@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""a03 model zoo correctness: 10 workloads trained from one init on the local CPU (reference), the server GPU and
+"""a03 model zoo correctness: 11 workloads trained from one init on the local CPU (reference), the server GPU and
 the server CPU; drift judged against a 1e-6 weight-perturbation baseline. Plus training-feature compatibility:
 activation checkpointing, clipping, hooks, accumulation, custom autograd, eval mode, DataLoader workers,
 torch.compile / TorchScript / torch.save boundaries."""
@@ -234,7 +234,8 @@ def main():
     s = Suite("a03_models", __doc__.splitlines()[0])
     for tname, mk in (("gpu", lambda: reflop.device(0)), ("cpu", lambda: reflop.device(1, kind="cpu"))):
         dev = mk()
-        names = wl.ALL if tname == "gpu" else ["mlp", "cnn", "gpt", "lstm", "gru", "attn", "lora", "autoenc", "unet"]
+        names = wl.ALL if tname == "gpu" else ["mlp", "cnn", "gpt", "lstm", "gru", "bilstm", "attn", "lora", "autoenc",
+                                             "unet"]
         for n in names:
             s.case(f"{tname}/train/{n}", compare, n, dev, timeout=900)
         for fn in (activation_checkpointing, clip_hooks_accumulation, custom_autograd, eval_mode_dropout_bn,

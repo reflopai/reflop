@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A bidirectional LSTM or GRU layer is one operation (`reflop.lstm_bidir`,
+  `reflop.gru_bidir`), and inside a captured step's CUDA graph its two
+  directions run at the same time. Captured training of a bidirectional
+  classifier took 29-42 % less time per step at batch 8 and 32 and 8-14 %
+  at batch 128, for 24-150 MiB more graph memory. Update both the daemon
+  and the client; either one alone keeps one operation per direction
+  (ADR-098).
 - Captured training steps that read their batch from a dataset now get
   CUDA graph replay, as ADR-076 meant: a bug turned every such program
   off. In the worker, a 35-node program reading a resident dataset went

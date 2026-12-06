@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""b01 training throughput matrix on the reflop GPU (and a server-CPU subset): 10 workloads x batch {8,32,128} x
+"""b01 training throughput matrix on the reflop GPU (and a server-CPU subset): 11 workloads x batch {8,32,128} x
 eager/capture x resident/upload inputs; ms/step, samples/s, bytes up/down and graph registrations per step.
 The native-CUDA counterpart (b02) runs the same workloads.py on the Owner."""
 
