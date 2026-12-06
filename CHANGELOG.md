@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- reflopd and libreflop are built with Go 1.27.4 (was 1.27.3), which fixes
+  GO-2026-6859 in `net/http`. reflopd runs no HTTP server, so the bug could
+  not be reached, but released binaries no longer carry the flagged
+  standard library.
 - `reflopd audit`, `status` and `top` drop control characters, line breaks
   and Unicode bidirectional controls from what they print. Audit records
   carry text that Guest requests shape (a worker's error message, for one),
