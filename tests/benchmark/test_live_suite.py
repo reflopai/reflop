@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
+import stat
 import sys
 from pathlib import Path
 
@@ -55,7 +57,11 @@ def live(tmp_path, monkeypatch):
 PRIVATE = {"server": "myowner-box", "ssh": "myowner", "ip4": "100.64.12.34", "lan": "192.168.7.9",
            "ip6": "fd7a:115c:a1e0::12", "uuid": "gpu-0a1b2c3d-1111-2222-3333-444455556666",
            "mac_home": "/Users/somebody/proj", "linux_home": "/home/someone/.local/share/reflop/runtime/cu1/python",
-           "tmp": "/tmp/build-1000/-home-someone-proj/x"}
+           "tmp": "/tmp/build-1000/-home-someone-proj/x",
+           "ssh_key": "AAAAC3NzaC1lZDI1NTE5AAAAIPa9pkafn3eM+om8wtjnU9ucFakeFakeFakeFakeFake",
+           "invite": "reflop1-AbCd.EfGh_1234~xyz", "magicdns": "owner-box.tail12ab.ts.net",
+           "short_uuid": "gpu-9f8e7d6c-5b4a", "root_home": "/root/.local/share/reflop",
+           "win_home": "C:\\Users\\winperson\\proj", "guest_host": "guestbox-17"}
 
 
 def fake_run(d: Path):
@@ -72,7 +78,10 @@ def fake_run(d: Path):
            "suites": [{"suite": "a01_cli", "exit_code": 0, "seconds": 1.0, "counts": {"pass": 1}}]}
     (d / "run.json").write_text(json.dumps(run))
     detail = (f"paired with {PRIVATE['ssh']} via {PRIVATE['ip6']} on {PRIVATE['uuid']} at 12:34:56; "
-              f"File \"{PRIVATE['mac_home']}/x.py\"; key in {PRIVATE['tmp']}; e2e-alice ok; torch 2.15.0")
+              f"File \"{PRIVATE['mac_home']}/x.py\"; key in {PRIVATE['tmp']}; e2e-alice ok; torch 2.15.0; "
+              f"ssh-ed25519 {PRIVATE['ssh_key']} me@{PRIVATE['guest_host']}; invite {PRIVATE['invite']}; "
+              f"via {PRIVATE['magicdns']}; {PRIVATE['short_uuid']}…; {PRIVATE['root_home']}/x; "
+              f"{PRIVATE['win_home']}\\y.py")
     (d / "a01_cli.json").write_text(json.dumps({"suite": "a01_cli", "description": "a01", "meta": {},
                                                 "cases": [{"id": "c", "status": "pass", "detail": detail}],
                                                 "metrics": []}))
@@ -80,7 +89,9 @@ def fake_run(d: Path):
     (d / "logs" / "owner_commands.log").write_text(PRIVATE["ip4"])
 
 
-def test_sanitize_removes_what_a_run_records(live, tmp_path):
+def test_sanitize_removes_what_a_run_records(live, tmp_path, monkeypatch):
+    # The sanitizer runs on the Guest that ran the suite: its host name is private too.
+    monkeypatch.setattr(live.sanitize.socket, "gethostname", lambda: PRIVATE["guest_host"] + ".local")
     fake_run(tmp_path / "raw")
     live.sanitize.sanitize_run(tmp_path / "raw", tmp_path / "pub")
     text = "".join(f.read_text() for f in (tmp_path / "pub").rglob("*") if f.is_file())
@@ -91,12 +102,23 @@ def test_sanitize_removes_what_a_run_records(live, tmp_path):
     assert live.sanitize.check([tmp_path / "pub"]) == 0
     # What is not private stays readable.
     for keep in ("e2e-alice", "12:34:56", "2.15.0", "9.9.9", '"tailscale_path":"direct"', '"ping_ms":{"avg":3.2}',
-                 '"interface":"en0"'):
+                 '"interface":"en0"', "ssh-ed25519 <key>", "reflop1-<invite>", "<host>.ts.net"):
         assert keep in text, keep
     assert live.sanitize.check([tmp_path / "raw"]) == 1
 
 
-@pytest.mark.parametrize("name", [r[0] for r in REPORTS])
+@pytest.mark.parametrize("what", ["ssh_key", "invite", "magicdns", "short_uuid", "root_home", "win_home"])
+def test_check_finds_each_kind_of_private_data(live, tmp_path, what):
+    # In any text file, not only .json/.md: a report can carry SVG figures and notes.
+    f = tmp_path / "figure.svg"
+    f.write_text(f"<svg><text>ssh-ed25519 {PRIVATE[what]}</text></svg>" if what == "ssh_key"
+                 else f"<svg><text>{PRIVATE[what]}</text></svg>")
+    assert live.sanitize.check([tmp_path]) == 1
+    f.write_text(live.sanitize.scrub(f.read_text(), []))
+    assert live.sanitize.check([tmp_path]) == 0
+
+
+@pytest.mark.parametrize("name", sorted(p.name for p in (BENCH / "report").iterdir() if p.is_dir()))
 def test_published_report_is_clean(live, name):
     assert live.sanitize.check([BENCH / "report" / name]) == 0
 
@@ -133,6 +155,126 @@ def test_owner_guards(live, monkeypatch, tmp_path):
         o.local_home()
     monkeypatch.setenv("E2E_OWNER_HOME", str(tmp_path / "owner"))
     assert o.local_home() == str((tmp_path / "owner").resolve())
+
+
+SID = "0123456789abcdef0123456789abcdef"
+
+
+def test_worker_kills_need_a_full_session_id(live, monkeypatch):
+    # An empty or short id used to glob "$CG"/workers/<id>*: with "" that is every worker of the reflopd.
+    o = live.owner
+    ran = []
+    monkeypatch.setattr(o, "run", lambda cmd, **kw: ran.append(cmd) or o.subprocess.CompletedProcess(cmd, 0, "", ""))
+    monkeypatch.setattr(o, "sessions", lambda: [{"session": SID[:8], "identity": "guest"}])
+    for bad in ("", "0123", SID[:31], SID + "0", "*", SID[:30] + "/."):
+        with pytest.raises(RuntimeError, match="full session id"):
+            o.kill_worker(bad)
+        with pytest.raises(RuntimeError, match="full session id"):
+            o.worker_pids(bad)
+    assert ran == []
+    o.kill_worker(SID.upper())
+    o.worker_pids(SID)
+    assert all(f'"$CG"/workers/{SID}/cgroup.procs' in c and "*" not in c for c in ran)
+    # A target too short to be a session id is refused even when every session is ours (local mode).
+    with pytest.raises(RuntimeError, match="too short"):
+        o.check_target("")
+
+
+def test_local_mode_never_defaults_to_the_live_cgroup(live, monkeypatch):
+    assert "reflopd.service" in live.owner.PRE
+    monkeypatch.setenv("E2E_LOCAL", "1")
+    o = importlib.reload(live.owner)
+    assert "reflopd.service" not in o.PRE and 'CG="${E2E_OWNER_CGROUP:-}"' in o.PRE
+
+
+def test_owner_files_go_to_a_private_directory(live, monkeypatch, tmp_path):
+    # A shared, predictable /tmp/reflop-e2e let another local user plant code that runs as the Owner.
+    monkeypatch.setenv("E2E_LOCAL", "1")
+    monkeypatch.setenv("E2E_OWNER_HOME", str(tmp_path / "owner"))
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    o = importlib.reload(live.owner)
+    src = tmp_path / "native_bench.py"
+    src.write_text("print(1)\n")
+    remote = Path(o.push(str(src)))
+    d = remote.parent
+    assert d.parent == tmp_path and d.name.startswith("reflop-e2e.") and d.name != "reflop-e2e"
+    assert stat.S_IMODE(d.stat().st_mode) == 0o700 and d.stat().st_uid == os.getuid()
+    assert remote.read_text() == "print(1)\n"
+    assert Path(o.push(str(src))).parent == d          # one directory per process
+    o._remove_remote_dir()
+    assert not d.exists()
+
+
+def _pair(monkeypatch, home: Path, **fingerprints):
+    from reflop.config import ClientConfig, ServerEntry
+
+    monkeypatch.setenv("REFLOP_CLIENT_HOME", str(home))
+    cfg = ClientConfig(default=next(iter(fingerprints)))
+    for name, fp in fingerprints.items():
+        cfg.servers[name] = ServerEntry(name=name, transport="tls", addresses=["127.0.0.1:7471"], fingerprint=fp,
+                                        identity="guest")
+    cfg.save()
+
+
+def test_local_mode_guest_must_use_the_throwaway_daemon(live, monkeypatch, tmp_path):
+    pytest.importorskip("reflop")
+    monkeypatch.setenv("E2E_LOCAL", "1")
+    monkeypatch.setenv("E2E_OWNER_HOME", str(tmp_path / "owner"))
+    monkeypatch.delenv("REFLOP_SERVER", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    o = importlib.reload(live.owner)
+    throwaway, live_key = "a" * 64, "b" * 64
+    status = {"fingerprint": throwaway}
+    monkeypatch.setattr(o, "_argv", lambda cmd: [sys.executable, "-c", f"print({json.dumps(status)!r})"])
+    # No client home, or the default one: refused before any Guest traffic.
+    monkeypatch.delenv("REFLOP_CLIENT_HOME", raising=False)
+    with pytest.raises(RuntimeError, match="REFLOP_CLIENT_HOME"):
+        o.check_local_guest()
+    monkeypatch.setenv("REFLOP_CLIENT_HOME", str(tmp_path / "xdg" / "reflop"))
+    with pytest.raises(RuntimeError, match="REFLOP_CLIENT_HOME"):
+        o.check_local_guest()
+    # A throwaway home that still holds a pairing with another daemon (the live one).
+    _pair(monkeypatch, tmp_path / "client", e2e=throwaway, workstation=live_key)
+    with pytest.raises(RuntimeError, match="workstation"):
+        o.check_local_guest()
+    _pair(monkeypatch, tmp_path / "client2", workstation=live_key)
+    with pytest.raises(RuntimeError, match="the one under test"):
+        o.check_local_guest()
+    # Only the throwaway daemon: allowed.
+    _pair(monkeypatch, tmp_path / "client3", e2e=throwaway)
+    o.check_local_guest()
+    # The daemon is not running: its key cannot be read, so nothing proves the pairing is it.
+    status.clear()
+    with pytest.raises(RuntimeError, match="cannot read the key"):
+        o.check_local_guest()
+    # Not local mode: no check.
+    monkeypatch.delenv("E2E_LOCAL")
+    importlib.reload(live.owner).check_local_guest()
+
+
+def test_a10_removes_the_key_file_it_wrote(live, monkeypatch, tmp_path):
+    pytest.importorskip("reflop")
+    import live.suites.a10_capi as a10
+
+    monkeypatch.setenv("REFLOP_CLIENT_HOME", str(tmp_path / "client"))
+    key = tmp_path / "client" / "id_ed25519"
+    assert a10.key_path() == key
+
+    def cases(s):
+        key.parent.mkdir(exist_ok=True)
+        key.write_text("PRIVATE")
+        raise RuntimeError("a case crashed")
+
+    monkeypatch.setattr(a10, "cases", cases)
+    with pytest.raises(RuntimeError):
+        a10.main()
+    assert not key.exists()
+    # A key file that was there before the suite is the user's: left alone.
+    key.write_text("PRIVATE")
+    monkeypatch.setattr(a10, "cases", lambda s: None)
+    with pytest.raises(SystemExit):
+        a10.main()
+    assert key.read_text() == "PRIVATE"
 
 
 def test_guest_identity_is_configurable(live, monkeypatch):

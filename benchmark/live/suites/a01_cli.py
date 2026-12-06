@@ -103,7 +103,9 @@ def key_cmds():
     check(r.returncode == 0 and r.stdout.strip(), r.stderr)
     r2 = cli("key", "--ssh")
     check(r2.returncode == 0 and r2.stdout.startswith("ssh-ed25519 "), r2.stdout)
-    return r2.stdout.strip()[:60] + "…"
+    # The key's type and size only: the key itself is a stable identifier of the Guest, and results get published.
+    typ, blob = (r2.stdout.split() + ["", ""])[:2]
+    return f"{typ}, {len(blob)} base64 characters"
 
 
 def servers_list():

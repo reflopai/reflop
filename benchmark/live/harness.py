@@ -77,6 +77,7 @@ class Suite:
         self.metrics: list[dict] = []
         self.t0 = time.time()
         self.meta = {"started": time.strftime("%Y-%m-%dT%H:%M:%S"), "quick": QUICK}
+        guard_local(name)
         print(f"== {name}: {description}", flush=True)
 
     def case(self, cid: str, fn, *a, timeout: float | None = None, **kw):
@@ -134,6 +135,20 @@ class Suite:
         n = {s: sum(c["status"] == s for c in self.cases) for s in ("pass", "fail", "skip", "xfail")}
         print(f"== {self.name}: {n} in {round(time.time() - self.t0)} s", flush=True)
         sys.exit(1 if bad else 0)
+
+
+def guard_local(what: str):
+    """With E2E_LOCAL=1, exit before any Guest traffic unless the Guest side uses only the throwaway daemon
+    (owner.check_local_guest): a suite run on its own gets the same check as run_full.sh."""
+    if os.environ.get("E2E_LOCAL") != "1":
+        return
+    from live import owner
+
+    try:
+        owner.check_local_guest()
+    except RuntimeError as e:
+        print(f"refusing to run {what}: {e}", file=sys.stderr, flush=True)
+        sys.exit(2)
 
 
 def _with_timeout(fn, timeout, *a, **kw):
