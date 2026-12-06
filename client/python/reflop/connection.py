@@ -15,9 +15,13 @@ import os
 import sys
 import threading
 from concurrent.futures import Future
+from typing import TYPE_CHECKING
 
 from ._pb import compute_pb2 as cpb
 from .errors import OutOfMemoryError, ReflopError, ReflopRemoteError, SessionLostError, sanitize
+
+if TYPE_CHECKING:
+    import torch
 
 
 def _err(e: cpb.Error) -> ReflopRemoteError:
@@ -27,6 +31,30 @@ def _err(e: cpb.Error) -> ReflopRemoteError:
     elif e.code == cpb.ERROR_SESSION_LOST:
         r.__class__ = SessionLostError
     return r
+
+
+MAX_DIMS = 64
+
+
+def server_meta(meta) -> tuple[torch.dtype, tuple[int, ...], int]:
+    """The dtype, shape and byte size of a TensorMeta the server sent.
+
+    Raises ReflopError, never KeyError or a torch error, for what no tensor
+    can have: an unknown dtype, a negative dimension or too many of them."""
+    from .trace import PB_TO_DTYPE
+
+    dt = PB_TO_DTYPE.get(meta.dtype)
+    if dt is None:
+        raise ReflopError("the server sent a tensor with an unknown dtype")
+    shape = tuple(int(d) for d in meta.shape)
+    if len(shape) > MAX_DIMS:
+        raise ReflopError(f"the server sent a tensor with {len(shape)} dimensions")
+    n = 1
+    for d in shape:
+        if d < 0:
+            raise ReflopError("the server sent a tensor with a negative dimension")
+        n *= d
+    return dt, shape, n * dt.itemsize
 
 
 class _StreamCheck:
@@ -47,17 +75,7 @@ class _StreamCheck:
 
     @staticmethod
     def _nbytes(meta) -> int:
-        from .trace import PB_TO_DTYPE
-
-        dt = PB_TO_DTYPE.get(meta.dtype)
-        if dt is None:
-            raise ReflopError("the server sent a tensor with an unknown dtype")
-        n = 1
-        for d in meta.shape:
-            if d < 0:
-                raise ReflopError("the server sent a tensor with a negative dimension")
-            n *= d
-        return n * dt.itemsize
+        return server_meta(meta)[2]
 
     def add(self, env: cpb.Envelope) -> None:
         if env.WhichOneof("body") != "fetch_chunk":

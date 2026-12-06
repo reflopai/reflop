@@ -304,6 +304,16 @@ It first waits up to 5 seconds for requests still running on the server.
 Messages from the server are stripped of terminal control sequences before you
 see them.
 
+Values the server sends back are checked before you get them. Each one must
+carry exactly the bytes its dtype and shape need, and have the dtype and
+shape your program computed for it; a snapshot's or a recovered session's
+list of tensors must match its names. Otherwise the read raises
+`reflop.ReflopError` ("the server returned a float32[4] tensor where this
+client expects bool[4]..."). A server in good order never fails these checks.
+The message asks for a newer reflopd, because an Owner's daemon older than
+your client can compute an operation's result type the way it did before a
+fix.
+
 ## Datasets
 
 Decode images, tokenize text, and resize on your machine. Upload the resulting

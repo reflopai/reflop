@@ -558,20 +558,24 @@ def save(name: str, obj) -> int:
 
 def load(name: str, sess) -> dict:
     """Load the named snapshot into new reflop tensors: {key: tensor}."""
+    from .connection import server_meta
     from .tensor import RemoteTensor, Storage
-    from .trace import HANDLE, PB_TO_DTYPE, Value
+    from .trace import HANDLE, Value
 
     _need_snapshots(sess)
     desc = sess.conn.call(cpb.Envelope(describe_snapshot=cpb.DescribeSnapshot(name=name)), timeout=60).snapshot_description
     keys = list(desc.keys)
+    if len(desc.metas) != len(keys) or len(set(keys)) != len(keys):
+        raise ReflopError(f"the server's description of snapshot {sanitize(name, 64)!r} does not match its keys")
+    metas = [server_meta(m) for m in desc.metas]
     handles = [sess.new_handle() for _ in keys]
     with sess.lock:
         sess.flush()
         sess.conn.call(cpb.Envelope(restore=cpb.Restore(name=name, keys=keys, handles=handles)), timeout=None)
         sess.raise_async()
     out = {}
-    for k, h, m in zip(keys, handles, desc.metas):
-        meta = torch.empty(tuple(m.shape), dtype=PB_TO_DTYPE[m.dtype], device="meta")
+    for k, h, (dt, shape, _) in zip(keys, handles, metas, strict=True):
+        meta = torch.empty(shape, dtype=dt, device="meta")
         st = Storage(sess, meta, Value(HANDLE, meta, handle=h))
         out[k] = RemoteTensor(meta, st)
     return out
