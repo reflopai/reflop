@@ -205,6 +205,45 @@ def test_freeing_an_input_read_in_place_drops_the_graph(keep):
     assert e.graph is None and not e.stable
 
 
+def test_rebinding_an_input_read_in_place_drops_the_graph(keep):
+    # KIND_REBIND points the handle at a new tensor: the graph must not keep
+    # the old one alive until its program happens to run again.
+    sess = gsess()
+    h = _embedding_program(sess)
+    table = torch.randn(10, 4)
+    up = cpb.UploadTensor(handle=b"\x01" * 16, meta=meta(F32, (10, 4)), final=True)
+    from reflop_worker.safetensors import tensor_bytes
+
+    up.data = tensor_bytes(table)
+    call(sess, cpb.Envelope(request_id=3, upload_tensor=up))
+    for k in range(10):
+        ex = cpb.Execute(graph_hash=h)
+        ex.bindings.append(cpb.Binding(handle=b"\x01" * 16))
+        ex.bindings.append(tensor_binding(torch.tensor([k % 10, 1, 2, 3, 4, 5])))
+        ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_RETURN))
+        call(sess, cpb.Envelope(request_id=2, execute=ex))
+    e = sess.graphs.e[h]
+    assert e.state == cudagraphs.GRAPH and 0 in e.stable
+    old = sess.handles.t[b"\x01" * 16]
+    g = graph(sess, [(F32, (10, 4))], [("aten.mul.Scalar", [tin(0), gpb.Arg(f=0.5)])], [(F32, (10, 4))])
+    h2 = register(sess, g).graph_registered.graph_hash
+    ex = cpb.Execute(graph_hash=h2)
+    ex.bindings.append(cpb.Binding(handle=b"\x01" * 16))
+    ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_REBIND, handle=b"\x01" * 16))
+    r = call(sess, cpb.Envelope(request_id=5, execute=ex))[0]
+    assert r.WhichOneof("body") == "execute_result", r
+    assert sess.handles.t[b"\x01" * 16] is not old
+    assert e.graph is None and not e.stable
+    # The program still runs, on the new table.
+    ex = cpb.Execute(graph_hash=h)
+    ex.bindings.append(cpb.Binding(handle=b"\x01" * 16))
+    ex.bindings.append(tensor_binding(torch.tensor([0, 1, 2, 3, 4, 5])))
+    ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_RETURN))
+    r = call(sess, cpb.Envelope(request_id=6, execute=ex))[0].execute_result
+    assert torch.equal(decode(r.returned[0]), table[[0, 1, 2, 3, 4, 5]] * 0.5 * 2)
+    ok_after(sess)
+
+
 class _Net(torch.nn.Module):
     def __init__(self):
         super().__init__()
@@ -269,3 +308,118 @@ def test_device_bound_programs_are_not_recorded(keep, monkeypatch):
         r = execute(sess, h, [table, torch.tensor([k % 10, 1, 2, 3, 4, 5])])
         assert torch.equal(decode(r.returned[0]), table[[k % 10, 1, 2, 3, 4, 5]] * 2)
     assert sess.graphs.e[h].state == cudagraphs.OFF and sess.graphs.stream is None
+
+
+DS = b"\x0d" * 16
+
+
+def _open_dataset(sess, tmp_path, x, y, ds=DS):
+    import os
+
+    from reflop_worker._pb import worker_pb2 as wpb
+    from safetensors.torch import save_file
+
+    p = tmp_path / f"{ds.hex()}.safetensors"
+    save_file({"x": x, "y": y}, str(p))
+    msg = wpb.DatasetOpen(dataset_id=ds)
+    for n, t in (("x", x), ("y", y)):
+        msg.tensors.append(wpb.DatasetTensor(name=n, meta=meta(t.dtype, tuple(t.shape))))
+    msg.shards.append(wpb.DatasetShard(index=0, num_samples=x.shape[0]))
+    sess.open_dataset(msg, [os.open(p, os.O_RDONLY)])
+
+
+def _dataset_program(sess, n, b):
+    """A batch read from a dataset: rows of x and labels y at the indices, then the labels index a table."""
+    g = graph(sess, [(F32, (n, 8)), (I64, (n,)), (I64, (b,)), (F32, (5, 3))],
+              [("reflop.dataset_gather.default", [tin(0), tin(2)]),
+               ("reflop.dataset_gather.default", [tin(1), tin(2)]),
+               ("aten.mul.Scalar", [tnode(0), gpb.Arg(f=2.0)]),
+               ("aten.embedding.default", [tin(3), tnode(1), I(-1), B(False), B(False)])],
+              [(F32, (b, 8)), (F32, (b, 3))], outputs=[(2, 0), (3, 0)])
+    for i in (0, 1):
+        g.inputs[i].kind = gpb.GraphInput.KIND_DATASET_REF
+    return register(sess, g).graph_registered.graph_hash
+
+
+def _execute_ds(sess, h, name_x, name_y, idx, table, ds=DS):
+    ex = cpb.Execute(graph_hash=h)
+    for name in (name_x, name_y):
+        ex.bindings.append(cpb.Binding(dataset=cpb.DatasetBinding(dataset_id=ds, tensor=name)))
+    ex.bindings.append(tensor_binding(idx))
+    ex.bindings.append(tensor_binding(table))
+    for _ in range(2):
+        ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_RETURN))
+    e = call(sess, cpb.Envelope(request_id=2, execute=ex))[0]
+    return e.error if e.WhichOneof("body") == "error" else e.execute_result
+
+
+def test_programs_that_read_a_dataset_are_recorded(keep, monkeypatch, tmp_path):
+    # ADR-076: datasets are read in place by the graph. Every replay still
+    # checks the batch indices against the dataset's length.
+    sess = gsess()
+    x, y = torch.randn(20, 8), torch.randint(0, 5, (20,))
+    _open_dataset(sess, tmp_path, x, y)
+    h = _dataset_program(sess, 20, 6)
+    n = _spy(monkeypatch)
+    table = torch.randn(5, 3)
+    for k in range(12):
+        idx = torch.tensor([k % 20, 1, 2, 3, 4, 19])
+        r = _execute_ds(sess, h, "x", "y", idx, table)
+        assert isinstance(r, cpb.ExecuteResult), r
+        assert torch.equal(decode(r.returned[0]), x[idx] * 2)
+        assert torch.equal(decode(r.returned[1]), table[y[idx]])
+    e = sess.graphs.e[h]
+    assert e.state == cudagraphs.GRAPH and n["replays"] >= 6
+    assert {0, 1} <= set(e.stable)
+    before = n["replays"]
+    err = _execute_ds(sess, h, "x", "y", torch.tensor([0, 1, 2, 3, 4, 20]), table)
+    expect(err, cpb.ERROR_INDEX_OUT_OF_BOUNDS, cpb.STAGE_E2_RUNTIME)
+    assert n["replays"] == before
+    # Closing the dataset drops the graph that reads it in place.
+    sess.close_dataset(DS)
+    assert e.graph is None and not e.stable
+    ok_after(sess)
+
+
+def test_a_dataset_kept_on_the_host_is_never_recorded(keep, monkeypatch, tmp_path):
+    # Its gather goes through a host buffer that a replay would not refill:
+    # a graph would return stale rows. The normal path runs every time.
+    from reflop_worker import datasets
+
+    monkeypatch.setattr(datasets.DatasetTensor, "make_resident", lambda self: None)
+    # Pinning is beside the point here, and fails in a process where an earlier
+    # test imported the client (its PrivateUse1 device has no pinned allocator).
+    monkeypatch.setattr(torch.Tensor, "pin_memory", lambda self: self)
+    sess = gsess()
+    x, y = torch.randn(20, 8), torch.randint(0, 5, (20,))
+    _open_dataset(sess, tmp_path, x, y)
+    h = _dataset_program(sess, 20, 6)
+    n = _spy(monkeypatch)
+    table = torch.randn(5, 3)
+    for k in range(12):
+        idx = torch.tensor([k % 20, 7, 2, 3, 4, 19])
+        r = _execute_ds(sess, h, "x", "y", idx, table)
+        assert isinstance(r, cpb.ExecuteResult), r
+        assert torch.equal(decode(r.returned[0]), x[idx] * 2)
+        assert torch.equal(decode(r.returned[1]), table[y[idx]])
+    assert sess.graphs.e[h].state == cudagraphs.OFF and n["replays"] == 0
+    ok_after(sess)
+
+
+def test_a_different_dataset_each_time_is_never_recorded(keep, monkeypatch, tmp_path):
+    sess = gsess()
+    x, y = torch.randn(20, 8), torch.randint(0, 5, (20,))
+    x2, y2 = torch.randn(20, 8), torch.randint(0, 5, (20,))
+    _open_dataset(sess, tmp_path, x, y)
+    _open_dataset(sess, tmp_path, x2, y2, ds=b"\x0e" * 16)
+    h = _dataset_program(sess, 20, 6)
+    n = _spy(monkeypatch)
+    table = torch.randn(5, 3)
+    for k in range(12):
+        ds, (xs, ys) = (DS, (x, y)) if k % 2 else (b"\x0e" * 16, (x2, y2))
+        idx = torch.tensor([k % 20, 7, 2, 3, 4, 19])
+        r = _execute_ds(sess, h, "x", "y", idx, table, ds=ds)
+        assert torch.equal(decode(r.returned[0]), xs[idx] * 2)
+        assert torch.equal(decode(r.returned[1]), table[ys[idx]])
+    assert n["replays"] == 0
+    ok_after(sess)

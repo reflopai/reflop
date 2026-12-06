@@ -4264,3 +4264,60 @@ however its entries are ordered. A failed spawn releases everything it
 took. Hosts with several PCI domains give each worker its own GPU. A
 stale probe leaf no longer blocks start-up. In weak isolation without
 user namespaces, a worker can still stop the Owner's other CUDA programs.
+
+## ADR-097: CUDA graphs read resident datasets in place and let go of rebound inputs
+
+**Context.** ADR-076 says a CUDA graph reads datasets in place. It never
+did. The check pass built a meta stand-in for every input a check reads
+with `real.stride()`, a `DatasetTensor` has no strides, and the error
+turned the program off for good ("its checks need device values"). Had
+that passed, the capture would have left the dataset's slot empty, because
+only `torch.Tensor` inputs were kept as read-in-place inputs. So no
+training step that reads its batch from a dataset was ever recorded. Two
+more gaps showed up while fixing it:
+
+- A dataset too large for the device is gathered on the host into a
+  pinned buffer and copied to the device. A graph would record the copy
+  from that one buffer, and a replay would not refill it. Today the
+  capture fails on the gather's device-to-host index copy, but only by
+  accident.
+- The graph cache drops a graph when an input it reads in place is freed
+  or its dataset closes. It did not when the handle was rebound
+  (`KIND_REBIND`, a written input's commit) or restored over from a
+  snapshot. The graph kept the old tensor alive until its program ran
+  again or was evicted.
+
+**Decision.**
+
+- The check pass builds a dataset input's stand-in from its shape and
+  dtype and gives it the value range scanned when the dataset was opened.
+  `dataset_gather` is the only op that reads a dataset (graph.py), and its
+  check needs only the length.
+- A dataset input bound to the same dataset tensor on every execute is
+  read in place, like a frozen weight. A program is not recorded if a
+  dataset input changes between executes (a graph has no buffer to copy a
+  dataset into) or if the dataset is kept on the host
+  (`DatasetTensor.resident()`): the rule is explicit, not a failed capture.
+- `Handles.replace` returns the tensor it replaced. `Executor.finish` and
+  snapshot restore pass every replaced tensor to `GraphCache.released`,
+  which drops the graphs that read one in place. It returns at once when no
+  graph holds an input in place.
+
+**Alternatives.** Copying dataset rows into a graph-owned buffer on every
+replay: that is the normal path's gather, which the graph exists to avoid.
+Recording host-kept datasets with the gather left outside the graph: it
+splits a graph in two (ADR-076 rejected splitting). Checking rebound
+inputs on the next run only, as before: the memory stays held for as long
+as the program does not run.
+
+**Consequences.** In the worker, a 35-node program that reads its batch
+from a resident dataset (16 matmul and ReLU layers of width 64, weights
+held as handles), RTX 5070: 0.208 -> 0.116 ms per execute at batch 32,
+0.208 -> 0.119 ms at 128, 0.187 -> 0.118 ms at 512. The check after a
+commit costs 0.1 us when no graph holds an input in place, and 4.7 us
+with 200 rebound tensors when one does. Results and checks are unchanged:
+every replay still checks the batch indices against the dataset's length.
+Tests: `tests/security/corpus/test_cuda_graphs.py` (a dataset program is
+recorded and checked on every replay, closing the dataset drops it, a
+host-kept dataset and a different dataset each time are never recorded,
+a rebind drops the graph).

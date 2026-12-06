@@ -25,7 +25,10 @@ program with any other runtime check is never recorded.
 Server tensors are never changed in place (writes.py): inputs that change
 between executes are copied into the graph's own input buffers, outputs are
 copied out of the graph's memory pool, and inputs that are the same tensor
-every time (frozen weights, datasets) are read where they are.
+every time (frozen weights, datasets) are read where they are. A dataset is
+read in place only from its device copy: a gather from a dataset kept on the
+host goes through a host buffer, which a replay would not refill, so such a
+program is never recorded.
 
 Whether a graph is used is measured per program, as ADR-072 does for
 attention: after the capture, TRIAL executes of each kind, timed with a
@@ -44,6 +47,7 @@ import time
 import torch
 
 from . import natives, validators
+from .datasets import DatasetTensor
 from .execute import FULL, SIMPLE
 
 # Runtime validators that only compare index ranges against shapes and
@@ -145,14 +149,16 @@ class GraphCache:
             self.drop(k)
 
     def released(self, tensors) -> None:
-        """Tensors are leaving their handles or datasets: drop the graphs that
-        read them in place, so their memory is not kept alive."""
-        ids = {id(t) for t in tensors if t is not None}
-        if not ids:
+        """Tensors are leaving their handles or datasets (freed, rebound,
+        restored over, closed): drop the graphs that read them in place, so
+        their memory is not kept alive."""
+        held = [k for k, e in self.e.items() if e.graph is not None and e.stable]
+        if not held:
             return
-        for k, e in list(self.e.items()):
-            if e.graph is not None and any(id(t) in ids for t in e.stable.values()):
-                self.drop(k, "an input it reads in place was freed")
+        ids = {id(t) for t in tensors if t is not None}
+        for k in held:
+            if any(id(t) in ids for t in self.e[k].stable.values()):
+                self.drop(k, "an input it reads in place was released")
 
     @staticmethod
     def eligible(prog) -> bool:
@@ -195,7 +201,13 @@ class GraphCache:
         def get(s):
             m = shadow.get(s)
             if m is None:
-                if s < n_in:
+                if s < n_in and isinstance(env[s], DatasetTensor):
+                    # Only its shape, dtype and scanned value range matter:
+                    # dataset_gather is its only reader (graph.py).
+                    real = env[s]
+                    m = torch.empty(real.shape, dtype=real.dtype, device="meta")
+                    validators.set_range(m, real.value_range)
+                elif s < n_in:
                     real = env[s]
                     m = torch.empty_strided(real.shape, real.stride(), dtype=real.dtype, device="meta")
                     r = validators.known_range(real)
@@ -258,8 +270,9 @@ class GraphCache:
             self.drop(key, "inputs or scalars changed")
             return None
         if e.state in (COUNT, TRIAL_PLAN):
-            # Which inputs are the same tensor every time: those are read in place.
-            ids = [id(env[i]) if isinstance(env[i], torch.Tensor) else None for i in range(n_in)]
+            # Which inputs are the same tensor (or dataset tensor) every time:
+            # those are read in place.
+            ids = [id(env[i]) if isinstance(env[i], (torch.Tensor, DatasetTensor)) else None for i in range(n_in)]
             if e.state == COUNT and (e.scalars != sc or e.inputs is None):
                 e.scalars, e.count, e.same = sc, 0, [True] * n_in
             else:
@@ -340,9 +353,18 @@ class GraphCache:
         plans, nslots, out_slots = prog._compiled
         n_in = len(prog.inputs)
         tensors = [i for i in range(n_in) if isinstance(env[i], torch.Tensor)]
-        stable = {i: env[i] for i in tensors if e.same[i]}
-        changing = [i for i in tensors if not e.same[i]]
+        sets = [i for i in range(n_in) if isinstance(env[i], DatasetTensor)]
         e.tries += 1
+        # A dataset is read in place, from its device copy, and has no buffer
+        # of the graph's own to copy a different one into.
+        if any(not e.same[i] or not env[i].resident() for i in sets):
+            e.tries = MAX_TRIES
+            self.drop(prog.graph_hash, retry=False)
+            _log(f"{prog.graph_hash[:4].hex()}: not recorded, it reads a dataset kept on the host or a different "
+                 "dataset each time")
+            return False
+        stable = {i: env[i] for i in tensors + sets if e.same[i]}
+        changing = [i for i in tensors if not e.same[i]]
         # Every check must be decidable on the host before this graph can be
         # used; measure the integer inputs now, outside the capture.
         if self.check_pass(prog, env, scalars, measure=True) is None:

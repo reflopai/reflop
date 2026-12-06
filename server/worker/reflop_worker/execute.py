@@ -740,7 +740,7 @@ class Executor:
 
         # Before the outputs, so that an output stored or rebound to the
         # same handle replaces the written copy.
-        writes.commit(moved, self.handles)
+        old = writes.commit(moved, self.handles)
         for spec, v in zip(ex.outputs, outs):
             # Handles hold plain values: a conj() or _neg_view() output would
             # keep its lazy bit, and later raw copies (reads, snapshots) drop it.
@@ -748,13 +748,16 @@ class Executor:
             if spec.kind == K.KIND_STORE:
                 self.handles.put_new(spec.handle, t)
             elif spec.kind == K.KIND_REBIND:
-                self.handles.replace(spec.handle, t)
+                old.append(self.handles.replace(spec.handle, t))
             elif spec.kind == K.KIND_RETURN:
                 from .safetensors import tensor_bytes
 
                 res.returned.append(cpb.TensorData(
                     meta=gpb.TensorMeta(dtype=dtypes.TORCH_TO_PB[t.dtype], shape=list(t.shape)),
                     data=tensor_bytes(t)))
+        if old and self.graphs is not None:
+            # A graph that reads a rebound tensor in place would keep it alive.
+            self.graphs.released(old)
         if ex.timed and self.device.type == "cuda":
             torch.cuda.synchronize(self.device)
         res.duration_us = int((time.perf_counter() - t0) * 1e6)
