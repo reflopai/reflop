@@ -271,6 +271,17 @@ def _split(args):
     return (args[:-1], args[-1]) if args and isinstance(args[-1], dict) else (args, {})
 
 
+# Cases whose kernel depends on the machine: where this one takes the other
+# path, the rule still gives the layout every client and worker agree on
+# (ADR-088), and the executor copies the output into it, which V5 allows
+# because an input is not contiguous (cost.relayouts). PyTorch runs float16
+# 3-D convolutions through mkldnn, channels-last, only on CPUs with native
+# float16 (AVX512-FP16, AMX), as some CI runners have.
+OTHER_PATH = {
+    "conv3d cl f16": lambda dev: dev == "cpu" and torch.ops.mkldnn._is_mkldnn_fp16_supported(),
+}
+
+
 @pytest.mark.parametrize("dev", DEVICES)
 @pytest.mark.parametrize("case", sorted(CASES))
 def test_fixup_matches_kernel(case, dev):
@@ -283,7 +294,16 @@ def test_fixup_matches_kernel(case, dev):
     a = {x.name: None for x in op._schema.arguments} | dict(zip((x.name for x in op._schema.arguments), pos)) | kw
     got = _flat(outmeta.fixup(f"aten.{op.__name__}", op(*pos, **kw), a, dev == "cuda"))
     assert all(t.device.type == "meta" for t in got)
-    assert [(t.dtype, tuple(t.shape), _layout(t)) for t in got] == want
+    got = [(t.dtype, tuple(t.shape), _layout(t)) for t in got]
+    if got != want and case in OTHER_PATH and OTHER_PATH[case](dev):
+        assert [g[:2] for g in got] == [w[:2] for w in want]
+        assert any(isinstance(v, torch.Tensor) and not v.is_contiguous() for v in pos)
+        return
+    assert got == want
+
+
+def test_other_path_cases_exist():
+    assert set(OTHER_PATH) <= set(CASES)
 
 
 def test_every_fixup_has_a_case():

@@ -22,15 +22,17 @@ import warnings
 from typing import Any
 
 import torch
-from torch.utils._pytree import tree_flatten, tree_map, tree_unflatten
 
 from . import _backward
 from . import _opset_generated as opset
 from . import _outmeta_generated as outmeta
+from . import _placement as placement
 from . import attention as _attention
 from . import determinism as _determinism
 from . import rnn as _rnn
 from ._pb import graph_pb2 as gpb
+from ._tree import leaves as _leaves
+from ._tree import tree_map
 from .errors import ReflopError
 from .trace import HANDLE, UnsupportedOperatorError, Value, _base, normalize
 
@@ -93,27 +95,36 @@ class Storage:
                 pass
 
 
+_DEVICE0 = None  # torch.device("reflop", 0), once the backend is registered
+
+
 class RemoteTensor(torch.Tensor):
     """A tensor on the `reflop` device."""
 
     _rf_storage: Storage
     _rf_chain: tuple
     _rf_meta: torch.Tensor
+    _rf_vmeta: tuple | None = None  # see chain_metas
 
     @staticmethod
-    def __new__(cls, meta: torch.Tensor, storage: Storage, chain: tuple = (), requires_grad: bool = False):
-        from .device import torch_device
+    def __new__(cls, meta: torch.Tensor, storage: Storage, chain: tuple = (), requires_grad: bool = False,
+                vmeta: tuple | None = None):
+        global _DEVICE0
+        if _DEVICE0 is None:
+            from .device import torch_device
 
+            _DEVICE0 = torch_device(0)
         # To C++ every reflop tensor is reflop:0: PyTorch's Python backends
         # expose a single device to autograd. The tensor's server session
         # (GPU, or the server CPU from reflop.device(1, kind="cpu")) is
         # tracked in its Storage, and the Python `device` property reports it.
         r = torch.Tensor._make_wrapper_subclass(
             cls, meta.shape, strides=meta.stride(), storage_offset=meta.storage_offset(), dtype=meta.dtype,
-            device=torch_device(0), requires_grad=requires_grad)
+            device=_DEVICE0, requires_grad=requires_grad)
         r._rf_meta = meta
         r._rf_storage = storage
         r._rf_chain = chain
+        r._rf_vmeta = vmeta
         return r
 
     def __init__(self, *args, **kwargs) -> None:  # noqa: D401 - torch calls __init__ with __new__ args
@@ -193,6 +204,7 @@ class RemoteTensor(torch.Tensor):
         torch.Tensor.data.__set__(self, value)
         if isinstance(value, RemoteTensor):
             self._rf_storage, self._rf_meta, self._rf_chain = value._rf_storage, value._rf_meta, value._rf_chain
+            self._rf_vmeta = value._rf_vmeta
 
     @classmethod
     def __torch_function__(cls, func, types, args=(), kwargs=None):
@@ -208,7 +220,7 @@ class RemoteTensor(torch.Tensor):
                                   memory_format=kw.get("memory_format", torch.preserve_format))
         kwargs = kwargs or {}
         if func in _BACKWARD_CALLS:
-            root = next(x for x in tree_flatten((args, kwargs))[0] if isinstance(x, RemoteTensor))
+            root = next(x for x in _leaves((args, kwargs)) if isinstance(x, RemoteTensor))
             return _backward.run(func, types, args, kwargs, root._rf_storage.session)
         if func in _HOOK_REGISTRATIONS and len(args) == 2 and isinstance(args[0], RemoteTensor):
             args = (args[0], _safe_hook(args[1], args[0], func is torch.Tensor.register_post_accumulate_grad_hook))
@@ -257,13 +269,16 @@ def _torch_dispatch(func, args, kwargs):
     """An op on reflop tensors: the session the op runs in, and moves between sessions."""
     sess = None
     mixed = False
-    for x in itertools.chain(tree_flatten(args)[0], tree_flatten(kwargs)[0]):
+    local = False  # a client tensor that auto placement weighs (_placement_local)
+    for x in itertools.chain(_leaves(args), _leaves(kwargs)):
         if isinstance(x, RemoteTensor):
             s = x._rf_storage.session
             if sess is None:
                 sess = s
             elif s is not sess:
                 mixed = True
+        elif isinstance(x, torch.Tensor) and x.dim() > 0:
+            local = True
     if sess is None:  # pragma: no cover - torch only calls us with a RemoteTensor
         return func(*args, **kwargs)
     if func is aten._to_copy.default:
@@ -273,7 +288,7 @@ def _torch_dispatch(func, args, kwargs):
                 return dispatch(sess, func, args, kwargs)
     elif mixed:
         return _cross_session(func, args, kwargs)
-    return dispatch(sess, func, args, kwargs)
+    return dispatch(sess, func, args, kwargs, local)
 
 
 def _failed_in_backward(e, func, args, kwargs):
@@ -294,7 +309,7 @@ def _failed_in_backward(e, func, args, kwargs):
 
 
 def _placeholders_for(e, func, args, kwargs):
-    sess = next(x for x in tree_flatten((args, kwargs))[0] if isinstance(x, RemoteTensor))._rf_storage.session
+    sess = next(x for x in _leaves((args, kwargs)) if isinstance(x, RemoteTensor))._rf_storage.session
     vals = normalize(func, args, kwargs)
     schema = func._schema
     rets = schema.returns
@@ -304,7 +319,7 @@ def _placeholders_for(e, func, args, kwargs):
         out_meta = run_meta(func, args, kwargs)  # before anything is poisoned: it may raise
     for a, v in zip(schema.arguments, vals, strict=True):
         if a.alias_info is not None and a.alias_info.is_write:
-            for t in tree_flatten(v)[0]:
+            for t in _leaves(v):
                 if isinstance(t, RemoteTensor):
                     t._rf_storage.poison = e
     if out_meta is not None:
@@ -493,7 +508,22 @@ _META_CACHE_MAX = 1 << 16
 _UNCACHED_FLAGS = None
 
 
+_F_SIG = ("f",)
+_PLAIN_SIG = frozenset({int, bool, str, type(None), torch.dtype, torch.memory_format, torch.layout, complex})
+
+
 def _sig(x):
+    t = type(x)
+    # The common types first, by exact type (GH#109); the same key as below.
+    if t is RemoteTensor:
+        m = x._rf_meta
+        return ("T", m.dtype, tuple(m.shape), m.stride(), m.storage_offset())
+    if t in _PLAIN_SIG:
+        return (t.__name__, x)
+    if t is float:
+        return _F_SIG
+    if t is list or t is tuple:
+        return (t.__name__, tuple([_sig(y) for y in x]))
     if isinstance(x, RemoteTensor):
         m = x._rf_meta
         return ("T", m.dtype, tuple(m.shape), m.stride(), m.storage_offset())
@@ -518,26 +548,30 @@ def meta_cached(func, args, kwargs, cuda: bool = False):
     if entry is None or entry[1] & _UNCACHED_FLAGS:
         return device_meta(func, args, kwargs, cuda)
     try:
-        key = (func, cuda, _sig(args), _sig(tuple(sorted(kwargs.items()))))
+        key = (func, cuda, _sig(args), _sig(tuple(sorted(kwargs.items()))) if kwargs else None)
     except TypeError:
         return device_meta(func, args, kwargs, cuda)
     hit = _META_CACHE.get(key)
     if hit is not None:
-        spec, leaves = hit
-        return tree_unflatten([torch.empty_strided(sh, st, dtype=dt, device="meta") if sh is not None else v
-                               for sh, st, dt, v in leaves], spec)
+        return tree_map(_fresh_meta, hit)  # new meta tensors for every hit
     out = device_meta(func, args, kwargs, cuda)
-    flat, spec = tree_flatten(out)
-    leaves = [(tuple(t.shape), t.stride(), t.dtype, None) if isinstance(t, torch.Tensor) else (None, None, None, t)
-              for t in flat]
     if len(_META_CACHE) < _META_CACHE_MAX:
-        _META_CACHE[key] = (spec, leaves)
+        _META_CACHE[key] = tree_map(_fresh_meta, out)  # the template keeps no tensor the caller holds
     return out
 
 
+def _fresh_meta(x):
+    """A new meta tensor with x's shape, strides and dtype (offset 0, as
+    every cached output); other leaves as they are."""
+    if isinstance(x, torch.Tensor):
+        return torch.empty_strided(x.shape, x.stride(), dtype=x.dtype, device="meta")
+    return x
+
+
 def _flat_tensors(out) -> list:
-    leaves, _ = tree_flatten(out)
-    return [x for x in leaves if isinstance(x, torch.Tensor)]
+    if isinstance(out, torch.Tensor):
+        return [out]
+    return [x for x in _leaves(out) if isinstance(x, torch.Tensor)]
 
 
 # ---------------------------------------------------------------- layouts
@@ -648,6 +682,31 @@ def adopt_handle(st, h: bytes) -> None:
 # ---------------------------------------------------------------- values
 
 
+def chain_metas(t: RemoteTensor) -> tuple | None:
+    """The output metas of every step of t's view chain, as they were when
+    the view was made, so a replay (value_of, write) runs no meta kernel
+    (GH#109). Entry i holds every output of step i, which record_values
+    declares. They hold only for the chain and the storage meta they were
+    computed with: any code that gives t another chain or its storage
+    another meta (_upload_target) leaves None here, and the replay runs the
+    meta kernels again."""
+    if not t._rf_chain:
+        return ()
+    vm = t._rf_vmeta
+    if vm is not None and vm[0] is t._rf_chain and vm[1] is t._rf_storage.meta:
+        return vm[2]
+    return None
+
+
+def _vmeta(st: Storage, chain: tuple, known: tuple | None, drop: int | None, step_metas: tuple | None):
+    """The _rf_vmeta of a view with `chain`, made from a tensor whose chain
+    metas are `known`: the last one dropped (drop=-1), or `step_metas` added."""
+    if known is None:
+        return None
+    metas = known[:drop] if drop is not None else known + (step_metas,)
+    return (chain, st.meta, metas)
+
+
 def value_of(t: RemoteTensor) -> Value:
     """The current Value of t, replaying its view chain if needed."""
     st = t._rf_storage
@@ -671,6 +730,7 @@ def value_of(t: RemoteTensor) -> Value:
         return hit[1]
     v = st.value
     cur_meta = st.meta
+    known = chain_metas(t)
     # reflop.capture seeds a view argument's value with a copy ("copy"):
     # as_strided addresses the base's storage, so a chain that reaches it
     # must not start from the copy.
@@ -680,10 +740,14 @@ def value_of(t: RemoteTensor) -> Value:
         cached = st.view_cache.get(prefix)
         if cached is not None and cached[0] == tag and not (len(cached) > 3 and any(strided[i + 1:])):
             v, cur_meta = cached[1], cached[2]
+            if len(cached) > 3:
+                known = None  # the copy's layout, not the base's: later steps' metas differ
             continue
-        a, kw = _rebind(func, [cur_meta, *rest])
-        out_meta = run_meta(func, a, kw)
-        metas = _flat_tensors(out_meta)
+        if known is not None:
+            metas = known[i]
+        else:
+            a, kw = _rebind(func, [cur_meta, *rest])
+            metas = _flat_tensors(run_meta(func, a, kw))
         outs = sess.record_values(_op_name(func), func, [v, *rest], metas, self_is_value=True)
         v = outs[k if k is not None else 0]
         cur_meta = metas[k if k is not None else 0]
@@ -775,9 +839,13 @@ def write(t: RemoteTensor, new_val: Value, new_meta: torch.Tensor | None = None)
         value_of(RemoteTensor(st.meta, st))
     vals, metas = [st.value], [st.meta]
     cur, cm = st.value, st.meta
-    for func, rest, k in t._rf_chain[:-1]:
-        a, kw = _rebind(func, [cm, *rest])
-        om = _flat_tensors(run_meta(func, a, kw))
+    known = chain_metas(t)
+    for i, (func, rest, k) in enumerate(t._rf_chain[:-1]):
+        if known is not None:
+            om = known[i]
+        else:
+            a, kw = _rebind(func, [cm, *rest])
+            om = _flat_tensors(run_meta(func, a, kw))
         cur = sess.record_values(_op_name(func), func, [cur, *rest], om, self_is_value=True)[k or 0]
         cm = om[k or 0]
         vals.append(cur)
@@ -874,7 +942,9 @@ _warned_local: set[str] = set()
 # ---------------------------------------------------------------- dispatch
 
 
-def dispatch(sess, func, args, kwargs):
+def dispatch(sess, func, args, kwargs, local: bool | None = None):
+    """Record func in sess. `local` says whether the arguments include a
+    client tensor of one or more dims (None: not known, look)."""
     # One op at a time per session (#6): a flush by another thread between
     # reading an input's value and recording the op would leave the op
     # pointing into a trace that was already sent. The lock is reentrant for
@@ -887,7 +957,7 @@ def dispatch(sess, func, args, kwargs):
         prev = getattr(_active, "sess", None)
         _active.sess = sess
         try:
-            return _dispatch(sess, func, args, kwargs)
+            return _dispatch(sess, func, args, kwargs, local)
         finally:
             sess.depth -= 1
             _active.sess = prev
@@ -918,14 +988,14 @@ def _cross_session(func, args, kwargs):
     error in backward aborts the Guest, #27): a tensor that needs a gradient
     is not moved. Nor is one the op writes to or returns a view of, since the
     copy would get the write or the view. Those raise, as before."""
-    tensors = [x for x in tree_flatten((args, kwargs))[0] if isinstance(x, RemoteTensor)]
+    tensors = [x for x in _leaves((args, kwargs)) if isinstance(x, RemoteTensor)]
     big = {id(x._rf_storage.session): x._rf_storage.session for x in tensors if x.dim() > 0}
     if len(big) == 1:
         (target,) = big.values()
         aliased = set()
         for a, v in zip(func._schema.arguments, normalize(func, args, kwargs)):
             if a.alias_info is not None:
-                aliased.update(id(t) for t in tree_flatten(v)[0] if isinstance(t, RemoteTensor))
+                aliased.update(id(t) for t in _leaves(v) if isinstance(t, RemoteTensor))
         moved = [x for x in tensors if x._rf_storage.session is not target]
         grad = torch.is_grad_enabled()
         if not any(id(x) in aliased or (grad and x.requires_grad) for x in moved):
@@ -941,19 +1011,21 @@ def _cross_session(func, args, kwargs):
         f"{s0.device_index} and {s1.device_index}); move one with .to(reflop.device(i))")
 
 
-def _placement_local(sess, func, args, kwargs):
+def _placement_local(sess, func, args, kwargs, local: bool | None = None):
     """placement("local"), or "auto" when the cost model prefers it: run the
-    op on the client and return client tensors (granularity: this tensor)."""
-    from . import _placement as placement
-
+    op on the client and return client tensors (granularity: this tensor).
+    local=False: the caller saw no client tensor to weigh."""
     mode = placement.mode()
     if mode == "local":
         return True
-    if mode != "auto":
+    if mode != "auto" or local is False:
         return False
-    leaves = tree_flatten((args, kwargs))[0]
-    remote = [x for x in leaves if isinstance(x, RemoteTensor)]
-    local = [x for x in leaves if isinstance(x, torch.Tensor) and not isinstance(x, RemoteTensor) and x.dim() > 0]
+    remote, local = [], []
+    for x in itertools.chain(_leaves(args), _leaves(kwargs)):
+        if isinstance(x, RemoteTensor):
+            remote.append(x)
+        elif isinstance(x, torch.Tensor) and x.dim() > 0:
+            local.append(x)
     if not local or not remote:
         return False
     rb = sum(x.numel() * x.element_size() for x in remote)
@@ -962,25 +1034,36 @@ def _placement_local(sess, func, args, kwargs):
     return placement.prefer_local(flops, rb, lb)
 
 
-@functools.lru_cache(maxsize=4096)
-def _writes_or_aliases(func) -> bool:
-    """The op writes to an argument (in place, out=) or returns a view of one."""
-    return (func.is_view or torch.Tag.inplace_view in func.tags
-            or any(a.alias_info is not None and a.alias_info.is_write for a in func._schema.arguments))
+_FUNCTIONAL, _MUTATING, _VIEW, _INPLACE_VIEW = range(4)
+_KINDS: dict = {}  # func -> (name, kind): what the op's schema says, read once (GH#109)
 
 
-def _dispatch(sess, func, args, kwargs):
-    name = _op_name(func)
+def _kind(func) -> tuple:
+    r = _KINDS.get(func)
+    if r is None:
+        if torch.Tag.inplace_view in func.tags:
+            k = _INPLACE_VIEW
+        elif func.is_view:
+            k = _VIEW
+        elif any(a.alias_info is not None and a.alias_info.is_write for a in func._schema.arguments):
+            k = _MUTATING
+        else:
+            k = _FUNCTIONAL
+        r = _KINDS[func] = (_op_name(func), k)
+    return r
+
+
+def _dispatch(sess, func, args, kwargs, local: bool | None = None):
+    name, kind = _kind(func)
+    special = _SPECIALS.get(name)
     # Running an op locally works on fetched copies of its reflop inputs. An op
     # that writes to one (x.add_(1), out=x) or returns a view of one keeps its
     # normal path: _mutating runs the functional form (which may itself run
     # locally) and writes the result back, and a view stays a view.
-    if name not in _SPECIALS and not _writes_or_aliases(func) and _placement_local(sess, func, args, kwargs):
+    if special is None and kind == _FUNCTIONAL and _placement_local(sess, func, args, kwargs, local):
         return _run_locally(sess, func, args, kwargs, keep_local=True)
-    special = _SPECIALS.get(name)
     if special is not None:
         return special(sess, func, args, kwargs)
-    inplace_view = torch.Tag.inplace_view in func.tags
     # Decompositions run below autograd, where a CompositeImplicitAutograd op
     # no longer decomposes by itself: its kernel sits on the autograd and
     # backend keys, not on the Python key. Such an op called from inside a
@@ -988,16 +1071,15 @@ def _dispatch(sess, func, args, kwargs):
     # to.dtype). A functional one falls back as usual, but a view op the
     # server lacks would join a view chain that no read can materialize, so
     # decompose it here, as PyTorch would above autograd (GH#56).
-    if (func.is_view or inplace_view) and not sess.op_enabled(name) and hasattr(func, "decompose"):
+    if kind >= _VIEW and not sess.op_enabled(name) and hasattr(func, "decompose"):
         r = func.decompose(*args, **kwargs)
         if r is not NotImplemented:
             return r
-    if inplace_view:
+    if kind == _INPLACE_VIEW:
         return _inplace_view(sess, func, args, kwargs)
-    if func.is_view:
+    if kind == _VIEW:
         return _view(sess, func, args, kwargs)
-    schema = func._schema
-    if any(a.alias_info is not None and a.alias_info.is_write for a in schema.arguments):
+    if kind == _MUTATING:
         return _mutating(sess, func, args, kwargs)
     return _functional(sess, func, args, kwargs)
 
@@ -1040,21 +1122,31 @@ def _view(sess, func, args, kwargs):
     _check_math_bits(func, out_meta)
     rest = tuple(_freeze(v) for v in vals[1:])
     st = src._rf_storage
+    chain = src._rf_chain
     if _op_name(func) in ("aten.alias.default", "aten.detach.default", "aten.lift_fresh.default"):
-        return RemoteTensor(out_meta, st, src._rf_chain)
-    if src._rf_chain and _undoes(func, rest, src._rf_chain[-1], out_meta):
+        return RemoteTensor(out_meta, st, chain, vmeta=src._rf_vmeta)
+    known = chain_metas(src)
+    if chain and _undoes(func, rest, chain[-1], out_meta):
         # t(t(x)) is x (autograd's weight gradients do this for every
         # linear layer): recording both views would cost two nodes per use.
-        return RemoteTensor(out_meta, st, src._rf_chain[:-1])
+        c = chain[:-1]
+        return RemoteTensor(out_meta, st, c, vmeta=_vmeta(st, c, known, -1, None))
     if isinstance(out_meta, torch.Tensor):
-        return RemoteTensor(out_meta, st, src._rf_chain + ((func, rest, None),))
-    flat, spec = tree_flatten(out_meta)
+        c = chain + ((func, rest, None),)
+        return RemoteTensor(out_meta, st, c, vmeta=_vmeta(st, c, known, None, (out_meta,)))
+    flat = _leaves(out_meta)
     steps = _single_view_steps(sess, func, rest, src._rf_meta, len(flat))
-    if steps is not None:
-        outs = [RemoteTensor(m, st, src._rf_chain + (s,)) for m, s in zip(flat, steps)]
+    if steps is None:
+        steps = [(func, rest, i) for i in range(len(flat))]
+        step_metas = [tuple(flat)] * len(flat)  # each output's step records the whole op
     else:
-        outs = [RemoteTensor(m, st, src._rf_chain + ((func, rest, i),)) for i, m in enumerate(flat)]
-    return tree_unflatten(outs, spec)
+        step_metas = [(m,) for m in flat]  # select(dim, i) or slice: output i alone
+    outs = []
+    for m, s, sm in zip(flat, steps, step_metas):
+        c = chain + (s,)
+        outs.append(RemoteTensor(m, st, c, vmeta=_vmeta(st, c, known, None, sm)))
+    it = iter(outs)
+    return tree_map(lambda _: next(it), out_meta)
 
 
 def _undoes(func, rest, last, out_meta) -> bool:
@@ -1127,7 +1219,9 @@ def _inplace_view(sess, func, args, kwargs):
     rest = tuple(_freeze(v) for v in vals[1:])
     fa, fk = _rebind(ffunc, [t._rf_meta, *vals[1:]])
     new_meta = run_meta(ffunc, fa, fk)
+    known = chain_metas(t)
     t._rf_chain = t._rf_chain + ((ffunc, rest, None),)
+    t._rf_vmeta = _vmeta(t._rf_storage, t._rf_chain, known, None, (new_meta,))
     t._rf_meta = new_meta
     with torch._C._DisableTorchDispatch():
         func(*args, **kwargs)
@@ -1141,16 +1235,12 @@ def _freeze(v):
 
 
 def _wrap_outputs(sess, out_meta, values: list[Value]):
-    flat, spec = tree_flatten(out_meta)
+    if isinstance(out_meta, torch.Tensor):
+        (v,) = values
+        return RemoteTensor(out_meta, Storage(sess, out_meta, v))
     it = iter(values)
-    wrapped = []
-    for m in flat:
-        if isinstance(m, torch.Tensor):
-            v = next(it)
-            wrapped.append(RemoteTensor(m, Storage(sess, m, v)))
-        else:
-            wrapped.append(m)
-    return tree_unflatten(wrapped, spec)
+    return tree_map(lambda m: RemoteTensor(m, Storage(sess, m, next(it))) if isinstance(m, torch.Tensor) else m,
+                    out_meta)
 
 
 def _functional(sess, func, args, kwargs):
@@ -1173,7 +1263,6 @@ def _functional(sess, func, args, kwargs):
 def _fallback(sess, func, args, kwargs):
     """Not in the opset: decompose, else run locally, else fail (§11.2 step 2)."""
     name = _op_name(func)
-    from . import _placement as placement
     from .decomp import TABLE as REFLOP_DECOMP
 
     local_ok = sess.allow_local_fallback and placement.mode() != "remote"

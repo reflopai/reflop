@@ -23,6 +23,8 @@ from ._pb import graph_pb2 as gpb
 from .errors import ReflopError, ReflopRemoteError, SessionLostError
 from .trace import CPU, DATASET, HANDLE, NODE, SCALAR, ArgEncoder, GraphBuilder, Trace, Value, tensor_meta
 
+_tensor_value_of = None  # tensor.value_of, set on first use (tensor imports this module)
+
 FLUSH_NODES = int(os.environ.get("REFLOP_FLUSH_NODES", "20000"))
 MAX_DEVICE_INDEX = 127  # PyTorch stores device indexes as signed 8-bit integers.
 # How raise_async names the request whose error it reports.
@@ -233,10 +235,12 @@ class Session:
 
     # -------------------------------------------------------------- op recording
 
-    def _value_of(self, t) -> Value:
-        from .tensor import value_of
-
-        return value_of(t)
+    @staticmethod
+    def _value_of(t) -> Value:
+        global _tensor_value_of
+        if _tensor_value_of is None:
+            from .tensor import value_of as _tensor_value_of  # noqa: PLW0603 - tensor imports this module
+        return _tensor_value_of(t)
 
     def op_enabled(self, name: str) -> bool:
         return name in self.enabled
@@ -247,9 +251,7 @@ class Session:
             from .trace import UnsupportedOperatorError
 
             raise UnsupportedOperatorError(f"{name} is not available on this server")
-        args = self.encoder.encode(name, entry, vals)
-        outs = self.trace.record(name, func, args, metas, bool(entry[1] & opset.FLAG_RNG))
-        return outs
+        return self.trace.record(name, self.encoder.encode(name, entry, vals), metas)
 
     def record_simple(self, name: str, func, vals: list, meta) -> list[Value]:
         return self.record_values(name, func, vals, [meta])
