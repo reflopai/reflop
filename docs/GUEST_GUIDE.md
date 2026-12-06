@@ -852,7 +852,12 @@ runs the layers side by side, each a few timesteps behind the one below,
 which took captured steps of a two-layer LSTM at batch 8 from 1.4 to 1.0 ms
 and of a three-layer one with dropout from 2.1 to 1.2 ms (less at batch 128,
 where the GPU is already busy). Its dropout masks are drawn on your client
-exactly as PyTorch draws them. The Owner can turn it off (`rnn_sequence`).
+exactly as PyTorch draws them. With a client and reflopd newer than 0.6.4, a
+bidirectional layer is one operation for both directions, and inside
+`reflop.capture` the server runs the two directions at the same time: a
+captured step of a two-layer bidirectional LSTM at batch 8 took 1.5 ms
+instead of 2.5 ms (4.6 ms instead of 5.0 at batch 128). The Owner can turn
+all of this off (`rnn_sequence`).
 
 In the 0.6.1 measurements (RTX 5070, the Guest on the same machine, the live
 suite's two-layer LSTM and GRU over 64 steps), a captured training step took

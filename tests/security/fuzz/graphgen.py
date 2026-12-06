@@ -577,6 +577,73 @@ def rnn_stack_case(r: random.Random, sess) -> Case:
     return Case("rnn_stack", g, sources, _output_kinds(r, len(g.outputs)))
 
 
+def rnn_bidir_case(r: random.Random, sess) -> Case:
+    """reflop.lstm_bidir/gru_bidir and their backwards (GH#107): 0-3
+    directions in hx, the directions' weights with one a dim off (the reverse
+    one's w_ih as a stack's upper layer would have it) or missing, has_biases
+    against the weight count, output gradients as None, and forged states."""
+    cell = r.choice(("lstm", "gru"))
+    backward = r.random() < 0.5
+    D = 2 if r.random() > 0.05 else r.choice((0, 1, 3))
+    T, B, I, H = (r.choice(_RNN_DIM) if r.random() > 0.03 else 0 for _ in range(4))
+    G = (4 if cell == "lstm" else 3) * H
+    W = G if cell == "lstm" else 5 * H
+    dt = r.choice((torch.float32,) * 3 + (torch.float64, torch.float16, torch.bfloat16))
+    bias = r.random() < 0.7
+    shapes = {"input": [T, B, I], "hx": [D, B, H], "cx": [D, B, H], "grad_output": [T, B, 2 * H],
+              "grad_hy": [D, B, H], "grad_cy": [D, B, H], "output": [T, B, 2 * H], "cs": [D, T, B, H],
+              "workspace": [D, T, B, W]}
+    weights = []
+    for _ in range(2):
+        weights += [[G, I], [G, H]] + ([[G], [G]] if bias else [])
+    if r.random() < 0.1:  # one shape off
+        t = r.choice(list(shapes.values()) + weights)
+        if t:
+            d = r.randrange(len(t))
+            t[d] = max(t[d] + r.choice((-1, 1)), 0)
+    if r.random() < 0.05:
+        weights[4 if bias else 2][1] = H  # the reverse w_ih as a stack's upper layer: (G, H)
+    if r.random() < 0.05:
+        weights.pop(r.randrange(len(weights)))
+    if backward:
+        names = (["grad_output", "grad_hy"] + (["grad_cy"] if cell == "lstm" else []) + ["input", "hx"]
+                 + (["cx"] if cell == "lstm" else []) + ["W", "bias", "output"]
+                 + (["cs"] if cell == "lstm" else []) + ["workspace"])
+    else:
+        names = ["input", "hx"] + (["cx"] if cell == "lstm" else []) + ["W", "bias"]
+    if sum(math.prod(t) for t in list(shapes.values()) + weights) > (1 << 22):
+        return rnn_case(r, sess)
+    g = gpb.Graph(opset_version=1, device=sess.gdevice)
+    K = gpb.GraphInput
+    sources, args = [], []
+
+    def add(shape, forged=False):
+        g.inputs.append(K(kind=K.KIND_TENSOR, meta=gpb.TensorMeta(dtype=TORCH_TO_PB[dt], shape=shape)))
+        if forged and r.random() < 0.15:
+            x = torch.full(shape, r.choice((math.nan, math.inf, -3e38))).to(dt)
+        else:
+            x = torch.randn(shape, generator=torch.Generator().manual_seed(r.randrange(1 << 30))).to(dt)
+        sources.append(x)
+        return gpb.ValueRef(graph_input=len(g.inputs) - 1)
+
+    for n in names:
+        if n == "W":
+            args.append(gpb.Arg(tensors=gpb.TensorList(items=[add(w) for w in weights])))
+        elif n == "bias":
+            args.append(gpb.Arg(b=bias if r.random() > 0.05 else not bias))
+        elif n.startswith("grad_") and r.random() < 0.3:
+            args.append(NONE_ARG)
+        else:
+            args.append(gpb.Arg(tensor=add(shapes[n], forged=n in ("cs", "workspace", "output"))))
+    name = f"reflop.{cell}_bidir{'_backward' if backward else ''}.default"
+    g.nodes.append(gpb.Node(op_id=_OP_ID[name], args=args))
+    n_out = (3 + len(weights) if cell == "lstm" else 2 + len(weights)) if backward else (5 if cell == "lstm" else 3)
+    for k in range(n_out):
+        g.outputs.append(gpb.ValueRef(node_output=gpb.NodeOutput(node=0, output=k)))
+    _set_output_meta(r, sess, g)
+    return Case("rnn_bidir", g, sources, _output_kinds(r, len(g.outputs)))
+
+
 # ------------------------------------------------------------------ reflop.lstm / reflop.gru
 
 _RNN_DIM = (1, 1, 2, 3, 7, 8, 16, 33, 64)
@@ -661,7 +728,8 @@ def case(seed: int, index: int, sess) -> Case:
     if os.environ.get("REFLOP_FUZZ_GEN") == "sdpa":
         return sdpa_case(r, sess)
     if os.environ.get("REFLOP_FUZZ_GEN") == "rnn":
-        return rnn_stack_case(r, sess) if r.random() < 0.5 else rnn_case(r, sess)
+        roll = r.random()
+        return rnn_stack_case(r, sess) if roll < 0.35 else rnn_bidir_case(r, sess) if roll < 0.7 else rnn_case(r, sess)
     roll = r.random()
     if roll < 0.45:
         return random_case(r, sess)

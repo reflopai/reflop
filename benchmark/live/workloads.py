@@ -102,11 +102,11 @@ class UNet(nn.Module):
 
 
 class RNNClassifier(nn.Module):
-    def __init__(self, cell="lstm", d_in=32, h=128, layers=2, n_cls=10):
+    def __init__(self, cell="lstm", d_in=32, h=128, layers=2, n_cls=10, bidirectional=False):
         super().__init__()
         rnn = nn.LSTM if cell == "lstm" else nn.GRU
-        self.rnn = rnn(d_in, h, num_layers=layers, batch_first=True)
-        self.head = nn.Linear(h, n_cls)
+        self.rnn = rnn(d_in, h, num_layers=layers, batch_first=True, bidirectional=bidirectional)
+        self.head = nn.Linear(h * (2 if bidirectional else 1), n_cls)
 
     def forward(self, x):
         y, _ = self.rnn(x)
@@ -253,6 +253,8 @@ WORKLOADS = {
                                                                    _cls(B, s)), _ce),
     "gru": W("gru", lambda: RNNClassifier("gru"), lambda B, s: (torch.randn(B, 64, 32, generator=_g(s)),
                                                                 _cls(B, s)), _ce),
+    "bilstm": W("bilstm", lambda: RNNClassifier("lstm", bidirectional=True),
+                lambda B, s: (torch.randn(B, 64, 32, generator=_g(s)), _cls(B, s)), _ce),
     "attn": W("attn", lambda: AttnClassifier(), lambda B, s: (torch.randn(B, 64, 32, generator=_g(s)),
                                                               _cls(B, s)), _ce),
     "gpt": W("gpt", lambda: GPT(), lambda B, s: (torch.randint(0, 96, (B, 128), generator=_g(s)),

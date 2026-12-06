@@ -23,12 +23,16 @@ NODES = ("reflop.lstm.default", "reflop.lstm_backward.default", "reflop.gru.defa
 
 
 def _nodes(cell, layers, bidir):
-    """{op: count} each way: one stack node, or one node per layer and direction."""
+    """{op: count} each way: one stack node, one bidirectional node per layer
+    (GH#107), or one node per layer."""
     if layers >= 2 and not bidir:
         return {f"reflop.{cell}_stack.default": 1, f"reflop.{cell}_stack_backward.default": 1,
                 f"reflop.{cell}.default": 0}
-    k = layers * (2 if bidir else 1)
-    return {f"reflop.{cell}.default": k, f"reflop.{cell}_backward.default": k, f"reflop.{cell}_stack.default": 0}
+    if bidir:
+        return {f"reflop.{cell}_bidir.default": layers, f"reflop.{cell}_bidir_backward.default": layers,
+                f"reflop.{cell}.default": 0, f"reflop.{cell}_stack.default": 0}
+    return {f"reflop.{cell}.default": layers, f"reflop.{cell}_backward.default": layers,
+            f"reflop.{cell}_stack.default": 0, f"reflop.{cell}_bidir.default": 0}
 
 
 @pytest.fixture(scope="module")
@@ -372,3 +376,107 @@ def test_stacks_beyond_the_limits_take_one_node_per_layer(dev):
         with ops:
             y, _ = r(torch.randn(3, 2, 5, dtype=torch.float64).to(dev))
         assert ops.n["reflop.gru_stack.default"] == 0 and ops.n["reflop.gru.default"] == layers, ops.n
+
+
+# ---------------------------------------------------------------- bidirectional layers (GH#107)
+
+
+def _bidir_off(sess):
+    saved = set(sess.enabled)
+    sess.enabled -= {f"reflop.{c}_bidir{b}.default" for c in ("lstm", "gru") for b in ("", "_backward")}
+    return saved
+
+
+@pytest.mark.parametrize("cell", ["lstm", "gru"])
+@pytest.mark.parametrize("bias", [True, False])
+def test_bidir_node_gives_the_per_direction_results_bit_for_bit(dev, cell, bias):
+    """One node per bidirectional layer computes exactly what one node per
+    direction and the recorded concatenation did: forward, every gradient."""
+    from reflop.tensor import _session_for
+
+    sess = _session_for(dev)
+
+    def run(off):
+        torch.manual_seed(0)
+        _, r = _pair(cell, torch.float32, num_layers=2, bidirectional=True, bias=bias, dropout=0.0)
+        r.to(dev)
+        x = torch.randn(6, 3, 5).to(dev).requires_grad_()
+        saved = _bidir_off(sess) if off else None
+        ops = Ops()
+        try:
+            with ops:
+                out = r(x)
+                (out[0].pow(2).sum() + out[1].sum() if cell == "gru" else
+                 out[0].pow(2).sum() + out[1][0].sum() + out[1][1].sum()).backward()
+        finally:
+            if saved is not None:
+                sess.enabled = saved
+        res = [out[0].detach().cpu(), x.grad.cpu()] + [p.grad.cpu() for p in r.parameters()]
+        return res, ops.n
+
+    a, na = run(False)
+    b, nb = run(True)
+    assert na[f"reflop.{cell}_bidir.default"] == 2 and na[f"reflop.{cell}.default"] == 0, na
+    assert nb[f"reflop.{cell}_bidir.default"] == 0 and nb[f"reflop.{cell}.default"] == 4, nb
+    for p, q in zip(a, b):
+        assert torch.equal(p, q)
+
+
+def test_bidir_dropout_between_layers_only(dev):
+    _, r = _pair("gru", torch.float32, num_layers=3, bidirectional=True, dropout=0.5)
+    r.to(dev)
+    ops = Ops()
+    with ops:
+        r(torch.randn(4, 3, 5).to(dev))[0].sum().backward()
+    assert ops.n["reflop.gru_bidir.default"] == 3 and ops.n["reflop.gru_bidir_backward.default"] == 3, ops.n
+    drops = ops.n["aten.native_dropout.default"] + ops.n["aten.bernoulli_.float"] + ops.n["aten.bernoulli.p"]
+    assert drops == 2, ops.n
+
+
+@pytest.mark.parametrize("cell", ["lstm", "gru"])
+def test_bidir_double_backward(dev, cell):
+    m, r = _pair(cell, num_layers=2, bidirectional=True)
+    r.to(dev)
+    x = torch.randn(4, 2, 5, dtype=torch.float64)
+
+    def penalty(mod, xin):
+        y = mod(xin)[0]
+        gs = torch.autograd.grad(y.pow(2).sum(), list(mod.parameters()), create_graph=True)
+        (sum(g.pow(2).sum() for g in gs) + y.sum()).backward()
+
+    penalty(m, x)
+    penalty(r, x.to(dev))
+    for (n, p), q in zip(m.named_parameters(), r.parameters()):
+        torch.testing.assert_close(q.grad.cpu(), p.grad, atol=1e-9, rtol=1e-9, msg=n)
+
+
+@pytest.mark.parametrize("cell", ["lstm", "gru"])
+def test_bidir_captured_training_matches_eager(dev, cell):
+    import reflop
+
+    def train(capture):
+        torch.manual_seed(0)
+        _, r = _pair(cell, torch.float32, num_layers=2, bidirectional=True, batch_first=True)
+        head = torch.nn.Linear(14, 3)
+        mods = torch.nn.ModuleList([r, head]).to(dev)
+        opt = torch.optim.SGD(mods.parameters(), lr=0.1, momentum=0.9)
+
+        def step(x, y):
+            opt.zero_grad(set_to_none=True)
+            loss = torch.nn.functional.cross_entropy(head(r(x)[0][:, -1]), y)
+            loss.backward()
+            opt.step()
+            return loss
+
+        f = reflop.capture(step) if capture else step
+        g = torch.Generator().manual_seed(1)
+        x, y = torch.randn(4, 6, 5, generator=g).to(dev), torch.randint(0, 3, (4,), generator=g).to(dev)
+        losses = [float(f(x, y)) for _ in range(6)]
+        return losses, [p.detach().cpu() for p in mods.parameters()], getattr(f, "replays", None)
+
+    le, pe, _ = train(False)
+    lc, pc, replays = train(True)
+    assert replays, replays
+    assert le == lc
+    for a, b in zip(pe, pc):
+        assert torch.equal(a, b)

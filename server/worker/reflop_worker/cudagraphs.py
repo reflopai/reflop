@@ -406,9 +406,10 @@ class GraphCache:
                 if self.stream is None:
                     self.stream = torch.cuda.Stream(dev)
                 side = self.stream
-                # A stack of recurrent layers (ADR-078) runs its layers on
-                # streams of their own inside the graph; make them now, outside
-                # the capture, and run the warm-up the same way.
+                # A stack of recurrent layers (ADR-078) runs its layers, and a
+                # bidirectional layer (GH#107) its two directions, on streams
+                # of their own inside the graph; make them now, outside the
+                # capture, and run the warm-up the same way.
                 layers = natives.stack_layers(prog)
                 if layers > 1:
                     natives.prepare_streams(dev, layers - 1, avoid=[side, torch.cuda.current_stream(dev)])

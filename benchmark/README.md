@@ -94,7 +94,7 @@ machine can be the live reflopd. A suite run on its own does the same check.
 |---|---|
 | a01_cli | version, status, usage, verify, doctor, key, servers, init, update --check, debug log, error messages |
 | a02_ops | ~150 forward ops, autograd, RNG, unsupported-op fallback; GPU and server CPU |
-| a03_models | 10 workloads against a CPU reference; checkpointing, clipping, hooks, accumulation, BatchNorm stats, compile boundaries |
+| a03_models | 11 workloads against a CPU reference; checkpointing, clipping, hooks, accumulation, BatchNorm stats, compile boundaries |
 | a04_capture | 12 optimizers eager and under `reflop.capture`; capture rules |
 | a05_precision | autocast bf16/fp16, AMP and GradScaler, AMP under capture, storage dtypes |
 | a06_sessions | GPU and CPU sessions, moves, placement modes, threads, flush, stats, async errors, OOM, long graphs; session open split into handshake, worker start and first op |
@@ -107,7 +107,7 @@ machine can be the live reflopd. A suite run on its own does the same check.
 | a13_identities_quotas | `e2e-*` identities: invites, isolation, quotas, unpair and pair again |
 | a14_concurrency | 1/2/4/8 processes: aggregate throughput, fairness, OOM isolation |
 | a15_reference | training against native PyTorch on the same device kind with the session's numerics (GH#19); only with `E2E_LOCAL=1`, or `E2E_REFERENCE=1` when this machine has the Owner's GPU and CPU |
-| b01_throughput | 10 workloads × batch 8/32/128 × eager/capture × resident/upload on the GPU, plus a server-CPU subset |
+| b01_throughput | 11 workloads (a bidirectional LSTM among them) × batch 8/32/128 × eager/capture × resident/upload on the GPU, plus a server-CPU subset |
 | b02_native | the same matrix with native CUDA on the Owner, and a matmul sweep |
 | b03_micro | round trip, transfer sweep, link baseline (the same bytes through plain `ssh` to the Owner next to reFLOP's upload and fetch; needs `E2E_OWNER_SSH`), matmul TFLOP/s, recording cost per op, graph cache, `step_boundary` |
 | b04_soak | 20-minute captured GPT trained from a dataset: step time, RSS, loss (`E2E_SOAK_MINUTES` changes it) |

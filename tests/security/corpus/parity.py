@@ -461,6 +461,9 @@ STRICT = {
     # ADR-078: a stack's shapes as above, 2-16 layers, masks one per gap.
     "reflop.lstm_stack.default", "reflop.lstm_stack_backward.default", "reflop.gru_stack.default",
     "reflop.gru_stack_backward.default",
+    # GH#107: one bidirectional layer's shapes as above, two directions.
+    "reflop.lstm_bidir.default", "reflop.lstm_bidir_backward.default", "reflop.gru_bidir.default",
+    "reflop.gru_bidir_backward.default",
     # An empty head count or sequence is a SIGFPE in the CPU flash forward.
     "aten._scaled_dot_product_flash_attention_for_cpu.default",
     "aten._scaled_dot_product_flash_attention_for_cpu_backward.default",

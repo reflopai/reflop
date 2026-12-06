@@ -296,26 +296,29 @@ GEMM_WORKSPACE = 32 << 20
 
 
 def rnn_dims(name, ins):
-    """(backward, lstm, T, B, I, H, gate width, layers) of a reflop.lstm/gru
-    node or a stack (reflop.lstm_stack/gru_stack: hx is (L, B, H))."""
+    """(backward, lstm, T, B, I, H, gate width, layers, bidir) of a
+    reflop.lstm/gru node, a stack (reflop.lstm_stack/gru_stack: hx is (L, B,
+    H)) or a bidirectional layer (reflop.lstm_bidir/gru_bidir: hx is (2, B,
+    H), counted as two layers that both read the input)."""
     backward = name.endswith("_backward.default")
     lstm = name.startswith("reflop.lstm")
+    bidir = "_bidir" in name
     off = (3 if lstm else 2) if backward else 0
     x, hx = ins[off], ins[off + 1]
     T, B, i = x.shape
     H = hx.shape[-1]
     L = hx.shape[0] if hx.dim() == 3 else 1
-    return backward, lstm, T, B, i, H, (4 if lstm else 3) * H, L
+    return backward, lstm, T, B, i, H, (4 if lstm else 3) * H, L, bidir
 
 
 def rnn_flops(name, ins) -> int:
-    backward, _, T, B, i, H, G, L = rnn_dims(name, ins)
-    # Per layer the matmuls (input projection, h W_hhᵀ per step; the
-    # backward's dh, dx, dW_ih, dW_hh) and ~10 elementwise ops per gate
-    # element; layers after the first take H features.
+    backward, _, T, B, i, H, G, L, bidir = rnn_dims(name, ins)
+    # Per layer (or direction) the matmuls (input projection, h W_hhᵀ per
+    # step; the backward's dh, dx, dW_ih, dW_hh) and ~10 elementwise ops per
+    # gate element; stack layers after the first take H features.
     f = 0
     for k in range(L):
-        mm = 2 * T * B * G * ((i if k == 0 else H) + H)
+        mm = 2 * T * B * G * ((i if k == 0 or bidir else H) + H)
         f += (2 * mm + 12 * T * B * G) if backward else (mm + 10 * T * B * G)
     return f
 
@@ -334,17 +337,25 @@ def _rnn_workspace(node, ins, outs, device_type) -> int:
     allocator rounding a few large blocks up to 2 MiB, per layer. On a GPU
     also the 32 MiB workspace PyTorch's cuBLAS allocates for each GEMM call
     while it runs (torch 2.15; measured in test_rnn_sequence_cuda.py), once
-    per layer of a stack, which may each run on a stream of its own."""
-    backward, lstm, T, B, i, H, G, L = rnn_dims(node.op.name, ins)
+    per layer of a stack, which may each run on a stream of its own.
+    A bidirectional layer counts as two layers that both read the input,
+    which a capture runs at the same time, and also holds each direction's
+    slice of the output (and of its gradient) as a copy of its own, and,
+    in the backward, both directions' input gradients before they are added."""
+    backward, lstm, T, B, i, H, G, L, bidir = rnn_dims(node.op.name, ins)
     ts = [t for t in ins if isinstance(t, torch.Tensor)]
     el = ts[0].element_size()
     n = 0
     for k in range(L):
-        width = i if k == 0 else H
+        width = i if k == 0 or bidir else H
         if backward:
             n += 3 * T * B * H + (2 if lstm else 4) * T * B * G + T * B * width
+            if bidir:
+                n += 2 * T * B * H + T * B * i
         else:
-            n += T * B * G + T * B * (H + (G + H if lstm else 5 * H)) + (2 * T * B * H if k else 0)
+            n += T * B * G + T * B * (H + (G + H if lstm else 5 * H)) + (2 * T * B * H if k and not bidir else 0)
+            if bidir:
+                n += T * B * H
     copies = sum(_bytes(t) for t in ts if not t.is_contiguous())
     step = 24 * B * max(G, 5 * H) * L
     return (n + step) * el + copies + L * ((16 << 20) + (GEMM_WORKSPACE if device_type == "cuda" else 0))
@@ -420,6 +431,8 @@ WORKSPACE = {"aten.affine_grid_generator.default": _affine_grid_workspace,
              "reflop.gru.default": _rnn_workspace, "reflop.gru_backward.default": _rnn_workspace,
              "reflop.lstm_stack.default": _rnn_workspace, "reflop.lstm_stack_backward.default": _rnn_workspace,
              "reflop.gru_stack.default": _rnn_workspace, "reflop.gru_stack_backward.default": _rnn_workspace,
+             "reflop.lstm_bidir.default": _rnn_workspace, "reflop.lstm_bidir_backward.default": _rnn_workspace,
+             "reflop.gru_bidir.default": _rnn_workspace, "reflop.gru_bidir_backward.default": _rnn_workspace,
              "aten._cdist_forward.default": _cdist_workspace,
              "aten._cdist_backward.default": _cdist_backward_workspace,
              "aten._pdist_backward.default": _pdist_backward_workspace}

@@ -4321,3 +4321,68 @@ Tests: `tests/security/corpus/test_cuda_graphs.py` (a dataset program is
 recorded and checked on every replay, closing the dataset drops it, a
 host-kept dataset and a different dataset each time are never recorded,
 a rebind drops the graph).
+
+## ADR-098: one node per bidirectional LSTM/GRU layer, its directions overlapped in a CUDA graph
+
+**Context.** Since ADR-077 each direction of a bidirectional layer is one
+`reflop.lstm`/`reflop.gru` node, and the client records the concatenation
+of the two outputs. ADR-078 runs the layers of a unidirectional stack side
+by side while the worker captures a CUDA graph. A bidirectional layer got
+no overlap: its two directions are independent, but they ran one after
+the other (GH#107). A prototype of a whole training step in a CUDA graph,
+with the worker's own loops, made steps 38-43 % shorter at batch 8 and
+20-21 % at batch 128 with the directions on two streams, bit for bit the
+same results.
+
+**Decision.**
+
+- Four ops (593-596): `reflop.lstm_bidir`, `reflop.gru_bidir` and their
+  backwards, capability `rnn_sequence`, validator `rnn_bidir`. One node is
+  one bidirectional layer: `hx` (and `cx`) are (2, B, H), the weights come
+  in nn.Module order (forward direction, then reverse), the output is (T,
+  B, 2H) with the directions side by side, and the cell states and gate
+  workspace are (2, T, B, ...). Dropout between layers stays a recorded op.
+- Each direction runs exactly as `reflop.lstm`/`gru` runs it, so the node
+  gives the per-direction nodes' results and the concatenation bit for
+  bit; the backward adds the two input gradients.
+- As in ADR-078, the reverse direction runs on a side stream only while
+  the execute is warmed up and captured as a CUDA graph; every other
+  execute runs both directions on the current stream. A program with a
+  bidirectional node gets one side stream. Overlap is used at every batch
+  size: the user accepted the extra graph memory (2026-12-06), as for
+  stacks.
+- V5 counts the node as two layers that both read the input and run at the
+  same time, plus the copies of each direction's slice of the output and
+  its gradient and both partial input gradients.
+- The client records one node per layer when the server offers all four
+  ops. A server without them gets one node per direction, as before.
+
+**Alternatives.** The worker finding independent forward and reverse nodes
+in a program and running them side by side, with no new ops: an existing
+0.6 client would gain from a daemon update alone, but V5 would need a rule
+for nodes that run at the same time, and the pairing would rest on the
+order autograd records the backwards in. Rejected by the user
+(2026-12-06). One node for a whole bidirectional stack: the next layer
+needs both directions' whole output, so there is no wavefront to gain, and
+it adds dropout masks and per-layer state to a node for no speed. Overlap
+only up to batch 32, where most of the gain is: the user chose overlap at
+every size.
+
+**Consequences.** Captured training steps of a bidirectional classifier
+(T=64, input 32, hidden 128, through the client and the in-process CUDA
+worker, RTX 5070, median of 3 x 20 steps), main against this change:
+LSTM, one layer, batch 8/32/128: 1.245/1.647/2.275 -> 0.727/1.013/2.054 ms;
+two layers 2.510/3.418/5.014 -> 1.491/2.300/4.604 ms. GRU, one layer
+1.180/1.531/2.336 -> 0.692/1.066/2.007 ms; two layers 2.384/3.188/5.063 ->
+1.396/2.255/4.409 ms. Graph memory held per kept graph: LSTM one layer
+40/64/138 -> 94/120/264 MiB, two layers 44/100/202 -> 96/154/344; GRU one
+layer 70/64/168 -> 94/134/278, two layers 72/98/234 -> 98/168/384 (the side
+stream's cuBLAS workspace and pool). Eager steps, which run both
+directions on one stream, are 2-7 % shorter (fewer nodes). The live suite
+gains a bidirectional LSTM workload. Tests:
+`tests/security/corpus/test_rnn_bidir.py`, `test_rnn_bidir_cuda.py` (the
+overlap changes nothing but the streams, V5 covers the measured peak
+overlapped, captured training bit for bit, 150 replays race nothing),
+`tests/client/test_rnn.py` (bit for bit against the per-direction nodes,
+fallback, dropout, double backward, capture), fuzz `rnn_bidir_case`,
+parity seeds.
