@@ -294,27 +294,56 @@ def _base(t: str) -> str:
     return "".join(out)
 
 
+_NO_DEFAULT = object()
+# func -> its schema's arguments as (name, kwarg_only, default): reading them
+# from the C++ schema on every op was a large share of recording (GH#109).
+_SCHEMA_ARGS: dict = {}
+
+
+def _schema_args(func) -> tuple:
+    r = _SCHEMA_ARGS.get(func)
+    if r is None:
+        r = _SCHEMA_ARGS[func] = tuple(
+            (a.name, a.kwarg_only, a.default_value if a.has_default_value() else _NO_DEFAULT)
+            for a in func._schema.arguments)
+    return r
+
+
+def _default(d):
+    # A fresh list for every call, as the schema gives: callers may keep it.
+    return list(d) if type(d) is list else d
+
+
 def normalize(func, args: tuple, kwargs: dict) -> list:
     """Bind args/kwargs to the schema, filling defaults, in schema order."""
-    schema = func._schema
     vals = []
-    for i, a in enumerate(schema.arguments):
-        if a.kwarg_only:
-            if a.name in kwargs:
-                vals.append(kwargs[a.name])
-            elif a.has_default_value():
-                vals.append(a.default_value)
-            else:
-                raise TypeError(f"{func}: missing keyword argument {a.name}")
-        elif i < len(args):
+    n = len(args)
+    for i, (name, kwarg_only, d) in enumerate(_schema_args(func)):
+        if not kwarg_only and i < n:
             vals.append(args[i])
-        elif a.name in kwargs:
-            vals.append(kwargs[a.name])
-        elif a.has_default_value():
-            vals.append(a.default_value)
+        elif name in kwargs:
+            vals.append(kwargs[name])
+        elif d is not _NO_DEFAULT:
+            vals.append(_default(d))
         else:
-            raise TypeError(f"{func}: missing argument {a.name}")
+            raise TypeError(f"{func}: missing {'keyword ' if kwarg_only else ''}argument {name}")
     return vals
+
+
+_ARG_TYPES: dict = {}
+_RemoteTensor = None  # tensor.RemoteTensor, set on first use (tensor imports this module)
+
+
+def _arg_types(name: str, entry) -> tuple:
+    """The opset entry's arguments as (name, type, optional, core type)."""
+    r = _ARG_TYPES.get(name)
+    if r is None:
+        r = []
+        for aname, atype, _kw, _hd, _d in entry[3]:
+            t = _base(atype)
+            r.append((aname, atype, t.endswith("?"), t.rstrip("?")))
+        r = _ARG_TYPES[name] = tuple(r)
+    return r
 
 
 class ArgEncoder:
@@ -326,11 +355,12 @@ class ArgEncoder:
         self.scalar_value = scalar_value  # python scalar -> Value (lifted)
 
     def tensor(self, x) -> Value:
-        from .tensor import RemoteTensor
-
+        global _RemoteTensor
         if isinstance(x, Value):
             return x
-        if isinstance(x, RemoteTensor):
+        if _RemoteTensor is None:
+            from .tensor import RemoteTensor as _RemoteTensor  # noqa: PLW0603 - tensor imports this module
+        if isinstance(x, _RemoteTensor):
             return self.value_of(x)
         if isinstance(x, torch.Tensor):
             return self.cpu_value(x)
@@ -351,10 +381,7 @@ class ArgEncoder:
         out = []
         enums = entry[5]
         alloc = _is_alloc(entry)
-        for (aname, atype, _kw, _hd, _d), v in zip(entry[3], vals, strict=True):
-            t = _base(atype)
-            opt = t.endswith("?")
-            core = t.rstrip("?")
+        for (aname, atype, opt, core), v in zip(_arg_types(name, entry), vals, strict=True):
             if v is None and core == "str" and "none" in enums.get(aname, []):
                 out.append(("enum", enums[aname].index("none")))
                 continue
