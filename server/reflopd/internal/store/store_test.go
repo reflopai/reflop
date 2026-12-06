@@ -39,6 +39,21 @@ func TestSafetensorsValid(t *testing.T) {
 	}
 }
 
+// An empty tensor may share its offset with the next one, whichever order
+// the header lists them in: the check used to depend on the sort order.
+func TestSafetensorsEmptyTensorAtAnOffset(t *testing.T) {
+	for _, hdr := range []string{
+		`{"e":{"dtype":"U8","shape":[0],"data_offsets":[2,2]},"a":{"dtype":"U8","shape":[2],"data_offsets":[0,2]},"b":{"dtype":"U8","shape":[2],"data_offsets":[2,4]}}`,
+		`{"b":{"dtype":"U8","shape":[2],"data_offsets":[2,4]},"a":{"dtype":"U8","shape":[2],"data_offsets":[0,2]},"e":{"dtype":"U8","shape":[0],"data_offsets":[2,2]}}`,
+	} {
+		for i := 0; i < 20; i++ {
+			if err := parse(t, stFile(hdr, make([]byte, 4))); err != nil {
+				t.Fatalf("%s: %v", hdr, err)
+			}
+		}
+	}
+}
+
 func TestSafetensorsCorpus(t *testing.T) {
 	cases := map[string][]byte{
 		"header bomb":     append([]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x0f}, []byte("{}")...),
@@ -46,6 +61,8 @@ func TestSafetensorsCorpus(t *testing.T) {
 		"size mismatch":   stFile(`{"x":{"dtype":"F32","shape":[3],"data_offsets":[0,8]}}`, make([]byte, 8)),
 		"overlap":         stFile(`{"a":{"dtype":"U8","shape":[4],"data_offsets":[0,4]},"b":{"dtype":"U8","shape":[4],"data_offsets":[2,6]}}`, make([]byte, 6)),
 		"trailing":        stFile(`{"x":{"dtype":"U8","shape":[2],"data_offsets":[0,2]}}`, make([]byte, 5)),
+		"gap":             stFile(`{"a":{"dtype":"U8","shape":[2],"data_offsets":[0,2]},"b":{"dtype":"U8","shape":[2],"data_offsets":[4,6]}}`, make([]byte, 6)),
+		"gap at start":    stFile(`{"x":{"dtype":"U8","shape":[2],"data_offsets":[2,4]}}`, make([]byte, 4)),
 		"bad dtype":       stFile(`{"x":{"dtype":"PY_OBJECT","shape":[1],"data_offsets":[0,1]}}`, make([]byte, 1)),
 		"negative dim":    stFile(`{"x":{"dtype":"U8","shape":[-1],"data_offsets":[0,0]}}`, nil),
 		"numel overflow":  stFile(`{"x":{"dtype":"U8","shape":[1099511627776,1099511627776],"data_offsets":[0,0]}}`, nil),

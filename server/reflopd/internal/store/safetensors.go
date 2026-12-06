@@ -47,7 +47,7 @@ type STTensor struct {
 }
 
 // ParseSafetensors validates a safetensors file strictly: header length
-// and JSON shape, dtype whitelist, in-bounds and non-overlapping offsets
+// and JSON shape, dtype whitelist, in-bounds offsets with no overlaps or gaps
 // consistent with dtype × shape, and no trailing bytes.
 func ParseSafetensors(r io.ReaderAt, size int64, maxNumel uint64) (map[string]STTensor, error) {
 	return parseST(r, size, maxNumel, stDTypes)
@@ -153,11 +153,21 @@ func parseST(r io.ReaderAt, size int64, maxNumel uint64, dtypes map[string]int) 
 	for _, t := range out {
 		spans = append(spans, span{t.Begin, t.End})
 	}
-	sort.Slice(spans, func(i, j int) bool { return spans[i].b < spans[j].b })
+	// By start, then end: an empty tensor at the same offset as another
+	// sorts first, whatever order the header listed them in.
+	sort.Slice(spans, func(i, j int) bool {
+		if spans[i].b != spans[j].b {
+			return spans[i].b < spans[j].b
+		}
+		return spans[i].e < spans[j].e
+	})
 	var end int64
 	for _, s := range spans {
 		if s.b < end {
 			return nil, errors.New("safetensors: overlapping tensors")
+		}
+		if s.b > end {
+			return nil, errors.New("safetensors: unreferenced bytes between tensors")
 		}
 		end = s.e
 	}

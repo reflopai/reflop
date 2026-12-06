@@ -135,6 +135,9 @@ and the Guest's ssh trusts only those. If the Guest reaches sshd somewhere else
 			if name == "" {
 				return exitWith(ExitUsage, errors.New("--name is required"))
 			}
+			if expires <= 0 {
+				return exitWith(ExitUsage, fmt.Errorf("--expires %s would make an invite that has already expired", expires))
+			}
 			gpus, err := ownerGPUs()
 			if err != nil {
 				return err
@@ -358,26 +361,28 @@ func deleteIdentity(out io.Writer, l paths.Layout, ids *auth.Store, id auth.Iden
 	if !identityIDRe.MatchString(id.ID) {
 		return fmt.Errorf("identity %q has a malformed id %q; not deleting any files", name, id.ID)
 	}
-	for _, dir := range []string{l.IdentityStore(id.ID), l.IdentitySnapshots(id.ID)} {
-		if err := os.RemoveAll(dir); err != nil {
-			return fmt.Errorf("deleting %s: %w", dir, err)
-		}
-	}
-	s, err := config.LoadSettings(settingsPath(l))
-	if err != nil {
-		return err
-	}
-	if _, had := s.Quotas[name]; had {
-		delete(s.Quotas, name)
-		if err := config.SaveSettings(settingsPath(l), s); err != nil {
-			return err
-		}
-	}
+	// The identity goes first: if that fails (the Guest was re-activated
+	// meanwhile), its data must still be there.
 	if _, err := ids.Delete(name); err != nil {
 		if errors.Is(err, auth.ErrNotRevoked) {
 			return exitWith(ExitUsage, err)
 		}
 		return err
+	}
+	for _, dir := range []string{l.IdentityStore(id.ID), l.IdentitySnapshots(id.ID)} {
+		if err := os.RemoveAll(dir); err != nil {
+			return fmt.Errorf("deleted %q, but not its data: %w; remove %s by hand", shown(name), err, dir)
+		}
+	}
+	err := config.UpdateSettings(settingsPath(l), func(s *config.Settings) error {
+		if _, had := s.Quotas[name]; !had {
+			return errNoChange
+		}
+		delete(s.Quotas, name)
+		return nil
+	})
+	if err != nil && !errors.Is(err, errNoChange) {
+		return fmt.Errorf("deleted %q and its data, but not its quotas: %w", shown(name), err)
 	}
 	if ak, err := sshpipe.AuthorizedKeysPath(); err == nil {
 		if n, err := sshpipe.RemoveIdentity(ak, id.ID); err == nil && n > 0 {
@@ -456,7 +461,8 @@ func revokeIdentity(out io.Writer, ids *auth.Store, name string) (*auth.Identity
 		}
 	}
 	notifyReload()
-	_ = control("kill", map[string]string{"target": name}, nil)
+	// The name only: a hex-like name (cafe) must not reach session ids.
+	_ = control("kill", map[string]any{"target": name, "names_only": true}, nil)
 	return id, nil
 }
 
@@ -564,6 +570,18 @@ The question lists them.`,
 
 func settingsPath(l paths.Layout) string { return filepath.Join(l.State, "settings.json") }
 
+// head is s cut to its first n bytes: status and audit records come from
+// files and a socket, and a short field must not crash the command.
+func head(s string, n int) string {
+	if len(s) < n {
+		return s
+	}
+	return s[:n]
+}
+
+// errNoChange tells config.UpdateSettings that there is nothing to write.
+var errNoChange = errors.New("no change")
+
 // parseQuotaBytes reads a quota size. "unlimited" (or "none") clears it; 0
 // is rejected, because 0 means unset and would allow everything (L5).
 func parseQuotaBytes(flag, v string) (config.Bytes, error) {
@@ -636,57 +654,23 @@ remove a quota.`,
 			if err != nil {
 				return err
 			}
-			s, err := config.LoadSettings(settingsPath(l))
+			var cur config.Quota
+			err = config.UpdateSettings(settingsPath(l), func(s *config.Settings) error {
+				if s.Quotas == nil {
+					s.Quotas = map[string]config.Quota{}
+				}
+				cur = s.Quotas[name]
+				if err := applyQuotaFlags(cmd, &cur, devMem, storage, bw, sessions, wallMS, flops); err != nil {
+					return err
+				}
+				if cur.IsZero() {
+					delete(s.Quotas, name)
+				} else {
+					s.Quotas[name] = cur
+				}
+				return nil
+			})
 			if err != nil {
-				return err
-			}
-			if s.Quotas == nil {
-				s.Quotas = map[string]config.Quota{}
-			}
-			cur := s.Quotas[name]
-			f := cmd.Flags()
-			for _, b := range []struct {
-				flag string
-				v    string
-				dst  *config.Bytes
-			}{{"device-memory", devMem, &cur.DeviceMemoryBytes}, {"storage", storage, &cur.StorageBytes},
-				{"upload-bandwidth", bw, &cur.UploadBytesPerSec}} {
-				if !f.Changed(b.flag) {
-					continue
-				}
-				v, err := parseQuotaBytes(b.flag, b.v)
-				if err != nil {
-					return exitWith(ExitUsage, err)
-				}
-				*b.dst = v
-			}
-			if f.Changed("max-sessions") {
-				n, err := parseQuotaCount("max-sessions", sessions, 1<<16)
-				if err != nil {
-					return exitWith(ExitUsage, err)
-				}
-				cur.MaxSessions = uint32(n)
-			}
-			if f.Changed("execute-wall-ms") {
-				n, err := parseQuotaCount("execute-wall-ms", wallMS, 1<<40)
-				if err != nil {
-					return exitWith(ExitUsage, err)
-				}
-				cur.ExecuteWallMS = n
-			}
-			if f.Changed("execute-flops") {
-				n, err := parseQuotaCount("execute-flops", flops, 1<<62)
-				if err != nil {
-					return exitWith(ExitUsage, err)
-				}
-				cur.ExecuteFLOPs = n
-			}
-			if cur.IsZero() {
-				delete(s.Quotas, name)
-			} else {
-				s.Quotas[name] = cur
-			}
-			if err := config.SaveSettings(settingsPath(l), s); err != nil {
 				return err
 			}
 			notifyReload()
@@ -710,24 +694,23 @@ remove a quota.`,
 			if err != nil {
 				return err
 			}
-			s, err := config.LoadSettings(settingsPath(l))
-			if err != nil {
-				return err
-			}
 			name := args[0]
-			// A quota stored under exactly this name goes, even one that
-			// limits nobody (`reflopd quota show` marks those).
-			if _, stored := s.Quotas[name]; !stored || clearGPU != "" {
-				ids, err := auth.Open(l.Identities())
-				if err != nil {
-					return err
+			err = config.UpdateSettings(settingsPath(l), func(s *config.Settings) error {
+				// A quota stored under exactly this name goes, even one that
+				// limits nobody (`reflopd quota show` marks those).
+				if _, stored := s.Quotas[name]; !stored || clearGPU != "" {
+					ids, err := auth.Open(l.Identities())
+					if err != nil {
+						return err
+					}
+					if name, err = quotaIdentity(cmd.OutOrStdout(), ids, args[0], clearGPU); err != nil {
+						return err
+					}
 				}
-				if name, err = quotaIdentity(cmd.OutOrStdout(), ids, args[0], clearGPU); err != nil {
-					return err
-				}
-			}
-			delete(s.Quotas, name)
-			if err := config.SaveSettings(settingsPath(l), s); err != nil {
+				delete(s.Quotas, name)
+				return nil
+			})
+			if err != nil {
 				return err
 			}
 			notifyReload()
@@ -769,6 +752,47 @@ remove a quota.`,
 	}
 	cmd.AddCommand(set, clear, show)
 	return cmd
+}
+
+// applyQuotaFlags sets the quotas `quota set` was given on cur. Counts are
+// capped at the same bounds the config file is checked against.
+func applyQuotaFlags(cmd *cobra.Command, cur *config.Quota, devMem, storage, bw, sessions, wallMS, flops string) error {
+	f := cmd.Flags()
+	for _, b := range []struct {
+		flag string
+		v    string
+		dst  *config.Bytes
+	}{{"device-memory", devMem, &cur.DeviceMemoryBytes}, {"storage", storage, &cur.StorageBytes},
+		{"upload-bandwidth", bw, &cur.UploadBytesPerSec}} {
+		if !f.Changed(b.flag) {
+			continue
+		}
+		v, err := parseQuotaBytes(b.flag, b.v)
+		if err != nil {
+			return exitWith(ExitUsage, err)
+		}
+		*b.dst = v
+	}
+	for _, c := range []struct {
+		flag string
+		v    string
+		max  uint64
+		set  func(uint64)
+	}{
+		{"max-sessions", sessions, config.MaxQuotaSessions, func(n uint64) { cur.MaxSessions = uint32(n) }},
+		{"execute-wall-ms", wallMS, config.MaxQuotaExecuteWallMS, func(n uint64) { cur.ExecuteWallMS = n }},
+		{"execute-flops", flops, config.MaxQuotaExecuteFLOPs, func(n uint64) { cur.ExecuteFLOPs = n }},
+	} {
+		if !f.Changed(c.flag) {
+			continue
+		}
+		n, err := parseQuotaCount(c.flag, c.v, c.max)
+		if err != nil {
+			return exitWith(ExitUsage, err)
+		}
+		c.set(n)
+	}
+	return nil
 }
 
 func describeQuota(q config.Quota) string {
@@ -843,45 +867,44 @@ of RAM and 64 pids. Going below the defaults needs --force.`,
 			if err != nil {
 				return err
 			}
-			s, err := config.LoadSettings(settingsPath(l))
+			err = config.UpdateSettings(settingsPath(l), func(s *config.Settings) error {
+				r := config.DefaultRails()
+				if s.Rails != nil {
+					r = *s.Rails
+				}
+				f := cmd.Flags()
+				if f.Changed("disk-percent") {
+					r.DiskFreeFloorPercent = pct
+				}
+				if f.Changed("disk") {
+					b, err := config.ParseBytes(disk)
+					if err != nil {
+						return err
+					}
+					r.DiskFreeFloorBytes = b
+				}
+				if f.Changed("ram") {
+					b, err := config.ParseBytes(ram)
+					if err != nil {
+						return err
+					}
+					r.HostRAMFloorBytes = b
+				}
+				if f.Changed("pids") {
+					r.MaxPIDs = pids
+				}
+				c := config.Defaults()
+				c.Rails = r
+				if err := c.Validate(); err != nil {
+					return exitWith(ExitUsage, err)
+				}
+				if low := r.BelowDefaults(); len(low) > 0 && !force {
+					return exitWith(ExitUsage, fmt.Errorf("below the defaults (%s); pass --force to confirm", strings.Join(low, ", ")))
+				}
+				s.Rails = &r
+				return nil
+			})
 			if err != nil {
-				return err
-			}
-			r := config.DefaultRails()
-			if s.Rails != nil {
-				r = *s.Rails
-			}
-			f := cmd.Flags()
-			if f.Changed("disk-percent") {
-				r.DiskFreeFloorPercent = pct
-			}
-			if f.Changed("disk") {
-				b, err := config.ParseBytes(disk)
-				if err != nil {
-					return err
-				}
-				r.DiskFreeFloorBytes = b
-			}
-			if f.Changed("ram") {
-				b, err := config.ParseBytes(ram)
-				if err != nil {
-					return err
-				}
-				r.HostRAMFloorBytes = b
-			}
-			if f.Changed("pids") {
-				r.MaxPIDs = pids
-			}
-			c := config.Defaults()
-			c.Rails = r
-			if err := c.Validate(); err != nil {
-				return exitWith(ExitUsage, err)
-			}
-			if low := r.BelowDefaults(); len(low) > 0 && !force {
-				return exitWith(ExitUsage, fmt.Errorf("below the defaults (%s); pass --force to confirm", strings.Join(low, ", ")))
-			}
-			s.Rails = &r
-			if err := config.SaveSettings(settingsPath(l), s); err != nil {
 				return err
 			}
 			notifyReload()
@@ -971,16 +994,15 @@ func yieldCmd() *cobra.Command {
 			if auto == off {
 				return exitWith(ExitUsage, errors.New("pass --auto or --off"))
 			}
-			s, err := config.LoadSettings(settingsPath(l))
-			if err != nil {
-				return err
-			}
 			if susp && !auto {
 				return exitWith(ExitUsage, errors.New("--suspend goes with --auto"))
 			}
-			v, sv := auto, susp
-			s.Yield, s.YieldSuspend = &v, &sv
-			if err := config.SaveSettings(settingsPath(l), s); err != nil {
+			err = config.UpdateSettings(settingsPath(l), func(s *config.Settings) error {
+				v, sv := auto, susp
+				s.Yield, s.YieldSuspend = &v, &sv
+				return nil
+			})
+			if err != nil {
 				return err
 			}
 			_ = control("yield", map[string]bool{"auto": auto, "suspend": susp}, nil)
@@ -1078,7 +1100,7 @@ func printStatus(out io.Writer, st server.StatusView, detail bool) error {
 	}
 	fmt.Fprintf(out, "reflopd %s, up %s, %s (level %d)\n", st.Version, st.Uptime, state, st.Level)
 	fmt.Fprintf(out, "listen:   %s\n", strings.Join(st.Listen, ", "))
-	fmt.Fprintf(out, "key:      %s\n", st.Fingerprint[:16])
+	fmt.Fprintf(out, "key:      %s\n", head(st.Fingerprint, 16))
 	fmt.Fprintf(out, "runtime:  %s\n", st.Runtime)
 	fmt.Fprintf(out, "devices:  %s\n", strings.Join(st.Devices, "; "))
 	fmt.Fprintf(out, "sandbox:  %s\n", strings.Join(st.Sandbox, ", "))
@@ -1097,14 +1119,14 @@ func printStatus(out io.Writer, st server.StatusView, detail bool) error {
 	}
 	for _, s := range st.Sessions {
 		if detail {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%.2f\t%s\t%s\t%d\t%d\n", s.ID[:8], shown(s.Identity), s.Device, s.Age, s.Executes,
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%.2f\t%s\t%s\t%d\t%d\n", head(s.ID, 8), shown(s.Identity), s.Device, s.Age, s.Executes,
 				float64(s.FLOPs)/1e12, humanBytes(s.HostMemory), humanBytes(s.DeviceAlloc), s.Handles, s.Graphs)
 		} else {
 			att := fmt.Sprint(s.Attached)
 			if s.Suspended {
 				att += " (suspended)"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\n", s.ID[:8], shown(s.Identity), s.Device, s.Age, s.Executes, att)
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%s\n", head(s.ID, 8), shown(s.Identity), s.Device, s.Age, s.Executes, att)
 		}
 	}
 	return tw.Flush()
@@ -1145,7 +1167,7 @@ func auditCmd() *cobra.Command {
 				}
 				sess := ""
 				if r.Session != "" {
-					sess = " " + r.Session[:8]
+					sess = " " + head(r.Session, 8)
 				}
 				fmt.Fprintf(cmd.OutOrStdout(), "%s %-10s%s %s%s\n", r.Time.Local().Format("01-02 15:04:05"), shown(r.Identity), sess, r.Event, fields)
 			}

@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- `reflopd kill <name>` no longer ends other Guests' sessions whose id
+  starts with that name (a Guest named `a` or `cafe`). A target that names a
+  Guest matches only that Guest, and a session id needs at least the 8
+  characters `reflopd status` prints. `reflopd revoke` ends only the revoked
+  Guest's sessions.
+- Owner commands that change `settings.json` (`quota set`, `quota clear`,
+  `rails set`, `yield`, `checkpoints`, `users delete`) take a lock, so two
+  running at once no longer lose one of the changes.
+- `reflopd.toml` values are range-checked like `reflopd quota set`: an
+  `execute_wall_ms` above 2^40 (larger values overflowed and killed every
+  execute of the Guest), `execute_flops` above 2^62, and a `[session] ttl`
+  or `[yield] interval` of 0 or less are refused. `invite --expires` must be
+  positive.
+- `reflopd usage alice` shows the per-device detail of every GPU alice is
+  paired with, not only the first. `reflopd status`, `top` and `audit` no
+  longer crash on a short field. `reflopd users delete` deletes the identity
+  before its data, so a failed delete keeps the data. The user unit written
+  by `reflopd up` escapes `%` and `$` in its command line and keeps
+  `REFLOP_HOME` and the `XDG_*` directories the CLI used. Dataset and
+  snapshot files with unreferenced bytes between tensors are refused, as the
+  safetensors format requires.
 - Deleting a Guest with `reflopd unpair` or `reflopd users delete` now also
   removes it from `reflopd usage` (and `usage.json`) for good. Usage is kept
   per identity rather than per name, so a new Guest invited with a freed name

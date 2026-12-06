@@ -206,8 +206,16 @@ func printUsage(out io.Writer, rep usage.Report, detail bool, now time.Time) err
 	if err := tw.Flush(); err != nil {
 		return err
 	}
-	if detail {
-		t := rep.Identities[keys[0]]
+	if !detail {
+		return nil
+	}
+	// Every identity of the Guest (one per GPU it is paired with), each
+	// under its name when there are several.
+	for _, k := range keys {
+		t := rep.Identities[k]
+		if len(keys) > 1 {
+			fmt.Fprintf(out, "%s:\n", shown(t.Name))
+		}
 		devs := make([]string, 0, len(t.ByDevice))
 		for d := range t.ByDevice {
 			devs = append(devs, d)

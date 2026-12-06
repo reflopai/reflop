@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"golang.org/x/sys/unix"
 )
 
 // DefaultPort is reflopd's TCP port.
@@ -344,6 +345,15 @@ func Load(configFile, settingsFile string) (Config, error) {
 	return c, c.Validate()
 }
 
+// The largest counts a quota may set; `reflopd quota set` and Validate use
+// the same bounds. An execute_wall_ms above about 9.2e12 overflows the
+// watchdog's time.Duration, which then kills every execute at once.
+const (
+	MaxQuotaSessions      = 1 << 16
+	MaxQuotaExecuteWallMS = 1 << 40
+	MaxQuotaExecuteFLOPs  = 1 << 62
+)
+
 // quotaFields are the TOML keys of Quota.
 var quotaFields = []string{"device_memory", "max_sessions", "execute_wall_ms", "execute_flops", "storage", "upload_bandwidth"}
 
@@ -415,9 +425,26 @@ func (c Config) Validate() error {
 		return errors.New("audit.retention_days must be 1..3650")
 	}
 	for name, q := range c.Quotas {
-		if q.MaxSessions > 1<<16 {
-			return fmt.Errorf("quotas.%s.max_sessions is too large", name)
+		for _, x := range []struct {
+			key    string
+			v, max uint64
+		}{
+			{"max_sessions", uint64(q.MaxSessions), MaxQuotaSessions},
+			{"execute_wall_ms", q.ExecuteWallMS, MaxQuotaExecuteWallMS},
+			{"execute_flops", q.ExecuteFLOPs, MaxQuotaExecuteFLOPs},
+		} {
+			if x.v > x.max {
+				return fmt.Errorf("quotas.%s.%s must be at most %d (got %d)", name, x.key, x.max, x.v)
+			}
 		}
+	}
+	// 0 or less would expire every detached session at the next check,
+	// losing state the Guest could have resumed.
+	if c.Session.TTL <= 0 {
+		return fmt.Errorf("session.ttl must be positive (got %s)", time.Duration(c.Session.TTL))
+	}
+	if c.Yield.Interval <= 0 {
+		return fmt.Errorf("yield.interval must be positive (got %s)", time.Duration(c.Yield.Interval))
 	}
 	return nil
 }
@@ -460,7 +487,41 @@ func LoadSettings(path string) (Settings, error) {
 	return s, nil
 }
 
-// SaveSettings writes settings.json atomically with mode 0600.
+// UpdateSettings reads settings.json, applies fn and writes the result,
+// holding an exclusive lock on settings.json.lock throughout, so Owner
+// commands that run at the same time (a script setting several quotas,
+// `users delete` during `quota set`) never drop each other's change. When
+// fn returns an error nothing is written.
+func UpdateSettings(path string, fn func(*Settings) error) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	for {
+		err = unix.Flock(int(lock.Fd()), unix.LOCK_EX)
+		if !errors.Is(err, unix.EINTR) {
+			break
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("locking %s: %w", path, err)
+	}
+	s, err := LoadSettings(path)
+	if err != nil {
+		return err
+	}
+	if err := fn(&s); err != nil {
+		return err
+	}
+	return SaveSettings(path, s)
+}
+
+// SaveSettings writes settings.json atomically with mode 0600. Owner
+// commands use UpdateSettings, which also serializes them.
 func SaveSettings(path string, s Settings) error {
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {

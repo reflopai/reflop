@@ -3,7 +3,7 @@
 
 safetensors is a data-only format, but the parser is ours and strict:
 header ≤ 1 MiB, JSON object of known shape, whitelisted dtypes, in-bounds,
-non-overlapping and size-consistent data_offsets, no trailing garbage.
+non-overlapping and size-consistent data_offsets with no gaps, no trailing garbage.
 
 The writer and the readers agree on every rule: the writer refuses what a
 reader would reject, so a file this module wrote always reads back.
@@ -126,6 +126,8 @@ def _entries(hdr: dict, data_len: int, max_numel: int) -> dict:
     for b, e, name in spans:
         if b < end:
             raise SafetensorsError(f"tensor {name!r} overlaps another tensor")
+        if b > end:
+            raise SafetensorsError(f"unreferenced bytes before tensor {name!r}")
         end = e
     if end != data_len:
         raise SafetensorsError("trailing or unreferenced bytes after the tensor data")

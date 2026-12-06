@@ -4557,3 +4557,52 @@ does not. Tests: `TestLedgerForgetsDeletedIdentities`,
 `TestReloadForgetsDeletedIdentityUsage`,
 `TestDeletedGuestLeavesUsageButNotTheAuditLog`, `TestShortName`,
 `TestAllReportsReadErrors`, `TestKillTargetsAGuestOnEveryGPU`.
+
+## ADR-102: `reflopd kill` names a Guest before a session, and settings.json is locked
+
+**Context.** The 2026-12-03 code sweep found four Owner-command bugs.
+`reflopd kill a` ended Guest `a`'s sessions and also every session whose id
+starts with `a`, about one in sixteen of everyone else's; `reflopd revoke`
+sent the same kill. `quota set`, `quota clear`, `rails set`, `yield`,
+`checkpoints` and `users delete` each read `settings.json`, changed it and
+renamed a new copy into place unlocked, so two at once lost one change and
+both printed success. `Validate` checked only `max_sessions` among quota
+values: a hand-written `execute_wall_ms` above about 9.2e12 overflowed the
+watchdog's `time.Duration`, which then killed every execute of that Guest,
+and a `[session] ttl` of 0 expired every detached session.
+
+**Decision.**
+
+- A kill target that names a paired identity (revoked ones too) or a
+  running session's identity, by Guest name, as shown (`alice@gpu0`,
+  ADR-101) or as stored, matches names only. Any other target is a session
+  id prefix of at least 8 characters, what `reflopd status` prints; a
+  shorter hex target is refused with that reason. `reflopd revoke` sends a
+  names-only kill.
+- `config.UpdateSettings` holds an exclusive `flock` on
+  `settings.json.lock` around the read, the change and the write; every
+  Owner command that writes `settings.json` uses it. The daemon only reads
+  the file, which is replaced atomically, so it takes no lock.
+- `Validate` applies the CLI's bounds to the config file
+  (`max_sessions` ≤ 2^16, `execute_wall_ms` ≤ 2^40, `execute_flops` ≤ 2^62,
+  shared as constants), and `session.ttl` and `yield.interval` must be
+  positive. `invite --expires` must be positive.
+
+**Alternatives.** A separate `kill --session` flag: names would still have
+to win for bare targets, and scripts already pass 8-character prefixes,
+which keep working. Requiring `session.ttl` of at least a minute and at
+most 30 days (the sweep's proposal): short and long TTLs work as written,
+and refusing them would stop an existing daemon from starting after an
+update; only values that break are refused. Locking in the daemon too: it
+never writes the file.
+
+**Consequences.** A session id prefix shorter than 8 characters no longer
+works with `reflopd kill`. A `reflopd.toml` with an out-of-range value now
+stops reflopd from starting or reloading, with the key named; those values
+did not work before either. Tests: `TestKillTargetsAGuestOnEveryGPU`,
+`TestUpdateSettingsKeepsConcurrentChanges` (fails with the lock removed),
+`TestConfigFileValuesAreRangeChecked`, `TestInviteRefusesNonPositiveExpiry`,
+`TestDeleteIdentityKeepsDataWhenTheIdentityStays`,
+`TestShortFieldsDoNotPanic`, `TestUsageDetailCoversEveryIdentity`,
+`TestQuoteArgsEscapesSystemdExpansions`, `TestUserUnitPinsTheLayout`,
+`TestSafetensorsEmptyTensorAtAnOffset` and the safetensors gap cases.

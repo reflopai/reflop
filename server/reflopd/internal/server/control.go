@@ -385,10 +385,17 @@ func (s *Server) control(ctx context.Context, req ControlRequest) (any, error) {
 	case "kill":
 		var a struct {
 			Target string `json:"target"`
+			// NamesOnly is set by `reflopd revoke`: the target is a Guest,
+			// never a session id prefix.
+			NamesOnly bool `json:"names_only"`
 		}
 		json.Unmarshal(req.Args, &a)
-		n := s.Kill(a.Target, "killed by the Owner")
+		n := s.kill("killed by the Owner", s.killMatch(a.Target, a.NamesOnly))
 		if n == 0 {
+			if !a.NamesOnly && !s.namesAGuest(a.Target) && isHex(a.Target) && len(a.Target) < minSessionPrefix {
+				return nil, fmt.Errorf("no Guest is named %q, and a session id needs at least %d characters, as `reflopd status` prints it",
+					a.Target, minSessionPrefix)
+			}
 			return nil, fmt.Errorf("no session or identity matches %q", a.Target)
 		}
 		return map[string]int{"killed": n}, nil
@@ -698,16 +705,58 @@ func (s *Server) resumeSharing(seq uint64, by string) {
 
 // Kill terminates sessions matching an identity name or session id prefix.
 func (s *Server) Kill(target, why string) int {
-	return s.kill(why, func(sess *Session) bool { return s.killTargets(sess, target) })
+	return s.kill(why, s.killMatch(target, false))
 }
 
-// killTargets says whether `reflopd kill target` ends sess: target is a
-// session id prefix, a Guest's name, which reaches the Guest's identity
-// on every GPU (ADR-062), or one identity as the Owner sees it
-// (alice@gpu0, ADR-101) or as it is stored.
-func (s *Server) killTargets(sess *Session, target string) bool {
-	return target != "" && (auth.OfGuest(sess.Identity.Name, target) || s.shown(sess.Identity.Name) == target ||
-		strings.HasPrefix(sess.hex(), target))
+// minSessionPrefix is the shortest session id prefix `reflopd kill` takes:
+// as many characters as `reflopd status` prints. Shorter hex strings are
+// also Guest names (a, b1, cafe), and would match every 16th session.
+const minSessionPrefix = 8
+
+// killMatch is which sessions `reflopd kill target` ends. A target that
+// names a Guest reaches that Guest's sessions only: by its name (every
+// GPU, ADR-062), as the Owner sees one identity (alice@gpu0, ADR-101), or
+// as it is stored. Any other target is a session id prefix of at least
+// minSessionPrefix characters. With namesOnly, never a session id.
+func (s *Server) killMatch(target string, namesOnly bool) func(*Session) bool {
+	switch {
+	case target == "":
+		return func(*Session) bool { return false }
+	case namesOnly || s.namesAGuest(target):
+		return func(sess *Session) bool { return s.isGuest(sess.Identity.Name, target) }
+	case len(target) < minSessionPrefix || !isHex(target):
+		return func(*Session) bool { return false }
+	}
+	return func(sess *Session) bool { return strings.HasPrefix(sess.hex(), target) }
+}
+
+func (s *Server) isGuest(name, target string) bool {
+	return auth.OfGuest(name, target) || s.shown(name) == target
+}
+
+// namesAGuest says whether target is the name of a paired identity (revoked
+// ones too) or of a running session's identity.
+func (s *Server) namesAGuest(target string) bool {
+	if target == "" {
+		return false
+	}
+	if s.ids != nil {
+		for _, id := range s.ids.List() {
+			if s.isGuest(id.Name, target) {
+				return true
+			}
+		}
+	}
+	for _, sess := range s.allSessions() {
+		if s.isGuest(sess.Identity.Name, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func isHex(t string) bool {
+	return t != "" && strings.Trim(t, "0123456789abcdef") == ""
 }
 
 func (s *Server) kill(why string, match func(*Session) bool) int {
