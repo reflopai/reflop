@@ -31,6 +31,11 @@ REPORTS = [
      ("| TOTAL | 684 | 0 | 14 | 20 | 0 nonzero | 3183 | 683 | 0 | 14 | 20 | 0 nonzero | 3202 |",
       "| capture | resident | 30 | -7.6% |",
       "| bfloat16 | 8192 | 68.21 | 68.15 | 61.02 | 61.77 | 69.33 | 69.41 | 89.47 | 1 |")),
+    # A higher-latency run (15.5 ms round trip), published on purpose; the README's numbers never come from it.
+    ("2026-12-06-0.7.0-high-latency", "2026-12-06_18-34-26", "2026-12-02_00-10-42",
+     ("| TOTAL | 698 | 0 | 14 | 22 | 0 nonzero | 3616 | 684 | 0 | 14 | 20 | 0 nonzero | 3183 |",
+      "| capture | resident | 33 | +24.0% | -55.2% | +137.0% | 38.36 | 56.88 | 1.192 | 0.5626 | +104.9% | -0.3% |",
+      "| bfloat16 | 8192 | 68.35 | 68.21 | 53.34 | 61.02 | 69.37 | 69.33 | 78.04 | 1 |")),
 ]
 
 

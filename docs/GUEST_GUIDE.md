@@ -533,8 +533,7 @@ LSTM and GRU still ran one timestep at a time in 0.6.0; a captured step took
 2.7–6.1× less time than in 0.4.5 (LSTM at batch 128: 19.2 → 5.0 ms), from the
 CUDA graphs together with 0.4.6's and 0.5.1's changes. 0.6.1 runs each layer
 as one operation and cuts them further (see
-[Recurrent layers](#recurrent-layers)); the live suite has not been rerun
-from another machine since. Steps under about 0.5 ms
+[Recurrent layers](#recurrent-layers)). Steps under about 0.5 ms
 (MLP, LoRA) are bound by the request rather than the GPU. Uploading inputs
 every step was bound by the network (about 10 MiB/s, 4.0 ms round trip;
 reFLOP moved data as fast as plain ssh over the same link) and kept 0.2–76%.
@@ -543,6 +542,18 @@ processes at once reached 1.81× the throughput of one, sharing the GPU
 evenly. Opening a session took 1.4 s. These are synthetic steady-state
 measurements. The [report](../benchmark/report/2026-12-02-0.6.0/README.md)
 has this run with its data.
+
+A 0.7.0 run with the Guest on another network shows what a longer round trip
+costs: 15.5 ms instead of 4.0 (the
+[higher-latency report](../benchmark/report/2026-12-06-0.7.0-high-latency/README.md),
+published on purpose next to the LAN runs). The suite waits for the server
+once every 20 steps, so each step paid about 0.6 ms more than over the LAN.
+That doubled the shortest steps (a captured MLP step took 1.1–1.2 ms instead of
+0.5–0.6) and barely moved GPU-bound ones (GPT at batch 128: 23.4 ms instead of
+23.0). A captured LSTM step at batch 128 took 3.1 ms and kept 56% of native
+speed, from 0.6.1's one operation per layer. Anything that waits for the server
+every step pays the whole round trip each time; to log a value every step, use
+[`reflop.fetch_async`](#reading-a-value-without-waiting).
 
 ## Unmodified CUDA scripts
 
