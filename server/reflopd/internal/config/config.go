@@ -530,7 +530,11 @@ func SaveSettings(path string, s Settings) error {
 	return WriteFileAtomic(path, append(b, '\n'), 0o600)
 }
 
-// WriteFileAtomic writes via a temp file and rename.
+// WriteFileAtomic writes via a temp file and rename, durably: the data is
+// synced before the rename and the directory after it, so after a power loss
+// the file is either the old one or the new one. That matters for
+// identities.json: a `reflopd revoke` that printed success must not come
+// back undone.
 func WriteFileAtomic(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -557,7 +561,24 @@ func WriteFileAtomic(path string, data []byte, mode os.FileMode) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	return SyncDir(dir)
+}
+
+// SyncDir makes a rename or a new file in dir durable. Filesystems that
+// cannot sync a directory (EINVAL) need no sync for that.
+func SyncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	if err := d.Sync(); err != nil && !errors.Is(err, unix.EINVAL) {
+		return fmt.Errorf("syncing %s: %w", dir, err)
+	}
+	return nil
 }
 
 // Validate enforces the checkpoint interval's hard floor (ADR-029).

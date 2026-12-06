@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- reflopd's atomic writes (`identities.json`, `settings.json`, the server
+  key, dataset records) also sync the directory after the rename, so a
+  `reflopd revoke` that printed success cannot come back undone after a
+  power loss. `reflopd update` syncs the new binary before it replaces the
+  old one.
+- A symlinked `~/.ssh/authorized_keys` stays a symlink: `reflopd invite
+  --via ssh`, `revoke` and `unpair` change the file it points to, which is
+  the one sshd reads, and keep its mode. Before, the link was replaced by a
+  new file and a revoke left the Guest's line in the real one. A link to a
+  missing file is refused.
+- `reflop key --write-file` writes the private key into a new 0600 file
+  that replaces the old one. Over an existing readable file the key used to
+  keep that file's mode while the command said "mode 0600".
+- The resume directory's files are written through new temporary files
+  instead of a predictable name, and a file such as `cut-².safetensors` in
+  the directory no longer stops `reflop.resume` with a ValueError.
 - The client checks values a server sends back. A read answered inline
   (`.cpu()`, `.item()`) must carry exactly the bytes its dtype and shape
   need: a server could make the Guest allocate a tensor of any size, or get

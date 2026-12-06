@@ -28,6 +28,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/reflopai/reflop/server/reflopd/internal/config"
 )
 
 // DefaultBaseURL is where releases are published.
@@ -233,6 +235,12 @@ func Install(exe string, bin []byte, wantVersion string) error {
 		f.Close()
 		return err
 	}
+	// On disk before the rename: otherwise a power loss soon after an
+	// update can leave an empty or partial reflopd in place.
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
 	if err := f.Close(); err != nil {
 		return err
 	}
@@ -254,7 +262,7 @@ func Install(exe string, bin []byte, wantVersion string) error {
 		}
 		return err
 	}
-	return nil
+	return config.SyncDir(dir)
 }
 
 func firstLine(s string) string {

@@ -28,6 +28,7 @@ import json
 import os
 import queue
 import sys
+import tempfile
 import threading
 import time
 
@@ -226,15 +227,50 @@ def read_cut(path: str) -> tuple[dict, dict]:
 # ---------------------------------------------------------------- the directory
 
 
-def _atomic_write(path: str, data: bytes) -> None:
-    tmp = f"{path}.tmp-{os.getpid()}"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+def _temp_beside(path: str) -> str:
+    """A new, empty 0600 file next to path (O_EXCL: never one that exists,
+    nor a link someone placed under a predictable name)."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix="." + os.path.basename(path) + ".tmp-")
+    os.close(fd)
+    return tmp
+
+
+def _replace_from_temp(tmp: str, path: str) -> None:
     try:
-        os.write(fd, data)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, path)
+        fd = os.open(tmp, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def _atomic_write(path: str, data: bytes) -> None:
+    tmp = _temp_beside(path)
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+    _replace_from_temp(tmp, path)
+
+
+def _is_number(s: str) -> bool:
+    """s is a generation number: ASCII digits only. str.isdigit() also takes
+    digits such as "²" that int() refuses."""
+    return s.isascii() and s.isdigit()
+
+
+def _is_our_temp(n: str) -> bool:
+    """A temporary file _temp_beside made here, left by a crash mid-write."""
+    return (n.startswith("." + MANIFEST + ".tmp-") or n.startswith(".cut-")) and ".tmp-" in n
 
 
 def _fsync_dir(d: str) -> None:
@@ -319,14 +355,13 @@ class Store:
             meta, tensors = encode_cut(job[2])
             meta["version"], meta["generation"] = VERSION, job[1]
             final = os.path.join(self.path, _cut_name(job[1]))
-            tmp = f"{final}.tmp-{os.getpid()}"
-            save_file(tensors, tmp, metadata={_META_KEY: json.dumps(meta)})
-            fd = os.open(tmp, os.O_RDONLY)
+            tmp = _temp_beside(final)
             try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
-            os.replace(tmp, final)
+                save_file(tensors, tmp, metadata={_META_KEY: json.dumps(meta)})
+            except BaseException:
+                os.unlink(tmp)
+                raise
+            _replace_from_temp(tmp, final)
             _fsync_dir(self.path)
         elif kind == "rename":
             src = os.path.join(self.path, _cut_name(job[1]))
@@ -339,7 +374,7 @@ class Store:
                 pass
         elif kind == "finish":
             for n in os.listdir(self.path):
-                if n == MANIFEST or (n.startswith("cut-") and n.endswith(".safetensors")):
+                if n == MANIFEST or (n.startswith("cut-") and n.endswith(".safetensors")) or _is_our_temp(n):
                     os.remove(os.path.join(self.path, n))
             try:
                 os.rmdir(self.path)
@@ -456,7 +491,7 @@ def _take_over(sess, path, man, server, objs, rng):
         sess.keep_checkpoint_on_close = True
         write_manifest(path, server, sess.conn.session_id, objs)
         for n in os.listdir(path):  # copies of checkpoints after this one: the server renumbers from it
-            if n.startswith("cut-") and n.endswith(".safetensors") and n[4:-12].isdigit() \
+            if n.startswith("cut-") and n.endswith(".safetensors") and _is_number(n[4:-12]) \
                     and int(n[4:-12]) > rec.generation:
                 os.remove(os.path.join(path, n))
         if hasattr(sess.conn, "gdevice"):

@@ -196,8 +196,9 @@ def test_client_records_one_node_per_layer(cell):
     dev = reflop.device(index=81, local="cuda")
     try:
         torch.manual_seed(0)
-        # Bidirectional: one node per layer and direction (a unidirectional
-        # stack is one reflop.lstm_stack node, test_rnn_stack_cuda.py).
+        # Bidirectional: one reflop.lstm_bidir node per layer, both directions
+        # in it (ADR-098; a unidirectional stack is one reflop.lstm_stack
+        # node, test_rnn_stack_cuda.py).
         m = (torch.nn.LSTM if cell == "lstm" else torch.nn.GRU)(32, 128, num_layers=2, batch_first=True,
                                                                   bidirectional=True)
         r = (torch.nn.LSTM if cell == "lstm" else torch.nn.GRU)(32, 128, num_layers=2, batch_first=True,
@@ -209,7 +210,9 @@ def test_client_records_one_node_per_layer(cell):
         with ops:
             y = r(x.to(dev))[0]
             y.pow(2).mean().backward()
-        assert ops.n.get(f"reflop.{cell}.default") == 4 and ops.n.get(f"reflop.{cell}_backward.default") == 4, ops.n
+        assert ops.n.get(f"reflop.{cell}_bidir.default") == 2, ops.n
+        assert ops.n.get(f"reflop.{cell}_bidir_backward.default") == 2, ops.n
+        assert f"reflop.{cell}.default" not in ops.n, ops.n  # no per-direction nodes
         # A float64 CPU reference: a local CUDA backward fails once the reflop
         # device is registered (BUGS.md #28, GH#55).
         m.double()

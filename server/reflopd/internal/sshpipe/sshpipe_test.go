@@ -165,3 +165,68 @@ func TestForcedCommandCarriesTheDaemonsLayout(t *testing.T) {
 		t.Fatal("newline in the run directory accepted")
 	}
 }
+
+// A symlinked authorized_keys (a dotfiles setup) is changed where it
+// points, as sshd reads it: the link stays, and a revoke removes the line
+// from the real file. An existing file keeps its mode; a new one is 0600.
+func TestAuthorizedKeysThroughASymlinkKeepsLinkAndMode(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "dotfiles", "authorized_keys")
+	if err := os.MkdirAll(filepath.Dir(real), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(real, []byte("ssh-ed25519 AAAAmine me@laptop\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, ".ssh", "authorized_keys")
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	id := strings.Repeat("ab", 16)
+	line := `restrict,command="reflopd serve --stdio" ssh-ed25519 AAAAguest ` + Marker + id
+	if err := Append(link, line); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		if st, err := os.Lstat(link); err != nil || st.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("the symlink was replaced: %v %v", st.Mode(), err)
+		}
+		st, err := os.Stat(real)
+		if err != nil || st.Mode().Perm() != 0o644 {
+			t.Fatalf("mode of the real file: %v %v", st.Mode(), err)
+		}
+		b, _ := os.ReadFile(real)
+		if string(b) != want {
+			t.Fatalf("real file:\n%s\nwant\n%s", b, want)
+		}
+	}
+	check("ssh-ed25519 AAAAmine me@laptop\n" + line + "\n")
+	if n, err := RemoveIdentity(link, id); err != nil || n != 1 {
+		t.Fatalf("RemoveIdentity: %d, %v", n, err)
+	}
+	check("ssh-ed25519 AAAAmine me@laptop\n")
+
+	// A new file is private.
+	fresh := filepath.Join(dir, "new", "authorized_keys")
+	if err := Append(fresh, line); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(fresh); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("a new authorized_keys: %v %v", st.Mode(), err)
+	}
+	// A link to nothing is refused rather than replaced by a file.
+	dangling := filepath.Join(dir, "dangling")
+	if err := os.Symlink(filepath.Join(dir, "missing"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	if err := Append(dangling, line); err == nil {
+		t.Fatal("wrote through a dangling symlink")
+	}
+	if st, _ := os.Lstat(dangling); st.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("the dangling symlink was replaced")
+	}
+}

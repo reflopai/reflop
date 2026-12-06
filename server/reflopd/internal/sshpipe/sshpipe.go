@@ -131,9 +131,37 @@ func AuthorizedKeysPath() (string, error) {
 	return filepath.Join(home, ".ssh", "authorized_keys"), nil
 }
 
-// Append adds a line atomically, keeping the file's mode.
+// target is the file to rewrite for path, and the mode to give it: a
+// symlinked authorized_keys (a dotfiles setup) is rewritten where it points,
+// as sshd reads it, and keeps its link; an existing file keeps its mode.
+func target(path string) (string, os.FileMode, error) {
+	real, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if _, lerr := os.Lstat(path); lerr == nil {
+			return "", 0, fmt.Errorf("%s is a symlink to a file that does not exist; create it or remove the link", path)
+		}
+		return path, 0o600, nil
+	}
+	if err != nil {
+		return "", 0, err
+	}
+	st, err := os.Stat(real)
+	if err != nil {
+		return "", 0, err
+	}
+	if !st.Mode().IsRegular() {
+		return "", 0, fmt.Errorf("%s is not a regular file", real)
+	}
+	return real, st.Mode().Perm(), nil
+}
+
+// Append adds a line atomically, keeping the file's mode (and a symlink).
 func Append(path, line string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	path, mode, err := target(path)
+	if err != nil {
 		return err
 	}
 	old, err := os.ReadFile(path)
@@ -146,11 +174,16 @@ func Append(path, line string) error {
 	if len(old) > 0 && !bytes.HasSuffix(old, []byte("\n")) {
 		old = append(old, '\n')
 	}
-	return config.WriteFileAtomic(path, append(old, []byte(line+"\n")...), 0o600)
+	return config.WriteFileAtomic(path, append(old, []byte(line+"\n")...), mode)
 }
 
-// RemoveIdentity deletes the managed lines for an identity.
+// RemoveIdentity deletes the managed lines for an identity, keeping the
+// file's mode (and a symlink).
 func RemoveIdentity(path, identityID string) (int, error) {
+	path, mode, err := target(path)
+	if err != nil {
+		return 0, err
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return 0, err
@@ -167,7 +200,7 @@ func RemoveIdentity(path, identityID string) (int, error) {
 	if n == 0 {
 		return 0, nil
 	}
-	return n, config.WriteFileAtomic(path, []byte(strings.Join(keep, "\n")+"\n"), 0o600)
+	return n, config.WriteFileAtomic(path, []byte(strings.Join(keep, "\n")+"\n"), mode)
 }
 
 // Finding is a doctor result.
