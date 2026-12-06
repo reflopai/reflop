@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `reflop test --all` prints the upload and eager scores as numbers on a
+  terminal too, each with its colored dot, as the capture column does. Before,
+  those two columns showed only the dots unless the output was piped.
 - Eager steps take less client time: recording an operation walks its
   arguments without `torch.utils._pytree`, reads each operator's schema
   once, and reads or writes through a view without running meta kernels
