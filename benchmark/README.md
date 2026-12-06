@@ -169,6 +169,13 @@ everywhere else. Run it on the machine that ran the suite. `check` fails on any 
 file. It cannot know names a run never recorded, so read the report before you commit it.
 `tests/benchmark/test_live_suite.py` checks every committed report in CI.
 
+The README's performance numbers come from low-latency runs (Guest and Owner on one LAN, about 4 ms round
+trip). A run over a slower network can still be published as a higher-latency report: name its directory
+`<date>-<version>-high-latency`, say so in its title, in a note at the top and in section 2, mark it in
+[report/README.md](report/README.md), and keep the README's numbers from the low-latency runs. Every run records
+its round trip (b03 `rtt`) and network path, and the report's `overhead − RTT/20` column takes one round trip
+per 20 timed steps out of the comparison.
+
 ## Not covered
 
 The harness this suite replaced (in git history before the live suite was added) had checks this one does not

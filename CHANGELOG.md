@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- `benchmark/report/2026-12-06-0.7.0-high-latency/` publishes a live run of
+  0.7.0 against 0.6.0 at a higher latency, on purpose: the Guest's round trip
+  to the GPU was 15.5 ms, about four times the LAN runs' 4.0 ms. 698 pass,
+  14 xfail, 0 fail. With one round trip per 20 timed steps taken out,
+  captured steps cost the same as in 0.6.0; eager steps took 17–46 % less
+  time on most workloads, and a captured LSTM step at batch 128 took 3.08 ms
+  (0.6.0: 5.02). GPT's final losses moved by up to 1.5e-4, from 0.6.4's
+  tied-weight fix. The README keeps its numbers from the low-latency 0.6.0
+  run; the Guest guide describes what the longer round trip cost, and the
+  live suite's README says how higher-latency reports are published.
+
 ## 0.7.0 (2026-12-06)
 
 New in the client: `reflop.fetch_async`, faster eager steps, and one
