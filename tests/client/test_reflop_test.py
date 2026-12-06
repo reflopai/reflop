@@ -142,6 +142,37 @@ def test_all_table():
     assert "\033[32m● " in colored and "75% great" in colored
 
 
+def test_all_table_prints_upload_and_eager_scores():
+    import re
+
+    from reflop import speedtest
+
+    def res(name, native, cap, up, eager):
+        r = speedtest.Result(workload=name, batch=32)
+        r.native = {"ms_per_step": native, "cached": True, "measured_unix": 0}
+        r.captured, r.upload, r.eager = ({"ms_per_step": v} for v in (cap, up, eager))
+        return r
+
+    rows = [res("resnet", 4.0, 4.5, 140.0, 18.0), res("mlp", 0.2, 0.5, 30.0, 2.1), res("lstm", 1.0, 2.0, 400.0, 1.0)]
+    for color in (True, False):
+        text = speedtest.render_all(rows, speedtest.Network(4.1, 10.2), "srv", 32, 95.0, color=color)
+        plain = re.sub(r"\033\[[0-9;]*m", "", text)
+        lines = plain.splitlines()
+        head = next(x for x in lines if "capture" in x)
+        body = {x.split()[0]: x for x in lines if x.split() and x.split()[0] in ("resnet", "mlp", "lstm")}
+        # Every score has its number, in the column under its heading, on a terminal too.
+        for name, up, eager in (("resnet", "2.9%", "22%"), ("mlp", "0.7%", "9.5%"), ("lstm", "0.2%", "100%")):
+            row = body[name]
+            assert row.rstrip().endswith(eager), row
+            assert row.index(up) + len(up) == head.index("upload") + len("upload"), (row, head)
+            assert len(row.rstrip()) == len(head.rstrip()), (row, head)
+            assert row.count("●") == (3 if color else 1)
+        if color:  # each upload and eager number is colored with its band
+            assert "\033[31m● 2.9%\033[0m" in text and "\033[32m● 100%\033[0m" in text
+        else:
+            assert "\033" not in text
+
+
 def test_spinner_on_a_terminal():
     import time
 

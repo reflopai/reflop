@@ -229,11 +229,13 @@ def _header(title: str, net: Network, where: str, st: _Style) -> list[str]:
             f"  network  round trip {net.rtt_ms:.1f} ms, upload {bw}", ""]
 
 
-def _mark(score: float | None, st: _Style) -> str:
-    """A colored dot on a terminal; the number itself without color, where a dot would say nothing."""
+def _cell(score: float | None, st: _Style) -> str:
+    """An upload or eager score in the --all table, six columns wide: a dot
+    and the number, colored on a terminal; the number alone without color,
+    where a dot would say nothing."""
     if score is None:
-        return "—"
-    return st.rated(score, "●") if st.color else _pct(score)
+        return f"{'—':>6}"
+    return st.rated(score, f"● {_pct(score):>4}") if st.color else f"{_pct(score):>6}"
 
 
 def render_one(res: Result, net: Network, where: str, color: bool = False) -> str:
@@ -273,7 +275,7 @@ def render_all(results: list[Result], net: Network, where: str, batch: int, seco
     st = _Style(color)
     lines = _header(f"all workloads, batch {batch}", net, where, st)
     nw = max(len(r.workload) for r in results) + 2
-    lines.append(st.dim(f"  {'':<{nw}}{'capture':<15}{'upload':>6} {'eager':>6}"))
+    lines.append(st.dim(f"  {'':<{nw}}{'capture':<15}{'upload':>6}  {'eager':>6}"))
 
     def key(r: Result):
         s = r.score("captured")
@@ -288,10 +290,7 @@ def render_all(results: list[Result], net: Network, where: str, batch: int, seco
         if s is None:
             lines.append(name + st.dim(f"— no score, {_ms(r.captured)} ms/step"))
             continue
-        if color:   # the dots under the middle of "upload" and "eager"; pad the visible text, not the codes
-            rest = f"  {_mark(r.score('upload'), st)}      {_mark(r.score('eager'), st)}"
-        else:
-            rest = f"{_mark(r.score('upload'), st):>6} {_mark(r.score('eager'), st):>6}"
+        rest = f"{_cell(r.score('upload'), st)}  {_cell(r.score('eager'), st)}"
         lines.append(name + st.rated(s, f"● {_pct(s):>4} {_word(s):<5}") + "   " + rest)
     lines.append("")
     foot = ("  " + "  ".join(st.rated(v, "●") + st.dim(t) for v, t in ((GREAT, " ≥70%"), (OKAY, " 30–70%"), (0, " <30%")))
