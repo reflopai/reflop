@@ -2,6 +2,8 @@
 
 How can a Guest keep most of native GPU speed when the Owner's GPU is tens of milliseconds away?
 
+Status: phase 0 (the sync census) is done; see [FINDINGS.md](FINDINGS.md). Nothing else is built.
+
 This plan covers architectural answers only: changes to the protocol, to what a request can express, to where
 the training loop's decisions are made, or to the transport. Tuning the current design (faster request paths,
 trimmed copies, cheaper checks) is out of scope here. Nothing in this plan is built yet; each idea needs an ADR,
@@ -66,6 +68,9 @@ uploads: several RTTs) and per-step uploads of input data (bandwidth more than l
 read).
 
 ### Phase 0: count them in real programs
+
+**Status (2026-12-07): done.** Results, and what they change in the order below, are in [FINDINGS.md](FINDINGS.md);
+the tracer and the census programs are in [phase0/](phase0/README.md).
 
 Before choosing, measure `B` and its sources in programs people actually run, not the benchmark loop:
 Hugging Face `Trainer`, PyTorch Lightning, timm's train script, nanoGPT, torchvision's reference scripts, an AMP

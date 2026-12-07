@@ -1,0 +1,3115 @@
+[
+ {
+  "ms_per_unit": 2.5732480749866227,
+  "steps": 40,
+  "bubbles": 40,
+  "B": 1.0,
+  "waits": 40,
+  "deferred_waits": 0,
+  "requests": 120,
+  "requests_per_step": 3.0,
+  "requests_by_kind": {
+   "execute": 40,
+   "free": 40,
+   "fetch": 40
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "basic",
+  "variant": "eager_read_every_step",
+  "seconds": 0.2,
+  "doc": "eager step, loss.item() every 1 step(s)",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "fetch",
+    "callers": [
+     "programs/basic.py:43 one: loss.item()",
+     "programs/common.py:44 loop: step(i)",
+     "programs/basic.py:44 run: loop(tr, one)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))",
+     "census.py:137 <module>: main()"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 0.45393132504614186,
+  "steps": 40,
+  "bubbles": 40,
+  "B": 1.0,
+  "waits": 40,
+  "deferred_waits": 0,
+  "requests": 80,
+  "requests_per_step": 2.0,
+  "requests_by_kind": {
+   "execute": 40,
+   "fetch": 40
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "basic",
+  "variant": "capture_read_every_step",
+  "seconds": 0.1,
+  "doc": "captured step, loss.item() every 1 step(s)",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "fetch",
+    "callers": [
+     "programs/basic.py:43 one: loss.item()",
+     "programs/common.py:44 loop: step(i)",
+     "programs/basic.py:44 run: loop(tr, one)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))",
+     "census.py:137 <module>: main()"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 0.2822121999997762,
+  "steps": 40,
+  "bubbles": 2,
+  "B": 0.05,
+  "waits": 2,
+  "deferred_waits": 0,
+  "requests": 42,
+  "requests_per_step": 1.05,
+  "requests_by_kind": {
+   "execute": 40,
+   "fetch": 2
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "basic",
+  "variant": "capture_read_every_20",
+  "seconds": 0.1,
+  "doc": "captured step, loss.item() every 20 step(s)",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 2,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "fetch",
+    "callers": [
+     "programs/basic.py:43 one: loss.item()",
+     "programs/common.py:44 loop: step(i)",
+     "programs/basic.py:44 run: loop(tr, one)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))",
+     "census.py:137 <module>: main()"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 0.4147677250330162,
+  "steps": 40,
+  "bubbles": 0,
+  "B": 0.0,
+  "waits": 40,
+  "deferred_waits": 40,
+  "requests": 80,
+  "requests_per_step": 2.0,
+  "requests_by_kind": {
+   "execute": 40,
+   "fetch": 40
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "basic",
+  "variant": "capture_fetch_async",
+  "seconds": 0.1,
+  "doc": "captured step; the loss is read with reflop.fetch_async and looked at one step later",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [],
+  "deferred_by_source": [
+   {
+    "count": 40,
+    "op": null,
+    "entry": "reflop/session.py:result",
+    "request": "fetch",
+    "callers": [
+     "programs/basic.py:59 one: pending.pop(0).result()",
+     "programs/common.py:44 loop: step(i)",
+     "programs/basic.py:60 fetch_async_lag1: loop(tr, one)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))",
+     "census.py:137 <module>: main()"
+    ]
+   }
+  ]
+ },
+ {
+  "ms_per_unit": 2.330342775076133,
+  "steps": 40,
+  "bubbles": 0,
+  "B": 0.0,
+  "waits": 0,
+  "deferred_waits": 0,
+  "requests": 80,
+  "requests_per_step": 2.0,
+  "requests_by_kind": {
+   "execute": 40,
+   "free": 40
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "library_probe",
+  "variant": "sgd_momentum",
+  "seconds": 0.1,
+  "doc": "SGD with momentum: the control (no feature)",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 3.1644611750380136,
+  "steps": 40,
+  "bubbles": 0,
+  "B": 0.0,
+  "waits": 0,
+  "deferred_waits": 0,
+  "requests": 80,
+  "requests_per_step": 2.0,
+  "requests_by_kind": {
+   "execute": 40,
+   "free": 40
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "library_probe",
+  "variant": "adam",
+  "seconds": 0.2,
+  "doc": "torch.optim.Adam, default implementation",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 3.3193592500538216,
+  "steps": 40,
+  "bubbles": 0,
+  "B": 0.0,
+  "waits": 0,
+  "deferred_waits": 0,
+  "requests": 80,
+  "requests_per_step": 2.0,
+  "requests_by_kind": {
+   "execute": 40,
+   "free": 40
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "library_probe",
+  "variant": "adamw",
+  "seconds": 0.2,
+  "doc": "torch.optim.AdamW, default implementation",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 2.2557323499313497,
+  "steps": 40,
+  "bubbles": 0,
+  "B": 0.0,
+  "waits": 0,
+  "deferred_waits": 0,
+  "requests": 80,
+  "requests_per_step": 2.0,
+  "requests_by_kind": {
+   "execute": 40,
+   "free": 40
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "library_probe",
+  "variant": "adamw_fused",
+  "seconds": 0.1,
+  "doc": "AdamW(fused=True)",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 2.696429424941016,
+  "steps": 40,
+  "bubbles": 0,
+  "B": 0.0,
+  "waits": 0,
+  "deferred_waits": 0,
+  "requests": 80,
+  "requests_per_step": 2.0,
+  "requests_by_kind": {
+   "execute": 40,
+   "free": 40
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "library_probe",
+  "variant": "adamw_foreach",
+  "seconds": 0.2,
+  "doc": "AdamW(foreach=True)",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 3.979452674957429,
+  "steps": 40,
+  "bubbles": 40,
+  "B": 1.0,
+  "waits": 40,
+  "deferred_waits": 0,
+  "requests": 160,
+  "requests_per_step": 4.0,
+  "requests_by_kind": {
+   "execute": 80,
+   "free": 80
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "library_probe",
+  "variant": "gradscaler_sgd",
+  "seconds": 0.2,
+  "doc": "autocast fp16 + GradScaler, SGD (not fused)",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "torch/amp/grad_scaler.py:371 <genexpr>: if not sum(v.item() for v in optimizer_state[\"found_inf_per_device\"].values()):",
+     "torch/amp/grad_scaler.py:371 _maybe_opt_step: if not sum(v.item() for v in optimizer_state[\"found_inf_per_device\"].values()):",
+     "torch/amp/grad_scaler.py:478 step: retval = self._maybe_opt_step(optimizer, optimizer_state, *args, **kwargs)",
+     "programs/library_probe.py:36 one: sc.step(opt)",
+     "programs/common.py:44 loop: step(i)",
+     "programs/library_probe.py:51 run: loop(tr, one)"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 5.089175574994442,
+  "steps": 40,
+  "bubbles": 40,
+  "B": 1.0,
+  "waits": 40,
+  "deferred_waits": 0,
+  "requests": 160,
+  "requests_per_step": 4.0,
+  "requests_by_kind": {
+   "execute": 80,
+   "free": 80
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "library_probe",
+  "variant": "gradscaler_adamw",
+  "seconds": 0.3,
+  "doc": "autocast fp16 + GradScaler, AdamW default",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "torch/amp/grad_scaler.py:371 <genexpr>: if not sum(v.item() for v in optimizer_state[\"found_inf_per_device\"].values()):",
+     "torch/amp/grad_scaler.py:371 _maybe_opt_step: if not sum(v.item() for v in optimizer_state[\"found_inf_per_device\"].values()):",
+     "torch/amp/grad_scaler.py:478 step: retval = self._maybe_opt_step(optimizer, optimizer_state, *args, **kwargs)",
+     "programs/library_probe.py:36 one: sc.step(opt)",
+     "programs/common.py:44 loop: step(i)",
+     "programs/library_probe.py:51 run: loop(tr, one)"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 3.771837649946974,
+  "steps": 40,
+  "bubbles": 0,
+  "B": 0.0,
+  "waits": 0,
+  "deferred_waits": 0,
+  "requests": 80,
+  "requests_per_step": 2.0,
+  "requests_by_kind": {
+   "execute": 40,
+   "free": 40
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "library_probe",
+  "variant": "gradscaler_adamw_fused",
+  "seconds": 0.2,
+  "doc": "autocast fp16 + GradScaler, AdamW(fused=True)",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 4.786712574968988,
+  "steps": 40,
+  "bubbles": 40,
+  "B": 1.0,
+  "waits": 40,
+  "deferred_waits": 0,
+  "requests": 160,
+  "requests_per_step": 4.0,
+  "requests_by_kind": {
+   "execute": 80,
+   "free": 80
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "library_probe",
+  "variant": "gradscaler_clip",
+  "seconds": 0.3,
+  "doc": "GradScaler with unscale_ + clip_grad_norm_ (the documented AMP clipping recipe)",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "torch/amp/grad_scaler.py:371 <genexpr>: if not sum(v.item() for v in optimizer_state[\"found_inf_per_device\"].values()):",
+     "torch/amp/grad_scaler.py:371 _maybe_opt_step: if not sum(v.item() for v in optimizer_state[\"found_inf_per_device\"].values()):",
+     "torch/amp/grad_scaler.py:478 step: retval = self._maybe_opt_step(optimizer, optimizer_state, *args, **kwargs)",
+     "programs/library_probe.py:36 one: sc.step(opt)",
+     "programs/common.py:44 loop: step(i)",
+     "programs/library_probe.py:51 run: loop(tr, one)"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 3.139890775037202,
+  "steps": 40,
+  "bubbles": 0,
+  "B": 0.0,
+  "waits": 0,
+  "deferred_waits": 0,
+  "requests": 80,
+  "requests_per_step": 2.0,
+  "requests_by_kind": {
+   "execute": 40,
+   "free": 40
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "library_probe",
+  "variant": "clip_grad_norm",
+  "seconds": 0.2,
+  "doc": "clip_grad_norm_(max_norm=1.0), defaults",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 3.9665308249823283,
+  "steps": 40,
+  "bubbles": 40,
+  "B": 1.0,
+  "waits": 40,
+  "deferred_waits": 0,
+  "requests": 160,
+  "requests_per_step": 4.0,
+  "requests_by_kind": {
+   "execute": 80,
+   "free": 80
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "library_probe",
+  "variant": "clip_grad_norm_nonfinite_error",
+  "seconds": 0.2,
+  "doc": "clip_grad_norm_(error_if_nonfinite=True)",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "torch/nn/utils/clip_grad.py:109 _get_total_norm: if error_if_nonfinite and torch.logical_or(total_norm.isnan(), total_norm.isinf()):",
+     "torch/nn/utils/clip_grad.py:41 _no_grad_wrapper: return func(*args, **kwargs)",
+     "torch/nn/utils/clip_grad.py:230 clip_grad_norm_: total_norm = _get_total_norm(grads, norm_type, error_if_nonfinite, foreach)",
+     "torch/nn/utils/clip_grad.py:41 _no_grad_wrapper: return func(*args, **kwargs)",
+     "programs/library_probe.py:62 <lambda>: return lambda m, loss: torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0, **kw)",
+     "programs/library_probe.py:41 one: after_backward(m, loss)"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 3.3788213499974518,
+  "steps": 40,
+  "bubbles": 40,
+  "B": 1.0,
+  "waits": 40,
+  "deferred_waits": 0,
+  "requests": 160,
+  "requests_per_step": 4.0,
+  "requests_by_kind": {
+   "execute": 80,
+   "free": 80
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "library_probe",
+  "variant": "clip_grad_norm_logged",
+  "seconds": 0.2,
+  "doc": "clip_grad_norm_, norm logged every step",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "programs/library_probe.py:67 _clip_logged: float(n)  # a loop that logs the grad norm each step",
+     "programs/library_probe.py:41 one: after_backward(m, loss)",
+     "programs/common.py:44 loop: step(i)",
+     "programs/library_probe.py:51 run: loop(tr, one)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 2.935183975023392,
+  "steps": 40,
+  "bubbles": 0,
+  "B": 0.0,
+  "waits": 0,
+  "deferred_waits": 0,
+  "requests": 80,
+  "requests_per_step": 2.0,
+  "requests_by_kind": {
+   "execute": 40,
+   "free": 40
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "library_probe",
+  "variant": "clip_grad_value",
+  "seconds": 0.2,
+  "doc": "clip_grad_value_",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 2.7214300749619724,
+  "steps": 40,
+  "bubbles": 40,
+  "B": 1.0,
+  "waits": 40,
+  "deferred_waits": 0,
+  "requests": 120,
+  "requests_per_step": 3.0,
+  "requests_by_kind": {
+   "execute": 40,
+   "free": 80
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "library_probe",
+  "variant": "nan_guard_isfinite",
+  "seconds": 0.2,
+  "doc": "if not torch.isfinite(loss): raise",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "programs/library_probe.py:71 _nan_guard: if not torch.isfinite(loss):",
+     "programs/library_probe.py:49 one: after_step(loss)",
+     "programs/common.py:44 loop: step(i)",
+     "programs/library_probe.py:51 run: loop(tr, one)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 2.9616786499900627,
+  "steps": 40,
+  "bubbles": 80,
+  "B": 2.0,
+  "waits": 80,
+  "deferred_waits": 0,
+  "requests": 200,
+  "requests_per_step": 5.0,
+  "requests_by_kind": {
+   "execute": 80,
+   "free": 120
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "library_probe",
+  "variant": "nan_guard_isnan_or_isinf",
+  "seconds": 0.2,
+  "doc": "if torch.isnan(loss) or torch.isinf(loss): raise",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 80,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "programs/library_probe.py:76 _nan_guard_any: if torch.isnan(loss) or torch.isinf(loss):",
+     "programs/library_probe.py:49 one: after_step(loss)",
+     "programs/common.py:44 loop: step(i)",
+     "programs/library_probe.py:51 run: loop(tr, one)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 2.5749925000127405,
+  "steps": 40,
+  "bubbles": 40,
+  "B": 1.0,
+  "waits": 40,
+  "deferred_waits": 0,
+  "requests": 80,
+  "requests_per_step": 2.0,
+  "requests_by_kind": {
+   "execute": 40,
+   "free": 40
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "library_probe",
+  "variant": "meter_item",
+  "seconds": 0.2,
+  "doc": "AverageMeter.update(loss.item()) every step (timm, torchvision references)",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "programs/library_probe.py:115 <lambda>: \"meter_item\": _doc(_probe(after_step=lambda loss: _meter.update(loss.item(), 32)),",
+     "programs/library_probe.py:49 one: after_step(loss)",
+     "programs/common.py:44 loop: step(i)",
+     "programs/library_probe.py:51 run: loop(tr, one)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 2.4141481999322423,
+  "steps": 40,
+  "bubbles": 0,
+  "B": 0.0,
+  "waits": 0,
+  "deferred_waits": 0,
+  "requests": 80,
+  "requests_per_step": 2.0,
+  "requests_by_kind": {
+   "execute": 40,
+   "free": 40
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "library_probe",
+  "variant": "sched_onecycle",
+  "seconds": 0.1,
+  "doc": "OneCycleLR.step() every step",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 2.4584264750046714,
+  "steps": 40,
+  "bubbles": 0,
+  "B": 0.0,
+  "waits": 0,
+  "deferred_waits": 0,
+  "requests": 80,
+  "requests_per_step": 2.0,
+  "requests_by_kind": {
+   "execute": 40,
+   "free": 40
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "library_probe",
+  "variant": "sched_cosine_warm",
+  "seconds": 0.1,
+  "doc": "CosineAnnealingWarmRestarts.step() every step",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 2.5001150999742094,
+  "steps": 40,
+  "bubbles": 40,
+  "B": 1.0,
+  "waits": 40,
+  "deferred_waits": 0,
+  "requests": 80,
+  "requests_per_step": 2.0,
+  "requests_by_kind": {
+   "execute": 40,
+   "free": 40
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "library_probe",
+  "variant": "sched_plateau_each_step",
+  "seconds": 0.1,
+  "doc": "ReduceLROnPlateau.step(loss) every step (normally once per epoch)",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "torch/optim/lr_scheduler.py:1699 step: current = float(metrics)",
+     "programs/library_probe.py:45 one: s.step(loss)",
+     "programs/common.py:44 loop: step(i)",
+     "programs/library_probe.py:51 run: loop(tr, one)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 2.2722362000422436,
+  "steps": 40,
+  "bubbles": 0,
+  "B": 0.0,
+  "waits": 0,
+  "deferred_waits": 0,
+  "requests": 80,
+  "requests_per_step": 2.0,
+  "requests_by_kind": {
+   "execute": 40,
+   "free": 40
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "library_probe",
+  "variant": "lambda_lr_math",
+  "seconds": 0.1,
+  "doc": "LambdaLR with a Python cosine",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 2.6511636750001344,
+  "steps": 40,
+  "bubbles": 0,
+  "B": 0.0,
+  "waits": 0,
+  "deferred_waits": 0,
+  "requests": 80,
+  "requests_per_step": 2.0,
+  "requests_by_kind": {
+   "execute": 40,
+   "free": 40
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "shapes",
+  "variant": "control",
+  "seconds": 0.1,
+  "doc": "cross-entropy, nothing else",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 6.355270350013598,
+  "steps": 40,
+  "bubbles": 120,
+  "B": 3.0,
+  "waits": 120,
+  "deferred_waits": 0,
+  "requests": 320,
+  "requests_per_step": 8.0,
+  "requests_by_kind": {
+   "execute": 160,
+   "free": 160
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "shapes",
+  "variant": "bool_mask_index",
+  "seconds": 0.3,
+  "doc": "out[mask], y[mask] (boolean-mask indexing)",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 80,
+    "op": "aten.index.Tensor",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "programs/shapes.py:42 _bool_mask: return F.cross_entropy(out[keep], y[keep])",
+     "programs/shapes.py:22 one: loss = extra(out, x, y)",
+     "programs/common.py:44 loop: step(i)",
+     "programs/shapes.py:26 run: loop(tr, one)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))"
+    ]
+   },
+   {
+    "count": 40,
+    "op": "aten.index_put.default",
+    "entry": "reflop/tensor.py:__torch_dispatch__",
+    "request": "execute",
+    "callers": []
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 2.2968472999309597,
+  "steps": 40,
+  "bubbles": 0,
+  "B": 0.0,
+  "waits": 0,
+  "deferred_waits": 0,
+  "requests": 80,
+  "requests_per_step": 2.0,
+  "requests_by_kind": {
+   "execute": 40,
+   "free": 40
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "shapes",
+  "variant": "ignore_index",
+  "seconds": 0.1,
+  "doc": "the same loss with ignore_index: no data-dependent shape",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 5.434774725017633,
+  "steps": 40,
+  "bubbles": 40,
+  "B": 1.0,
+  "waits": 40,
+  "deferred_waits": 0,
+  "requests": 181,
+  "requests_per_step": 4.525,
+  "requests_by_kind": {
+   "execute": 80,
+   "free": 80,
+   "register_graph": 21
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "shapes",
+  "variant": "masked_select",
+  "seconds": 0.3,
+  "doc": "masked_select",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 40,
+    "op": "aten.masked_select.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "programs/shapes.py:50 _masked_select: return out.masked_select(out > 0).sum() * 0 + F.cross_entropy(out, y)",
+     "programs/shapes.py:22 one: loss = extra(out, x, y)",
+     "programs/common.py:44 loop: step(i)",
+     "programs/shapes.py:26 run: loop(tr, one)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 3.191107575003116,
+  "steps": 40,
+  "bubbles": 40,
+  "B": 1.0,
+  "waits": 40,
+  "deferred_waits": 0,
+  "requests": 160,
+  "requests_per_step": 4.0,
+  "requests_by_kind": {
+   "execute": 80,
+   "free": 80
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "shapes",
+  "variant": "nonzero",
+  "seconds": 0.2,
+  "doc": "torch.nonzero + index_select",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 40,
+    "op": "aten.nonzero.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "programs/shapes.py:54 _nonzero: idx = torch.nonzero(y > 4).squeeze(1)",
+     "programs/shapes.py:22 one: loss = extra(out, x, y)",
+     "programs/common.py:44 loop: step(i)",
+     "programs/shapes.py:26 run: loop(tr, one)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 3.2644545999573893,
+  "steps": 40,
+  "bubbles": 40,
+  "B": 1.0,
+  "waits": 40,
+  "deferred_waits": 0,
+  "requests": 320,
+  "requests_per_step": 8.0,
+  "requests_by_kind": {
+   "execute": 80,
+   "free": 80,
+   "fetch": 40,
+   "upload_tensor": 120
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "shapes",
+  "variant": "unique",
+  "seconds": 0.2,
+  "doc": "torch.unique",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 40,
+    "op": "aten._unique2.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "fetch",
+    "callers": [
+     "torch/overrides.py:1897 handle_torch_function: result = torch_func_method(public_api, types, args, kwargs)",
+     "torch/functional.py:792 _unique_torch_function: return handle_torch_function(",
+     "torch/functional.py:1100 _return_output: return _unique_torch_function(input, sorted, return_inverse, return_counts, dim)",
+     "torch/_jit_internal.py:637 fn: return if_false(*args, **kwargs)",
+     "torch/_jit_internal.py:637 fn: return if_false(*args, **kwargs)",
+     "programs/shapes.py:59 _unique: u = torch.unique(y)"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 2.7647285999591986,
+  "steps": 40,
+  "bubbles": 0,
+  "B": 0.0,
+  "waits": 0,
+  "deferred_waits": 0,
+  "requests": 80,
+  "requests_per_step": 2.0,
+  "requests_by_kind": {
+   "execute": 40,
+   "free": 40
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "shapes",
+  "variant": "where_weights",
+  "seconds": 0.2,
+  "doc": "torch.where weights: no data-dependent shape",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 2.8320995749709255,
+  "steps": 40,
+  "bubbles": 40,
+  "B": 1.0,
+  "waits": 40,
+  "deferred_waits": 0,
+  "requests": 160,
+  "requests_per_step": 4.0,
+  "requests_by_kind": {
+   "execute": 80,
+   "free": 80
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "shapes",
+  "variant": "accuracy_item",
+  "seconds": 0.2,
+  "doc": "(pred == y).sum().item() every step",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "programs/shapes.py:69 _accuracy_sum_item: (out.argmax(1) == y).sum().item()",
+     "programs/shapes.py:22 one: loss = extra(out, x, y)",
+     "programs/common.py:44 loop: step(i)",
+     "programs/shapes.py:26 run: loop(tr, one)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 2.4313811250067374,
+  "steps": 40,
+  "bubbles": 0,
+  "B": 0.0,
+  "waits": 0,
+  "deferred_waits": 0,
+  "requests": 80,
+  "requests_per_step": 2.0,
+  "requests_by_kind": {
+   "execute": 40,
+   "free": 40
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "shapes",
+  "variant": "accuracy_on_device",
+  "seconds": 0.1,
+  "doc": "(pred == y).sum() kept on the device",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 37.63242979994175,
+  "steps": 40,
+  "bubbles": 120,
+  "B": 3.0,
+  "waits": 120,
+  "deferred_waits": 0,
+  "requests": 369,
+  "requests_per_step": 9.225,
+  "requests_by_kind": {
+   "execute": 160,
+   "free": 160,
+   "register_graph": 49
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "shapes",
+  "variant": "mlm_bool_mask",
+  "seconds": 1.7,
+  "doc": "masked-LM loss as BERT-style code writes it: logits[mask] with a random 15% mask",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 80,
+    "op": "aten.index.Tensor",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "programs/shapes.py:89 one: loss = F.cross_entropy(logits[mask], idx[mask])",
+     "programs/common.py:44 loop: step(i)",
+     "programs/shapes.py:93 _mlm: loop(tr, one)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))",
+     "census.py:137 <module>: main()"
+    ]
+   },
+   {
+    "count": 40,
+    "op": "aten.index_put.default",
+    "entry": "reflop/tensor.py:__torch_dispatch__",
+    "request": "execute",
+    "callers": []
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 14.211631550006132,
+  "steps": 40,
+  "bubbles": 120,
+  "B": 3.0,
+  "waits": 120,
+  "deferred_waits": 0,
+  "requests": 240,
+  "requests_per_step": 6.0,
+  "requests_by_kind": {
+   "upload_tensor": 80,
+   "execute": 40,
+   "free": 40,
+   "fetch": 80
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "torchvision_ref",
+  "variant": "fp32",
+  "seconds": 0.7,
+  "doc": "fp32, no clipping (the script's defaults)",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "programs/torchvision_ref.py:77 one: meters[\"loss\"].update(loss.item())",
+     "programs/common.py:44 loop: step(i)",
+     "programs/torchvision_ref.py:82 run: loop(tr, one)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))",
+     "census.py:137 <module>: main()"
+    ]
+   },
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "fetch",
+    "callers": [
+     "programs/torchvision_ref.py:79 one: meters[\"acc1\"].update(acc1.item(), n=batch_size)",
+     "programs/common.py:44 loop: step(i)",
+     "programs/torchvision_ref.py:82 run: loop(tr, one)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))",
+     "census.py:137 <module>: main()"
+    ]
+   },
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "fetch",
+    "callers": [
+     "programs/torchvision_ref.py:80 one: meters[\"acc5\"].update(acc5.item(), n=batch_size)",
+     "programs/common.py:44 loop: step(i)",
+     "programs/torchvision_ref.py:82 run: loop(tr, one)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))",
+     "census.py:137 <module>: main()"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 35.37564887501503,
+  "steps": 40,
+  "bubbles": 160,
+  "B": 4.0,
+  "waits": 160,
+  "deferred_waits": 0,
+  "requests": 361,
+  "requests_per_step": 9.025,
+  "requests_by_kind": {
+   "upload_tensor": 80,
+   "execute": 80,
+   "free": 80,
+   "fetch": 120,
+   "register_graph": 1
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "torchvision_ref",
+  "variant": "amp_clip",
+  "seconds": 1.7,
+  "doc": "--amp --clip-grad-norm 1",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "torch/amp/grad_scaler.py:371 <genexpr>: if not sum(v.item() for v in optimizer_state[\"found_inf_per_device\"].values()):",
+     "torch/amp/grad_scaler.py:371 _maybe_opt_step: if not sum(v.item() for v in optimizer_state[\"found_inf_per_device\"].values()):",
+     "torch/amp/grad_scaler.py:478 step: retval = self._maybe_opt_step(optimizer, optimizer_state, *args, **kwargs)",
+     "programs/torchvision_ref.py:68 one: scaler.step(opt)",
+     "programs/common.py:44 loop: step(i)",
+     "programs/torchvision_ref.py:82 run: loop(tr, one)"
+    ]
+   },
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "fetch",
+    "callers": [
+     "programs/torchvision_ref.py:77 one: meters[\"loss\"].update(loss.item())",
+     "programs/common.py:44 loop: step(i)",
+     "programs/torchvision_ref.py:82 run: loop(tr, one)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))",
+     "census.py:137 <module>: main()"
+    ]
+   },
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "fetch",
+    "callers": [
+     "programs/torchvision_ref.py:79 one: meters[\"acc1\"].update(acc1.item(), n=batch_size)",
+     "programs/common.py:44 loop: step(i)",
+     "programs/torchvision_ref.py:82 run: loop(tr, one)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))",
+     "census.py:137 <module>: main()"
+    ]
+   },
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "fetch",
+    "callers": [
+     "programs/torchvision_ref.py:80 one: meters[\"acc5\"].update(acc5.item(), n=batch_size)",
+     "programs/common.py:44 loop: step(i)",
+     "programs/torchvision_ref.py:82 run: loop(tr, one)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))",
+     "census.py:137 <module>: main()"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 240.0434074500481,
+  "steps": 40,
+  "bubbles": 80,
+  "B": 2.0,
+  "waits": 80,
+  "deferred_waits": 0,
+  "requests": 319,
+  "requests_per_step": 7.975,
+  "requests_by_kind": {
+   "upload_tensor": 80,
+   "execute": 120,
+   "free": 79,
+   "fetch": 40
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "timm_loop",
+  "variant": "amp_ema",
+  "seconds": 11.1,
+  "doc": "--amp --clip-grad 1 --model-ema, AdamW",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "torch/amp/grad_scaler.py:371 <genexpr>: if not sum(v.item() for v in optimizer_state[\"found_inf_per_device\"].values()):",
+     "torch/amp/grad_scaler.py:371 _maybe_opt_step: if not sum(v.item() for v in optimizer_state[\"found_inf_per_device\"].values()):",
+     "torch/amp/grad_scaler.py:478 step: retval = self._maybe_opt_step(optimizer, optimizer_state, *args, **kwargs)",
+     "timm/utils/cuda.py:71 __call__: self._scaler.step(optimizer)",
+     "programs/timm_loop.py:44 one: loss_scaler(loss, opt, clip_grad=1.0, clip_mode=\"norm\", parameters=model.parameters())",
+     "programs/common.py:44 loop: step(i)"
+    ]
+   },
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "fetch",
+    "callers": [
+     "programs/timm_loop.py:50 one: losses_m.update(loss.item(), inp.size(0))",
+     "programs/common.py:44 loop: step(i)",
+     "programs/timm_loop.py:56 run: loop(tr, one)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))",
+     "census.py:137 <module>: main()"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 52.72168767496623,
+  "steps": 40,
+  "bubbles": 40,
+  "B": 1.0,
+  "waits": 40,
+  "deferred_waits": 0,
+  "requests": 159,
+  "requests_per_step": 3.975,
+  "requests_by_kind": {
+   "upload_tensor": 80,
+   "execute": 40,
+   "free": 39
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "timm_loop",
+  "variant": "fp32",
+  "seconds": 2.8,
+  "doc": "fp32, clip-grad 1, AdamW, no EMA",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "programs/timm_loop.py:50 one: losses_m.update(loss.item(), inp.size(0))",
+     "programs/common.py:44 loop: step(i)",
+     "programs/timm_loop.py:56 run: loop(tr, one)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))",
+     "census.py:137 <module>: main()"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 56.21286060004422,
+  "steps": 40,
+  "bubbles": 4,
+  "B": 0.1,
+  "waits": 4,
+  "deferred_waits": 0,
+  "requests": 401,
+  "requests_per_step": 10.025,
+  "requests_by_kind": {
+   "upload_tensor": 320,
+   "execute": 40,
+   "free": 40,
+   "register_graph": 1
+  },
+  "ok": true,
+  "unit": "iteration",
+  "program": "nanogpt_loop",
+  "variant": "bf16_log10",
+  "seconds": 2.8,
+  "doc": "bfloat16 (scaler disabled), 4 micro-steps, log every 10 iterations",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 4,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "programs/nanogpt_loop.py:82 one: loss.item() * accum",
+     "programs/common.py:44 loop: step(i)",
+     "programs/nanogpt_loop.py:85 run: loop(tr, one, n=40)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))",
+     "census.py:137 <module>: main()"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 102.71569694996288,
+  "steps": 40,
+  "bubbles": 44,
+  "B": 1.1,
+  "waits": 44,
+  "deferred_waits": 0,
+  "requests": 484,
+  "requests_per_step": 12.1,
+  "requests_by_kind": {
+   "upload_tensor": 320,
+   "execute": 80,
+   "free": 80,
+   "fetch": 4
+  },
+  "ok": true,
+  "unit": "iteration",
+  "program": "nanogpt_loop",
+  "variant": "fp16_log10",
+  "seconds": 4.8,
+  "doc": "float16 (GradScaler on), 4 micro-steps, log every 10 iterations",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "torch/amp/grad_scaler.py:371 <genexpr>: if not sum(v.item() for v in optimizer_state[\"found_inf_per_device\"].values()):",
+     "torch/amp/grad_scaler.py:371 _maybe_opt_step: if not sum(v.item() for v in optimizer_state[\"found_inf_per_device\"].values()):",
+     "torch/amp/grad_scaler.py:478 step: retval = self._maybe_opt_step(optimizer, optimizer_state, *args, **kwargs)",
+     "programs/nanogpt_loop.py:78 one: scaler.step(opt)",
+     "programs/common.py:44 loop: step(i)",
+     "programs/nanogpt_loop.py:85 run: loop(tr, one, n=40)"
+    ]
+   },
+   {
+    "count": 4,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "fetch",
+    "callers": [
+     "programs/nanogpt_loop.py:82 one: loss.item() * accum",
+     "programs/common.py:44 loop: step(i)",
+     "programs/nanogpt_loop.py:85 run: loop(tr, one, n=40)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))",
+     "census.py:137 <module>: main()"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 54.139856424990285,
+  "steps": 40,
+  "bubbles": 40,
+  "B": 1.0,
+  "waits": 40,
+  "deferred_waits": 0,
+  "requests": 400,
+  "requests_per_step": 10.0,
+  "requests_by_kind": {
+   "upload_tensor": 320,
+   "execute": 40,
+   "free": 40
+  },
+  "ok": true,
+  "unit": "iteration",
+  "program": "nanogpt_loop",
+  "variant": "bf16_log1",
+  "seconds": 2.7,
+  "doc": "bfloat16, log every iteration (log_interval=1, as in the Shakespeare config)",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "programs/nanogpt_loop.py:82 one: loss.item() * accum",
+     "programs/common.py:44 loop: step(i)",
+     "programs/nanogpt_loop.py:85 run: loop(tr, one, n=40)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))",
+     "census.py:137 <module>: main()"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 59.16020365002623,
+  "steps": 40,
+  "bubbles": 24,
+  "B": 0.6,
+  "waits": 24,
+  "deferred_waits": 0,
+  "requests": 482,
+  "requests_per_step": 12.05,
+  "requests_by_kind": {
+   "upload_tensor": 360,
+   "execute": 60,
+   "free": 60,
+   "register_graph": 2
+  },
+  "ok": true,
+  "unit": "iteration",
+  "program": "nanogpt_loop",
+  "variant": "bf16_eval20x10",
+  "seconds": 2.9,
+  "doc": "bfloat16, log every 10, estimate_loss every 20 iterations with eval_iters=10",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 20,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "programs/nanogpt_loop.py:51 estimate_loss: losses[k] = loss_of(*get_batch()).item()",
+     "torch/utils/_contextlib.py:158 no_grad: return func(*args, **kwargs)",
+     "programs/nanogpt_loop.py:71 one: estimate_loss()",
+     "programs/common.py:44 loop: step(i)",
+     "programs/nanogpt_loop.py:85 run: loop(tr, one, n=40)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   },
+   {
+    "count": 4,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "programs/nanogpt_loop.py:82 one: loss.item() * accum",
+     "programs/common.py:44 loop: step(i)",
+     "programs/nanogpt_loop.py:85 run: loop(tr, one, n=40)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))",
+     "census.py:137 <module>: main()"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 24.04690665007365,
+  "steps": 40,
+  "bubbles": 128,
+  "B": 3.2,
+  "waits": 128,
+  "deferred_waits": 0,
+  "requests": 345,
+  "requests_per_step": 8.625,
+  "requests_by_kind": {
+   "upload_tensor": 80,
+   "execute": 129,
+   "free": 129,
+   "register_graph": 3,
+   "fetch": 4
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "hf_trainer",
+  "variant": "defaults",
+  "seconds": 2.0,
+  "doc": "TrainingArguments defaults (logging_steps=10, max_grad_norm=1.0, AdamW)",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 80,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/trainer.py:1959 _run_epoch: and (torch.isnan(tr_loss_step) or torch.isinf(tr_loss_step))",
+     "transformers/trainer.py:1675 _inner_training_loop: self._run_epoch(",
+     "transformers/trainer.py:1591 train: return inner_training_loop(",
+     "programs/hf_trainer.py:64 run: trainer.train()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))"
+    ]
+   },
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/masking_utils.py:760 find_packed_sequence_indices: if not is_tracing(packed_sequence_mask) and (packed_sequence_mask[:, -1] == 0).all():",
+     "transformers/masking_utils.py:869 _preprocess_mask_arguments: packed_sequence_mask = find_packed_sequence_indices(position_ids)",
+     "transformers/masking_utils.py:959 create_causal_mask: _preprocess_mask_arguments(config, inputs_embeds, attention_mask, cache, position_ids, layer_idx)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/models/gpt2/modeling_gpt2.py:583 forward: causal_mask = create_causal_mask(",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)"
+    ]
+   },
+   {
+    "count": 4,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/trainer.py:2294 _maybe_log_save_evaluate: tr_loss_scalar = nested_gather(tr_loss, self.args.parallel_mode).mean().item()",
+     "transformers/trainer.py:1995 _run_epoch: self._maybe_log_save_evaluate(",
+     "transformers/trainer.py:1675 _inner_training_loop: self._run_epoch(",
+     "transformers/trainer.py:1591 train: return inner_training_loop(",
+     "programs/hf_trainer.py:64 run: trainer.train()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   },
+   {
+    "count": 4,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "fetch",
+    "callers": [
+     "transformers/trainer.py:2301 _maybe_log_save_evaluate: logs[\"grad_norm\"] = grad_norm.item() if isinstance(grad_norm, torch.Tensor) else grad_norm",
+     "transformers/trainer.py:1995 _run_epoch: self._maybe_log_save_evaluate(",
+     "transformers/trainer.py:1675 _inner_training_loop: self._run_epoch(",
+     "transformers/trainer.py:1591 train: return inner_training_loop(",
+     "programs/hf_trainer.py:64 run: trainer.train()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 23.188186950028467,
+  "steps": 40,
+  "bubbles": 48,
+  "B": 1.2,
+  "waits": 48,
+  "deferred_waits": 0,
+  "requests": 185,
+  "requests_per_step": 4.625,
+  "requests_by_kind": {
+   "upload_tensor": 80,
+   "execute": 49,
+   "free": 49,
+   "register_graph": 3,
+   "fetch": 4
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "hf_trainer",
+  "variant": "nan_filter_off",
+  "seconds": 1.9,
+  "doc": "logging_nan_inf_filter=False",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/masking_utils.py:760 find_packed_sequence_indices: if not is_tracing(packed_sequence_mask) and (packed_sequence_mask[:, -1] == 0).all():",
+     "transformers/masking_utils.py:869 _preprocess_mask_arguments: packed_sequence_mask = find_packed_sequence_indices(position_ids)",
+     "transformers/masking_utils.py:959 create_causal_mask: _preprocess_mask_arguments(config, inputs_embeds, attention_mask, cache, position_ids, layer_idx)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/models/gpt2/modeling_gpt2.py:583 forward: causal_mask = create_causal_mask(",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)"
+    ]
+   },
+   {
+    "count": 4,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/trainer.py:2294 _maybe_log_save_evaluate: tr_loss_scalar = nested_gather(tr_loss, self.args.parallel_mode).mean().item()",
+     "transformers/trainer.py:1995 _run_epoch: self._maybe_log_save_evaluate(",
+     "transformers/trainer.py:1675 _inner_training_loop: self._run_epoch(",
+     "transformers/trainer.py:1591 train: return inner_training_loop(",
+     "programs/hf_trainer.py:64 run: trainer.train()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   },
+   {
+    "count": 4,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "fetch",
+    "callers": [
+     "transformers/trainer.py:2301 _maybe_log_save_evaluate: logs[\"grad_norm\"] = grad_norm.item() if isinstance(grad_norm, torch.Tensor) else grad_norm",
+     "transformers/trainer.py:1995 _run_epoch: self._maybe_log_save_evaluate(",
+     "transformers/trainer.py:1675 _inner_training_loop: self._run_epoch(",
+     "transformers/trainer.py:1591 train: return inner_training_loop(",
+     "programs/hf_trainer.py:64 run: trainer.train()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 23.57068632500159,
+  "steps": 40,
+  "bubbles": 128,
+  "B": 3.2,
+  "waits": 128,
+  "deferred_waits": 0,
+  "requests": 345,
+  "requests_per_step": 8.625,
+  "requests_by_kind": {
+   "upload_tensor": 80,
+   "execute": 129,
+   "free": 129,
+   "register_graph": 3,
+   "fetch": 4
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "hf_trainer",
+  "variant": "no_clip",
+  "seconds": 1.9,
+  "doc": "max_grad_norm=0 (no clipping)",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 80,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/trainer.py:1959 _run_epoch: and (torch.isnan(tr_loss_step) or torch.isinf(tr_loss_step))",
+     "transformers/trainer.py:1675 _inner_training_loop: self._run_epoch(",
+     "transformers/trainer.py:1591 train: return inner_training_loop(",
+     "programs/hf_trainer.py:64 run: trainer.train()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))"
+    ]
+   },
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/masking_utils.py:760 find_packed_sequence_indices: if not is_tracing(packed_sequence_mask) and (packed_sequence_mask[:, -1] == 0).all():",
+     "transformers/masking_utils.py:869 _preprocess_mask_arguments: packed_sequence_mask = find_packed_sequence_indices(position_ids)",
+     "transformers/masking_utils.py:959 create_causal_mask: _preprocess_mask_arguments(config, inputs_embeds, attention_mask, cache, position_ids, layer_idx)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/models/gpt2/modeling_gpt2.py:583 forward: causal_mask = create_causal_mask(",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)"
+    ]
+   },
+   {
+    "count": 4,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/trainer.py:2294 _maybe_log_save_evaluate: tr_loss_scalar = nested_gather(tr_loss, self.args.parallel_mode).mean().item()",
+     "transformers/trainer.py:1995 _run_epoch: self._maybe_log_save_evaluate(",
+     "transformers/trainer.py:1675 _inner_training_loop: self._run_epoch(",
+     "transformers/trainer.py:1591 train: return inner_training_loop(",
+     "programs/hf_trainer.py:64 run: trainer.train()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   },
+   {
+    "count": 4,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "fetch",
+    "callers": [
+     "transformers/trainer.py:2301 _maybe_log_save_evaluate: logs[\"grad_norm\"] = grad_norm.item() if isinstance(grad_norm, torch.Tensor) else grad_norm",
+     "transformers/trainer.py:1995 _run_epoch: self._maybe_log_save_evaluate(",
+     "transformers/trainer.py:1675 _inner_training_loop: self._run_epoch(",
+     "transformers/trainer.py:1591 train: return inner_training_loop(",
+     "programs/hf_trainer.py:64 run: trainer.train()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 82.94401352504792,
+  "steps": 40,
+  "bubbles": 470,
+  "B": 11.75,
+  "waits": 470,
+  "deferred_waits": 0,
+  "requests": 1259,
+  "requests_per_step": 31.475,
+  "requests_by_kind": {
+   "upload_tensor": 308,
+   "execute": 471,
+   "free": 471,
+   "register_graph": 5,
+   "fetch": 4
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "hf_trainer",
+  "variant": "grad_accum4",
+  "seconds": 4.5,
+  "doc": "gradient_accumulation_steps=4",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 308,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/trainer.py:1959 _run_epoch: and (torch.isnan(tr_loss_step) or torch.isinf(tr_loss_step))",
+     "transformers/trainer.py:1675 _inner_training_loop: self._run_epoch(",
+     "transformers/trainer.py:1591 train: return inner_training_loop(",
+     "programs/hf_trainer.py:64 run: trainer.train()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))"
+    ]
+   },
+   {
+    "count": 154,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/masking_utils.py:760 find_packed_sequence_indices: if not is_tracing(packed_sequence_mask) and (packed_sequence_mask[:, -1] == 0).all():",
+     "transformers/masking_utils.py:869 _preprocess_mask_arguments: packed_sequence_mask = find_packed_sequence_indices(position_ids)",
+     "transformers/masking_utils.py:959 create_causal_mask: _preprocess_mask_arguments(config, inputs_embeds, attention_mask, cache, position_ids, layer_idx)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/models/gpt2/modeling_gpt2.py:583 forward: causal_mask = create_causal_mask(",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)"
+    ]
+   },
+   {
+    "count": 4,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/trainer.py:2294 _maybe_log_save_evaluate: tr_loss_scalar = nested_gather(tr_loss, self.args.parallel_mode).mean().item()",
+     "transformers/trainer.py:1995 _run_epoch: self._maybe_log_save_evaluate(",
+     "transformers/trainer.py:1675 _inner_training_loop: self._run_epoch(",
+     "transformers/trainer.py:1591 train: return inner_training_loop(",
+     "programs/hf_trainer.py:64 run: trainer.train()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   },
+   {
+    "count": 4,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "fetch",
+    "callers": [
+     "transformers/trainer.py:2301 _maybe_log_save_evaluate: logs[\"grad_norm\"] = grad_norm.item() if isinstance(grad_norm, torch.Tensor) else grad_norm",
+     "transformers/trainer.py:1995 _run_epoch: self._maybe_log_save_evaluate(",
+     "transformers/trainer.py:1675 _inner_training_loop: self._run_epoch(",
+     "transformers/trainer.py:1591 train: return inner_training_loop(",
+     "programs/hf_trainer.py:64 run: trainer.train()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 24.237648224971053,
+  "steps": 40,
+  "bubbles": 128,
+  "B": 3.2,
+  "waits": 128,
+  "deferred_waits": 0,
+  "requests": 345,
+  "requests_per_step": 8.625,
+  "requests_by_kind": {
+   "upload_tensor": 80,
+   "execute": 129,
+   "free": 129,
+   "register_graph": 3,
+   "fetch": 4
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "hf_trainer",
+  "variant": "bf16",
+  "seconds": 1.9,
+  "doc": "bf16=True",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 80,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/trainer.py:1959 _run_epoch: and (torch.isnan(tr_loss_step) or torch.isinf(tr_loss_step))",
+     "transformers/trainer.py:1675 _inner_training_loop: self._run_epoch(",
+     "transformers/trainer.py:1591 train: return inner_training_loop(",
+     "programs/hf_trainer.py:64 run: trainer.train()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))"
+    ]
+   },
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/masking_utils.py:760 find_packed_sequence_indices: if not is_tracing(packed_sequence_mask) and (packed_sequence_mask[:, -1] == 0).all():",
+     "transformers/masking_utils.py:869 _preprocess_mask_arguments: packed_sequence_mask = find_packed_sequence_indices(position_ids)",
+     "transformers/masking_utils.py:959 create_causal_mask: _preprocess_mask_arguments(config, inputs_embeds, attention_mask, cache, position_ids, layer_idx)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/models/gpt2/modeling_gpt2.py:583 forward: causal_mask = create_causal_mask(",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)"
+    ]
+   },
+   {
+    "count": 4,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/trainer.py:2294 _maybe_log_save_evaluate: tr_loss_scalar = nested_gather(tr_loss, self.args.parallel_mode).mean().item()",
+     "transformers/trainer.py:1995 _run_epoch: self._maybe_log_save_evaluate(",
+     "transformers/trainer.py:1675 _inner_training_loop: self._run_epoch(",
+     "transformers/trainer.py:1591 train: return inner_training_loop(",
+     "programs/hf_trainer.py:64 run: trainer.train()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   },
+   {
+    "count": 4,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "fetch",
+    "callers": [
+     "transformers/trainer.py:2301 _maybe_log_save_evaluate: logs[\"grad_norm\"] = grad_norm.item() if isinstance(grad_norm, torch.Tensor) else grad_norm",
+     "transformers/trainer.py:1995 _run_epoch: self._maybe_log_save_evaluate(",
+     "transformers/trainer.py:1675 _inner_training_loop: self._run_epoch(",
+     "transformers/trainer.py:1591 train: return inner_training_loop(",
+     "programs/hf_trainer.py:64 run: trainer.train()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 24.754613075037923,
+  "steps": 40,
+  "bubbles": 128,
+  "B": 3.2,
+  "waits": 128,
+  "deferred_waits": 0,
+  "requests": 385,
+  "requests_per_step": 9.625,
+  "requests_by_kind": {
+   "upload_tensor": 120,
+   "execute": 129,
+   "free": 129,
+   "register_graph": 3,
+   "fetch": 4
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "hf_trainer",
+  "variant": "attention_mask",
+  "seconds": 1.9,
+  "doc": "defaults, batches with an attention_mask (as a tokenizer returns them)",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 80,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/trainer.py:1959 _run_epoch: and (torch.isnan(tr_loss_step) or torch.isinf(tr_loss_step))",
+     "transformers/trainer.py:1675 _inner_training_loop: self._run_epoch(",
+     "transformers/trainer.py:1591 train: return inner_training_loop(",
+     "programs/hf_trainer.py:64 run: trainer.train()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))"
+    ]
+   },
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/masking_utils.py:291 _ignore_causal_mask_sdpa: if (q_length == 1 or kv_length == q_length) and (padding_mask is None or fast_all(padding_mask)):",
+     "transformers/masking_utils.py:516 sdpa_mask: if allow_is_causal_skip and _ignore_causal_mask_sdpa(",
+     "transformers/masking_utils.py:1004 create_causal_mask: causal_mask = mask_interface(",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/models/gpt2/modeling_gpt2.py:583 forward: causal_mask = create_causal_mask(",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)"
+    ]
+   },
+   {
+    "count": 4,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/trainer.py:2294 _maybe_log_save_evaluate: tr_loss_scalar = nested_gather(tr_loss, self.args.parallel_mode).mean().item()",
+     "transformers/trainer.py:1995 _run_epoch: self._maybe_log_save_evaluate(",
+     "transformers/trainer.py:1675 _inner_training_loop: self._run_epoch(",
+     "transformers/trainer.py:1591 train: return inner_training_loop(",
+     "programs/hf_trainer.py:64 run: trainer.train()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   },
+   {
+    "count": 4,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "fetch",
+    "callers": [
+     "transformers/trainer.py:2301 _maybe_log_save_evaluate: logs[\"grad_norm\"] = grad_norm.item() if isinstance(grad_norm, torch.Tensor) else grad_norm",
+     "transformers/trainer.py:1995 _run_epoch: self._maybe_log_save_evaluate(",
+     "transformers/trainer.py:1675 _inner_training_loop: self._run_epoch(",
+     "transformers/trainer.py:1591 train: return inner_training_loop(",
+     "programs/hf_trainer.py:64 run: trainer.train()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 23.21644292496785,
+  "steps": 40,
+  "bubbles": 48,
+  "B": 1.2,
+  "waits": 48,
+  "deferred_waits": 0,
+  "requests": 225,
+  "requests_per_step": 5.625,
+  "requests_by_kind": {
+   "upload_tensor": 120,
+   "execute": 49,
+   "free": 49,
+   "register_graph": 3,
+   "fetch": 4
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "hf_trainer",
+  "variant": "attention_mask_nan_filter_off",
+  "seconds": 1.9,
+  "doc": "attention_mask, logging_nan_inf_filter=False",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/masking_utils.py:291 _ignore_causal_mask_sdpa: if (q_length == 1 or kv_length == q_length) and (padding_mask is None or fast_all(padding_mask)):",
+     "transformers/masking_utils.py:516 sdpa_mask: if allow_is_causal_skip and _ignore_causal_mask_sdpa(",
+     "transformers/masking_utils.py:1004 create_causal_mask: causal_mask = mask_interface(",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/models/gpt2/modeling_gpt2.py:583 forward: causal_mask = create_causal_mask(",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)"
+    ]
+   },
+   {
+    "count": 4,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/trainer.py:2294 _maybe_log_save_evaluate: tr_loss_scalar = nested_gather(tr_loss, self.args.parallel_mode).mean().item()",
+     "transformers/trainer.py:1995 _run_epoch: self._maybe_log_save_evaluate(",
+     "transformers/trainer.py:1675 _inner_training_loop: self._run_epoch(",
+     "transformers/trainer.py:1591 train: return inner_training_loop(",
+     "programs/hf_trainer.py:64 run: trainer.train()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   },
+   {
+    "count": 4,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "fetch",
+    "callers": [
+     "transformers/trainer.py:2301 _maybe_log_save_evaluate: logs[\"grad_norm\"] = grad_norm.item() if isinstance(grad_norm, torch.Tensor) else grad_norm",
+     "transformers/trainer.py:1995 _run_epoch: self._maybe_log_save_evaluate(",
+     "transformers/trainer.py:1675 _inner_training_loop: self._run_epoch(",
+     "transformers/trainer.py:1591 train: return inner_training_loop(",
+     "programs/hf_trainer.py:64 run: trainer.train()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 6.71081204169847,
+  "steps": 24,
+  "bubbles": 76,
+  "B": 3.1666666666666665,
+  "waits": 76,
+  "deferred_waits": 0,
+  "requests": 178,
+  "requests_per_step": 7.416666666666667,
+  "requests_by_kind": {
+   "upload_tensor": 27,
+   "execute": 76,
+   "free": 75
+  },
+  "ok": true,
+  "unit": "token",
+  "program": "hf_generate",
+  "variant": "hf_greedy",
+  "seconds": 1.2,
+  "doc": "model.generate, greedy, batch 1",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 24,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "torch/overrides.py:1897 handle_torch_function: result = torch_func_method(public_api, types, args, kwargs)",
+     "torch/_tensor.py:1281 __contains__: return handle_torch_function(Tensor.__contains__, (self,), self, element)",
+     "transformers/modeling_utils.py:4747 warn_if_padding_and_no_attention_mask: if self.config.pad_token_id in input_ids[:, [-1, 0]]:",
+     "transformers/models/gpt2/modeling_gpt2.py:547 forward: self.warn_if_padding_and_no_attention_mask(input_ids, attention_mask)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/utils/output_capturing.py:362 wrapper: outputs = func(self, *args, **kwargs)"
+    ]
+   },
+   {
+    "count": 24,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/masking_utils.py:760 find_packed_sequence_indices: if not is_tracing(packed_sequence_mask) and (packed_sequence_mask[:, -1] == 0).all():",
+     "transformers/masking_utils.py:869 _preprocess_mask_arguments: packed_sequence_mask = find_packed_sequence_indices(position_ids)",
+     "transformers/masking_utils.py:959 create_causal_mask: _preprocess_mask_arguments(config, inputs_embeds, attention_mask, cache, position_ids, layer_idx)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/models/gpt2/modeling_gpt2.py:583 forward: causal_mask = create_causal_mask(",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)"
+    ]
+   },
+   {
+    "count": 24,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/generation/utils.py:399 __call__: return bool(unfinished_sequences.max() == 0)",
+     "transformers/generation/utils.py:3320 _sample: this_peer_finished = stop_check(unfinished_sequences, next_tokens, input_ids.shape[1])",
+     "transformers/generation/utils.py:3038 generate: result = decoding_method(",
+     "torch/utils/_contextlib.py:158 no_grad: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)"
+    ]
+   },
+   {
+    "count": 1,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/generation/utils.py:2440 _prepare_special_tokens: if eos_token_tensor is not None and torch.isin(eos_token_tensor, pad_token_tensor).any():",
+     "transformers/generation/utils.py:2877 generate: self._prepare_special_tokens(",
+     "torch/utils/_contextlib.py:158 no_grad: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "programs/hf_generate.py:38 run: model.generate(ids, **kw)"
+    ]
+   },
+   {
+    "count": 1,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/generation/utils.py:2449 _prepare_special_tokens: torch.is_floating_point(eos_token_tensor) or (eos_token_tensor < 0).any()",
+     "transformers/generation/utils.py:2877 generate: self._prepare_special_tokens(",
+     "torch/utils/_contextlib.py:158 no_grad: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "programs/hf_generate.py:38 run: model.generate(ids, **kw)"
+    ]
+   },
+   {
+    "count": 1,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/generation/utils.py:2933 generate: and (model_kwargs[\"attention_mask\"] == 1).all()",
+     "torch/utils/_contextlib.py:158 no_grad: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "programs/hf_generate.py:38 run: model.generate(ids, **kw)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   },
+   {
+    "count": 1,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/generation/utils.py:1483 _get_logits_processor: encoder_input_ids is not None and encoder_input_ids.dim() == 2 and not (encoder_input_ids < 0).any()",
+     "transformers/generation/utils.py:3017 generate: prepared_logits_processor = self._get_logits_processor(",
+     "torch/utils/_contextlib.py:158 no_grad: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "programs/hf_generate.py:38 run: model.generate(ids, **kw)"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 12.395588958346101,
+  "steps": 24,
+  "bubbles": 76,
+  "B": 3.1666666666666665,
+  "waits": 76,
+  "deferred_waits": 0,
+  "requests": 178,
+  "requests_per_step": 7.416666666666667,
+  "requests_by_kind": {
+   "upload_tensor": 27,
+   "execute": 76,
+   "free": 75
+  },
+  "ok": true,
+  "unit": "token",
+  "program": "hf_generate",
+  "variant": "hf_sample_topk_topp",
+  "seconds": 1.4,
+  "doc": "model.generate, do_sample with top_k=50, top_p=0.9",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 24,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "torch/overrides.py:1897 handle_torch_function: result = torch_func_method(public_api, types, args, kwargs)",
+     "torch/_tensor.py:1281 __contains__: return handle_torch_function(Tensor.__contains__, (self,), self, element)",
+     "transformers/modeling_utils.py:4747 warn_if_padding_and_no_attention_mask: if self.config.pad_token_id in input_ids[:, [-1, 0]]:",
+     "transformers/models/gpt2/modeling_gpt2.py:547 forward: self.warn_if_padding_and_no_attention_mask(input_ids, attention_mask)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/utils/output_capturing.py:362 wrapper: outputs = func(self, *args, **kwargs)"
+    ]
+   },
+   {
+    "count": 24,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/masking_utils.py:760 find_packed_sequence_indices: if not is_tracing(packed_sequence_mask) and (packed_sequence_mask[:, -1] == 0).all():",
+     "transformers/masking_utils.py:869 _preprocess_mask_arguments: packed_sequence_mask = find_packed_sequence_indices(position_ids)",
+     "transformers/masking_utils.py:959 create_causal_mask: _preprocess_mask_arguments(config, inputs_embeds, attention_mask, cache, position_ids, layer_idx)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/models/gpt2/modeling_gpt2.py:583 forward: causal_mask = create_causal_mask(",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)"
+    ]
+   },
+   {
+    "count": 24,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/generation/utils.py:399 __call__: return bool(unfinished_sequences.max() == 0)",
+     "transformers/generation/utils.py:3320 _sample: this_peer_finished = stop_check(unfinished_sequences, next_tokens, input_ids.shape[1])",
+     "transformers/generation/utils.py:3038 generate: result = decoding_method(",
+     "torch/utils/_contextlib.py:158 no_grad: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)"
+    ]
+   },
+   {
+    "count": 1,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/generation/utils.py:2440 _prepare_special_tokens: if eos_token_tensor is not None and torch.isin(eos_token_tensor, pad_token_tensor).any():",
+     "transformers/generation/utils.py:2877 generate: self._prepare_special_tokens(",
+     "torch/utils/_contextlib.py:158 no_grad: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "programs/hf_generate.py:38 run: model.generate(ids, **kw)"
+    ]
+   },
+   {
+    "count": 1,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/generation/utils.py:2449 _prepare_special_tokens: torch.is_floating_point(eos_token_tensor) or (eos_token_tensor < 0).any()",
+     "transformers/generation/utils.py:2877 generate: self._prepare_special_tokens(",
+     "torch/utils/_contextlib.py:158 no_grad: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "programs/hf_generate.py:38 run: model.generate(ids, **kw)"
+    ]
+   },
+   {
+    "count": 1,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/generation/utils.py:2933 generate: and (model_kwargs[\"attention_mask\"] == 1).all()",
+     "torch/utils/_contextlib.py:158 no_grad: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "programs/hf_generate.py:38 run: model.generate(ids, **kw)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   },
+   {
+    "count": 1,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/generation/utils.py:1483 _get_logits_processor: encoder_input_ids is not None and encoder_input_ids.dim() == 2 and not (encoder_input_ids < 0).any()",
+     "transformers/generation/utils.py:3017 generate: prepared_logits_processor = self._get_logits_processor(",
+     "torch/utils/_contextlib.py:158 no_grad: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "programs/hf_generate.py:38 run: model.generate(ids, **kw)"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 6.523386625000664,
+  "steps": 24,
+  "bubbles": 77,
+  "B": 3.2083333333333335,
+  "waits": 77,
+  "deferred_waits": 0,
+  "requests": 179,
+  "requests_per_step": 7.458333333333333,
+  "requests_by_kind": {
+   "upload_tensor": 27,
+   "execute": 77,
+   "free": 75
+  },
+  "ok": true,
+  "unit": "token",
+  "program": "hf_generate",
+  "variant": "hf_greedy_batch4",
+  "seconds": 1.3,
+  "doc": "model.generate, greedy, batch 4",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 24,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "torch/overrides.py:1897 handle_torch_function: result = torch_func_method(public_api, types, args, kwargs)",
+     "torch/_tensor.py:1281 __contains__: return handle_torch_function(Tensor.__contains__, (self,), self, element)",
+     "transformers/modeling_utils.py:4747 warn_if_padding_and_no_attention_mask: if self.config.pad_token_id in input_ids[:, [-1, 0]]:",
+     "transformers/models/gpt2/modeling_gpt2.py:547 forward: self.warn_if_padding_and_no_attention_mask(input_ids, attention_mask)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/utils/output_capturing.py:362 wrapper: outputs = func(self, *args, **kwargs)"
+    ]
+   },
+   {
+    "count": 24,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/masking_utils.py:760 find_packed_sequence_indices: if not is_tracing(packed_sequence_mask) and (packed_sequence_mask[:, -1] == 0).all():",
+     "transformers/masking_utils.py:869 _preprocess_mask_arguments: packed_sequence_mask = find_packed_sequence_indices(position_ids)",
+     "transformers/masking_utils.py:959 create_causal_mask: _preprocess_mask_arguments(config, inputs_embeds, attention_mask, cache, position_ids, layer_idx)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/models/gpt2/modeling_gpt2.py:583 forward: causal_mask = create_causal_mask(",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)"
+    ]
+   },
+   {
+    "count": 24,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/generation/utils.py:399 __call__: return bool(unfinished_sequences.max() == 0)",
+     "transformers/generation/utils.py:3320 _sample: this_peer_finished = stop_check(unfinished_sequences, next_tokens, input_ids.shape[1])",
+     "transformers/generation/utils.py:3038 generate: result = decoding_method(",
+     "torch/utils/_contextlib.py:158 no_grad: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)"
+    ]
+   },
+   {
+    "count": 1,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/generation/utils.py:2440 _prepare_special_tokens: if eos_token_tensor is not None and torch.isin(eos_token_tensor, pad_token_tensor).any():",
+     "transformers/generation/utils.py:2877 generate: self._prepare_special_tokens(",
+     "torch/utils/_contextlib.py:158 no_grad: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "programs/hf_generate.py:38 run: model.generate(ids, **kw)"
+    ]
+   },
+   {
+    "count": 1,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/generation/utils.py:2449 _prepare_special_tokens: torch.is_floating_point(eos_token_tensor) or (eos_token_tensor < 0).any()",
+     "transformers/generation/utils.py:2877 generate: self._prepare_special_tokens(",
+     "torch/utils/_contextlib.py:158 no_grad: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "programs/hf_generate.py:38 run: model.generate(ids, **kw)"
+    ]
+   },
+   {
+    "count": 1,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/generation/utils.py:2896 generate: if has_right_padding:",
+     "torch/utils/_contextlib.py:158 no_grad: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "programs/hf_generate.py:38 run: model.generate(ids, **kw)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   },
+   {
+    "count": 1,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/generation/utils.py:2933 generate: and (model_kwargs[\"attention_mask\"] == 1).all()",
+     "torch/utils/_contextlib.py:158 no_grad: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "programs/hf_generate.py:38 run: model.generate(ids, **kw)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   },
+   {
+    "count": 1,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/generation/utils.py:1483 _get_logits_processor: encoder_input_ids is not None and encoder_input_ids.dim() == 2 and not (encoder_input_ids < 0).any()",
+     "transformers/generation/utils.py:3017 generate: prepared_logits_processor = self._get_logits_processor(",
+     "torch/utils/_contextlib.py:158 no_grad: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "programs/hf_generate.py:38 run: model.generate(ids, **kw)"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 6.514697291701547,
+  "steps": 24,
+  "bubbles": 76,
+  "B": 3.1666666666666665,
+  "waits": 76,
+  "deferred_waits": 0,
+  "requests": 179,
+  "requests_per_step": 7.458333333333333,
+  "requests_by_kind": {
+   "upload_tensor": 27,
+   "register_graph": 1,
+   "execute": 76,
+   "free": 75
+  },
+  "ok": true,
+  "unit": "token",
+  "program": "hf_generate",
+  "variant": "hf_greedy_attention_mask",
+  "seconds": 1.2,
+  "doc": "model.generate, greedy, with the tokenizer's attention_mask",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 24,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "torch/overrides.py:1897 handle_torch_function: result = torch_func_method(public_api, types, args, kwargs)",
+     "torch/_tensor.py:1281 __contains__: return handle_torch_function(Tensor.__contains__, (self,), self, element)",
+     "transformers/modeling_utils.py:4747 warn_if_padding_and_no_attention_mask: if self.config.pad_token_id in input_ids[:, [-1, 0]]:",
+     "transformers/models/gpt2/modeling_gpt2.py:547 forward: self.warn_if_padding_and_no_attention_mask(input_ids, attention_mask)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/utils/output_capturing.py:362 wrapper: outputs = func(self, *args, **kwargs)"
+    ]
+   },
+   {
+    "count": 24,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/masking_utils.py:760 find_packed_sequence_indices: if not is_tracing(packed_sequence_mask) and (packed_sequence_mask[:, -1] == 0).all():",
+     "transformers/masking_utils.py:869 _preprocess_mask_arguments: packed_sequence_mask = find_packed_sequence_indices(position_ids)",
+     "transformers/masking_utils.py:959 create_causal_mask: _preprocess_mask_arguments(config, inputs_embeds, attention_mask, cache, position_ids, layer_idx)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/models/gpt2/modeling_gpt2.py:583 forward: causal_mask = create_causal_mask(",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)"
+    ]
+   },
+   {
+    "count": 24,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/generation/utils.py:399 __call__: return bool(unfinished_sequences.max() == 0)",
+     "transformers/generation/utils.py:3320 _sample: this_peer_finished = stop_check(unfinished_sequences, next_tokens, input_ids.shape[1])",
+     "transformers/generation/utils.py:3038 generate: result = decoding_method(",
+     "torch/utils/_contextlib.py:158 no_grad: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)"
+    ]
+   },
+   {
+    "count": 1,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/generation/utils.py:2440 _prepare_special_tokens: if eos_token_tensor is not None and torch.isin(eos_token_tensor, pad_token_tensor).any():",
+     "transformers/generation/utils.py:2877 generate: self._prepare_special_tokens(",
+     "torch/utils/_contextlib.py:158 no_grad: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "programs/hf_generate.py:38 run: model.generate(ids, **kw)"
+    ]
+   },
+   {
+    "count": 1,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/generation/utils.py:2449 _prepare_special_tokens: torch.is_floating_point(eos_token_tensor) or (eos_token_tensor < 0).any()",
+     "transformers/generation/utils.py:2877 generate: self._prepare_special_tokens(",
+     "torch/utils/_contextlib.py:158 no_grad: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "programs/hf_generate.py:38 run: model.generate(ids, **kw)"
+    ]
+   },
+   {
+    "count": 1,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/generation/utils.py:2933 generate: and (model_kwargs[\"attention_mask\"] == 1).all()",
+     "torch/utils/_contextlib.py:158 no_grad: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "programs/hf_generate.py:38 run: model.generate(ids, **kw)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   },
+   {
+    "count": 1,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "transformers/generation/utils.py:1483 _get_logits_processor: encoder_input_ids is not None and encoder_input_ids.dim() == 2 and not (encoder_input_ids < 0).any()",
+     "transformers/generation/utils.py:3017 generate: prepared_logits_processor = self._get_logits_processor(",
+     "torch/utils/_contextlib.py:158 no_grad: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "transformers/utils/deprecation.py:178 wrapped_func: return func(*args, **kwargs)",
+     "programs/hf_generate.py:38 run: model.generate(ids, **kw)"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 1.84536354163356,
+  "steps": 24,
+  "bubbles": 0,
+  "B": 0.0,
+  "waits": 0,
+  "deferred_waits": 0,
+  "requests": 27,
+  "requests_per_step": 1.125,
+  "requests_by_kind": {
+   "upload_tensor": 24,
+   "register_graph": 1,
+   "execute": 1,
+   "free": 1
+  },
+  "ok": true,
+  "unit": "token",
+  "program": "hf_generate",
+  "variant": "hand_nanogpt",
+  "seconds": 0.3,
+  "doc": "nanoGPT-style generate(): top-k, multinomial, no stop condition",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 3.398795916533951,
+  "steps": 24,
+  "bubbles": 24,
+  "B": 1.0,
+  "waits": 24,
+  "deferred_waits": 0,
+  "requests": 74,
+  "requests_per_step": 3.0833333333333335,
+  "requests_by_kind": {
+   "upload_tensor": 24,
+   "execute": 24,
+   "free": 25,
+   "fetch": 1
+  },
+  "ok": true,
+  "unit": "token",
+  "program": "hf_generate",
+  "variant": "hand_eos_check",
+  "seconds": 0.4,
+  "doc": "the same with `if (next == eos).all(): break` per token",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 24,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "programs/hf_generate.py:57 generate: if eos_check and (nxt == 95).all():",
+     "torch/utils/_contextlib.py:158 no_grad: return func(*args, **kwargs)",
+     "programs/hf_generate.py:66 run: out = generate(idx)",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))",
+     "census.py:137 <module>: main()"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 3.4022210499642824,
+  "steps": 40,
+  "bubbles": 0,
+  "B": 0.0,
+  "waits": 0,
+  "deferred_waits": 0,
+  "requests": 127,
+  "requests_per_step": 3.175,
+  "requests_by_kind": {
+   "upload_tensor": 80,
+   "register_graph": 3,
+   "execute": 4,
+   "free": 14,
+   "fetch": 26
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "lightning_fit",
+  "variant": "trainer_defaults",
+  "seconds": 1.1,
+  "doc": "Trainer defaults: progress bar on, a logger (CSV), log_every_n_steps=50, self.log('train_loss', loss)",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 3.275625525020587,
+  "steps": 40,
+  "bubbles": 0,
+  "B": 0.0,
+  "waits": 0,
+  "deferred_waits": 0,
+  "requests": 127,
+  "requests_per_step": 3.175,
+  "requests_by_kind": {
+   "upload_tensor": 80,
+   "register_graph": 3,
+   "execute": 4,
+   "free": 14,
+   "fetch": 26
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "lightning_fit",
+  "variant": "log_defaults",
+  "seconds": 1.1,
+  "doc": "self.log('train_loss', loss), no progress bar, no logger",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 5.107414750000316,
+  "steps": 40,
+  "bubbles": 80,
+  "B": 2.0,
+  "waits": 80,
+  "deferred_waits": 0,
+  "requests": 250,
+  "requests_per_step": 6.25,
+  "requests_by_kind": {
+   "fetch": 69,
+   "upload_tensor": 80,
+   "execute": 44,
+   "free": 54,
+   "register_graph": 3
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "lightning_fit",
+  "variant": "log_prog_bar",
+  "seconds": 0.9,
+  "doc": "self.log(..., prog_bar=True) with the default progress bar on",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 40,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "fetch",
+    "callers": [
+     "lightning/fabric/utilities/apply_func.py:134 to_item: return value.item()",
+     "lightning_utilities/core/apply_func.py:70 apply_to_collection: return function(data, *args, **kwargs)",
+     "lightning/fabric/utilities/apply_func.py:136 convert_tensors_to_scalars: return apply_to_collection(data, Tensor, to_item)",
+     "lightning/pytorch/trainer/connectors/logger_connector/result.py:492 metrics: metrics[\"pbar\"][forked_name] = convert_tensors_to_scalars(value)",
+     "lightning/pytorch/trainer/connectors/logger_connector/logger_connector.py:244 metrics: return self.trainer._results.metrics(on_step)",
+     "lightning/pytorch/trainer/connectors/logger_connector/logger_connector.py:213 on_batch_end: metrics = self.metrics"
+    ]
+   },
+   {
+    "count": 39,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "lightning/fabric/utilities/apply_func.py:134 to_item: return value.item()",
+     "lightning_utilities/core/apply_func.py:70 apply_to_collection: return function(data, *args, **kwargs)",
+     "lightning/fabric/utilities/apply_func.py:136 convert_tensors_to_scalars: return apply_to_collection(data, Tensor, to_item)",
+     "lightning/pytorch/trainer/connectors/logger_connector/result.py:492 metrics: metrics[\"pbar\"][forked_name] = convert_tensors_to_scalars(value)",
+     "lightning/pytorch/trainer/connectors/logger_connector/logger_connector.py:244 metrics: return self.trainer._results.metrics(on_step)",
+     "lightning/pytorch/trainer/connectors/logger_connector/logger_connector.py:263 progress_bar_metrics: metrics = self.metrics[\"pbar\"]"
+    ]
+   },
+   {
+    "count": 1,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "fetch",
+    "callers": [
+     "lightning/fabric/utilities/apply_func.py:134 to_item: return value.item()",
+     "lightning_utilities/core/apply_func.py:70 apply_to_collection: return function(data, *args, **kwargs)",
+     "lightning/fabric/utilities/apply_func.py:136 convert_tensors_to_scalars: return apply_to_collection(data, Tensor, to_item)",
+     "lightning/pytorch/trainer/connectors/logger_connector/result.py:492 metrics: metrics[\"pbar\"][forked_name] = convert_tensors_to_scalars(value)",
+     "lightning/pytorch/trainer/connectors/logger_connector/logger_connector.py:244 metrics: return self.trainer._results.metrics(on_step)",
+     "lightning/pytorch/trainer/connectors/logger_connector/logger_connector.py:263 progress_bar_metrics: metrics = self.metrics[\"pbar\"]"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 5.886958849987423,
+  "steps": 40,
+  "bubbles": 4,
+  "B": 0.1,
+  "waits": 4,
+  "deferred_waits": 0,
+  "requests": 137,
+  "requests_per_step": 3.425,
+  "requests_by_kind": {
+   "upload_tensor": 80,
+   "register_graph": 5,
+   "execute": 8,
+   "free": 18,
+   "fetch": 26
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "lightning_fit",
+  "variant": "csv_logger_every_10",
+  "seconds": 0.9,
+  "doc": "self.log to a CSVLogger, log_every_n_steps=10",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 4,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "lightning/fabric/utilities/apply_func.py:134 to_item: return value.item()",
+     "lightning_utilities/core/apply_func.py:76 apply_to_collection: return {k: function(v, *args, **kwargs) for k, v in data.items()}",
+     "lightning/fabric/utilities/apply_func.py:136 convert_tensors_to_scalars: return apply_to_collection(data, Tensor, to_item)",
+     "lightning/pytorch/trainer/connectors/logger_connector/logger_connector.py:114 log_metrics: scalar_metrics = convert_tensors_to_scalars(metrics)",
+     "lightning/pytorch/trainer/connectors/logger_connector/logger_connector.py:173 update_train_step_metrics: self.log_metrics(self.metrics[\"log\"])",
+     "lightning/pytorch/loops/training_epoch_loop.py:384 advance: trainer._logger_connector.update_train_step_metrics()"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 3.278028600016114,
+  "steps": 40,
+  "bubbles": 0,
+  "B": 0.0,
+  "waits": 0,
+  "deferred_waits": 0,
+  "requests": 127,
+  "requests_per_step": 3.175,
+  "requests_by_kind": {
+   "upload_tensor": 80,
+   "register_graph": 3,
+   "execute": 4,
+   "free": 14,
+   "fetch": 26
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "lightning_fit",
+  "variant": "csv_logger_every_50",
+  "seconds": 1.1,
+  "doc": "self.log to a CSVLogger, log_every_n_steps=50 (the default)",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 3.392272824930842,
+  "steps": 40,
+  "bubbles": 0,
+  "B": 0.0,
+  "waits": 0,
+  "deferred_waits": 0,
+  "requests": 127,
+  "requests_per_step": 3.175,
+  "requests_by_kind": {
+   "upload_tensor": 80,
+   "register_graph": 3,
+   "execute": 4,
+   "free": 14,
+   "fetch": 26
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "lightning_fit",
+  "variant": "clip_norm",
+  "seconds": 1.2,
+  "doc": "gradient_clip_val=1.0",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 3.6252045999390248,
+  "steps": 40,
+  "bubbles": 0,
+  "B": 0.0,
+  "waits": 0,
+  "deferred_waits": 0,
+  "requests": 134,
+  "requests_per_step": 3.35,
+  "requests_by_kind": {
+   "upload_tensor": 80,
+   "register_graph": 3,
+   "execute": 4,
+   "free": 15,
+   "fetch": 32
+  },
+  "ok": true,
+  "unit": "step",
+  "program": "lightning_fit",
+  "variant": "epoch_metric",
+  "seconds": 1.2,
+  "doc": "an extra on_epoch=True accuracy metric",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 5.798483012191221,
+  "steps": 82,
+  "bubbles": 410,
+  "B": 5.0,
+  "waits": 410,
+  "deferred_waits": 0,
+  "requests": 824,
+  "requests_per_step": 10.048780487804878,
+  "requests_by_kind": {
+   "upload_tensor": 249,
+   "execute": 246,
+   "fetch": 164,
+   "free": 163,
+   "register_graph": 2
+  },
+  "ok": true,
+  "unit": "env step",
+  "program": "rl_reinforce",
+  "variant": "sample_on_server",
+  "seconds": 0.7,
+  "doc": "Categorical.sample() on reFLOP, action read with .item()",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 82,
+    "op": "aten._is_all_true.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "torch/distributions/distribution.py:19 _all_true_or_runtime_assert: return bool(torch._is_all_true(valid))",
+     "torch/distributions/distribution.py:83 __init__: if not _all_true_or_runtime_assert(",
+     "torch/distributions/categorical.py:85 __init__: super().__init__(batch_shape, validate_args=validate_args)",
+     "programs/rl_reinforce.py:52 episode: dist = torch.distributions.Categorical(logits=logits)",
+     "programs/rl_reinforce.py:81 run: episode()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   },
+   {
+    "count": 82,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "fetch",
+    "callers": [
+     "torch/distributions/distribution.py:19 _all_true_or_runtime_assert: return bool(torch._is_all_true(valid))",
+     "torch/distributions/distribution.py:83 __init__: if not _all_true_or_runtime_assert(",
+     "torch/distributions/categorical.py:85 __init__: super().__init__(batch_shape, validate_args=validate_args)",
+     "programs/rl_reinforce.py:52 episode: dist = torch.distributions.Categorical(logits=logits)",
+     "programs/rl_reinforce.py:81 run: episode()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   },
+   {
+    "count": 82,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "programs/rl_reinforce.py:55 episode: act = int(a.item())",
+     "programs/rl_reinforce.py:81 run: episode()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))",
+     "census.py:137 <module>: main()"
+    ]
+   },
+   {
+    "count": 82,
+    "op": "aten._is_all_true.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "torch/distributions/distribution.py:19 _all_true_or_runtime_assert: return bool(torch._is_all_true(valid))",
+     "torch/distributions/distribution.py:333 _validate_sample: if not _all_true_or_runtime_assert(",
+     "torch/distributions/categorical.py:153 log_prob: self._validate_sample(value)",
+     "programs/rl_reinforce.py:59 episode: logps.append(dist.log_prob(a))",
+     "programs/rl_reinforce.py:81 run: episode()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   },
+   {
+    "count": 82,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "fetch",
+    "callers": [
+     "torch/distributions/distribution.py:19 _all_true_or_runtime_assert: return bool(torch._is_all_true(valid))",
+     "torch/distributions/distribution.py:333 _validate_sample: if not _all_true_or_runtime_assert(",
+     "torch/distributions/categorical.py:153 log_prob: self._validate_sample(value)",
+     "programs/rl_reinforce.py:59 episode: logps.append(dist.log_prob(a))",
+     "programs/rl_reinforce.py:81 run: episode()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 5.590760585352943,
+  "steps": 82,
+  "bubbles": 410,
+  "B": 5.0,
+  "waits": 410,
+  "deferred_waits": 0,
+  "requests": 906,
+  "requests_per_step": 11.048780487804878,
+  "requests_by_kind": {
+   "upload_tensor": 331,
+   "execute": 246,
+   "fetch": 164,
+   "free": 163,
+   "register_graph": 2
+  },
+  "ok": true,
+  "unit": "env step",
+  "program": "rl_reinforce",
+  "variant": "probs_to_guest",
+  "seconds": 0.7,
+  "doc": "probabilities read with .cpu(), action sampled on the Guest",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 82,
+    "op": "aten._is_all_true.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "torch/distributions/distribution.py:19 _all_true_or_runtime_assert: return bool(torch._is_all_true(valid))",
+     "torch/distributions/distribution.py:83 __init__: if not _all_true_or_runtime_assert(",
+     "torch/distributions/categorical.py:85 __init__: super().__init__(batch_shape, validate_args=validate_args)",
+     "programs/rl_reinforce.py:52 episode: dist = torch.distributions.Categorical(logits=logits)",
+     "programs/rl_reinforce.py:81 run: episode()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   },
+   {
+    "count": 82,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "fetch",
+    "callers": [
+     "torch/distributions/distribution.py:19 _all_true_or_runtime_assert: return bool(torch._is_all_true(valid))",
+     "torch/distributions/distribution.py:83 __init__: if not _all_true_or_runtime_assert(",
+     "torch/distributions/categorical.py:85 __init__: super().__init__(batch_shape, validate_args=validate_args)",
+     "programs/rl_reinforce.py:52 episode: dist = torch.distributions.Categorical(logits=logits)",
+     "programs/rl_reinforce.py:81 run: episode()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   },
+   {
+    "count": 82,
+    "op": "aten._to_copy.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "programs/rl_reinforce.py:57 episode: act = int(torch.multinomial(dist.probs.cpu(), 1).item())",
+     "programs/rl_reinforce.py:81 run: episode()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))",
+     "census.py:137 <module>: main()"
+    ]
+   },
+   {
+    "count": 82,
+    "op": "aten._is_all_true.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "torch/distributions/distribution.py:19 _all_true_or_runtime_assert: return bool(torch._is_all_true(valid))",
+     "torch/distributions/distribution.py:333 _validate_sample: if not _all_true_or_runtime_assert(",
+     "torch/distributions/categorical.py:153 log_prob: self._validate_sample(value)",
+     "programs/rl_reinforce.py:59 episode: logps.append(dist.log_prob(a))",
+     "programs/rl_reinforce.py:81 run: episode()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   },
+   {
+    "count": 82,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "fetch",
+    "callers": [
+     "torch/distributions/distribution.py:19 _all_true_or_runtime_assert: return bool(torch._is_all_true(valid))",
+     "torch/distributions/distribution.py:333 _validate_sample: if not _all_true_or_runtime_assert(",
+     "torch/distributions/categorical.py:153 log_prob: self._validate_sample(value)",
+     "programs/rl_reinforce.py:59 episode: logps.append(dist.log_prob(a))",
+     "programs/rl_reinforce.py:81 run: episode()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ },
+ {
+  "ms_per_unit": 4.419856390263814,
+  "steps": 82,
+  "bubbles": 82,
+  "B": 1.0,
+  "waits": 82,
+  "deferred_waits": 0,
+  "requests": 250,
+  "requests_per_step": 3.048780487804878,
+  "requests_by_kind": {
+   "upload_tensor": 85,
+   "execute": 82,
+   "free": 81,
+   "register_graph": 2
+  },
+  "ok": true,
+  "unit": "env step",
+  "program": "rl_reinforce",
+  "variant": "sample_on_server_no_validate",
+  "seconds": 0.5,
+  "doc": "the same with Distribution.set_default_validate_args(False) (python -O does the same)",
+  "torch": "2.15.0+cu132",
+  "events_by_source": [
+   {
+    "count": 82,
+    "op": "aten._local_scalar_dense.default",
+    "entry": "reflop/tensor.py:__torch_function__",
+    "request": "execute",
+    "callers": [
+     "programs/rl_reinforce.py:55 episode: act = int(a.item())",
+     "programs/rl_reinforce.py:81 run: episode()",
+     "census.py:56 child: unit = mod.VARIANTS[variant](dev, synctrace)",
+     "census.py:102 main: print(\"CENSUS \" + json.dumps(child(a.child, a.remote)))",
+     "census.py:137 <module>: main()"
+    ]
+   }
+  ],
+  "deferred_by_source": []
+ }
+]
