@@ -633,6 +633,17 @@ reflopd in `~/.local/share/reflop`.
 The [reports](../benchmark/report/README.md) keep each published run, with its
 data and without addresses or host names.
 
+Two studies need no Guest at all and leave your reflopd alone: they start a
+throwaway reflopd from a checkout on a free loopback port and train against
+it on this machine (ADR-106). The
+[per-latency study](../benchmark/per-latency/README.md) adds a round trip of 0
+to 100 ms with a delay proxy and shows how much of native speed Guests keep at
+each; the [overhead breakdown](../benchmark/overhead-breakdown/README.md) shows
+where a step's extra time goes. On this workstation (RTX 5070, 0.7.1), reflopd,
+TLS and the worker's sandbox together added 0.01–0.33 ms per training step,
+and reflopd itself used 0.05–0.7 ms of CPU per step. Both refuse to start while
+another process uses the GPU.
+
 ### Native baselines for `reflop test`
 
 `reflop test --<architecture>` on a Guest scores the Guest's connection

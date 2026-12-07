@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `benchmark/per-latency/` and `benchmark/overhead-breakdown/` (ADR-106):
+  throughput against round-trip time (0 to 100 ms, through a delay proxy) and
+  where a training step's extra time goes (network, reflopd, the client, the
+  worker), both against a throwaway reflopd on the Owner. The README's chart
+  now shows the share of native speed kept at 0, 5, 20 and 100 ms; the Guest
+  and Owner guides summarize both studies.
+
 ## 0.7.1 (2026-12-06)
 
 Fixes from the 2026-12-03 code sweep, and Guest identities that leave

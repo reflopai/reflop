@@ -197,6 +197,16 @@ sent before the read failed, `.result()` raises that error rather than return a
 value that may be stale, as every read does; a failure of a later request
 surfaces at your next read or `reflop.synchronize()`.
 
+How much reading costs follows one rule. In the 0.7.1
+[latency study](../benchmark/per-latency/README.md) (11 models, round trips of
+0 to 100 ms), every read cost exactly one round trip and nothing else waited on
+the network: a step took its time on a loopback connection plus the round trip
+divided by the steps between reads. At a 5 ms round trip, captured steps that
+read the loss every step kept 4–45% of native speed; read every 20 steps, the
+same steps kept 33–89%. A model keeps half its loopback speed when the round
+trip reaches (steps between reads) × (its step time), so read rarely, or late
+with `fetch_async`.
+
 ### Large eager models and Python's garbage collector
 
 An eager step makes Python objects for every operation it records, and they
@@ -455,6 +465,11 @@ it; the worker decides for each step by measuring:
 - If a Python number you pass changes, or a tensor the graph reads directly
   (such as a dataset) is freed, that call runs the usual way and the graph is
   dropped; it may be recorded again later.
+- The decision is made in each session from its own timings, so two sessions of
+  the same model can differ when the graph is barely faster. In the 0.7.1
+  latency study, captured attention at batch 32 settled at about 1.2 ms per step
+  in some sessions and 1.8 ms in others, and the autoencoder's graph was kept in
+  one session and judged not faster in another.
 
 In the 0.6.0 benchmark run (RTX 5070, data on the server), the server ran a
 captured LSTM step in 3.9–5.0 ms instead of 9.7–10.5 ms, and GRU in 3.3–5.2 ms
@@ -564,6 +579,58 @@ That doubled the shortest steps (a captured MLP step took 1.1–1.2 ms instead o
 speed, from 0.6.1's one operation per layer. Anything that waits for the server
 every step pays the whole round trip each time; to log a value every step, use
 [`reflop.fetch_async`](#reading-a-value-without-waiting).
+
+### Round trip and where the time goes
+
+Two studies in `benchmark/` run on one machine against a throwaway reflopd and
+add the round trip with a delay proxy, so nothing but the round trip changes
+between their points. The [per-latency study](../benchmark/per-latency/README.md)
+times 11 models at 0 to 100 ms; with `reflop.capture`, batch 32 and the loss read
+every 20 steps:
+
+| Model | 0 ms | 5 ms | 20 ms | 50 ms | 100 ms |
+|---|---:|---:|---:|---:|---:|
+| GPT | 91% | 89% | 78% | 64% | 52% |
+| U-Net | 90% | 87% | 74% | 59% | 45% |
+| ResNet-18 | 88% | 82% | 71% | 53% | 40% |
+| Attention | 81% | 48% | 44% | 26% | 16% |
+| CNN | 87% | 61% | 31% | 16% | 9% |
+| LSTM | 42% | 37% | 26% | 16% | 10% |
+| MLP | 99% | 46% | 18% | 8% | 4% |
+
+![Share of native speed kept by round trip, per model, captured and eager, loss read every 20 steps](../benchmark/per-latency/graphs/retained_vs_rtt_read20.png)
+
+Eager steps keep 11–38% even at 0 ms, and their curves are nearly flat: the
+cost there is your own machine recording each operation, which the network
+does not change. The [heatmaps](../benchmark/per-latency/graphs/retained_heatmaps.png)
+show every model with the loss read every step, every 20 and every 100 steps.
+
+The [overhead breakdown](../benchmark/overhead-breakdown/README.md) splits the
+time a step takes beyond native PyTorch, at a 5 ms round trip, into the
+network, reflopd (TLS, relay, sandbox), your client and the server's worker.
+It times five setups that each add one layer (native PyTorch, the worker alone,
+your client talking straight to the worker, through reflopd, through the
+network), so the parts add up to the whole loss:
+
+![Share of the time reFLOP adds to a step, by layer, at a 5 ms round trip](../benchmark/overhead-breakdown/graphs/loss_shares_read20.png)
+
+- **Eager steps lose most of their time on your machine.** Recording each
+  operation and PyTorch's own work around it are 44–94% of the loss; a GPT
+  step spent 10.9 ms in recording and 3.0 ms building its graph, against a
+  native step of 5.4 ms. Use `reflop.capture` for steps that repeat.
+- **Captured steps lose it to the network and the GPU.** Your machine's share
+  falls to a few percent. For small models the round trip of each read is
+  most of what is left; LSTM and GRU lose on slower kernels (see
+  [Recurrent layers](#recurrent-layers)).
+- **The server's checks cost time only on small steps.** Validating each
+  request cost 0.04–0.48 ms per captured step for MLP, CNN, LoRA and
+  ResNet-18; for models that keep the GPU busy it runs while the GPU works
+  and costs nothing.
+- **Some captured steps beat native PyTorch on the server.** A step replayed as
+  a [CUDA graph](#cuda-graphs-on-the-server) launches its kernels for less
+  than eager PyTorch does (MLP, CNN, LoRA).
+- **reflopd, TLS and the sandbox add 0.01–0.33 ms per step**, mostly within
+  the noise of the measurement.
 
 ## Unmodified CUDA scripts
 
@@ -941,6 +1008,15 @@ suite's two-layer LSTM and GRU over 64 steps), a captured training step took
 server CPU session an eager LSTM step at batch 32 took 22 ms instead of 362.
 A kept CUDA graph of a stack holds more GPU memory than one of single layers
 (106–428 MiB against 38–172 MiB in these runs).
+
+What is left of the gap to native is on the GPU, not in reFLOP's Python. In
+the 0.7.1 [overhead breakdown](../benchmark/overhead-breakdown/README.md)
+(batch 32, captured), the worker's kernels kept the GPU busy 1.52 ms per LSTM
+step and 1.56 ms per GRU step against 0.60 and 0.33 ms for cuDNN, and 2.83 ms
+against 1.28 ms for a bidirectional LSTM: cuDNN's fused RNN kernel cannot be
+offered to Guests (ADR-051), so the server runs the fused cell kernel once per
+timestep. That accounts for 70–84% of their captured loss; the worker's own
+Python work runs while those kernels do and costs nothing.
 
 The results round slightly differently from one timestep at a time (about
 1e-7 relative in float32, from the order of the sums); they are the same

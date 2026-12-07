@@ -13,7 +13,8 @@ table; section 2 of each report is the hand-written analysis.
 | [2026-11-28-0.4.4](2026-11-28-0.4.4/README.md) | 0.4.4 | 0.4.1 (2026-11-28) | Owner RTX 5070 (Linux); Guest a MacBook (macOS, arm64) over Tailscale TLS, direct LAN path |
 | [2026-11-28](2026-11-28/README.md) | 0.4.1 | 0.2.2 (2026-11-21) | Owner RTX 5070 (Linux); Guest a MacBook (macOS, arm64) over Tailscale TLS, direct LAN path |
 
-The README's performance numbers come from the newest full low-latency run (2026-12-02-0.6.0); the fused-attention
+The README's chart comes from the [per-latency study](../per-latency/README.md) (0.7.1, 7 December 2026); its other
+performance numbers come from the newest full low-latency run (2026-12-02-0.6.0); the fused-attention
 report covers b01 and b02 only.
 
 Higher-latency runs are published on purpose, to show how reFLOP behaves when the round trip is longer. They are

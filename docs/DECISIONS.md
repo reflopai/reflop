@@ -4733,3 +4733,45 @@ controls still let a record pass for two or reorder what is shown.
 `tests/security/corpus/test_untrusted_text.py` (11 of its 17 cases fail
 before this change; the other 6 check bidi controls the client already
 stripped).
+
+## ADR-106: Latency and overhead studies run on the Owner alone, with a delay proxy
+
+**Context.** The live suite (ADR-063) measures one network at a time: the
+link between the Guest and the Owner on the day of the run. Its reports could
+not say how throughput changes with the round trip, or which layer (network,
+reflopd, the client, the worker) a step's extra time comes from, because the
+Guest's machine, the network and the release all changed between runs.
+
+**Decision.** Two studies sit next to the live suite, outside CI:
+
+- `benchmark/per-latency/` trains the live suite's 11 workloads at round trips
+  of 0 to 100 ms, eager and captured, with the loss read every step, every 20
+  and every 100 steps.
+- `benchmark/overhead-breakdown/` times five setups at one round trip, each
+  adding one layer: native PyTorch; the worker alone, fed a recorded session
+  in-process; the client talking straight to a worker process; the same
+  through reflopd; and through the network. The differences add up to the
+  whole loss. Hooked runs split the client's and the worker's parts; they are
+  used only for shares, and worker time that runs while the GPU is busy is
+  not counted as loss.
+
+Both start a throwaway reflopd from the checkout on a free loopback port, with
+its own home and client home, and refuse to start while another process uses
+the GPU. A user-space TCP proxy adds the round trip: it delays each chunk by
+half the round trip in each direction and keeps requests in flight
+overlapping. The worker started without reflopd and the replay use only the
+worker package and benchmark code; nothing in `client/` or `server/` changed
+for them.
+
+**Alternatives.** `tc netem` would also model bandwidth, loss and TCP's
+behaviour on a long link, but it needs root, and Ubuntu 24.04 does not let an
+unprivileged user namespace get around that. Measuring over real networks
+mixes the round trip with everything else that differs between them. A
+profiler alone (CPU time per process) overstates layers that overlap: the
+client, reflopd and the worker run at the same time, so only time on the
+critical path is loss.
+
+**Consequences.** The proxy models latency only, and the Guest shares the
+CPU with reflopd and the worker. Results with private details removed are
+committed under each study's `data/`; raw output stays in the gitignored
+`results/`. The README's chart now comes from the per-latency study.

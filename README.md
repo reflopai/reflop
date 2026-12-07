@@ -283,10 +283,23 @@ for x, y in data:
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-dark.png">
-    <img alt="Share of native CUDA speed kept, from the 0.6.0 benchmark run of 2 December 2026 (Owner RTX 5070, batch 128, data already on the GPU, reflop.capture on, Guest on another machine over the network): UNet 93%, ResNet-18 89%, Attention 88%, GPT 84%, CNN 77%, MLP 44%, LSTM 34%, GRU 21%." src="docs/images/benchmark-light.png" width="840">
+    <img alt="Share of native CUDA speed kept by round-trip time, from the 0.7.1 latency study of 7 December 2026 (Owner RTX 5070, batch 32, data already on the GPU, reflop.capture on, loss read every 20 steps; Guest and Owner on one machine, round trip added by a delay proxy). At 0, 5, 20 and 100 ms: GPT 91, 89, 78, 52%; UNet 90, 87, 74, 45%; ResNet-18 88, 82, 71, 40%; Attention 81, 48, 44, 16%; CNN 87, 61, 31, 9%; LSTM 42, 37, 26, 10%; GRU 38, 33, 23, 9%; MLP 99, 46, 18, 4%." src="docs/images/benchmark-light.png" width="840">
   </picture>
 </p>
 
+- **Every value you read back costs one round trip, and nothing else waits on
+  the network.** A step takes its time on a loopback connection plus the
+  round trip divided by the steps between reads, so models with long steps
+  hold up and short steps feel every millisecond: reading the loss every 20
+  steps, captured GPT keeps 78% of native speed at a 20 ms round trip and an
+  MLP 18%. Reading it every step costs a full round trip per step; use
+  [`reflop.fetch_async`](docs/GUEST_GUIDE.md#reading-a-value-without-waiting)
+  to log it. [Per-latency results](benchmark/per-latency/README.md) cover
+  11 models from 0 to 100 ms, and the
+  [overhead breakdown](benchmark/overhead-breakdown/README.md) shows where the
+  rest of the time goes: in eager mode it is mostly the client recording each
+  operation, with capture mostly the network and, for LSTM and GRU, slower GPU
+  kernels than cuDNN's.
 - **CUDA graphs (0.6.0).** The worker records a captured step's kernels once
   and launches them together when timing shows that is faster. Steps with
   many small operations no longer wait on each launch (ADR-076).
@@ -307,8 +320,10 @@ for x, y in data:
   14.1 ms/step, with flat memory use.
 
 `reflop test --<architecture>` (for example `reflop test --transformer`)
-measures your own setup in about 10 seconds. To reproduce the full run, see
-[`benchmark/`](benchmark/README.md); this run's data is in the
+measures your own setup in about 10 seconds. To reproduce the chart, see
+[`benchmark/per-latency`](benchmark/per-latency/README.md); the full live
+suite is in [`benchmark/`](benchmark/README.md), and the bullets' 0.6.0 numbers
+(batch 128, Guest on another machine over a LAN) are in its
 [report](benchmark/report/2026-12-02-0.6.0/README.md).
 
 > [!NOTE]
