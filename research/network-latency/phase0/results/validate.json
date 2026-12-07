@@ -1,0 +1,182 @@
+{
+ "rtt_ms": 50.0,
+ "when": "2026-12-07T21:20:58+0900",
+ "machine": {
+  "cpus": 32,
+  "gpu": "NVIDIA GeForce RTX 5070",
+  "driver": "595.71.05",
+  "gpu_memory": "12227 MiB",
+  "cpu": "AMD Ryzen 9 9950X 16-Core Processor",
+  "commit": "57ec091",
+  "dirty": false,
+  "reflopd": "v0.7.1-7-g57ec091",
+  "runtime": "cu132-x86_64-81d54f9ee8f3",
+  "loadavg": [
+   2.09228515625,
+   2.28857421875,
+   1.71240234375
+  ]
+ },
+ "rows": [
+  {
+   "case": "basic:capture_read_every_step",
+   "B_local": 1.0,
+   "B_remote_0": 1.0,
+   "B_remote_rtt": 1.0,
+   "ms_0": 0.5448425749818853,
+   "ms_rtt": 51.20752152506611,
+   "unit": "step",
+   "slope": 1.0132535790016846
+  },
+  {
+   "case": "basic:capture_read_every_20",
+   "B_local": 0.05,
+   "B_remote_0": 0.05,
+   "B_remote_rtt": 0.05,
+   "ms_0": 0.4256995750438364,
+   "ms_rtt": 2.916520849976223,
+   "unit": "step",
+   "slope": 0.04981642549864773
+  },
+  {
+   "case": "basic:capture_fetch_async",
+   "B_local": 0.0,
+   "B_remote_0": 0.0,
+   "B_remote_rtt": 0.0,
+   "ms_0": 0.4637172500224551,
+   "ms_rtt": 25.635713249994296,
+   "unit": "step",
+   "slope": 0.5034399199994368
+  },
+  {
+   "case": "library_probe:gradscaler_sgd",
+   "B_local": 1.0,
+   "B_remote_0": 1.0,
+   "B_remote_rtt": 1.0,
+   "ms_0": 3.7244690499392163,
+   "ms_rtt": 54.35107767498266,
+   "unit": "step",
+   "slope": 1.012532172500869
+  },
+  {
+   "case": "library_probe:nan_guard_isnan_or_isinf",
+   "B_local": 2.0,
+   "B_remote_0": 2.0,
+   "B_remote_rtt": 2.0,
+   "ms_0": 2.7383208999708586,
+   "ms_rtt": 104.56535457506106,
+   "unit": "step",
+   "slope": 2.036540673501804
+  },
+  {
+   "case": "shapes:bool_mask_index",
+   "B_local": 3.0,
+   "B_remote_0": 3.0,
+   "B_remote_rtt": 3.0,
+   "ms_0": 3.7789729500218527,
+   "ms_rtt": 156.00848180001776,
+   "unit": "step",
+   "slope": 3.044590176999918
+  },
+  {
+   "case": "shapes:unique",
+   "B_local": 1.0,
+   "B_remote_0": 1.0,
+   "B_remote_rtt": 1.0,
+   "ms_0": 2.944822950030357,
+   "ms_rtt": 53.71852737498557,
+   "unit": "step",
+   "slope": 1.0154740884991043
+  },
+  {
+   "case": "torchvision_ref:fp32",
+   "B_local": 3.0,
+   "B_remote_0": 3.0,
+   "B_remote_rtt": 3.0,
+   "ms_0": 7.5974871750077,
+   "ms_rtt": 159.45227632500973,
+   "unit": "step",
+   "slope": 3.0370957830000407
+  },
+  {
+   "case": "nanogpt_loop:bf16_log1",
+   "B_local": 1.0,
+   "B_remote_0": 1.0,
+   "B_remote_rtt": 1.0,
+   "ms_0": 50.81172420004805,
+   "ms_rtt": 100.4670906750107,
+   "unit": "iteration",
+   "slope": 0.993107329499253
+  },
+  {
+   "case": "hf_trainer:defaults",
+   "B_local": 3.2,
+   "B_remote_0": 3.2,
+   "B_remote_rtt": 3.2,
+   "ms_0": 23.15621479992842,
+   "ms_rtt": 186.88486525006738,
+   "unit": "step",
+   "slope": 3.274573009002779
+  },
+  {
+   "case": "hf_trainer:nan_filter_off",
+   "B_local": 1.2,
+   "B_remote_0": 1.2,
+   "B_remote_rtt": 1.2,
+   "ms_0": 25.49841620002553,
+   "ms_rtt": 86.5863224750683,
+   "unit": "step",
+   "slope": 1.2217581255008554
+  },
+  {
+   "case": "lightning_fit:log_prog_bar",
+   "B_local": 2.0,
+   "B_remote_0": 2.0,
+   "B_remote_rtt": 2.0,
+   "ms_0": 5.472020249999332,
+   "ms_rtt": 107.25375134998103,
+   "unit": "step",
+   "slope": 2.035634621999634
+  },
+  {
+   "case": "lightning_fit:log_defaults",
+   "B_local": 0.0,
+   "B_remote_0": 0.0,
+   "B_remote_rtt": 0.0,
+   "ms_0": 3.7437605999912194,
+   "ms_rtt": 3.265840575022594,
+   "unit": "step",
+   "slope": -0.00955840049937251
+  },
+  {
+   "case": "hf_generate:hf_greedy",
+   "B_local": 3.1666666666666665,
+   "B_remote_0": 3.1666666666666665,
+   "B_remote_rtt": 3.1666666666666665,
+   "ms_0": 6.751286041586961,
+   "ms_rtt": 167.71639487493908,
+   "unit": "token",
+   "slope": 3.2193021766670427
+  },
+  {
+   "case": "rl_reinforce:sample_on_server",
+   "B_local": 5.0,
+   "B_remote_0": 5.0,
+   "B_remote_rtt": 5.0,
+   "ms_0": 6.1236986908955835,
+   "ms_rtt": 260.86727130909406,
+   "unit": "env step",
+   "slope": 5.09487145236397
+  },
+  {
+   "case": "rl_reinforce:sample_on_server_no_validate",
+   "B_local": 1.0,
+   "B_remote_0": 1.0,
+   "B_remote_rtt": 1.0,
+   "ms_0": 4.652500690876464,
+   "ms_rtt": 55.256256745435,
+   "unit": "env step",
+   "slope": 1.0120751210911707
+  }
+ ]
+}
