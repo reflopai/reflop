@@ -283,7 +283,7 @@ for x, y in data:
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-dark.png">
-    <img alt="Share of native CUDA speed kept by round-trip time, from the 0.7.1 latency study of 7 December 2026 (Owner RTX 5070, batch 32, data already on the GPU, reflop.capture on, loss read every 20 steps; Guest and Owner on one machine, round trip added by a delay proxy). At 0, 5, 20 and 100 ms: GPT 91, 89, 78, 52%; UNet 90, 87, 74, 45%; ResNet-18 88, 82, 71, 40%; Attention 81, 48, 44, 16%; CNN 87, 61, 31, 9%; LSTM 42, 37, 26, 10%; GRU 38, 33, 23, 9%; MLP 99, 46, 18, 4%." src="docs/images/benchmark-light.png" width="840">
+    <img alt="Share of native CUDA speed kept by round-trip time, from the 0.7.1 latency study of 7 December 2026 (Owner RTX 5070, batch 32, data already on the GPU, reflop.capture on, loss read every 20 steps; Guest and Owner on one machine, round trip added by a delay proxy). At 5 ms (about a LAN), 20, 50 and 100 ms: GPT 89, 78, 64, 52%; UNet 87, 74, 59, 45%; ResNet-18 82, 71, 53, 40%; Attention 48, 44, 26, 16%; CNN 61, 31, 16, 9%; LSTM 37, 26, 16, 10%; GRU 33, 23, 14, 9%; MLP 46, 18, 8, 4%." src="docs/images/benchmark-light.png" width="840">
   </picture>
 </p>
 
