@@ -1,0 +1,364 @@
+# Network latency: research plan
+
+How can a Guest keep most of native GPU speed when the Owner's GPU is tens of milliseconds away?
+
+This plan covers architectural answers only: changes to the protocol, to what a request can express, to where
+the training loop's decisions are made, or to the transport. Tuning the current design (faster request paths,
+trimmed copies, cheaper checks) is out of scope here. Nothing in this plan is built yet; each idea needs an ADR,
+and several need a threat-model review and the user's decision before any code is written.
+
+## 1. What the measurements say
+
+Source: [`benchmark/per-latency`](../../benchmark/per-latency/README.md) (11 workloads, 0-100 ms round trips
+added by a delay proxy, 792 cases) and [`benchmark/overhead-breakdown`](../../benchmark/overhead-breakdown/README.md)
+(where a step's extra time goes at 5 ms). RTX 5070, reFLOP 0.7.1, batch 32.
+
+**The cost model.** For every workload, mode and read pattern, a training step took
+
+```
+T(step) = T_loop + RTT x B
+```
+
+where `T_loop` is the step time over loopback and `B` is the number of *blocking* round trips per step: one per
+value the Guest reads back (`loss.item()`) and nothing else. The fitted slope was 1.00-1.02 x RTT per read with a
+read every step, and 0.91-1.03 with a read every 20 steps. Between reads, steps are fully pipelined: the Guest
+never waits for the server on its own, and the link's latency costs nothing.
+
+**Why a read costs a whole round trip.** While the Guest waits for a value, it stops sending work. The server
+finishes what it has, then sits idle: the answer takes RTT/2 to reach the Guest, and the next request another
+RTT/2 to reach the server. Each read leaves one RTT-long bubble on the GPU. The network problem is therefore
+not bandwidth and not the speed of any one request: it is **bubbles**. Every idea in this plan either keeps the
+server busy through the bubble, or removes the reason the Guest stops.
+
+**How much it costs today** (`reflop.capture`, data on the server; % of native speed kept):
+
+| Workload (native ms/step) | read every step, 5 ms | every step, 50 ms | every 20 steps, 50 ms | every 100 steps, 50 ms |
+|---|---:|---:|---:|---:|
+| GPT (5.5) | 45% | 10% | 64% | 86% |
+| ResNet-18 (3.6) | 34% | 7% | 53% | 80% |
+| LSTM (0.65) | 10% | 1% | 16% | 34% |
+| MLP (0.2) | 4% | 0% | 8% | 26% |
+
+A model keeps half its loopback speed when `RTT x B` equals `T_loop`. With a 50 ms round trip and a read every
+step, that takes a 50 ms step; most training steps are 0.2-10 ms. So:
+
+- **`B` is the lever.** Halving the round trip halves the loss; cutting `B` from 1 to 1/100 cuts it 100 times.
+  A link is as fast as physics allows: no transport change makes 50 ms into 5. Ideas that reduce `B` (or hide
+  the bubble) can reach near-loopback speed at any RTT; ideas that shave the RTT cannot.
+- **Short steps suffer most.** A 0.2 ms step needs `B` below about 1/250 at 50 ms to keep half its speed.
+- **The rest of the loss is not the network.** Over loopback, captured GPT, U-Net and ResNet-18 keep 88-91%;
+  LSTM/GRU lose on GPU kernels and eager mode on client recording (the overhead breakdown). Those are separate
+  topics; this plan aims for "remote is as fast as loopback".
+
+## 2. Where blocking round trips come from
+
+The Guest stops for a value in four ways:
+
+| Source | Examples | Visible to the user? |
+|---|---|---|
+| Explicit reads | `loss.item()` for logging, `print(t)`, `.cpu()`, accuracy counters `(pred == y).sum().item()`, `.tolist()` | yes |
+| Python control flow on a tensor | `if loss.isnan():`, early stopping, `ReduceLROnPlateau.step(val_loss)`, curriculum switches, an autoregressive loop that stops at EOS | partly |
+| Library code that reads quietly | `torch.amp.GradScaler.step` reads `found_inf` with `.item()` every step unless the optimizer handles inf itself (fused Adam does); `clip_grad_norm_(error_if_nonfinite=True)`; schedulers and loggers in training frameworks | no |
+| Data-dependent shapes | `torch.nonzero`, boolean-mask indexing, `masked_select`, `unique`: the client must learn a size before it can record the next op (two round trips today) | no |
+
+Plus two that are not per step: session start (TLS, hello, authentication, capabilities, session open, first
+uploads: several RTTs) and per-step uploads of input data (bandwidth more than latency, but exposed at every
+read).
+
+### Phase 0: count them in real programs
+
+Before choosing, measure `B` and its sources in programs people actually run, not the benchmark loop:
+Hugging Face `Trainer`, PyTorch Lightning, timm's train script, nanoGPT, torchvision's reference scripts, an AMP
+loop with `GradScaler`, an RL loop with a client-side environment, and an autoregressive sampler. This needs a
+client-side sync tracer that records, for every blocking wait, the Python stack that caused it and the time
+spent. The census decides the order below: if most `B` comes from libraries (GradScaler, loggers), idea R2 and
+R4 matter more than R1; if it comes from plain `loss.item()` logging, R1, R4 and R5 do.
+
+## 3. Ideas
+
+Each idea lists what it changes, what it would buy under the cost model, what it costs, and its effect on the
+security invariants (I1-I13, `docs/THREAT_MODEL.md`). They are ordered by expected gain per unit of risk, not by
+size.
+
+### R1. Multi-step execution: K training steps per request
+
+**Problem.** With `reflop.capture` a step is one request, so a loop that wants every step's loss pays one bubble
+per step.
+
+**Idea.** Let one request run a captured step K times. Per-iteration inputs come from a server-side source (a
+dataset loader's index stream, or a ring of uploaded batches); per-iteration outputs that the Guest reads are
+stacked (K losses come back as one K-vector) or reduced (a running mean). The Guest gets every step's loss at
+one round trip per K steps:
+
+```python
+step = reflop.capture(train_step)
+for chunk in step.run(steps=100, data=ds.loader(batch_size=32, seed=0)):   # one request, 100 steps
+    log(chunk.losses)                                                      # 100 values, one round trip
+```
+
+**Two ways to express it.**
+
+- *Unrolled*: the client repeats the captured graph K times in one graph. No new IR construct, but the graph,
+  its validation and its CUDA graph grow K times.
+- *A bounded repeat construct in FlopIR*: `Repeat(body, count <= limit, carried state, per-iteration bindings,
+  per-iteration outputs)`. The body is validated once structurally (V1-V5, with peak memory over the carried
+  state and the stacked outputs); every per-iteration runtime check (I4 bounds checks, scalar re-checks) still
+  runs every iteration, because a per-execute check is never cached.
+
+**Gain.** `B` drops from 1/N to 1/(N x K). GPT reading every step at 50 ms: 10% today; with K = 100,
+6.0 + 50/100 = 6.5 ms per step, about 84%. An MLP needs K near 1,000 for the same: K should be chosen from
+`RTT / T_loop`, by the client, automatically.
+
+**Costs and risks.**
+- A protocol change: a new request kind or IR node, validators, the graph fuzzer and the request-sequence fuzzer
+  all extended.
+- Quotas and Owner controls are per request today: `execute_wall_ms`, the FLOP quota, pause, kill and
+  checkpoints would need per-iteration semantics, so an Owner can still stop a Guest within one iteration.
+- Errors: a failure at iteration i must leave a precisely defined state (the committed prefix), and say which
+  iteration failed.
+- RNG: dropout and sampling must consume the generator exactly as K separate steps would, so results stay
+  bit-identical to the one-step loop.
+- It needs the user to change their loop, unless R5 does the same transparently.
+
+**Invariants.** I3 (validate before allocating) and I4 (bounds checks before every kernel) must hold per
+iteration; a loop construct is the largest validator change in this plan, and needs a threat-model section.
+
+### R2. Server-side control flow: decisions made next to the GPU
+
+**Problem.** Python decides on tensor values: skip an optimizer step on inf, stop early, stop decoding at EOS.
+Every decision is a bubble, and some are hidden in libraries (GradScaler reads `found_inf` every AMP step).
+
+**Idea.** A small set of validated control constructs in the IR, so these decisions run on the server:
+
+- `Cond(pred, then_graph, else_graph)`: both branches validated before anything runs, with identical output
+  metadata; the predicate is a 0-dim boolean tensor computed on the server.
+- `While(pred, body, max_iter)`: bounded by a limit the validator knows, so it always terminates and its quota
+  is known.
+- Client APIs that record them (`reflop.cond`, `reflop.while_loop`, functional like `torch.cond`), since Python's
+  own `if tensor:` cannot be traced, and drop-in replacements for the library code that reads quietly: a
+  GradScaler whose skip is a `Cond` (or a masked update), early stopping that ends an R1 bundle on the server,
+  a sampler that stops at EOS on the server.
+
+**Gain.** Removes implicit reads entirely. Every AMP step with a non-fused optimizer pays one bubble today, so at
+50 ms an AMP loop that logs its loss every 100 steps still has `B = 1` and runs like the read-every-step column
+(GPT: 10%); without the GradScaler read it would run like the read-every-100-steps column (GPT: 86%).
+
+**Costs and risks.** The IR stops being a flat DAG: nested subgraphs, validation of both branches, peak memory
+as the maximum over branches, cost analysis over a bounded loop. Every fuzzer and the meta/kernel parity tests
+need the new constructs. The client needs a functional API and replacements for library code, which must
+track upstream PyTorch.
+
+**Invariants.** I3 needs both branches validated before allocation and the loop bound known; I4 checks run for
+the branch actually taken, every time. No Guest code runs on the server: constructs are fixed, bodies are
+ordinary validated graphs.
+
+### R3. Speculative run-ahead: keep the GPU busy through the bubble
+
+**Problem.** R1 and R2 need users to write their loops differently. Most training loops are perfectly
+predictable: the next request will be the same captured program on the next batch.
+
+**Idea.** While the Guest waits for a read, the server keeps working on what the Guest will almost certainly
+ask for next.
+
+- *Server run-ahead.* After step N, the worker executes the same captured program on the next batch (known when
+  the batch comes from a server-side loader with a known sampler and seed) into a speculative state: new buffers
+  for everything the step writes, the committed state left intact. When the Guest's request for step N+1
+  arrives and matches the prediction (same program, same bindings, same Python scalars), the speculative state
+  is committed and its outputs (the loss) are already there to send; on a mismatch it is discarded. With a
+  run-ahead depth of `ceil(RTT / T_loop)` steps the bubble is filled with useful work: GPT at 50 ms needs about
+  9 steps, an MLP about 220.
+- *Client value speculation.* For reads whose answer is almost always the same (GradScaler's `found_inf` is
+  `False` in nearly every step; a NaN check is almost always false), the client continues as if it got the
+  predicted value, tagging the following requests as conditional on it; the server rolls them back if the real
+  value differs.
+
+**Gain.** Transparent: an unchanged loop that reads every step runs at about `max(T_loop, client time per step)`
+as long as predictions hold. This is the only idea here that can make existing code near-loopback-fast at 50 ms.
+
+**Costs and risks.**
+- Transactional server state: versioned buffers, commit and rollback, one extra copy of all state a step mutates
+  (parameters, optimizer state) during speculation.
+- Wasted GPU time on a misprediction, which the Owner pays for: speculation depth must be an Owner setting,
+  counted against the Guest's quotas, and suspended while the Owner pauses or another Guest needs the GPU.
+- Exact semantics: RNG streams must advance identically whether a step ran speculatively or not; a speculative
+  error must not surface unless its step is committed; checkpoints only of committed state; reads of
+  speculative values never leave the server before commit.
+- It needs the next inputs on the server (datasets); a loop that uploads its batches from the Guest cannot be run
+  ahead past the batches already sent.
+
+**Invariants.** No new code on the server: it only re-runs a program the Guest registered, with every check per
+execution. The open questions are resource accounting and isolation of uncommitted state (I3's memory bounds
+must cover the speculative copy). Needs a threat-model section on speculative work and quotas.
+
+### R4. Deferred values as the normal way to read
+
+**Problem.** `reflop.fetch_async` already lets a loop read without stopping, but only if the user rewrites their
+logging. Most reads exist to show or record a number, and none of them needs the number before the next step
+is sent.
+
+**Idea.** Make "read later" the default path for observability:
+
+- A remote scalar type that logging and metric sinks accept and resolve in the background: Python `logging`,
+  TensorBoard, Weights & Biases, the progress bars of common trainers.
+- Server-side metric accumulation: running loss, accuracy counts, confusion matrices kept on the device and read
+  once per epoch or per logging interval, in a `reflop.metrics` module that mirrors the common metric APIs.
+- The server pushes the values a step's request asked for as soon as they exist, rather than waiting for a fetch
+  request, so a deferred value usually arrives before anyone looks at it.
+- The sync tracer from phase 0, shipped as a diagnostic (`reflop doctor --syncs` or an environment variable):
+  for every blocking read, the line that caused it and what it cost, with the non-blocking alternative.
+
+**Gain.** Explicit reads stop being bubbles in code that uses the integrations, without changing its structure.
+Together with R1 or R3 it covers the most common loop: log the loss every step.
+
+**Costs and risks.** Mostly client and ecosystem work: integrations that follow third-party libraries, a type that
+must behave sensibly when someone does force it (`float(x)` still blocks), and documentation that explains when
+a value is exact and when it is late. Low security impact (I9: the client still validates everything it
+receives).
+
+### R5. Symbolic shapes for data-dependent operations
+
+**Problem.** `nonzero`, boolean masks and `unique` cost two round trips today because the client must know an
+output size before it can record the next operation. Detection, segmentation, masked language modelling and
+top-k sampling use them every step.
+
+**Idea.** The client records such outputs with symbolic sizes (unbacked sizes, as in `torch.export`), and keeps
+recording; the graph carries size variables that the server computes. The Guest learns a concrete size only
+when Python asks for it (`len(idx)`, printing, Python branching on it).
+
+**Gain.** Removes those round trips from steps whose Python does not look at the sizes, which is most of them.
+
+**Costs and risks.** The client's meta inference must handle symbolic sizes through every later operation; the
+validator must bound memory with upper bounds (a `nonzero` output has at most `numel` rows) before allocating,
+and re-check the real sizes before each kernel; CUDA graphs cannot record shapes that change, so these steps
+lose graph replay. A large change to V4 and V5.
+
+**Invariants.** I3 is the hard part: "validate before allocating" with sizes known only as bounds. The bound must
+be proven, not estimated.
+
+### R6. Many lanes: latency hidden by concurrency
+
+**Problem.** Some loops cannot avoid a read per step: reinforcement learning with an environment on the Guest
+(every action needs the policy's output), interactive sampling.
+
+**Idea.** One Guest process drives several independent lanes (hyperparameter trials, ensemble members, k-fold
+splits, vectorized environments), interleaved, so while one lane waits for its read the others keep the server
+busy. The client needs a scheduler (async API or cooperative threads that release the GIL while waiting); the
+server needs either several sessions sharing the GPU efficiently or one session running several programs on
+separate streams.
+
+**Gain.** GPU throughput stays high under latency even when every lane is bound by its own round trips: with L
+lanes, the bubble per lane is covered by the other lanes' work once `L x T_loop >= RTT`.
+
+**Costs and risks.** Applies only to workloads with independent parallel work. GPU memory per lane. Fairness and
+quotas between lanes and between Guests (the live suite's a14 shows several processes sharing one GPU today).
+
+### R7. A transport built for long, lossy links
+
+**Problem.** The round trip itself cannot shrink, but the transport adds to it in ways that can: session start
+takes several round trips (TCP and TLS handshakes, hello, authentication challenge, capabilities, session open);
+one TCP stream carries everything, so a large upload delays a small execute behind it (head-of-line blocking);
+on a lossy WAN one lost packet stalls every request queued behind it; a laptop that changes networks loses its
+connection.
+
+**Idea.** A QUIC transport next to TLS-over-TCP:
+
+- control and bulk on separate streams, so uploads never delay step requests;
+- connection setup and session resumption collapsed into one round trip (0-RTT only for requests that change
+  nothing: never for executes, uploads or anything with side effects, because 0-RTT data can be replayed);
+- loss recovery per stream, and connection migration across network changes;
+- upload windows sized to the bandwidth-delay product, with several streams where one TCP flow cannot fill a
+  long fat pipe.
+
+**Gain.** Smaller and narrower than R1-R3: faster session start and resume, no stalls behind uploads, much better
+behaviour on lossy or mobile links. It does not change `B`.
+
+**Costs and risks.** A second transport in the Go daemon, the Python client and libreflop; UDP through Owner
+firewalls and NATs; a security review of the handshake and of replay. The server-key pin and the Guest's
+authentication must carry over to QUIC unchanged.
+
+### R8. Topology: put the Guest's driver near the GPU
+
+**Problem.** Sometimes the Guest's Python simply has to run close to the GPU.
+
+**Idea.**
+
+- *A Guest-owned driver near the Owner.* The Guest runs the reFLOP client on a machine they control close to the
+  Owner (a small cloud VM in the same region, a box on the Owner's LAN that the Owner rents out as an ordinary
+  machine); the Guest's laptop submits the script and streams logs back (`reflop run --on <driver>`). The round
+  trip that matters becomes the driver's.
+- *Latency-aware placement.* With several paired Owners or GPUs, choose by measured round trip and expected
+  `B`, not just availability.
+
+**Gain.** Every number in this plan improves at once, for any code, with no protocol change.
+
+**Costs and risks.** Operational, not architectural: the Guest needs a machine near the Owner, and their code and
+data move there. The driver must be the Guest's: an Owner-provided driver that runs Guest Python is the same as
+running Guest code on the Owner, which I1 forbids (see section 4).
+
+### R9. A data plane that never waits on the step plane
+
+**Problem.** Loops that upload inputs every step are bound by bandwidth, and every upload in flight lengthens the
+bubble at the next read. Datasets fix this for data that can be pushed ahead of time, but not for data made
+on the Guest as training runs (RL rollouts, simulations, data generated or augmented on the Guest).
+
+**Idea.** A streamed input channel: the Guest pushes batches into a bounded ring on the server ahead of use,
+steps bind to ring slots instead of uploads, and the client keeps the ring full in the background; plus
+server-side augmentation expressed in the existing opset (crop, flip, normalize, noise) so raw data crosses the
+link once. It also gives R3 the next inputs it needs for run-ahead when data is not a stored dataset.
+
+**Gain.** Upload time leaves the critical path whenever bandwidth exceeds the data rate the GPU consumes; reads no
+longer wait behind uploads.
+
+**Costs and risks.** Memory on the server for the ring (bounded, counted in quotas); ordering and back-pressure
+semantics; I6 parsing rules for every streamed buffer.
+
+## 4. Out of bounds
+
+**Running the Guest's Python on the Owner** (in a sandboxed interpreter, WebAssembly, or any other form) would
+remove every bubble: the whole loop would run next to the GPU. It is excluded by invariant I1 (the server never
+runs client-supplied code) and by the project's founding decision that requests can only name whitelisted
+operators. It is listed so that it is not proposed by accident. Reconsidering it is the user's decision alone,
+and would change what reFLOP is.
+
+The same holds for anything that trusts values or shapes the Guest computed instead of validating them on the
+server, and for any 0-RTT request with side effects.
+
+## 5. How to evaluate
+
+- **Harness.** `benchmark/per-latency` (the delay proxy, 0-100 ms) for every idea, before and after; the cost
+  model gives the expected number before anything is built, and a result that misses it needs an explanation.
+  Where root is available, `tc netem` adds bandwidth limits, jitter and loss (R7 and R9 need them); a real WAN run
+  (the Guest on another network) confirms the final numbers.
+- **Workloads.** The 11 live-suite workloads, plus the phase-0 programs (AMP with GradScaler, an RL loop, an
+  autoregressive sampler, a Lightning or Hugging Face loop), each with the read patterns people use.
+- **Metrics.** Retained % of native speed per RTT; `B` per step as counted by the sync tracer; GPU idle time
+  per step; extra GPU memory; wasted work (R3); session start time (R7).
+- **Correctness.** Results bit-identical to the plain loop (losses, parameters, optimizer state and RNG state
+  after N steps), including after errors, pauses, kills and checkpoint recovery mid-bundle or mid-speculation.
+- **Security.** New fuzzer coverage for every new construct (graph fuzzer, request-sequence fuzzer,
+  meta/kernel parity), new corpus cases, and a threat-model section for each idea that touches I3, I4 or
+  resource accounting.
+- **Target.** At 50 ms round trip, an unchanged captured loop that logs its loss every step keeps at least 80%
+  of its loopback speed for steps of 1 ms or longer (today: 1-10%).
+
+## 6. Order and decisions
+
+```
+Phase 0  sync census + tracer  ──►  decides the order below
+            │
+            ├─► R4 deferred values (client-side, low risk; useful on its own)
+            ├─► R1 multi-step execution ──► R2 control flow (shares the nested-graph validator work)
+            │                                   │
+            └────────────────────────────────► R3 speculative run-ahead (needs R1's iteration semantics
+                                                 and R9's server-side inputs for uploaded data)
+R5, R6, R7, R8, R9: independent; picked by what the census finds
+```
+
+Decisions that belong to the user, each with the tradeoff written up first:
+
+1. Whether FlopIR may get nested subgraphs and bounded loops (R1, R2): the largest change to validation since
+   the opset, in exchange for removing most blocking round trips.
+2. Whether the server may run work the Guest has not requested yet (R3), how much (an Owner setting), and who
+   pays for mispredicted work.
+3. Whether a second transport (R7) is worth its review and maintenance cost.
+4. Which of these change the user-facing API (R1, R2, R4) and which must stay transparent.
