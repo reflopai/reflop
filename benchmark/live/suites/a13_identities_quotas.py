@@ -8,13 +8,13 @@ Guest-first and Owner-first, then pair again."""
 from __future__ import annotations
 
 import contextlib
-import getpass
 import os
 import re
 import shutil
 import subprocess
 import textwrap
 import time
+from pathlib import Path
 
 from live import owner
 from live.harness import (
@@ -35,10 +35,16 @@ from live.harness import (
 A, B, C = f"{PREFIX}-alice", f"{PREFIX}-bob", f"{PREFIX}-carol"
 
 
+def keychain_account(name) -> str:
+    """The Keychain account the client uses for this Guest's home (reflop.keys._account): $USER, not
+    getpass.getuser(), which reads LOGNAME first; the home resolved."""
+    return f"{os.environ.get('USER', 'reflop')}:{Path(guest_home(name)).expanduser().resolve()}"
+
+
 def keychain_delete(name):
     if os.uname().sysname != "Darwin":
         return
-    acct = f"{getpass.getuser()}:{guest_home(name)}"
+    acct = keychain_account(name)
     subprocess.run(["security", "delete-generic-password", "-s", "reflop-client-key", "-a", acct],
                    capture_output=True)
 
@@ -329,10 +335,12 @@ def quota_show():
     owner.quota_clear(A)
     t2 = owner.out("quota", "show")
     check(A in t and A not in t2, f"show:\n{t}\nafter clear:\n{t2}")
-    r = owner.out("quota", "set", A, "--device-memory", "0")
-    check("unlimited" in r.lower() or "error" in r.lower() or "invalid" in r.lower(), f"quota 0 accepted? {r}")
+    r = owner.reflopd("quota", "set", A, "--device-memory", "0")
+    said = (r.stdout + r.stderr).strip()
     owner.quota_clear(A)
-    return f"listed then cleared; 0 rejected: {r.strip()[:120]!r}"
+    # 0 would mean no limit, so it is refused, with the way to say so (THREAT_MODEL.md).
+    check(r.returncode != 0 and "would mean no limit" in said, f"quota 0: exit {r.returncode}, {said[:300]!r}")
+    return f"listed then cleared; 0 rejected: {said[:120]!r}"
 
 
 # ----------------------------------------------------------------------------- unpairing
@@ -406,7 +414,7 @@ def main():
             s.case("unpair_guest_first", unpair_guest_first, timeout=600)
             s.case("unpair_owner_first", unpair_owner_first, timeout=600)
     finally:
-        s.case("cleanup", cleanup_all, timeout=600)
+        s.case("cleanup", cleanup_all, timeout=600, always=True)
     s.finish()
 
 

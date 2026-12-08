@@ -76,8 +76,16 @@ def seed_if_open(n: int) -> None:
 
 
 def synchronize() -> None:
+    """Wait for every session's requests, then raise the first error, if
+    any: nothing is in flight afterwards, as after torch.cuda.synchronize()."""
+    first = None
     for s in list(_sessions.values()):
-        s.synchronize()
+        try:
+            s.synchronize()
+        except Exception as e:  # noqa: BLE001 - raised below, after every session waited
+            first = first or e
+    if first is not None:
+        raise first
 
 
 _atexit_done = False
@@ -418,14 +426,26 @@ class Session:
                              f"{sanitize(str(e))}\n")
 
     def synchronize(self) -> None:
+        """Wait for every request sent so far, then raise the earliest error.
+        An error that has already arrived is raised only after the requests
+        still in flight have finished (ADR-112): like
+        torch.cuda.synchronize(), nothing is running afterwards, whether
+        this returns or raises. Reads (.item(), .cpu()) still raise such an
+        error at once."""
         with self.lock:
-            self.flush()
+            first = None
+            try:
+                self.flush()
+            except Exception as e:  # noqa: BLE001 - an earlier request's error: raised after the wait
+                first = e
             for f in list(self.inflight):
                 try:
                     f.result()
                 except Exception:  # noqa: BLE001 - surfaced by raise_async
                     pass
             self.inflight.clear()
+            if first is not None:
+                raise first
             self.raise_async()
 
     # -------------------------------------------------------------- flush

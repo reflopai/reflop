@@ -520,7 +520,7 @@ def DIRECT():
             Call("aten.diagonal_scatter.default", [_g(4, 4), _g(3, seed=1), 1, 0, 1]),
             Call("aten.expand_as.default", [_g(3, 1), y]),
             Call("aten.flatten.using_ints", [x, 1, 2]),
-            Call("aten.movedim.int", [x, 1, 3]),
+            Call("aten.movedim.int", [x, 1, 2]),
             Call("aten.narrow.default", [y, 1, 1, 2]),
             Call("aten.ne.Scalar", [y, 0.5]),
             Call("aten.ne.Tensor", [y, y2]),

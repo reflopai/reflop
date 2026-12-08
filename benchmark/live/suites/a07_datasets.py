@@ -323,7 +323,7 @@ def main():
     s.case("corrupted_shard_refused", corrupted_shard_refused, timeout=900)
     s.case("interrupted_push_resumes", interrupted_push_resumes, s, timeout=3600)
     s.case("rm", rm_dataset, timeout=300)
-    s.case("cleanup_leftovers", cleanup_leftovers, timeout=300)
+    s.case("cleanup_leftovers", cleanup_leftovers, timeout=300, always=True)
 
     reflop.close()
     shutil.rmtree(PACKS, ignore_errors=True)

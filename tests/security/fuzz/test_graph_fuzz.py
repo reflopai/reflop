@@ -22,6 +22,7 @@ from __future__ import annotations
 import os
 
 import pytest
+import torch
 from fuzzrun import CORPUS, decode, frames, fuzz_device, fuzz_graphs, load, retarget, run_frames, still_serving
 from graphgen import case, make_session
 from isolated import run_isolated
@@ -81,3 +82,43 @@ def test_generators_reach_every_stage(sess):
             registered += 1
     assert {cpb.STAGE_V1_DECODE, cpb.STAGE_V2_STRUCTURE, cpb.STAGE_V3_SCHEMA, cpb.STAGE_V4_META} <= stages, stages
     assert registered > 40, registered
+
+
+def _expanded_mm_case(sess):
+    """mm of a (1, 4096) row expanded to (4096, 4096): the kernel copies the
+    expanded input to 64 MiB inside, and V5 counts that copy (sweep F-2)."""
+    from graphgen import Case
+    from helpers import NAME
+    from reflop_worker._pb import compute_pb2 as cpb
+    from reflop_worker._pb import graph_pb2 as gpb
+
+    def meta(*shape):
+        return gpb.TensorMeta(dtype=gpb.DTYPE_FLOAT32, shape=list(shape))
+
+    g = gpb.Graph(opset_version=1, device=sess.gdevice)
+    for m in (meta(1, 4096), meta(4096, 4)):
+        g.inputs.append(gpb.GraphInput(kind=gpb.GraphInput.KIND_TENSOR, meta=m))
+    tin = [gpb.Arg(tensor=gpb.ValueRef(graph_input=i)) for i in range(2)]
+    g.nodes.append(gpb.Node(op_id=NAME["aten.expand.default"],
+                            args=[tin[0], gpb.Arg(ints=gpb.Int64List(values=[4096, 4096])), gpb.Arg(b=False)]))
+    g.nodes.append(gpb.Node(op_id=NAME["aten.mm.default"],
+                            args=[gpb.Arg(tensor=gpb.ValueRef(node_output=gpb.NodeOutput(node=0))), tin[1]]))
+    g.outputs.append(gpb.ValueRef(node_output=gpb.NodeOutput(node=1)))
+    g.output_meta.append(meta(4096, 4))
+    return Case("random", g, [torch.randn(1, 4096), torch.randn(4096, 4)], [cpb.OutputSpec.KIND_RETURN])
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="no CUDA")
+def test_device_memory_v5_does_not_count_is_found(monkeypatch):
+    # Property 4 measured only storages that aten calls return, so memory a
+    # kernel allocates inside could never fail it (BUGS #89 item 2): with
+    # V5's count of the copy taken out, as before the F-2 fix, the fuzzer
+    # found nothing. On CUDA the allocator's own peak is checked too.
+    from reflop_worker import cost
+
+    sess = make_session("cuda")
+    assert run_frames(sess, frames(_expanded_mm_case(sess))) == []
+    monkeypatch.setattr(cost, "input_copy_bytes", lambda ins: 0)
+    sess = make_session("cuda")  # V5's estimate is cached per graph
+    found = run_frames(sess, frames(_expanded_mm_case(sess)))
+    assert len(found) == 1 and "device bytes" in found[0], found

@@ -134,6 +134,11 @@ def mode_flood(a):
     except reflop.ReflopError as e:          # an earlier refusal can surface while still sending
         send_err = f"{type(e).__name__}: {e}"
     out(sent=sent, send_error=send_err, send_s=time.time() - t)
+    if a.resumed:
+        # Read only once the Owner has resumed: a refusal that has already
+        # arrived is raised at once by older clients' synchronize(), and the
+        # reads after it would be refused too while still paused (BUGS #128).
+        wait_file(a.resumed)
     err = None
     try:
         reflop.synchronize()
@@ -302,6 +307,7 @@ def main():
     p.add_argument("--seconds", type=float, default=30)
     p.add_argument("--flood", type=int, default=5000)
     p.add_argument("--go", default=None)
+    p.add_argument("--resumed", default=None)
     p.add_argument("--interval", type=float, default=0)
     p.add_argument("--expect", default="recover")
     p.add_argument("--alloc-mib", type=int, default=1024)

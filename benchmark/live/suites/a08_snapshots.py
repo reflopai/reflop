@@ -282,18 +282,19 @@ def throughput(s):
 def delete_all():
     import reflop
 
-    mine = [x["name"] for x in reflop.snapshots() if x["name"].startswith(PREFIX)]
+    reflop.save(sn("delete"), {"a": torch.ones(4).to(gpu())})   # at least one, whatever the cases above left
+    mine = [x["name"] for x in reflop.snapshots() if x["name"].startswith(f"{PREFIX}-")]
+    check(sn("delete") in mine, f"a saved snapshot is not listed: {mine}")
     for n in mine:
         reflop.delete_snapshot(n)
-    left = [x["name"] for x in reflop.snapshots() if x["name"].startswith(PREFIX)]
+    left = [x["name"] for x in reflop.snapshots() if x["name"].startswith(f"{PREFIX}-")]
     check(not left, f"still listed after delete: {left}")
     try:
-        reflop.load(mine[0])
-        raise AssertionError("deleted snapshot still loads")
-    except AssertionError:
-        raise
-    except Exception as e:  # noqa: BLE001
+        reflop.load(sn("delete"))
+    except reflop.ReflopError as e:
+        check("no such snapshot" in str(e), f"load of a deleted snapshot: {type(e).__name__}: {e}")
         return f"deleted {len(mine)}; load afterwards: {type(e).__name__}"
+    raise AssertionError("a deleted snapshot still loads")
 
 
 # ----------------------------------------------------------------------------- local fetch

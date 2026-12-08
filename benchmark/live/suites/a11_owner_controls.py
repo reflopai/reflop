@@ -210,10 +210,11 @@ def paused_before_connect():
 
 def bounded_pause_queue():
     owner.wait_quiet()
-    go = SCRATCH / "flood.go"
+    go, resumed = SCRATCH / "flood.go", SCRATCH / "flood.resumed"
     go.unlink(missing_ok=True)
+    resumed.unlink(missing_ok=True)
     n = 6000
-    lr = child("--mode", "flood", "--flood", n, "--go", go)
+    lr = child("--mode", "flood", "--flood", n, "--go", go, "--resumed", resumed)
     sid_of(lr)
     check(lr.wait_json(lambda j: j.get("ready"), 120), f"flood child not ready: {lr.stderr_text()[-500:]}")
     try:
@@ -225,6 +226,7 @@ def bounded_pause_queue():
         _st = owner.status_text()
     finally:
         owner.resume()
+        resumed.touch()
     rc = lr.finish(300)
     js = lr.json()
     sync = next((j for j in js if "sync_error" in j), {})

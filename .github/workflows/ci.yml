@@ -66,6 +66,60 @@ jobs:
           cmp LICENSE client/python/LICENSE && cmp NOTICE client/python/NOTICE  # copies, not symlinks: they ship in the sdist
           uv build client/python -o dist && uvx twine check --strict dist/* && ls dist
 
+  # The e2e tests' "server" cases run the real path: the client over TLS to
+  # reflopd, its sandbox and a worker of the pinned runtime. They need a
+  # paired daemon; here it is a throwaway one serving the runner's CPU.
+  server-e2e:
+    name: End to end through a real reflopd (CPU)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: environment (CPU PyTorch)
+        run: |
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu \
+            --extra-index-url https://pypi.org/simple --index-strategy unsafe-best-match \
+            torch torchvision protobuf pytest hypothesis pyyaml cryptography safetensors
+      - name: daemon and client homes
+        run: |
+          echo "REFLOP_HOME=$RUNNER_TEMP/reflop-home" >> "$GITHUB_ENV"
+          echo "REFLOP_CLIENT_HOME=$RUNNER_TEMP/reflop-client" >> "$GITHUB_ENV"
+      # Install verifies every file's SHA-256 against lock.json, cached or not.
+      - name: runtime download cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/reflop-home/runtime/downloads
+          key: reflop-runtime-cpu-${{ runner.arch }}-${{ hashFiles('server/reflopd/internal/runtime/lock.json') }}
+      - name: start a throwaway reflopd and pair with it
+        shell: bash
+        run: |
+          make build
+          log="$RUNNER_TEMP/reflopd.log"
+          REFLOP_NO_SCOPE=1 bin/reflopd up --foreground --no-service --variant cpu --listen 127.0.0.1:7471 >"$log" 2>&1 &
+          pid=$!
+          for _ in $(seq 300); do
+            grep -q "listening on 127.0.0.1:7471" "$log" && break
+            kill -0 "$pid" 2>/dev/null || { cat "$log"; echo "reflopd exited"; exit 1; }
+            sleep 1
+          done
+          code=$(grep -oE 'reflop1-[a-z2-7]+' "$log" | head -n1)
+          test -n "$code" || { cat "$log"; echo "no invite"; exit 1; }
+          PYTHONPATH=client/python .venv/bin/python -m reflop pair "$code" --name e2e
+      - name: e2e tests, in process and through reflopd
+        shell: bash
+        run: |
+          REFLOP_E2E=1 REFLOP_TEST_DEVICE=cpu .venv/bin/python -m pytest -q -rs tests/e2e | tee "$RUNNER_TEMP/e2e.txt"
+          # A server case that skips tests nothing: fail rather than pass quietly.
+          ! grep -n "needs a running reflopd" "$RUNNER_TEMP/e2e.txt"
+      - name: reflopd log
+        if: always()
+        run: cat "$RUNNER_TEMP/reflopd.log" || true
+
   macos-client:
     name: Client on macOS (Apple Silicon)
     runs-on: macos-latest

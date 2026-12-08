@@ -52,6 +52,11 @@ would make a probe skip or pass without testing the sandbox is a failure. See
   there) and run it in a memory-capped scope (`systemd-run --user --scope -p
   MemoryMax=8G -p MemorySwapMax=0 -- ...`). Add each failing case to
   `tests/security/fuzz/corpus/`.
+- CI runs `tests/e2e` twice: against the in-process worker, and through a
+  throwaway `reflopd` serving the runner's CPU (`REFLOP_E2E=1`). CI has no
+  GPU, so after a change to the worker run `make test-cuda` on a free GPU,
+  in a memory-capped scope like the fuzzer: the Python tests and the graph
+  fuzzer on CUDA.
 - Commit messages, comments and docs are in English. Code is Apache-2.0; do not
   vendor GPL or AGPL code.
 
