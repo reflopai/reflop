@@ -40,6 +40,17 @@
 - `test_every_fp8_op_runs_float8` passes on CUDA: the `movedim` case moved a
   dimension to one a 3-D tensor does not have, so no float8 case of it ran.
 
+- Four kernels get a contiguous copy of an argument they read as if it
+  were contiguous, as others have since 0.6.4 (ADR-095). Through a view
+  expanded along its last dimension, the CUDA backward of `embedding_bag`
+  in max mode read `maximum_indices` past the view and wrote the gradient
+  at the rows it found there: an illegal memory access that ended the
+  session, or writes out of bounds in the worker's GPU memory. On the CPU,
+  `median` and `nanmedian` along a dimension, and the CPU flash-attention
+  backward's `out`, read past such a view and returned the worker's heap
+  memory as values. The strided-argument test now expands every dimension
+  over a storage that goes on with other values, and covers `embedding_bag`
+  in max mode.
 - On a GPU worker, a captured step in which an operator writes into a value
   the step computed (`torch.atan2(a, b, out=t)` with `t` from the same step,
   or training-mode batch norm with running statistics computed in the step)

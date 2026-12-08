@@ -144,6 +144,8 @@ PROGRAMS = [
     _bk(lambda w: F.embedding(IDX, w, padding_idx=0), (6, 4)),
     _bk(lambda w: F.embedding_bag(IDX.reshape(-1), w, torch.tensor([0, 2, 4]), mode="mean"), (6, 4)),
     _bk(lambda w: F.embedding_bag(IDX.reshape(-1), w, torch.tensor([0, 2, 4]), mode="sum"), (6, 4)),
+    # max mode: its backward reads maximum_indices, (bags, features) (BUGS #136)
+    _bk(lambda w: F.embedding_bag(IDX.reshape(-1), w, torch.tensor([0, 2, 4]), mode="max"), (6, 4)),
     _fw(lambda x: (A._unsafe_index.Tensor(x, [IDX[:, 0]]),
                    A._unsafe_index_put.default(x, [IDX[:, 0]], torch.ones(3, 5), False)), (4, 5)),
     lambda: _bag_dense_backward(1),
