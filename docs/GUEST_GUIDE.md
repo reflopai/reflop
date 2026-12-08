@@ -474,6 +474,8 @@ it; the worker decides for each step by measuring:
 - If a Python number you pass changes, or a tensor the graph reads directly
   (such as a dataset) is freed, that call runs the usual way and the graph is
   dropped; it may be recorded again later.
+- If recording fails, the step keeps the usual way for good; the step itself
+  does not fail.
 - The decision is made in each session from its own timings, so two sessions of
   the same model can differ when the graph is barely faster. In the 0.7.1
   latency study, captured attention at batch 32 settled at about 1.2 ms per step
