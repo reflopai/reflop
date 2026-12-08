@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Rotating the release key works: during a rotation `RELEASE_SIGNERS` lists
+  two keys, and `scripts/sign-release.sh` and the PyPI workflow now read
+  both (they read nothing and refused to sign or upload). A test checks the
+  key shown in README.md too (ADR-110).
+- `reflop update`, `reflopd update`, runtime installs and `install.sh` (with
+  curl or Wget2) refuse a redirect to plain http. Releases were and are
+  verified by signature and checksum regardless.
+- `curl … | sh -s -- --help` prints the installer's help (it printed
+  nothing). `REFLOP_PYTHON` now always decides where the client goes: into
+  that Python's virtual environment, or a private venv made with it, never a
+  uv tool; the installer names the environment it used.
+- `codegen/lock_runtime.py`, which pins the compute runtime, resolves torch
+  only from the PyTorch index and everything else only from PyPI, verifies
+  the CPython build's provenance attestation, and prints the changed pins.
 - A client whose connection drops while it waits for nothing reconnects to
   the same session at its next request, as the Guest guide said; it used to
   raise `SessionLostError` and lose the session although the server kept it.

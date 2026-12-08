@@ -40,20 +40,39 @@ class SignatureError(RuntimeError):
     """A release's signature is missing or invalid."""
 
 
-def check_base_url(raw: str) -> str:
-    """https only; plain http only to this machine (a local test mirror)."""
+def _secure(raw: str) -> bool:
+    """https, or plain http to this machine (a local test mirror)."""
     u = urllib.parse.urlsplit(raw)
     if u.scheme == "https" and u.hostname:
-        return raw.rstrip("/")
+        return True
     if u.scheme == "http" and u.hostname:
         h = u.hostname
         try:
-            loop = ipaddress.ip_address(h).is_loopback
+            return ipaddress.ip_address(h).is_loopback
         except ValueError:
-            loop = h == "localhost"
-        if loop:
-            return raw.rstrip("/")
+            return h == "localhost"
+    return False
+
+
+def check_base_url(raw: str) -> str:
+    """https only; plain http only to this machine (a local test mirror)."""
+    if _secure(raw):
+        return raw.rstrip("/")
     raise RuntimeError(f"REFLOP_UPDATE_URL must use https (http is allowed only for localhost), got {raw!r}")
+
+
+class _HttpsRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows redirects only to https (or loopback http), so a redirect
+    cannot move a download off TLS. Integrity does not depend on it: every
+    file is checked against the signed checksums.txt."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _secure(newurl):
+            raise urllib.error.URLError(f"refusing a redirect to {newurl}: downloads use https only")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_opener = urllib.request.build_opener(_HttpsRedirect)
 
 
 def _releases() -> str:
@@ -142,7 +161,7 @@ def latest() -> str:
 
 
 def _get(url: str) -> bytes:
-    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "reflop"}), timeout=300) as r:
+    with _opener.open(urllib.request.Request(url, headers={"User-Agent": "reflop"}), timeout=300) as r:
         data = r.read(MAX_DOWNLOAD + 1)
     if len(data) > MAX_DOWNLOAD:
         raise RuntimeError(f"download {url}: larger than {MAX_DOWNLOAD} bytes")

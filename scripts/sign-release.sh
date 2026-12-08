@@ -59,9 +59,10 @@ got=$(gh release view "$tag" --repo "$repo" --json targetCommitish --jq .targetC
 scripts/verify-release.sh "$tag" "$work" || die "the draft's assets are not what $tag builds; not signing"
 
 ssh-keygen -Y sign -f "$key" -n reflop-release "$work/checksums.txt" >/dev/null
-signers=$(sed -n "s/^RELEASE_SIGNERS='\(.*\)'$/\1/p" install.sh)
-[ -n "$signers" ] || die "could not read RELEASE_SIGNERS from install.sh"
-printf '%s\n' "$signers" > "$work/allowed_signers"
+# One allowed_signers line per key: during a rotation RELEASE_SIGNERS spans
+# two lines. pypi.yml reads it with the same program (TestReleaseSignersExtraction).
+awk -v q="'" '$0 ~ "^RELEASE_SIGNERS=" q { f = 1; sub("^RELEASE_SIGNERS=" q, "") } f { if (sub(q "$", "")) { print; exit } print }' install.sh > "$work/allowed_signers"
+[ -s "$work/allowed_signers" ] || die "could not read RELEASE_SIGNERS from install.sh"
 ssh-keygen -Y verify -f "$work/allowed_signers" -I reflop-release -n reflop-release \
 	-s "$work/checksums.txt.sig" < "$work/checksums.txt" || die "the new signature does not verify against install.sh's key"
 

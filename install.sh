@@ -21,7 +21,10 @@
 # Environment:
 #   REFLOP_VERSION      same as --version
 #   REFLOP_INSTALL_DIR  where reflopd (or the reflop command) goes (default: ~/.local/bin)
-#   REFLOP_PYTHON       Python for the client (default: the active venv, else python3)
+#   REFLOP_PYTHON       Python for the client: a venv's Python gets the client
+#                       installed into that venv; any other Python makes the
+#                       private venv ~/.local/share/reflop/client-venv
+#                       (default: the active venv, else a uv tool, else python3)
 #
 # Nothing here needs root. sudo is used only if REFLOP_INSTALL_DIR names a
 # directory you cannot write to.
@@ -39,11 +42,23 @@ say() { printf 'reflop-install: %s\n' "$*" >&2; }
 die() { say "error: $*"; exit 1; }
 has() { command -v "$1" >/dev/null 2>&1; }
 
+# curl's --proto '=https' also refuses a redirect to plain http. GNU Wget 1.x
+# cannot refuse one for a single file (its --https-only covers recursion
+# only); Wget2 can, with --https-enforce=hard. Either way the signature and
+# SHA-256 checks below are what make a download trustworthy.
+wget_https() {
+	if wget --version 2>/dev/null | head -n 1 | grep -q 'Wget2'; then
+		printf '%s\n' '--https-enforce=hard'
+	else
+		printf '%s\n' '--https-only'
+	fi
+}
+
 download() { # url dest
 	if has curl; then
 		curl -fsSL --proto '=https' --tlsv1.2 -o "$2" "$1"
 	elif has wget; then
-		wget -q --https-only -O "$2" "$1"
+		wget -q "$(wget_https)" -O "$2" "$1"
 	else
 		die "curl or wget is required"
 	fi
@@ -55,7 +70,7 @@ latest_tag() {
 	if has curl; then
 		url=$(curl -fsSLI --proto '=https' -o /dev/null -w '%{url_effective}' "${BASE_URL}/latest" || true)
 	else
-		url=$(wget -q --https-only --spider -S "${BASE_URL}/latest" 2>&1 | sed -n 's/^ *[Ll]ocation: *//p' | tail -n 1)
+		url=$(wget -q "$(wget_https)" --spider -S "${BASE_URL}/latest" 2>&1 | sed -n 's/^ *[Ll]ocation: *//p' | tail -n 1)
 	fi
 	tag=${url##*/}
 	tag=$(printf '%s' "$tag" | tr -d '\r')
@@ -165,6 +180,34 @@ install_server() {
 	say "next: reflopd up      (rootless; fetches the pinned runtime, runs a self-test, prints an invite)"
 }
 
+usage() {
+	cat <<'USAGE'
+reFLOP installer: downloads a release, verifies its signature and SHA-256, and
+installs it.
+
+  Guest machine (macOS or Linux), the reflop client:
+    curl -fsSL https://reflop.ai/install.sh | sh
+  Owner machine (Linux, the one with the GPU), reflopd:
+    curl -fsSL https://reflop.ai/install.sh | sh -s -- --server
+
+Options:
+  --server            install reflopd instead of the client
+  --client            install the client (default)
+  --version vX.Y.Z    install a specific release (default: latest)
+  -h, --help          show this help
+
+Environment:
+  REFLOP_VERSION      same as --version
+  REFLOP_INSTALL_DIR  where reflopd (or the reflop command) goes (default: ~/.local/bin)
+  REFLOP_PYTHON       Python for the client: a venv's Python gets the client
+                      installed into that venv; any other Python makes the
+                      private venv ~/.local/share/reflop/client-venv
+                      (default: the active venv, else a uv tool, else python3)
+
+The client is also on PyPI: `uv add reflop` or `pip install reflop`.
+USAGE
+}
+
 pick_python() {
 	if [ -n "${REFLOP_PYTHON:-}" ]; then
 		py=$REFLOP_PYTHON
@@ -177,6 +220,26 @@ pick_python() {
 	fi
 }
 
+# Where the client goes (after pick_python): "venv" (into $py's venv:
+# REFLOP_PYTHON when it is a venv's Python, else the active venv), "uv-tool",
+# or "private" (a venv of its own made with $py). An explicit REFLOP_PYTHON
+# that is not a venv's never becomes a uv tool.
+client_target() {
+	if [ -n "${REFLOP_PYTHON:-}" ]; then
+		if "$py" -c 'import sys; sys.exit(0 if sys.prefix != sys.base_prefix else 1)' 2>/dev/null; then
+			echo venv
+		else
+			echo private
+		fi
+	elif [ -n "${VIRTUAL_ENV:-}" ] && [ -n "$py" ]; then
+		echo venv
+	elif has uv; then
+		echo uv-tool
+	else
+		echo private
+	fi
+}
+
 install_client() {
 	wheel="reflop-${version}-py3-none-any.whl"
 	say "installing the reflop client ${tag}"
@@ -184,15 +247,16 @@ install_client() {
 	verify "$tmp/$wheel" "$wheel" "$tmp/checksums.txt"
 	say "checksum verified"
 	pick_python
-	if [ -n "${VIRTUAL_ENV:-}" ] && [ -n "$py" ]; then
+	target=$(client_target)
+	if [ "$target" = venv ]; then
 		# Inside a project venv: install the library where your code imports it.
 		if has uv; then
 			uv pip install --python "$py" "$tmp/$wheel"
 		else
 			"$py" -m pip install "$tmp/$wheel"
 		fi
-		say "installed reflop into ${VIRTUAL_ENV}"
-	elif has uv; then
+		say "installed reflop into $("$py" -c 'import sys; print(sys.prefix)')"
+	elif [ "$target" = uv-tool ]; then
 		uv tool install --force "$tmp/$wheel"
 		say "installed the reflop command with uv (its own environment)"
 	else
@@ -223,7 +287,7 @@ main() {
 			--client) mode=client ;;
 			--version) shift; tag=${1:-} ;;
 			--version=*) tag=${1#--version=} ;;
-			-h | --help) sed -n '2,28p' "$0" 2>/dev/null || true; exit 0 ;;
+			-h | --help) usage; exit 0 ;;
 			*) die "unknown option: $1" ;;
 		esac
 		shift
@@ -247,4 +311,5 @@ main() {
 	fi
 }
 
-main "$@"
+# REFLOP_INSTALL_TEST=1 only defines the functions (tests/client/test_install_script.py).
+[ "${REFLOP_INSTALL_TEST:-}" = 1 ] || main "$@"

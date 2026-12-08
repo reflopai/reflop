@@ -4960,3 +4960,65 @@ no error. A session whose drop had a request in flight still needs
 `test_a_failing_hidden_sitecustomize_is_reported_not_fatal`), `test_run.py`
 (`test_a_command_that_cannot_start_exits_like_a_shell`), `test_reflop_test.py`
 (`test_header_names_the_pairing_the_session_used`).
+
+## ADR-110: Release key rotation, downloads that stay on TLS, and a runtime lock without index confusion
+
+**Context.** The 2026-12-03 code sweep found four gaps around releases and
+installs. During a key rotation `RELEASE_SIGNERS` in `install.sh` must list
+two keys, one per line; `install.sh` handled that, but `sign-release.sh`
+and `pypi.yml` read the value with a one-line `sed` that found nothing, so
+the documented rotation could not be completed, and `TestReleaseKeysInSync`
+did not cover the key that README.md tells people to trust (D-4).
+Downloads could follow a redirect to plain http in `reflop update` (urllib),
+`reflopd update` and runtime installs (Go's default policy), and in
+`install.sh` when only Wget is present (D-9). `install.sh -h` printed nothing
+when piped to `sh`, and `REFLOP_PYTHON` was ignored whenever uv was present
+(D-10). `codegen/lock_runtime.py` resolved with
+`--index-strategy unsafe-best-match` over the PyTorch index and PyPI, the
+pattern behind the 2022 torchtriton incident, and pinned the newest
+python-build-standalone release without checking its provenance (D-11).
+
+**Decision.**
+
+- `sign-release.sh` and `pypi.yml` read `RELEASE_SIGNERS` with one awk
+  program that prints a line per key. `TestReleaseSignersExtraction` runs it
+  on install.sh and on a two-key file, and checks both files use it;
+  `TestReleaseKeysInSync` also covers README.md. `pypi.yml` keeps the
+  program inline because it checks out the release's own tag, where a new
+  helper file would not exist.
+- reflopd's downloads use `download.CheckRedirect`, and the Python updater a
+  redirect handler: a redirect may go to https, or to http on this machine
+  (a local test mirror), and nothing else. `install.sh` passes
+  `--https-enforce=hard` to Wget2; GNU Wget 1.x has no such option for one
+  file, so there the signature and SHA-256 checks are what hold, as they do
+  everywhere.
+- `install.sh` prints its help from a heredoc. `REFLOP_PYTHON` names a
+  Python: a virtual environment's gets the client in that environment, any
+  other makes the private venv, and an explicit one is never replaced by a
+  uv tool. The message names the environment it used. The decision is the
+  function `client_target`, tested with `REFLOP_INSTALL_TEST=1`.
+- `lock_runtime.py` resolves a generated `pyproject.toml` in which torch
+  comes from its PyTorch index, marked `explicit`, and every other package
+  from PyPI only; each wheel file is taken from the index its name resolved
+  from. It downloads each CPython build, checks its SHA-256 against
+  SHA256SUMS and runs `gh attestation verify` against the project's
+  repository, and prints the changed pins against the previous lock.
+
+**Alternatives.** `--index-strategy first-index` with PyPI as the default
+index resolved torch from PyPI (CUDA 13 wheels for the CPU and cu126
+variants); with the PyTorch index first, it pinned the older copies the
+PyTorch index mirrors (setuptools 78.1.0, which has a known CVE, instead of
+84.2.1). The explicit index resolved exactly the pins `unsafe-best-match`
+gives today, for all three variants (checked 2026-12-08). Taking nvidia-*
+wheels from PyPI instead of the PyTorch index's links to pypi.nvidia.com:
+the twelve files compared had the same SHA-256. A helper script for the
+key extraction: `pypi.yml` would not find it when it backfills an older tag.
+
+**Consequences.** Regenerating the lock needs the gh CLI (or
+`REFLOP_LOCK_SKIP_ATTESTATION=1`, which warns) and downloads both CPython
+builds. The next regeneration changes the URLs of the nvidia-* files to
+files.pythonhosted.org, with the same bytes. GNU Wget 1.x can still follow
+a redirect to http. Tests: `TestReleaseSignersExtraction`,
+`TestReleaseKeysInSync`, `download` package tests,
+`test_downloads_refuse_a_redirect_to_plain_http`,
+`tests/client/test_install_script.py`.
