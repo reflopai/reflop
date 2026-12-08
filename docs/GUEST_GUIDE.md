@@ -287,7 +287,9 @@ Requests are sent without waiting for the answer, so an error can surface a few
 lines after the operation that caused it, at the next value you read
 (`.item()`, `.cpu()`, `.tolist()`, `.numpy()`, `if t:`, `reflop.fetch`) or at
 `reflop.synchronize()`, `reflop.save` or `reflop.load`. The message then says
-which request failed ("running a graph failed: ...").
+which request failed ("running a graph failed: ..."). Like
+`torch.cuda.synchronize()`, `reflop.synchronize()` first waits for every
+request still running, so nothing is in flight once it returns or raises.
 
 - The read that raises returns nothing, even when the value it asked for does
   not depend on the failed request. The server answers in order, so by the

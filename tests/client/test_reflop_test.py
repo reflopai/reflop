@@ -174,18 +174,28 @@ def test_all_table_prints_upload_and_eager_scores():
 
 
 def test_spinner_on_a_terminal():
-    import time
+    import threading
 
     from reflop import speedtest
+
+    drawn = threading.Event()
 
     class Tty(io.StringIO):
         def isatty(self):
             return True
 
+        def write(self, text):
+            n = super().write(text)
+            if "unet: eager" in text:
+                drawn.set()
+            return n
+
     s = Tty()
     with speedtest.Progress(s) as p:
         p.update("unet: eager")
-        time.sleep(0.35)
+        # Waits for the spinner thread's first frame; a fixed sleep failed
+        # on a loaded machine (BUGS #122).
+        assert drawn.wait(30), "the spinner never drew the status text"
     out = s.getvalue()
     assert "unet: eager" in out and "\r" in out and out.endswith("\r\033[K")
 

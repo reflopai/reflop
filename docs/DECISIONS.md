@@ -5064,3 +5064,58 @@ build a host copy of every returned tensor, which V5 does not count.
 `KIND_STORE` and `Fetch` for results that do not fit. Tests:
 `test_a_written_intermediate_is_recorded` (`test_cuda_graphs.py`) and
 `test_return_frame.py`.
+
+## ADR-112: `reflop.synchronize()` waits for work in flight; the server path is tested in CI
+
+**Context.** `Session.synchronize` flushed first, and the flush raised any
+error that had already arrived before waiting for anything. The requests
+sent after the failed one were still running on the server when the error
+reached the Guest. In the live suite's pause-queue case (a11), locally, the
+refusals of requests past the queue's bound arrived within milliseconds, so
+`synchronize()` returned during the pause, and the reads after it were
+refused too. `torch.cuda.synchronize()` always waits for the device first.
+
+Several tests could not catch what they were meant to (2026-12-03 code
+sweep, I-9 to I-12, F-9): the e2e tests' server cases needed a paired daemon
+and never ran in CI; the graph fuzzer's memory property saw only storages
+that aten calls return, so memory a kernel allocates inside could not fail
+it; a live-suite case that timed out kept running beside the next ones; and
+some live-suite checks passed whatever the product did.
+
+**Decision.**
+
+- `Session.synchronize` keeps the flush's error, waits for every request in
+  flight, then raises it (the earliest); `reflop.synchronize()` waits for
+  every session before it raises the first error. Reads still raise an
+  error that has already arrived at once: they need the value now.
+- CI's `server-e2e` job builds reflopd, starts it with the CPU runtime (the
+  same cached, hash-checked download as the isolation job) on 127.0.0.1,
+  pairs, and runs `tests/e2e` with `REFLOP_E2E=1`. It fails if a server case
+  skips. The one server test that asked for a GPU asks for `auto`.
+- On CUDA the graph fuzzer also reads the caching allocator's peak around
+  each execute (`DeviceBytes`) and compares it with V5's estimate, allowing
+  one cuBLAS workspace and the allocator's rounding. The CPU has no such
+  counter: the PyTorch profiler's memory events were tried and missed the
+  allocation they were meant to find.
+- After a live-suite case times out, the `Suite` skips the cases left except
+  those marked `always` (cleanup), stops the helper programs it started, and
+  the suite exits, which ends the case's thread. The pause-queue case's
+  child reads only after the Owner resumes, so the case also passes with
+  released clients.
+- `make test-cuda` runs the Python tests and the graph fuzzer on CUDA. CI
+  has no GPU; GPU runners would be the user's decision.
+
+**Alternatives.** For `synchronize()`: keep raising at once and document it
+(it would not mean "nothing is in flight"), or wait with a time limit (its
+behavior would depend on timing). The user chose to wait (2026-12-08). For
+a timed-out case: run each Owner-changing case in a subprocess that can be
+killed. That changes how every case shares a session with the suite.
+
+**Consequences.** When an error is pending, `synchronize()` takes as long
+as the work queued behind the failed request, which during an Owner pause
+is until resume. CI's e2e job adds a daemon start and about a minute of
+tests. PyTorch's cuBLAS takes a 32 MiB workspace for each GEMM call; V5
+counts it only for reFLOP's RNN operators, so the fuzzer allows it. Tests:
+`test_synchronize_waits_for_requests_in_flight_before_raising`,
+`test_device_memory_v5_does_not_count_is_found`, and the live-suite checks
+in `tests/benchmark/test_live_suite.py`.

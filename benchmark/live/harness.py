@@ -62,6 +62,10 @@ class Expected(Exception):
     """A documented limitation was hit (recorded as 'xfail', not a failure)."""
 
 
+class CaseTimeout(TimeoutError):
+    """A case ran past its timeout. Its thread cannot be stopped and keeps going."""
+
+
 def q(full, quick):
     """Pick the full or the quick value."""
     return quick if QUICK else full
@@ -77,13 +81,20 @@ class Suite:
         self.metrics: list[dict] = []
         self.t0 = time.time()
         self.meta = {"started": time.strftime("%Y-%m-%dT%H:%M:%S"), "quick": QUICK}
+        self.hung: str | None = None   # a case that timed out and may still be running
         guard_local(name)
         print(f"== {name}: {description}", flush=True)
 
-    def case(self, cid: str, fn, *a, timeout: float | None = None, **kw):
-        """Run one case. fn returns a detail string/dict (pass), raises Skip/Expected/other (fail)."""
+    def case(self, cid: str, fn, *a, timeout: float | None = None, always: bool = False, **kw):
+        """Run one case. fn returns a detail string/dict (pass), raises Skip/Expected/other (fail).
+
+        After a case times out, its thread keeps running (a thread cannot be stopped): it may still pause,
+        kill or change settings, and its session overlaps what runs next. So later cases are skipped, except
+        those passed always=True (cleanup), and the suite then ends, which ends the thread with the process."""
         t = time.time()
         extra = {}
+        if self.hung is not None and not always:
+            return self._record(cid, "skip", f"not run: {self.hung} timed out and may still be running", t, extra)
         try:
             if timeout:
                 detail = _with_timeout(fn, timeout, *a, **kw)
@@ -94,9 +105,15 @@ class Suite:
             status, detail = "skip", str(e)
         except Expected as e:
             status, detail = "xfail", str(e)
+        except CaseTimeout as e:
+            status, detail = "fail", f"{type(e).__name__}: {e}"
+            self.hung = self.hung or cid
         except Exception as e:  # noqa: BLE001 - every failure is recorded with its traceback
             status, detail = "fail", f"{type(e).__name__}: {e}"
             extra["traceback"] = traceback.format_exc()[-6000:]
+        return self._record(cid, status, detail, t, extra)
+
+    def _record(self, cid, status, detail, t, extra):
         if isinstance(detail, dict):
             extra["data"] = detail
             detail = detail.get("summary") or json.dumps({k: v for k, v in detail.items()}, default=str)[:400]
@@ -130,6 +147,12 @@ class Suite:
 
     def finish(self):
         self.meta["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        if self.hung is not None:
+            self.meta["ended_after_timeout"] = self.hung
+            # The hung case's helper programs would outlive the suite and its thread.
+            for p in _HELPERS:
+                if p.poll() is None:
+                    p.kill()
         self._save()
         bad = [c for c in self.cases if c["status"] == "fail"]
         n = {s: sum(c["status"] == s for c in self.cases) for s in ("pass", "fail", "skip", "xfail")}
@@ -164,7 +187,7 @@ def _with_timeout(fn, timeout, *a, **kw):
     th.start()
     th.join(timeout)
     if th.is_alive():
-        raise TimeoutError(f"case did not finish within {timeout} s (hang?)")
+        raise CaseTimeout(f"case did not finish within {timeout} s (hang?); later cases are skipped")
     if "e" in box:
         raise box["e"]
     return box.get("v")
@@ -372,11 +395,15 @@ def helper(name: str, *args, guest=None, env=None, timeout=900) -> subprocess.Co
     return py([E2E / "helpers" / f"{name}.py", *args], guest=guest, env=env, timeout=timeout)
 
 
+_HELPERS: list[subprocess.Popen] = []   # every helper started, so Suite.finish can stop a hung case's
+
+
 def popen_helper(name: str, *args, guest=None, env=None, **kw) -> subprocess.Popen:
     e = env or env_for(guest)
-    return subprocess.Popen([PY, "-u", str(E2E / "helpers" / f"{name}.py"), *map(str, args)], env=e, cwd=ROOT,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL,
-                            **kw)
+    p = subprocess.Popen([PY, "-u", str(E2E / "helpers" / f"{name}.py"), *map(str, args)], env=e, cwd=ROOT,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL, **kw)
+    _HELPERS.append(p)
+    return p
 
 
 def json_lines(text: str) -> list[dict]:

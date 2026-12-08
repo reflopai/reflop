@@ -149,7 +149,8 @@ fetched (ADR-044). It also counts the contiguous copy a kernel makes of a
 non-contiguous input, at the input's full size, so an expanded one-element
 tensor is charged as the copy `mm` or `convolution` makes of it, and the
 buffers the CUDA `cdist` and `pdist` backwards fill. The graph fuzzer checks
-that no execute holds more. No setting turns a rail off: the minimums are 1% and 1 GiB of disk,
+that no execute holds more; on CUDA it also reads the allocator's peak, which
+counts what a kernel allocates inside (ADR-112). No setting turns a rail off: the minimums are 1% and 1 GiB of disk,
 512 MiB of RAM and 64 processes, going below the defaults needs `--force`,
 and every protocol limit has a range that excludes 0. If host memory cannot
 be read, worker memory is frozen and no new worker starts.

@@ -136,9 +136,10 @@ def close_and_reopen():
     t_close = time.perf_counter() - t0
     try:
         t.sum().item()
-        stale = "stale tensor still usable"
-    except Exception as e:  # noqa: BLE001
+    except reflop.ReflopError as e:
         stale = f"{type(e).__name__}: {str(e)[:100]}"
+    else:
+        raise AssertionError("a tensor of the closed session is still usable")
     t0 = time.perf_counter()
     d2 = gpu()
     healthy(d2)
@@ -266,10 +267,18 @@ def placement_modes():
         w = x @ x
     check(hasattr(w, "_rf_storage"), "'remote' result is local")
     with reflop.placement("auto"):
-        small = torch.ones(2).to(d)
-        big_local = torch.randn(2000, 2000)
-        mixed = big_local @ big_local[:, :2] + small     # cost model may choose local
-    return f"local -> CPU tensor, remote-cpu -> session 1, auto mixed op result type {type(mixed).__name__}"
+        # Uploading 64 MiB costs more than fetching 4 bytes and adding on this machine, whatever
+        # `reflop init` measured; fetching 4 MiB costs more than uploading 4 bytes.
+        one = torch.ones(1).to(d)
+        big = torch.randn(16 << 20)
+        here = big + one
+        large = torch.randn(1 << 20).to(d)
+        there = large + torch.ones(1)
+    check(not hasattr(here, "_rf_storage"), "'auto' uploaded a 64 MiB client tensor for a 1-element reFLOP tensor")
+    check(hasattr(there, "_rf_storage"), "'auto' fetched a 4 MiB reFLOP tensor for a 1-element client tensor")
+    close_to(here, big + 1, 0, 0, "auto, local")
+    close_to(there, large.cpu() + 1, 0, 0, "auto, remote")
+    return "local -> CPU tensor, remote-cpu -> session 1, auto ran each mixed op where the cost model said"
 
 
 def placement_invalid():

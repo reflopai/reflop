@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- `reflop.synchronize()` waits for every request still in flight before it
+  raises an earlier request's error, as `torch.cuda.synchronize()` does:
+  whether it returns or raises, nothing is running on the server afterwards.
+  It used to raise an error that had already arrived at once, while requests
+  sent after the failed one kept running. Reads (`.item()`, `.cpu()`) still
+  raise such an error at once (ADR-112).
+- CI runs the end-to-end tests through a real reflopd: a throwaway daemon
+  serving the runner's CPU, with its sandbox and the pinned runtime. Their
+  server cases only ran by hand before. `make test-cuda` runs the Python
+  tests and the graph fuzzer on CUDA, which CI has no GPU for.
+- On CUDA, the graph fuzzer also checks the allocator's peak against the
+  peak-memory estimate, so memory a kernel allocates inside (such as `mm`'s
+  copy of an expanded input) is checked too.
+- The live suite: after a case times out, its suite skips the cases left
+  (cleanup still runs) and stops the programs the case started, instead of
+  running on beside it. Checks that could not fail now can: using a tensor
+  of a closed session must raise, `auto` placement must run each mixed op
+  where the cost model says, deleting all snapshots must delete some, and
+  quota 0 must be refused. The Keychain cleanup of the `e2e-*` identities
+  uses the client's own account name. The pause-queue case reads only after
+  the Owner resumes.
+- `test_every_fp8_op_runs_float8` passes on CUDA: the `movedim` case moved a
+  dimension to one a 3-D tensor does not have, so no float8 case of it ran.
+
 - On a GPU worker, a captured step in which an operator writes into a value
   the step computed (`torch.atan2(a, b, out=t)` with `t` from the same step,
   or training-mode batch norm with running statistics computed in the step)

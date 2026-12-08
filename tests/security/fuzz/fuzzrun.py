@@ -11,7 +11,9 @@ properties of GH#4 (ADR-044):
 3. A result matches what registration promised: the returned outputs have
    the registered output metadata.
 4. Execution holds no more memory than V5 computed (`peak_memory_bytes`),
-   within a small allowance for transient copies (see `allowance`).
+   within a small allowance for transient copies (see `allowance`). On
+   CUDA the caching allocator's own peak is checked too (`DeviceBytes`):
+   it also sees what a kernel allocates inside, which `LiveBytes` cannot.
 5. The worker keeps serving after every case.
 6. On CUDA, no request leaves an asynchronous kernel fault behind (the
    device is synchronized after each one, so a fault is pinned to the
@@ -32,7 +34,7 @@ import graphgen
 import torch
 from google.protobuf.message import DecodeError
 from graphgen import Case
-from reflop_worker import wire
+from reflop_worker import cost, wire
 from reflop_worker._pb import compute_pb2 as cpb
 from reflop_worker._pb import graph_pb2 as gpb
 from reflop_worker._pb import worker_pb2 as wpb
@@ -83,6 +85,40 @@ class LiveBytes(TorchDispatchMode):
         if e[0] == 0:
             del self._refs[ptr]
             self.live -= e[1]
+
+
+class DeviceBytes:
+    """The CUDA caching allocator's peak during an execute, above what was
+    allocated before it: every allocation, including the ones a kernel makes
+    inside (mm's contiguous copy of an expanded input, cdist's buffers),
+    which LiveBytes cannot see (BUGS #89 item 2). On the CPU there is no
+    allocator counter to read, so only LiveBytes runs there."""
+
+    # The allocator rounds each block up to 512 bytes; a few blocks per node.
+    ROUNDING = 512 * 8
+    # PyTorch's cuBLAS takes a 32 MiB workspace from the allocator for each
+    # GEMM call and gives it back afterwards (torch 2.15), so one is held at
+    # a time. V5 counts it only for reflop's RNN natives (cost.GEMM_WORKSPACE).
+    GEMM = cost.GEMM_WORKSPACE
+
+    def __init__(self, device: torch.device) -> None:
+        self.device = device
+        self.base = 0
+        self.peak = 0
+
+    def __enter__(self):
+        torch.cuda.synchronize(self.device)
+        torch.cuda.reset_peak_memory_stats(self.device)
+        self.base = torch.cuda.memory_allocated(self.device)
+        return self
+
+    def __exit__(self, *exc):
+        torch.cuda.synchronize(self.device)
+        self.peak = torch.cuda.max_memory_allocated(self.device) - self.base
+        return False
+
+    def slack(self, nodes: int) -> int:
+        return self.GEMM + self.ROUNDING * max(nodes, 1)
 
 
 def allowance(registered: cpb.GraphRegistered, ex: cpb.Execute) -> int:
@@ -175,7 +211,7 @@ def decode(frame: bytes):
 def run_frames(sess, frs: list[bytes]) -> list[str]:
     """Run decoded frames through the session; the findings, if any."""
     findings: list[str] = []
-    registered = None
+    registered, nodes = None, 0
     for fr in frs:
         try:
             env = decode(fr)
@@ -192,12 +228,16 @@ def run_frames(sess, frs: list[bytes]) -> list[str]:
                 return findings
             req.execute.graph_hash = registered.graph_hash
         meter = LiveBytes() if which == "execute" else None
+        dmeter = DeviceBytes(sess.device) if meter is not None and sess.device.type == "cuda" else None
         out: list = []
         try:
             if meter is None:
                 sess.handle(req, out.append)
-            else:
+            elif dmeter is None:
                 with meter:
+                    sess.handle(req, out.append)
+            else:
+                with dmeter, meter:
                     sess.handle(req, out.append)
         except FatalError as e:
             return [f"{which}: worker lost its device: {e}"]
@@ -221,7 +261,7 @@ def run_frames(sess, frs: list[bytes]) -> list[str]:
         if which == "register_graph":
             if body != "graph_registered":
                 return [f"register answered {body}"]
-            registered = r.graph_registered
+            registered, nodes = r.graph_registered, len(req.register_graph.graph.nodes)
         elif which == "execute":
             if body != "execute_result":
                 return [f"execute answered {body}"]
@@ -235,8 +275,12 @@ def run_frames(sess, frs: list[bytes]) -> list[str]:
             for t in res.returned:
                 if len(t.data) != _nbytes(t.meta):
                     findings.append(f"returned {len(t.data)} bytes for {t.meta.dtype}{list(t.meta.shape)}")
-            if meter.peak > registered.peak_memory_bytes + allowance(registered, req.execute):
+            limit = registered.peak_memory_bytes + allowance(registered, req.execute)
+            if meter.peak > limit:
                 findings.append(f"execute held {meter.peak} bytes; V5 computed {registered.peak_memory_bytes}")
+            if dmeter is not None and dmeter.peak > limit + dmeter.slack(nodes):
+                findings.append(f"execute allocated {dmeter.peak} device bytes; V5 computed "
+                                f"{registered.peak_memory_bytes}")
             _free_stored(sess, req.execute)
     return findings
 

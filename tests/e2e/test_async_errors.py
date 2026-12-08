@@ -250,3 +250,29 @@ def test_training_without_errors_is_unaffected(dev):
         else:
             out = s(x.to(dev), y.to(dev))
         assert abs(out.item() - lo.item()) < (1e-4 if DEVICE == "cuda" else 1e-5)
+
+
+def test_synchronize_waits_for_requests_in_flight_before_raising(dev, monkeypatch):
+    # synchronize() raised an error that had already arrived at once, while
+    # requests sent after the failed one were still running (BUGS #128). In
+    # the live suite that let a Guest read during an Owner pause. Like
+    # torch.cuda.synchronize(), it now waits for them, then raises the error.
+    if dev.index == INDEX + 1:
+        pytest.skip("needs answers that arrive in a controlled order")
+    sess = rsession.by_index(INDEX)
+    a, b = _flushed_zeros(dev), _flushed_zeros(dev)
+    monkeypatch.setitem(globals(), "DELAY_S", 0.3)  # each answer: the window the check needs
+    _fail_async(dev, a)
+    b.add_(1)                    # sent behind the failing step, answered later
+    reflop.step_boundary()
+    later = [f for f in sess.inflight if not f.done()]
+    deadline = time.monotonic() + 30
+    while sess.async_error is None and time.monotonic() < deadline:
+        time.sleep(0.001)
+    assert sess.async_error is not None, "the failing step was never answered"
+    assert not all(f.done() for f in later), "every answer arrived at once"
+    with pytest.raises(reflop.ReflopRemoteError, match="running a graph failed"):
+        reflop.synchronize()
+    assert all(f.done() for f in later), "synchronize() returned with requests still in flight"
+    monkeypatch.setitem(globals(), "DELAY_S", 0.02)
+    assert torch.equal(b.cpu(), torch.ones(3))

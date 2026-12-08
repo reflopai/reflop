@@ -119,6 +119,10 @@ from `benchmark/` with `PYTHONPATH=. .venv/bin/python -m live.suites.b01_through
 
 When a change alters behaviour a case checks, update the case in the same pull request.
 
+A case that runs past its timeout keeps running in its thread, which cannot be stopped. Its suite then skips
+the cases left, except cleanup, stops the helper programs it started and exits, which ends that thread; the
+timed-out case is a failure and `meta.ended_after_timeout` names it.
+
 ## Results
 
 ```

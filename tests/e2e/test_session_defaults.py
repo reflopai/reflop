@@ -68,7 +68,7 @@ def test_new_sessions_use_the_last_reflop_seed(open_device):
 
 
 def test_implicit_cpu_session_keeps_the_explicit_default(open_device, monkeypatch):
-    primary = open_device(1, kind="cuda")
+    primary = open_device(1, kind="auto")  # the GPU, or the CPU of a CPU-only server (CI)
     primary_session = session.by_index(primary.index)
     model = torch.nn.Linear(4, 2).to(primary)
     weights = {k: v.cpu() for k, v in model.state_dict().items()}

@@ -404,3 +404,148 @@ def test_an_ad_hoc_run_saves_afresh(live, owner, monkeypatch):
     f.paused = True
     live.owner.save_initial_state()
     assert live.owner.initial_state()["paused"] is True
+
+
+# ----------------------------------------------------------------------------- the suite's own checks (BUGS #119-#121)
+
+def test_a_timed_out_case_ends_the_suite(live):
+    # A case that timed out kept running in its thread while later cases ran: it could still pause, kill or
+    # change settings, and results overlapped (BUGS #119). Later cases are skipped, cleanup still runs, the
+    # suite fails, and helper programs the hung case started are stopped.
+    import subprocess
+    import threading
+
+    h = live.harness
+
+    def waits():
+        raise TimeoutError("a file never appeared")
+
+    # A case that raises TimeoutError itself has not hung: the suite goes on.
+    s = h.Suite("t_own_timeout", "test")
+    assert s.case("own", waits, timeout=30)["status"] == "fail"
+    assert s.case("next", lambda: "ok")["status"] == "pass" and s.hung is None
+
+    stuck = threading.Event()
+    helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    h._HELPERS.append(helper)
+    s = h.Suite("t_timeout", "test")
+    rec = s.case("hangs", stuck.wait, timeout=0.2)
+    assert rec["status"] == "fail" and "within 0.2 s" in rec["detail"]
+    ran = []
+    assert s.case("later", lambda: ran.append("later"))["status"] == "skip"
+    assert s.case("cleanup", lambda: ran.append("cleanup") or "done", always=True)["status"] == "pass"
+    assert ran == ["cleanup"]
+    with pytest.raises(SystemExit) as e:
+        s.finish()
+    stuck.set()
+    assert e.value.code == 1 and s.meta["ended_after_timeout"] == "hangs"
+    assert helper.wait(10) is not None
+
+
+def test_closed_session_tensor_must_raise(live, monkeypatch):
+    # close_and_reopen recorded "stale tensor still usable" as a pass (BUGS #120).
+    reflop = pytest.importorskip("reflop")
+    import live.suites.a06_sessions as a06
+
+    monkeypatch.setenv("REFLOP_NO_KEYCHAIN", "1")
+    monkeypatch.setattr(a06, "gpu", lambda: reflop.device(local="cpu"))
+    monkeypatch.setattr(a06, "healthy", lambda d: None)
+    close = reflop.close
+    try:
+        assert "SessionLostError" in a06.close_and_reopen()["summary"]
+        monkeypatch.setattr(reflop, "close", lambda: None)   # a close that leaves the session working
+        with pytest.raises(AssertionError, match="still usable"):
+            a06.close_and_reopen()
+    finally:
+        close()
+
+
+class _Snapshots:
+    """reflop's snapshot calls against a server whose list and delete are broken in the given way."""
+
+    def __init__(self, lists=True, deletes=True):
+        self.lists, self.deletes, self.names = lists, deletes, set()
+
+    def save(self, name, tensors):
+        self.names.add(name)
+
+    def snapshots(self):
+        return [{"name": n} for n in sorted(self.names)] if self.lists else []
+
+    def delete_snapshot(self, name):
+        if self.deletes:
+            self.names.discard(name)
+
+    def load(self, name):
+        import reflop
+
+        if name not in self.names:
+            raise reflop.ReflopRemoteError(2, "no such snapshot")
+        return {}
+
+
+def test_delete_all_fails_when_snapshots_are_not_deleted(live, monkeypatch):
+    # With nothing listed, delete_all deleted nothing and passed as "deleted 0"; it also deleted any name
+    # starting with "e2e", not only the suite's "e2e-" (BUGS #120).
+    reflop = pytest.importorskip("reflop")
+    import live.suites.a08_snapshots as a08
+
+    monkeypatch.setattr(a08, "gpu", lambda: "cpu")
+    for broken in (None, "lists", "deletes"):
+        fake = _Snapshots(lists=broken != "lists", deletes=broken != "deletes")
+        for k in ("save", "snapshots", "delete_snapshot", "load"):
+            monkeypatch.setattr(reflop, k, getattr(fake, k))
+        fake.names.add("e2eother-not-ours")
+        if broken is None:
+            assert a08.delete_all().startswith("deleted 1;") and fake.names == {"e2eother-not-ours"}
+        else:
+            with pytest.raises(AssertionError):
+                a08.delete_all()
+
+
+class _QuotaOwner:
+    def __init__(self, zero_refused):
+        self.zero_refused, self.set = zero_refused, set()
+
+    def __call__(self, *args, timeout=120, check=False):
+        import subprocess
+
+        a = [str(x) for x in args]
+        rc, text = 0, ""
+        if a[:2] == ["quota", "set"]:
+            if a[-1] == "0" and self.zero_refused:
+                rc, text = 2, "Error: --device-memory 0 would mean no limit; pass --device-memory unlimited\n"
+            else:
+                self.set.add(a[2])
+                text = f"{a[2]}: device memory unlimited\n" if a[-1] == "0" else ""
+        elif a[:2] == ["quota", "clear"]:
+            self.set.discard(a[2])
+        elif a[:2] == ["quota", "show"]:
+            text = "".join(f"{n}  6GiB\n" for n in sorted(self.set))
+        return subprocess.CompletedProcess(a, rc, text, "")
+
+
+def test_quota_zero_must_be_refused(live, monkeypatch):
+    # The check passed whenever the output said "unlimited", which accepting 0 also prints (BUGS #120).
+    import live.suites.a13_identities_quotas as a13
+
+    monkeypatch.setattr(live.owner, "check_target", lambda name: None)
+    monkeypatch.setattr(live.owner, "reflopd", _QuotaOwner(zero_refused=True))
+    assert "0 rejected" in a13.quota_show()
+    monkeypatch.setattr(live.owner, "reflopd", _QuotaOwner(zero_refused=False))
+    with pytest.raises(AssertionError, match="quota 0"):
+        a13.quota_show()
+
+
+def test_keychain_cleanup_uses_the_clients_account(live, monkeypatch):
+    # The cleanup built the account from getpass.getuser(), which reads LOGNAME before USER; the client reads
+    # USER. When they differed, nothing was deleted and the e2e identities' keys stayed in the Keychain (BUGS #121).
+    keys = pytest.importorskip("reflop.keys")
+    import live.suites.a13_identities_quotas as a13
+
+    monkeypatch.setenv("LOGNAME", "login-name")
+    monkeypatch.setenv("USER", "user-name")
+    monkeypatch.setenv("REFLOP_CLIENT_HOME", str(live.harness.guest_home(a13.A)))
+    assert a13.keychain_account(a13.A) == keys._account()
+    monkeypatch.delenv("USER")
+    assert a13.keychain_account(a13.A) == keys._account()

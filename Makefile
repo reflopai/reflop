@@ -6,7 +6,7 @@ PKG     := github.com/reflopai/reflop/server/reflopd/internal/buildinfo
 LDFLAGS := -s -w -X $(PKG).Version=$(VERSION) -X $(PKG).Commit=$(COMMIT) -X $(PKG).Date=$(DATE)
 PYTHON  ?= $(CURDIR)/.venv/bin/python
 
-.PHONY: all build build-probes clib wheel test test-go test-python test-isolation lint codegen codegen-check fmt clean sign-release
+.PHONY: all build build-probes clib wheel test test-go test-python test-cuda test-isolation lint codegen codegen-check fmt clean sign-release
 
 all: build
 
@@ -34,6 +34,13 @@ test-go:
 ## test-python: worker validation/execution, client capture, security corpus, conformance
 test-python:
 	$(PYTHON) -m pytest -q tests
+
+## test-cuda: the Python tests on CUDA, then the graph fuzzer on CUDA (CI has no GPU: run it by hand
+## before merging worker changes, on a free GPU, in a memory-capped scope; see CONTRIBUTING.md)
+test-cuda:
+	$(PYTHON) -c "import sys, torch; sys.exit(None if torch.cuda.is_available() else 'test-cuda: CUDA is not available')"
+	REFLOP_TEST_DEVICE=cuda $(PYTHON) -m pytest -q tests
+	REFLOP_TEST_DEVICE=cuda REFLOP_FUZZ_DEVICE=cuda $(PYTHON) -m pytest -q tests/security/fuzz
 
 ## test-isolation: sandbox probes inside real workers (needs an installed runtime)
 test-isolation:
