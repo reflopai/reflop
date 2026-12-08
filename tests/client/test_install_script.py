@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: Apache-2.0
+"""install.sh's help and its choice of where the client goes (BUGS #75).
+
+Regressions: `curl … | sh -s -- -h` printed nothing (the help was read from
+"$0", which is `sh` there), and REFLOP_PYTHON was ignored when uv was
+installed and no venv was active, while inside a venv the message named
+$VIRTUAL_ENV although the client went to REFLOP_PYTHON's environment.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "install.sh"
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX sh")
+
+
+@posix_only
+def test_help_works_when_piped_to_sh():
+    r = subprocess.run(["sh", "-s", "--", "-h"], stdin=SCRIPT.open("rb"), capture_output=True, text=True,
+                       timeout=30)
+    assert r.returncode == 0
+    assert "--server" in r.stdout and "REFLOP_PYTHON" in r.stdout
+
+
+@pytest.fixture(scope="module")
+def venv_python(tmp_path_factory):
+    d = tmp_path_factory.mktemp("venv")
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(d)], check=True)
+    return str(d / "bin" / "python")
+
+
+def target(tmp_path, *, uv: bool, **env_extra) -> str:
+    """client_target and $py from install.sh, with only python3 (and a fake
+    uv) on PATH."""
+    bindir = tmp_path / ("bin-uv" if uv else "bin")
+    if not bindir.exists():
+        bindir.mkdir()
+        (bindir / "python3").symlink_to(shutil.which("python3") or sys.executable)
+        if uv:
+            (bindir / "uv").write_text("#!/bin/sh\nexit 0\n")
+            (bindir / "uv").chmod(0o755)
+    env = {"PATH": str(bindir), "HOME": str(tmp_path), "REFLOP_INSTALL_TEST": "1", **env_extra}
+    r = subprocess.run(["/bin/sh", "-c", '. "$0"; pick_python; printf "%s %s\\n" "$(client_target)" "$py"',
+                        str(SCRIPT)], env=env, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+@posix_only
+def test_where_the_client_goes(tmp_path, venv_python):
+    venv = str(Path(venv_python).parents[1])
+    # Defaults: the active venv, else a uv tool, else a private venv.
+    assert target(tmp_path, uv=True, VIRTUAL_ENV=venv) == f"venv {venv}/bin/python"
+    assert target(tmp_path, uv=True) == "uv-tool python3"
+    assert target(tmp_path, uv=False) == "private python3"
+    # REFLOP_PYTHON wins over uv: a venv's Python gets the client in its venv,
+    assert target(tmp_path, uv=True, REFLOP_PYTHON=venv_python) == f"venv {venv_python}"
+    # and a Python that is not a venv's makes the private venv, never a uv tool.
+    base = subprocess.run([venv_python, "-c", "import sys; print(sys._base_executable)"], capture_output=True,
+                          text=True, check=True).stdout.strip()
+    assert target(tmp_path, uv=True, REFLOP_PYTHON=base) == f"private {base}"

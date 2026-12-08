@@ -98,6 +98,7 @@ issue or pull request; follow [SECURITY.md](SECURITY.md) first.
 |---|---|
 | `proto/reflop/v1/` | wire protocol; `codegen/gen_proto.sh` regenerates Go and Python code |
 | `opset/v1/opset.yaml` | the operator whitelist; `codegen/gen.py` generates the tables |
+| `server/reflopd/internal/runtime/lock.json` | the pinned compute runtime; `codegen/lock_runtime.py` regenerates it (needs `uv` and the `gh` CLI, which verifies the CPython build's attestation) and prints the changed pins to review |
 | `server/reflopd/` | the Go daemon |
 | `server/worker/reflop_worker/` | the Python worker: validation and execution |
 | `client/python/reflop/` | the Python client |

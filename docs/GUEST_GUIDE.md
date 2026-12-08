@@ -43,8 +43,11 @@ curl -fsSL https://reflop.ai/install.sh | sh
 ```
 
 It installs into the active virtual environment if one is active. Otherwise it
-installs the `reflop` command into its own environment and prints the line to
-add the library to your project.
+installs the `reflop` command into its own environment (a `uv tool` when uv is
+installed, else `~/.local/share/reflop/client-venv`) and prints the line to add
+the library to your project. To choose the Python, set `REFLOP_PYTHON`: a
+virtual environment's Python gets the client in that environment, and any other
+Python is used to make the private one. `sh -s -- --help` lists the options.
 
 An invite works once, until it expires (24 hours unless the Owner chose
 otherwise). If `reflop pair` says it expired, the message shows the expiry time

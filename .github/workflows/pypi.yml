@@ -50,7 +50,8 @@ jobs:
           mkdir rel dist
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir rel \
             --pattern checksums.txt --pattern checksums.txt.sig --pattern 'reflop-*'
-          sed -n "s/^RELEASE_SIGNERS='\(.*\)'$/\1/p" install.sh > rel/allowed_signers
+          # One line per key (two during a rotation); sign-release.sh uses the same program.
+          awk -v q="'" '$0 ~ "^RELEASE_SIGNERS=" q { f = 1; sub("^RELEASE_SIGNERS=" q, "") } f { if (sub(q "$", "")) { print; exit } print }' install.sh > rel/allowed_signers
           test -s rel/allowed_signers
           ssh-keygen -Y verify -f rel/allowed_signers -I reflop-release -n reflop-release \
             -s rel/checksums.txt.sig < rel/checksums.txt

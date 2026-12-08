@@ -208,3 +208,39 @@ def test_reports_an_update_that_did_not_take(release, monkeypatch, capsys):
     state["installed"] = "0.1.6"
     assert up.update() == 1
     assert "expected 9.9.9" in capsys.readouterr().err
+
+
+def test_downloads_refuse_a_redirect_to_plain_http():
+    """A redirect cannot move a download off TLS (BUGS #74); a loopback
+    mirror over http still works, as REFLOP_UPDATE_URL allows."""
+    import http.server
+    import threading
+    import urllib.error
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/to-http":
+                self.send_response(302)
+                self.send_header("Location", "http://mirror.invalid/checksums.txt")
+                self.end_headers()
+            elif self.path == "/to-local":
+                self.send_response(302)
+                self.send_header("Location", "/file")
+                self.end_headers()
+            else:
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_port}"
+    try:
+        with pytest.raises(urllib.error.URLError, match="https only"):
+            up._get(base + "/to-http")
+        assert up._get(base + "/to-local") == b"ok"
+    finally:
+        srv.shutdown()

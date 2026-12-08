@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -128,5 +130,69 @@ func TestReleaseKeysInSync(t *testing.T) {
 	}
 	if n := bytes.Count(py, []byte(`"ssh-ed25519 `)); n != len(ReleaseKeys) {
 		t.Errorf("update.py embeds %d keys, reflopd %d", n, len(ReleaseKeys))
+	}
+	// README.md tells people who verify by hand which key to trust.
+	readme, err := os.ReadFile("../../../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range ReleaseKeys {
+		f := strings.Fields(k)
+		if !bytes.Contains(readme, []byte("reflop-release "+f[0]+" "+f[1])) {
+			t.Errorf("README.md does not show release key %s", f[0]+" "+f[1])
+		}
+	}
+	if n := bytes.Count(readme, []byte("reflop-release ssh-ed25519 ")); n != len(ReleaseKeys) {
+		t.Errorf("README.md shows %d release keys, reflopd %d", n, len(ReleaseKeys))
+	}
+}
+
+// signersAwk is how sign-release.sh and pypi.yml read RELEASE_SIGNERS from
+// install.sh: one allowed_signers line per key.
+const signersAwk = `awk -v q="'" '$0 ~ "^RELEASE_SIGNERS=" q { f = 1; sub("^RELEASE_SIGNERS=" q, "") } f { if (sub(q "$", "")) { print; exit } print }' install.sh`
+
+// Rotating the release key needs two keys in RELEASE_SIGNERS at once. The
+// signing script and the PyPI workflow used a one-line sed that read nothing
+// then, so the documented rotation could not be completed (BUGS #69).
+func TestReleaseSignersExtraction(t *testing.T) {
+	if _, err := exec.LookPath("awk"); err != nil {
+		t.Skip("no awk")
+	}
+	for _, f := range []string{"scripts/sign-release.sh", ".github/workflows/pypi.yml"} {
+		b, err := os.ReadFile("../../../../" + f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(b, []byte(strings.TrimSuffix(signersAwk, " install.sh"))) {
+			t.Errorf("%s does not read RELEASE_SIGNERS with the tested awk program", f)
+		}
+	}
+	run := func(dir string) []string {
+		cmd := exec.Command("sh", "-c", signersAwk)
+		cmd.Dir = dir
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Split(strings.TrimRight(string(out), "\n"), "\n")
+	}
+	got := run("../../../..")
+	if len(got) != len(ReleaseKeys) {
+		t.Fatalf("read %d keys from install.sh, reflopd has %d: %q", len(got), len(ReleaseKeys), got)
+	}
+	for i, k := range ReleaseKeys {
+		f := strings.Fields(k)
+		if want := "reflop-release " + f[0] + " " + f[1] + " " + f[2]; got[i] != want {
+			t.Errorf("line %d = %q, want %q", i, got[i], want)
+		}
+	}
+	dir := t.TempDir()
+	two := "set -eu\nRELEASE_SIGNERS='reflop-release ssh-ed25519 AAAAOLD reflop-release\n" +
+		"reflop-release ssh-ed25519 AAAANEW reflop-release'\nsay() { :; }\n"
+	if err := os.WriteFile(filepath.Join(dir, "install.sh"), []byte(two), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(dir); len(got) != 2 || !strings.Contains(got[0], "AAAAOLD") || !strings.Contains(got[1], "AAAANEW") {
+		t.Fatalf("two keys read as %q", got)
 	}
 }

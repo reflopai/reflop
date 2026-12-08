@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/reflopai/reflop/server"
+	"github.com/reflopai/reflop/server/reflopd/internal/download"
 	"github.com/reflopai/reflop/server/reflopd/internal/gpu"
 )
 
@@ -459,7 +460,7 @@ func Remove(dir string) error {
 
 // No overall timeout: a runtime archive is gigabytes on a slow link. A
 // download that stops is caught by fetchStall instead.
-var httpClient = &http.Client{Timeout: 0}
+var httpClient = &http.Client{Timeout: 0, CheckRedirect: download.CheckRedirect}
 
 // fetchStall ends one download attempt that has received nothing (no
 // response, or no body bytes) for this long; fetch then retries.

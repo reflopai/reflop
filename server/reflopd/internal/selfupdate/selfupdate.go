@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/reflopai/reflop/server/reflopd/internal/config"
+	"github.com/reflopai/reflop/server/reflopd/internal/download"
 )
 
 // DefaultBaseURL is where releases are published.
@@ -58,7 +59,7 @@ func New() (*Updater, error) {
 		}
 		base = strings.TrimRight(v, "/")
 	}
-	return &Updater{BaseURL: base, OS: runtime.GOOS, Arch: runtime.GOARCH, Client: &http.Client{Timeout: 5 * time.Minute}}, nil
+	return &Updater{BaseURL: base, OS: runtime.GOOS, Arch: runtime.GOARCH, Client: &http.Client{Timeout: 5 * time.Minute, CheckRedirect: download.CheckRedirect}}, nil
 }
 
 // CheckBaseURL accepts https URLs, and plain http only to this machine (a
