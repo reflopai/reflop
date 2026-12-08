@@ -6,11 +6,14 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A runtime installed before BytecodeVersion gets checked-hash .pyc files,
@@ -99,5 +102,50 @@ func TestEnsureBytecode(t *testing.T) {
 	}
 	if _, err := EnsureBytecode(context.Background(), got); err != nil { // already compiled: nothing to do
 		t.Fatal(err)
+	}
+}
+
+// A download that stops sending ends with an error instead of hanging the
+// Owner's `reflopd runtime install` forever: before the headers, and in the
+// middle of the body. Data that keeps coming is never cut off.
+func TestFetchOnceEndsAStalledDownload(t *testing.T) {
+	old := fetchStall
+	fetchStall = 300 * time.Millisecond
+	t.Cleanup(func() { fetchStall = old })
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/no-headers":
+			<-release
+		case "/mid-body":
+			w.Write([]byte("some bytes"))
+			w.(http.Flusher).Flush()
+			<-release
+		case "/slow":
+			for i := 0; i < 6; i++ {
+				w.Write([]byte("x"))
+				w.(http.Flusher).Flush()
+				time.Sleep(100 * time.Millisecond)
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	for _, p := range []string{"/no-headers", "/mid-body"} {
+		start := time.Now()
+		err := fetchOnce(context.Background(), srv.URL+p, filepath.Join(t.TempDir(), "part"))
+		if err == nil || !strings.Contains(err.Error(), "no data for") {
+			t.Fatalf("%s: err = %v, want a stall error", p, err)
+		}
+		if d := time.Since(start); d > 5*time.Second {
+			t.Fatalf("%s: took %s", p, d)
+		}
+	}
+	part := filepath.Join(t.TempDir(), "part")
+	if err := fetchOnce(context.Background(), srv.URL+"/slow", part); err != nil {
+		t.Fatalf("a slow but steady download failed: %v", err)
+	}
+	if b, _ := os.ReadFile(part); string(b) != "xxxxxx" {
+		t.Fatalf("slow download wrote %q", b)
 	}
 }

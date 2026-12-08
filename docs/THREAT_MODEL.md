@@ -69,7 +69,7 @@ a kernel, or a pickled object. Anything else reaching the server is a defect.
 | seccomp | worker allowlist: no `execve`, no process creation, no new sockets of any family, no `connect`/`bind`, no `ptrace`, mount, namespaces, eBPF, perf, keyrings, `userfaultfd`, `io_uring`; signals, resource limits and CPU affinity only for itself; no changes to file mode or times. Fails closed: if the filter cannot be built, sent or installed, the worker never starts | same |
 | Namespaces | user + empty network namespace when unprivileged ones are allowed | same |
 | cgroup | per-worker leaf under a delegated scope: `pids.max`, OOM kills the whole worker, a shared `memory.max` that tracks the host-RAM floor, and a per-worker `memory.max` (its use plus 7/8 of the free headroom, lifted while suspended), so the worker that grows is the one killed (ADR-035) | delegated from the system unit |
-| reflopd itself | Landlock (system read-only, its own directories read-write, TCP bind only on its ports) and a seccomp denylist, applied by re-exec; its own cgroup's `memory.max` keeps the host-RAM floor | plus systemd hardening |
+| reflopd itself | Landlock (system read-only, its own directories read-write, TCP bind only on its ports) and a seccomp denylist, applied by re-exec; a failure after part of it applied stops reflopd (ADR-107); its own cgroup's `memory.max` keeps the host-RAM floor | plus systemd hardening |
 | Environment | an explicit allowlist (no Owner variables) | same |
 
 Two details found on real hardware shaped the policy (ADR-004): the CUDA driver
