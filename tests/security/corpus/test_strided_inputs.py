@@ -32,7 +32,6 @@ LAYOUT_DEPENDENT = {
     "aten.new_empty.default": "uninitialized",
     "aten.empty_like.default": "uninitialized",
     "aten.native_dropout.default": "CUDA draws random numbers in memory order",
-    "aten.nanmedian.dim": "the index of a tie depends on the order",
     "aten._linalg_det.default": "factors A^T for a strided A: the same det, another LU",
     "aten._linalg_slogdet.default": "factors A^T for a strided A: the same det, another LU",
 }
@@ -52,9 +51,20 @@ def _garbage(t):
     return {torch.int64: 2**40, torch.int32: 2**30}.get(t.dtype, 1)
 
 
+def _other(t):
+    """A value t does not hold, in range for an index or a size: 0, 1, ...;
+    NaN for floats."""
+    if t.dtype == torch.bool:
+        return not bool(t.reshape(-1)[0]) if t.numel() else True
+    if t.dtype.is_floating_point or t.dtype.is_complex:
+        return float("nan")
+    held = set(t.reshape(-1).tolist())
+    return next(v for v in range(len(held) + 1) if v not in held)
+
+
 def _views(t):
     """(the values passed contiguous, the strided view, the storage the view
-    is part of, the view's index into it or None for an expand)."""
+    is part of, and the view's index into that storage)."""
     d = next(i for i, s in enumerate(t.shape) if s > 1)
     sl = [slice(None)] * t.dim()
     sl[d] = slice(0, None, 2)
@@ -63,9 +73,20 @@ def _views(t):
     big = torch.full(shape, _garbage(t), dtype=t.dtype, device=t.device)
     big[tuple(sl)] = t
     yield "slice", t, big[tuple(sl)], big, tuple(sl)
-    sl[d] = slice(0, 1)
-    base = t[tuple(sl)].contiguous()
-    yield "expand", base.expand(t.shape).contiguous(), base.expand(t.shape), base, None
+    # An expand along each dimension: kernels that handle a stride-0 first
+    # dimension can still read a stride-0 last one as contiguous (BUGS #136).
+    # The view's storage goes on with other values, in range, so such a read
+    # gives a different result and does not fault the device; a storage of
+    # exactly the view's elements let it land on stale copies of the same
+    # values.
+    for e in (i for i, s in enumerate(t.shape) if s > 1):
+        sl = [slice(None)] * t.dim()
+        sl[e] = slice(0, 1)
+        base = t[tuple(sl)].contiguous()
+        store = torch.full((t.numel(),), _other(base), dtype=t.dtype, device=t.device)
+        store[:base.numel()] = base.reshape(-1)
+        view = store[:base.numel()].view(base.shape).expand(t.shape)
+        yield f"expand dim {e}", base.expand(t.shape).contiguous(), view, store, (slice(0, base.numel()),)
 
 
 def _call(c, vals, dev):
@@ -117,7 +138,7 @@ def test_strided_arguments_read_only_their_elements(device):
                     continue
                 # Repeated indices (an expanded index tensor) make scatter-like
                 # kernels race: the contiguous call differs from itself.
-                racy = (how == "expand" and c.op in RACY_WITH_REPEATS) or len(again) != len(want) or not all(_same(x, y) for x, y in zip(again, want))
+                racy = (how.startswith("expand") and c.op in RACY_WITH_REPEATS) or len(again) != len(want) or not all(_same(x, y) for x, y in zip(again, want))
                 before = storage.clone()
                 b = native_args(c, dev)
                 b[k] = view

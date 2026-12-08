@@ -254,7 +254,9 @@ CONTIGUOUS = {
     "aten.adaptive_max_pool3d_backward.default": ("indices",),
     "aten.max_unpool3d.default": ("indices",),
     "aten._embedding_bag.default": ("indices", "offsets"),
-    "aten._embedding_bag_backward.default": ("bag_size",),
+    # It calls _embedding_bag_dense_backward inside ATen, below PRE, so it
+    # needs every argument that one reads as contiguous (BUGS #136).
+    "aten._embedding_bag_backward.default": ("bag_size", "maximum_indices"),
     "aten._embedding_bag_dense_backward.default": ("bag_size", "maximum_indices"),
     "aten.native_layer_norm_backward.default": ("mean", "rstd"),
     "aten._fused_rms_norm_backward.default": ("rstd",),
@@ -262,6 +264,11 @@ CONTIGUOUS = {
     "aten._weight_norm_interface_backward.default": ("grad_w",),
     "aten._ctc_loss_backward.default": ("neg_log_likelihood",),
     "aten._ctc_loss_backward.Tensor": ("neg_log_likelihood",),
+    # CPU kernels that read past a view expanded along the reduced or head
+    # dimension: worker heap memory came back as values (BUGS #136).
+    "aten.median.dim": ("self",),
+    "aten.nanmedian.dim": ("self",),
+    "aten._scaled_dot_product_flash_attention_for_cpu_backward.default": ("out",),
 }
 
 
