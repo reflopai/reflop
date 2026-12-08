@@ -34,7 +34,7 @@ from .capture import CaptureError, capture
 from .errors import OutOfMemoryError, ReflopError, ReflopRemoteError, SessionLostError
 from .trace import UnsupportedOperatorError
 
-__version__ = "0.7.1"
+__version__ = "0.7.2"
 
 # Before any backward of the process can run (#38); see register_early.
 from .device import register_early as _register_early  # noqa: E402

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.2 (2026-12-08)
 
 - On a GPU, the peak-memory estimate (V5) counts what CUDA's math
   libraries take besides a kernel's outputs: the 32 MiB workspace cuBLAS
