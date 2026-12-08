@@ -23,8 +23,8 @@ def _run(mask=False, **overrides):
         TrainingArguments.device = property(lambda self: (self._setup_devices, dev)[1])  # sets up accelerate state
         TrainingArguments.n_gpu = property(lambda self: 1)
         accelerate.Accelerator.device = property(lambda self: dev)
-        # accelerate's free_memory() calls torch.accelerator.empty_cache(), which raises on a reflop device today
-        # (see ../FINDINGS.md); it frees nothing that matters here.
+        # accelerate's free_memory() calls torch.accelerator.empty_cache(), which raised on a reflop device
+        # until GH PR #156 (see ../FINDINGS.md); it frees nothing that matters here.
         torch.accelerator.empty_cache = lambda: None
 
         class Tokens(Dataset):

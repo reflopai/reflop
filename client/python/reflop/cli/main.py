@@ -461,7 +461,8 @@ def _signal_name(n: int) -> str:
 RUN_HELP = """\
 Runs the command on this machine with 'cuda' mapped to the reflop device.
 The exit status is the command's; if a signal kills it, reflop names the
-signal and exits with 128 + n, as a shell would.
+signal and exits with 128 + n, as a shell would. A command that does not
+exist exits with 127, and one that is not executable with 126.
 
 Python children get PYTHONFAULTHANDLER=1 (unless it is already set), so a
 native crash prints the Python stack of every thread.
@@ -563,7 +564,16 @@ def cmd_run(a) -> int:
     sys.stderr.write("reflop: running on this machine; tensor math on 'cuda' goes to the reflop server\n")
     if omp_default:
         sys.stderr.write("reflop: OMP_NUM_THREADS=1 (macOS default, see `reflop run --help`)\n")
-    rc = _run_child(a.command, env)
+    try:
+        rc = _run_child(a.command, env)
+    except FileNotFoundError:
+        # As a shell reports it: 127 for a command that does not exist,
+        # 126 for one that cannot be run (scripts and CI check for these).
+        sys.stderr.write(f"reflop: {a.command[0]}: command not found\n")
+        return 127
+    except (PermissionError, IsADirectoryError):
+        sys.stderr.write(f"reflop: {a.command[0]}: permission denied (not an executable file)\n")
+        return 126
     if rc < 0:
         # Killed by a signal. The shell only sees our own exit status, so say
         # what happened and report 128 + n like the shell would (issue #8).

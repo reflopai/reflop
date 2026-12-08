@@ -1031,7 +1031,8 @@ def _placement_local(sess, func, args, kwargs, local: bool | None = None):
     rb = sum(x.numel() * x.element_size() for x in remote)
     lb = sum(x.numel() * x.element_size() for x in local)
     flops = max(x.numel() for x in remote + local)
-    return placement.prefer_local(flops, rb, lb)
+    entry = getattr(sess.conn, "entry", None)
+    return placement.prefer_local(flops, rb, lb, entry.name if entry is not None else None)
 
 
 _FUNCTIONAL, _MUTATING, _VIEW, _INPLACE_VIEW = range(4)

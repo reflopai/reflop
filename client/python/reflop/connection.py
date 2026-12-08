@@ -134,6 +134,11 @@ class Connection:
     def _send(self, env: cpb.Envelope) -> None:  # pragma: no cover - abstract
         raise NotImplementedError
 
+    def _ensure_open(self) -> None:
+        """Called before a request on a closed connection: reconnect, or
+        raise. A connection that cannot reconnect raises."""
+        raise SessionLostError(cpb.ERROR_SESSION_LOST, "connection is closed")
+
     def _deliver(self, env: cpb.Envelope) -> None:
         """Called by the transport for every incoming envelope."""
         if env.WhichOneof("body") == "event":
@@ -185,7 +190,7 @@ class Connection:
 
     def request(self, env: cpb.Envelope, stream: bool = False) -> Future:
         if self.closed:
-            raise SessionLostError(cpb.ERROR_SESSION_LOST, "connection is closed")
+            self._ensure_open()
         rid = next(self._ids)
         env.request_id = rid
         fut: Future = Future()
@@ -212,7 +217,7 @@ class Connection:
     def upload(self, handle: bytes, meta, data: bytes) -> Future:
         """Stream one tensor; the future resolves on the final frame's reply."""
         if self.closed:
-            raise SessionLostError(cpb.ERROR_SESSION_LOST, "connection is closed")
+            self._ensure_open()
         rid = next(self._ids)
         fut: Future = Future()
         with self._lock:

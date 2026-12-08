@@ -314,6 +314,11 @@ def where_of(dev, server: str | None = None) -> str:
         if d.device.kind == sess.gdevice.kind and d.device.index == sess.gdevice.index:
             name = sanitize(d.name, 80)
     kind = "cuda" if sess.gdevice.kind == 1 else "cpu"
+    if server is None:
+        # The pairing the session connected to: REFLOP_SERVER may have chosen
+        # another than the default (BUGS #111).
+        entry = getattr(sess.conn, "entry", None)
+        server = sanitize(entry.name, 80) if entry is not None else None
     return " ".join(x for x in (server, f"{kind}:{sess.gdevice.index}", name) if x)
 
 
@@ -331,13 +336,6 @@ def run(names: list[str], batch: int = testzoo.DEFAULT_BATCH, server: str | None
         progress.update("measuring the network")
         net = measure_network(dev)
         results = [measure(dev, n, batch, progress) for n in names]
-    if server is None:
-        try:
-            from .config import ClientConfig
-
-            server = ClientConfig.load().default
-        except Exception:  # noqa: BLE001 - the name is only shown
-            server = None
     where = where_of(dev, server)
     color = hasattr(out, "isatty") and out.isatty() and not os.environ.get("NO_COLOR")
     if len(names) == 1:

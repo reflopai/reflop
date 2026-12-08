@@ -16,7 +16,7 @@ from .common import boundary, loop
 
 def _accuracy(output, target, topk=(1,)):
     """torchvision references/classification/utils.py accuracy(), same computation, except under no_grad: the
-    reference uses torch.inference_mode(), which fails on reflop tensors today (see ../FINDINGS.md)."""
+    reference uses torch.inference_mode(), which failed on reflop tensors until GH PR #156 (see ../FINDINGS.md)."""
     with torch.no_grad():
         maxk = max(topk)
         batch_size = target.size(0)
