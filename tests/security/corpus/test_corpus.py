@@ -24,6 +24,7 @@ from helpers import (
     tin,
     tnode,
 )
+from reflop_worker import cost
 from reflop_worker._pb import compute_pb2 as cpb
 from reflop_worker._pb import graph_pb2 as gpb
 
@@ -907,10 +908,12 @@ def test_expanded_inputs_count_their_copies(dev, case):
     ins, nodes, out = _expanded(1024)[case]
     err = register(s, graph(s, ins, nodes, [(torch.float32, out)])).error
     expect(err, E.ERROR_QUOTA, E.STAGE_V5_SAFETY)
-    # Contiguous inputs of the same sizes add nothing beyond themselves.
+    # Contiguous inputs of the same sizes add nothing beyond themselves (and,
+    # on CUDA, cuBLAS's workspace for the call: ADR-113).
     g = graph(s, [(torch.float32, (64, 256)), (torch.float32, (256, 64))], [("aten.mm.default", [tin(0), tin(1)])],
               [(torch.float32, (64, 64))])
-    assert register(s, g).graph_registered.peak_memory_bytes == (2 * 64 * 256 + 64 * 64) * 4
+    gemm = cost.GEMM_WORKSPACE if dev == "cuda" else 0
+    assert register(s, g).graph_registered.peak_memory_bytes == (2 * 64 * 256 + 64 * 64) * 4 + gemm
 
 
 def _distance_backward(r1, r2, m):

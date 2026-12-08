@@ -5119,3 +5119,59 @@ counts it only for reFLOP's RNN operators, so the fuzzer allows it. Tests:
 `test_synchronize_waits_for_requests_in_flight_before_raising`,
 `test_device_memory_v5_does_not_count_is_found`, and the live-suite checks
 in `tests/benchmark/test_live_suite.py`.
+
+## ADR-113: V5 counts CUDA math libraries' workspaces
+
+**Context.** V5 estimates a graph's peak device memory from its tensors and
+the few kernels with a `WORKSPACE` entry. On CUDA, PyTorch's cuBLAS takes a
+32 MiB workspace from the caching allocator for every GEMM call
+(`CUBLAS_WORKSPACE_CONFIG=:4096:8`, which reflopd sets, is that size) and
+gives it back afterwards; V5 counted it only in reFLOP's RNN operators and
+`cdist`. The CUDA fuzzer's allocator check (ADR-112) found it on every
+matrix multiply. Measuring the linalg ops then showed much more: cuSOLVER's
+QR workspace is sized by the matrix's rows, not its size (48 Mi elements up
+to 256 rows, so 192 MiB for a 4x4 float32 matrix and 768 MiB for complex128,
+and it grows with the columns: a 1x262144 float32 matrix asks for 8 GiB);
+`svd` and `pinv` factor through that QR and hold about five copies of the
+matrix; batched `eigh` takes a fixed 64 Ki elements per matrix plus about
+5 n^2; `matrix_exp` up to 12 times its input. None of it was counted, so a
+graph could pass the device-memory quota and the check against the GPU's
+total, then fail with OUT_OF_MEMORY while running. Nothing is bypassed at
+run time: the quota is a per-graph check of the estimate, about fairness.
+
+**Decision.**
+
+- On CUDA, every op whose kernel calls cuBLAS (`cost.CUBLAS`: the GEMM
+  family, `affine_grid_generator` and the linalg ops) adds `GEMM_WORKSPACE`
+  while it runs; the SDPA math path adds it too.
+- The linalg ops get `WORKSPACE` entries (`cost.LINALG`): QR by the row
+  bands above, plus 8192 elements per column past 2048 for at most 256
+  rows; SVD as the QR of its tall orientation plus five copies and 256
+  elements per row or column; `pinv` as SVD plus four copies, or as `eigh`
+  plus four copies when hermitian; `eigh` per matrix 80 Ki + 6 n^2 + 1024 n
+  elements; `inv` three copies; `matrix_exp` fifteen; the solves 1.25 times
+  their inputs; 1 MiB more for each. The bounds come from measurements
+  through the worker and of PyTorch directly on an RTX 5070 (torch 2.15,
+  CUDA 13.2): float32 to complex128, sides from 1 to 262144, batches of 2
+  to 1024, every mode. Each covers every point measured with at least 20 %
+  to spare where the workspace is large, and more for small matrices.
+- The CUDA fuzzer's allocator check no longer allows cuBLAS's workspace,
+  only the allocator's rounding: 4 KiB per node and 512 bytes per tensor
+  the graph takes or returns (fused optimizers take lists of them).
+
+**Alternatives.** Counting the linalg workspaces in a later release (the
+user chose to do it now). One generous multiple for every linalg op
+(8 times the input and 1 GiB): it would refuse valid graphs on small GPUs
+and quotas, and would still miss QR's 8 GiB for a 1 MiB input. Asking
+cuSOLVER for its buffer sizes at V5: that means calling a native library
+from validation with Guest-chosen shapes.
+
+**Consequences.** The bounds are measured on one GPU, driver and cuSOLVER
+version; another may size its workspaces differently, which the CUDA
+fuzzer's allocator check and `test_linalg_memory_cuda.py` would show when
+run there (`make test-cuda`). Graphs that multiply matrices on a GPU are
+estimated 32 MiB higher, and a small QR, SVD or `pinv` at least 192 MiB
+higher, so a Guest near the quota or the GPU's size is refused up front.
+LAPACK's workspaces on the CPU are host memory, under the RAM rail, and
+are still not counted. Tests: `test_linalg_memory_cuda.py`, the CUDA graph
+fuzzer.

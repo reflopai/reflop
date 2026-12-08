@@ -1,7 +1,7 @@
 # Phase 0: sync census
 
 Where do blocking round trips come from in programs people actually run? This directory holds the tracer, the
-census programs and their results. What was learned is in [FINDINGS.md](FINDINGS.md); the plan it answers to is
+census programs and their results. What was learned is in [FINDINGS.md](../FINDINGS.md); the plan it answers to is
 [../PLAN.md](../PLAN.md) section 2, "Phase 0".
 
 Research code (see [../../README.md](../../README.md)): nothing here is imported by `client/` or `server/`.

@@ -131,4 +131,4 @@ print(output)
 PY
 ```
 
-The separate `benchmark/scripts/plot_results.py` still renders the historical 14 November snapshot by default. It does not regenerate this native comparison or its narrative. Follow the [benchmark guide](../README.md#compare-native-gpu-and-reflop-throughput) for fresh collection; review correctness evidence and measurement conditions before replacing this report.
+The separate `benchmark/scripts/plot_results.py` still renders the historical 14 November snapshot by default. It does not regenerate this native comparison or its narrative. Follow the [live suite guide](../../README.md) for fresh collection; review correctness evidence and measurement conditions before replacing this report.
