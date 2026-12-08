@@ -157,6 +157,36 @@ track upstream PyTorch.
 the branch actually taken, every time. No Guest code runs on the server: constructs are fixed, bodies are
 ordinary validated graphs.
 
+**Why a bounded loop is still data, not code.** [`docs/PLAN.md`](../../docs/PLAN.md) §1.6 cites Rice's theorem:
+no one can verify an arbitrary program. That holds for Turing-complete languages. A language in which every loop
+has a static bound is total: every program halts, and its cost has a computable upper bound. The Linux kernel
+accepts untrusted eBPF programs on the same argument: a verifier proves termination and memory safety before the
+program runs. R1 and R2 together are a much smaller language than eBPF: no pointers, no arbitrary memory, only
+whitelisted tensor operators, no recursion, no function values, no dynamic shapes. Bodies are regions of the
+same program and may only refer to regions defined before them, the rule `ValueRef` follows today. A loop
+counter value (range `[0, n)`) can index a resident dataset or a permutation; its range fits the value-range
+tracking already used for `arange` and max pool indices (ADR-065).
+
+The checks that carry over:
+
+- I3: validation is linear in program size, not in trip count. It runs once, before allocation.
+- Cost: FLOP bound = sum over regions of (product of enclosing caps x body cost), in checked arithmetic. Peak
+  memory = the largest region's peak, since loop state has fixed shapes.
+- I4: index checks run on every iteration.
+- Owner controls: pause, kill and revoke are checked between iterations.
+
+A single request can now run for hours, but a Guest can already do that much work by sending requests in a
+loop, so the rails and quotas do not change in kind. PLAN §7.2 (no control flow in the IR) and §13.1 must be
+amended, which needs an ADR and a protocol capability.
+
+reFLOP has already built special cases of this: the fixed worker loop for a recurrent layer (ADR-077) and the
+stack wavefront (ADR-078); bounded on-device decoding is proposed as a third. A general bounded loop is the form
+they share, and the alternative to it is to keep adding special cases. Beyond removing bubbles, it removes the
+~0.5 ms request floor from tiny steps (GH#106: the worker runs an MLP step in 0.15-0.19 ms, the Guest sees
+0.50-0.62 ms, so about 3x of room) and lets a whole loop body be one CUDA graph launch per iteration with no
+Python between iterations. It is also what detached jobs ([`research/detached-jobs`](../detached-jobs/PLAN.md))
+are built on.
+
 ### R3. Speculative run-ahead: keep the GPU busy through the bubble
 
 **Problem.** R1 and R2 need users to write their loops differently. Most training loops are perfectly
@@ -279,7 +309,10 @@ behaviour on lossy or mobile links. It does not change `B`.
 
 **Costs and risks.** A second transport in the Go daemon, the Python client and libreflop; UDP through Owner
 firewalls and NATs; a security review of the handshake and of replay. The server-key pin and the Guest's
-authentication must carry over to QUIC unchanged.
+authentication must carry over to QUIC unchanged. ADR-005 chose framed protobuf over TLS to keep the
+pre-authentication code small; a QUIC stack is much more code in exactly that place. R1, R2 and detached jobs
+also shrink the payoff: a job that does not need the client does not care how good the client's link is. Do
+those first.
 
 ### R8. Topology: put the Guest's driver near the GPU
 
@@ -346,6 +379,99 @@ server, and for any 0-RTT request with side effects.
 - **Target.** At 50 ms round trip, an unchanged captured loop that logs its loss every step keeps at least 80%
   of its loopback speed for steps of 1 ms or longer (today: 1-10%).
 
+### X1: a server-side loop over a captured step
+
+The cheapest test of R1 and R2's central bet, before any protocol change. Not run yet. Shared rules for spikes
+(servers, machines, timing method, correctness, gates) are in [`research/README.md`](../README.md).
+
+**Question.** How much of a small step's time is the request path, and does a loop inside the worker remove it?
+Does a loop make the step rate independent of RTT when a value is read every step?
+
+**Hypotheses.**
+
+- H1. For steps under ~0.5 ms in the worker, a loop is at least 2x faster than Guest-side captured steps (GH#106:
+  MLP 0.15-0.19 ms in the worker, 0.50-0.62 ms at the Guest).
+- H2. A step whose loss is written to a server-side buffer runs at the same rate at 0 and at 100 ms RTT. The same
+  step with `.item()` falls as 1 / RTT.
+- H3. GPU-paced steps (GPT, ResNet-18, U-Net at batch 128) change by less than 3 %.
+- H4. The per-iteration runtime checks and a poll for Owner controls cost under 5 % of the loop's time.
+
+**Build** (`research/network-latency/x1-repeat/`). A worker-only `Repeat(n)` over an already registered captured
+step, batches gathered from a resident dataset by the counter. No protocol change: a test harness that drives the
+worker from outside and edits nothing under `server/worker/`.
+
+1. `record.py`: run a captured step in-process with its batch gathered from a resident dataset, and save the
+   worker's request stream (PR #101's method: `Session.handle` wrapped).
+2. `loop.py`: hold the worker's `Session`, and for `n` iterations:
+   - take the batch indices from the counter, as a slice of one permutation made at the start with
+     `reflop.randperm_seeded`;
+   - run the registered program through the executor's plan runner (`Executor.run_plan`) with those bindings;
+   - carry each rebound output (parameters, optimizer state) into the next iteration's inputs.
+
+   This does what `n` Execute messages would do, without decoding an envelope, without reflopd's relay and
+   without the socket. Every runtime check of the normal path runs on every iteration. A spike never removes a
+   check from the path it measures: a number taken without the per-execute checks (I4) says nothing about the
+   feature.
+3. An observation buffer: one preallocated device tensor; one `index_copy` every `k` iterations; one fetch at the
+   end.
+4. A stand-in for Owner controls: each iteration performs the check the worker would make for a pending pause or
+   kill. Measure its cost.
+5. The delay proxy of `benchmark/per-latency` for the RTT variants.
+
+**Variants.**
+
+| Variant | What | Shows |
+|---|---|---|
+| V0 | Native PyTorch loop on the same GPU (b02's method) | The floor |
+| V1 | Guest-side captured steps through a throwaway reflopd on loopback, pipelined, no read | Today |
+| V2 | V1 with `.item()` every step | Today's synchronous client |
+| V3 | The recorded Execute messages fed to `Session.handle` one by one | V1 - V3 = transport and reflopd |
+| V4 | The loop, normal path | V3 - V4 = message handling |
+| V5 | The loop, CUDA graph replay per iteration, check pass per iteration | V4 - V5 = kernel launch cost |
+| V6 | The loop, `k` iterations in one CUDA graph, `k` = 4 and 16. Only if V5 still shows launch cost | The launch floor |
+| V2d, V5d | V2 and V5 behind the delay proxy at 0, 10, 25, 50, 100 ms RTT | H2 |
+
+**Workloads.** b01's models at batch 8, 32 and 128 with resident data. Launch-bound, where a gain is expected:
+mlp, autoenc, lora, cnn, attn. Recurrent: lstm, gru with the stack ops. GPU-paced controls: gpt, resnet18, unet.
+
+**Metrics.** ms per step for each variant; the three differences in the table; worker CPU time per step; GPU busy
+fraction (one `torch.profiler` run per workload, separate from the timed runs); time in checks per iteration;
+time in the control poll; cost of one observation write; steps per second against RTT; peak device memory.
+
+**Checks.**
+
+- Final parameters and every observed loss are bit-identical across V3, V4 and V5, on CPU and on deterministic
+  CUDA.
+- An out-of-range index injected at iteration `i` is refused at iteration `i` with the normal path's error.
+  Iterations before `i` are applied; `i` and later are not. This fixes the failure rule a real `Repeat` would
+  have: stop at the first failing iteration, state as of the last good one.
+
+**Gates.**
+
+- G1 (H1): V5 at least 2x faster than V1 for mlp, autoenc and cnn at batch 8.
+- G2 (H2): V5d at 100 ms within 5 % of V5d at 0 ms.
+- G3 (H3): controls within +-3 % between V1 and V5.
+- G4 (H4): checks plus poll under 5 % of V5.
+
+**Reading the result.**
+
+- G1 passes: the floor is in the request path, and a loop removes it.
+- V3 ≈ V5 (within 10 %) and both far below V1: the cost is transport and reflopd, not the worker's messages. Fix
+  the request path there (GH#106). A loop is then justified by G2 and by detached jobs, not by LAN speed.
+- V1 ≈ V5: the floor is elsewhere. Go back to GH#106's per-hop timing.
+
+**Pitfalls.**
+
+- Before ADR-097 (PR #139) CUDA graphs never recorded a program that binds a dataset. Run on a release that has
+  it, and record whether V5 captured the dataset-bound step.
+- In-process numbers differ from sandboxed ones. Repeat the best variant in a throwaway reflopd before quoting
+  it.
+- The ring buffer and the permutation use device memory; count them.
+
+**Ends with.** The numbers and decision 1 below put to the user. Read together with the X2 spike of
+[`research/retorch`](../retorch/PLAN.md) (section 12.1); the combined reading is in
+[`research/README.md`](../README.md).
+
 ## 6. Order and decisions
 
 ```
@@ -362,7 +488,8 @@ R5, R6, R7, R8, R9: independent; picked by what the census finds
 Decisions that belong to the user, each with the tradeoff written up first:
 
 1. Whether FlopIR may get nested subgraphs and bounded loops (R1, R2): the largest change to validation since
-   the opset, in exchange for removing most blocking round trips.
+   the opset, in exchange for removing most blocking round trips. The alternative is to keep adding special cases
+   (ADR-077, ADR-078, bounded decoding).
 2. Whether the server may run work the Guest has not requested yet (R3), how much (an Owner setting), and who
    pays for mispredicted work.
 3. Whether a second transport (R7) is worth its review and maintenance cost.
