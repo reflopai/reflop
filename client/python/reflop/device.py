@@ -92,6 +92,9 @@ def register() -> None:
 
         tensor.register_backend_kernels()
         autocast.register()
+        from . import _torch_compat
+
+        _torch_compat.install()
         _registered = True
 
 

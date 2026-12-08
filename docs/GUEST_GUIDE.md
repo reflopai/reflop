@@ -1039,7 +1039,18 @@ Does not work:
   masks (`torch.unique`, for example, runs on your CPU in `"auto"` placement)
 - sparse, nested or quantized tensors
 - multi-GPU training, `torch.distributed`
-- explicit `torch.Generator` objects on reFLOP tensors (use `reflop.seed(n)`)
+- device generators: `torch.Generator(device=dev)` raises a `ReflopError` (also a
+  `NotImplementedError`), because reFLOP keeps no random-number generators on
+  the server, and PyTorch 2.15 lets only C++ backends provide them. Seed with
+  `reflop.seed(n)` or `torch.manual_seed(n)`, or make a CPU generator
+  (`torch.Generator()`), draw on the CPU and move the result. timm's
+  `ModelEmaV3` makes one on the model's device; use `ModelEmaV2`
+- memory statistics from `torch.accelerator` (`memory_allocated`,
+  `memory_stats`, `get_memory_info` and the `max_` variants) raise a
+  `ReflopError`: the memory is on the Owner's server. `reflop.usage()` reports
+  your peak. `torch.accelerator.empty_cache()` and the `reset_` functions do
+  nothing, and `torch.accelerator.synchronize()` waits like
+  `reflop.synchronize()`, so accelerate and `Trainer` start as usual
 - `as_strided` on a `conj()` view (call `.conj_physical()` or `.clone()`
   first). A `conj()` view of a reFLOP tensor is already conjugated, so
   `is_conj()` returns `False`.

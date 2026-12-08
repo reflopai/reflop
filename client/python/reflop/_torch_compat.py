@@ -1,0 +1,131 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Generic PyTorch APIs that a Python backend cannot serve by itself.
+
+Once reflop is PyTorch's current accelerator (no CUDA or MPS device on the
+Guest), libraries call `torch.accelerator` on it: accelerate's
+`free_memory()` (which `Trainer.train()` runs) calls `empty_cache()`, and
+other code calls `synchronize()`. Those reach C++ allocator and stream
+hooks that a Python backend cannot register, and fail with an internal
+assert. `torch.Generator(device=<reflop device>)` fails the same way: in
+PyTorch 2.15 only C++ can give a backend its generators.
+
+install() wraps these functions. Each wrapper acts only when reflop is the
+device addressed and otherwise calls PyTorch's own function.
+"""
+
+from __future__ import annotations
+
+import torch
+
+from .device import BACKEND, _BackendModule
+from .errors import ReflopError
+
+_installed = False
+
+
+class DeviceGeneratorError(ReflopError, NotImplementedError):
+    """torch.Generator(device=<reflop device>): reFLOP has no device generators."""
+
+
+def _reflop_is_current() -> bool:
+    acc = torch.accelerator.current_accelerator(check_available=False)
+    return acc is not None and acc.type == BACKEND
+
+
+def _no_op(name):
+    orig = getattr(torch.accelerator, name)
+
+    def wrapper(*args, **kwargs):
+        if _reflop_is_current():
+            return None
+        return orig(*args, **kwargs)
+
+    return _like(wrapper, orig)
+
+
+def _synchronize():
+    orig = torch.accelerator.synchronize
+
+    def synchronize(device_index=None, /):
+        if _reflop_is_current():
+            _BackendModule.synchronize()
+            return None
+        return orig(device_index)
+
+    return _like(synchronize, orig)
+
+
+def _no_stats(name):
+    orig = getattr(torch.accelerator, name)
+
+    def wrapper(*args, **kwargs):
+        if _reflop_is_current():
+            raise ReflopError(
+                f"torch.accelerator.{name}() is not available on the reflop device: its memory lives on the "
+                "Owner's server, and reFLOP reports no allocator statistics. reflop.usage() gives your peak "
+                "server memory.")
+        return orig(*args, **kwargs)
+
+    return _like(wrapper, orig)
+
+
+def _like(wrapper, orig):
+    wrapper.__name__, wrapper.__qualname__ = orig.__name__, orig.__qualname__
+    wrapper.__doc__, wrapper.__module__ = orig.__doc__, orig.__module__
+    wrapper.__wrapped__ = orig
+    return wrapper
+
+
+NO_OPS = ("empty_cache", "reset_peak_memory_stats", "reset_accumulated_memory_stats")
+NO_STATS = ("memory_allocated", "max_memory_allocated", "memory_reserved", "max_memory_reserved",
+            "memory_stats", "get_memory_info")
+
+
+def _install_accelerator() -> None:
+    memory = getattr(torch.accelerator, "memory", None)
+    wrapped = {name: _no_op(name) for name in NO_OPS if hasattr(torch.accelerator, name)}
+    wrapped.update({name: _no_stats(name) for name in NO_STATS if hasattr(torch.accelerator, name)})
+    wrapped["synchronize"] = _synchronize()
+    for name, fn in wrapped.items():
+        setattr(torch.accelerator, name, fn)
+        if memory is not None and hasattr(memory, name):
+            setattr(memory, name, fn)
+
+
+class _GeneratorMeta(type(torch._C.Generator)):
+    # Generators PyTorch makes itself (torch.default_generator, CUDA's) are
+    # torch._C.Generator instances: they stay instances of torch.Generator.
+    def __instancecheck__(cls, obj):
+        return isinstance(obj, torch._C.Generator)
+
+    def __subclasscheck__(cls, sub):
+        return issubclass(sub, torch._C.Generator)
+
+
+def _install_generator() -> None:
+    base = torch._C.Generator
+
+    class Generator(base, metaclass=_GeneratorMeta):
+        def __new__(cls, device=None):
+            dev = torch.device("cpu") if device is None else torch.device(device)
+            if dev.type == BACKEND:
+                raise DeviceGeneratorError(
+                    "torch.Generator(device=<reflop device>) is not supported: reFLOP keeps no random-number "
+                    "generators on the server. Seed with reflop.seed() or torch.manual_seed(), or create the "
+                    "generator on the CPU (torch.Generator()) and move the random tensors to the reflop device.")
+            return base(device=dev)
+
+    Generator.__module__, Generator.__qualname__, Generator.__name__ = "torch", "Generator", "Generator"
+    Generator.__doc__ = base.__doc__
+    torch.Generator = Generator
+
+
+def install() -> None:
+    """Install the wrappers once (device.register calls it)."""
+    global _installed
+    if _installed:
+        return
+    _installed = True
+    _install_accelerator()
+    if torch.Generator is torch._C.Generator:
+        _install_generator()

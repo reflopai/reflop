@@ -1141,3 +1141,25 @@ def test_ctc_backward_with_tensor_lengths_rejected(sess):
     assert r.WhichOneof("body") == "error"
     expect(r.error, E.ERROR_INVALID_GRAPH, E.STAGE_V4_META)
     ok_after(sess)
+
+
+def _cat_graph(sess, shapes, dim, out_shape):
+    lst = gpb.Arg(tensors=gpb.TensorList(items=[tin(i).tensor for i in range(len(shapes))]))
+    return graph(sess, [(torch.float32, s) for s in shapes], [("aten.cat.default", [lst, I(dim)])],
+                 [(torch.float32, out_shape)])
+
+
+def test_cat_takes_its_rank_from_inputs_that_are_not_legacy_empty(sess):
+    """cat skips legacy empty tensors (shape [0]) when it wraps dim, as
+    PyTorch does; Hugging Face's KV cache starts as one and grows along
+    dim=-2 (BUGS #134). V3 used to take the rank from the first input."""
+    x = torch.randn(1, 2, 3, 4)
+    r = run(sess, _cat_graph(sess, [(0,), (1, 2, 3, 4)], -2, (1, 2, 3, 4)), [torch.tensor([]), x])
+    assert isinstance(r, cpb.ExecuteResult), r
+    assert torch.equal(decode(r.returned[0]), x)
+    # A dim outside the real input's rank is still refused.
+    expect(register(sess, _cat_graph(sess, [(0,), (1, 2, 3, 4)], 4, (1, 2, 3, 4))).error,
+           E.ERROR_INVALID_GRAPH, E.STAGE_V3_SCHEMA)
+    # With only legacy empty inputs, the rank stays 1.
+    expect(register(sess, _cat_graph(sess, [(0,), (0,)], 1, (0,))).error, E.ERROR_INVALID_GRAPH, E.STAGE_V3_SCHEMA)
+    ok_after(sess)

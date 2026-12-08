@@ -902,6 +902,11 @@ def check_dims(node, args, kwargs) -> None:
     if first is None:
         lst = next((v for v in named.values() if isinstance(v, list) and v and isinstance(v[0], torch.Tensor)), None)
         first = lst[0] if lst else None
+        if lst and node.op.name == "aten.cat.default":
+            # cat skips legacy empty tensors (shape [0]) when it checks shapes
+            # and wraps dim, as PyTorch's cat meta does: take the rank from
+            # the first other input (Hugging Face's KV cache starts as one).
+            first = next((v for v in lst if isinstance(v, torch.Tensor) and tuple(v.shape) != (0,)), first)
     if first is None:
         return
     ndim = first.dim()

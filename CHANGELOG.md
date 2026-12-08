@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `torch.cat` onto a legacy empty tensor (`torch.tensor([])`) along a dim that
+  only the other inputs have is accepted, as in PyTorch. Hugging Face's
+  `DynamicCache` does this on every step, so `model.generate()` with the KV
+  cache failed on a reFLOP device at its first step.
+- Views of a reFLOP tensor inside `torch.inference_mode()` work, and like
+  PyTorch's they are normal tensors; they raised "Cannot set version_counter
+  for inference tensor" (torchvision's `accuracy()`, evaluation loops).
+- `torch.accelerator.empty_cache()`, `synchronize()` and the `reset_` memory
+  functions work on the reFLOP device (accelerate's `free_memory()`, which
+  `Trainer.train()` calls, hit an internal assert). The memory statistics,
+  and `torch.Generator(device=<reflop device>)`, raise a `ReflopError` that
+  says why and what to use instead (ADR-108).
+- On CUDA, `torch._foreach_pow(2.0, [integer tensors])` returns float, as on
+  the CPU and as `torch.pow` does; the worker refused CUDA's integer result.
 - reflopd checks that each of its directories belongs to the account it runs
   as, and stops with a message naming the directory when one does not. The
   run directory can fall back to a predictable name under `/tmp` when the

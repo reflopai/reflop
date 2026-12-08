@@ -287,6 +287,23 @@ PRE = {**{op: _contiguous_args(names) for op, names in CONTIGUOUS.items()},
        "aten._embedding_bag.default": _embedding_bag_contiguous}
 
 
+def _foreach_pow_scalar_and_tensor(base, exponent):
+    """CUDA's _foreach_pow fast path (one dtype on one device) raises a
+    float base to integer exponents in the integer dtype; pow, the CPU and
+    the meta kernel give the promoted float dtype that V4 validated (BUGS
+    #127). That case runs as one pow per tensor; every other call keeps the
+    fused kernel (torch.optim's foreach Adam raises betas to float steps)."""
+    floating = (isinstance(base, (float, complex)) or isinstance(base, torch.Tensor)
+                and (base.is_floating_point() or base.is_complex()))
+    if floating and any(not (e.is_floating_point() or e.is_complex()) for e in exponent):
+        return [torch.pow(base, e) for e in exponent]
+    return torch.ops.aten._foreach_pow.ScalarAndTensor(base, exponent)
+
+
+# Kernels replaced by a function with the same arguments and results.
+KERNELS = {"aten._foreach_pow.ScalarAndTensor": _foreach_pow_scalar_and_tensor}
+
+
 Tensor = torch.Tensor
 
 
@@ -541,6 +558,7 @@ class Executor:
             pre, post = PRE.get(node.op.name), POST.get(node.op.name)
             free = tuple(expiring.get(node.index, ()))
             fn = node.op.fn._op if isinstance(node.op.fn, torch._ops.OpOverload) else node.op.fn
+            fn = KERNELS.get(node.op.name, fn)
             # propagate_range sets ranges on integer outputs only (set_range),
             # so a float view or reshape has nothing to propagate.
             ranged = node.op.name in RANGE_SOURCES and any(o[1] in validators.INT_DTYPES for o in outs)
