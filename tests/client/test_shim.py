@@ -75,3 +75,41 @@ def test_cuda_autocast_runs_on_the_reflop_device():
         "sdpa": "torch.bfloat16",
         "lstm": "torch.bfloat16",
     }
+
+
+def _run_with_shim(tmp_path, extra_path, code, debug=False):
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "REFLOP_DEBUG")}
+    env["PYTHONPATH"] = os.pathsep.join([str(ROOT / "client/python/reflop/_shim"), str(extra_path)])
+    env["REFLOP_SHIM"] = "1"
+    if debug:
+        env["REFLOP_DEBUG"] = "1"
+    return subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60,
+                          cwd=tmp_path)
+
+
+def test_shim_runs_the_sitecustomize_it_hides_and_is_quiet_without_reflop(tmp_path):
+    """`reflop run` puts its own sitecustomize first on PYTHONPATH. It used to
+    hide the distribution's (Debian's apport hook, conda, coverage) and print
+    "shim not installed" in every Python the program started that lacks
+    reflop (BUGS #105). Here reflop is not importable: only client/python's
+    _shim directory is on the path."""
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "sitecustomize.py").write_text("import os\nos.environ['OTHER_SITECUSTOMIZE'] = 'ran'\n")
+    code = "import os, importlib.util; print(os.environ.get('OTHER_SITECUSTOMIZE'), importlib.util.find_spec('reflop'))"
+    r = _run_with_shim(tmp_path, other, code)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split() == ["ran", "None"]
+    assert r.stderr == ""
+    # REFLOP_DEBUG still says why the shim is missing.
+    r = _run_with_shim(tmp_path, other, code, debug=True)
+    assert "shim not installed: No module named 'reflop'" in r.stderr
+
+
+def test_a_failing_hidden_sitecustomize_is_reported_not_fatal(tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "sitecustomize.py").write_text("raise RuntimeError('boom')\n")
+    r = _run_with_shim(tmp_path, other, "print('main ran')")
+    assert r.returncode == 0 and r.stdout.strip() == "main ran"
+    assert "Error in sitecustomize" in r.stderr and "boom" in r.stderr

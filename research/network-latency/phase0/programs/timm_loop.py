@@ -24,8 +24,9 @@ def _run(amp: bool, ema: bool):
         opt = create_optimizer_v2(model, opt="adamw", lr=1e-3, weight_decay=0.05)
         loss_scaler = NativeScaler(device="reflop") if amp else None
         sched = CosineLRScheduler(opt, t_initial=10_000, warmup_t=100, warmup_lr_init=1e-6, t_in_epochs=False)
-        # ModelEmaV3 (train.py's default) fails on a reflop device today: it makes a torch.Generator on the
-        # model's device (see ../FINDINGS.md). ModelEmaV2 does the same per-step update without one.
+        # ModelEmaV3 (train.py's default) fails on a reflop device: it makes a torch.Generator on the
+        # model's device, which reFLOP does not support (see ../FINDINGS.md). ModelEmaV2 does the same
+        # per-step update without one.
         model_ema = ModelEmaV2(model, decay=0.999) if ema else None
         loss_fn = LabelSmoothingCrossEntropy(0.1)
         losses_m = AverageMeter()

@@ -4905,3 +4905,58 @@ checked). Tests: `tests/client/test_torch_compat.py`,
 `test_views_inside_inference_mode`, `test_foreach_pow_scalar_base_matches_cpu`),
 `tests/security/corpus/test_corpus.py`
 (`test_cat_takes_its_rank_from_inputs_that_are_not_legacy_empty`).
+
+## ADR-109: The client resumes a session after an idle drop; `reflop init` feeds placement; the shim chains
+
+**Context.** The server keeps a dropped session for `[session] ttl` and
+accepts `OpenSession.resume_session_id`, and the Guest guide said the client
+reconnects. It never did: `Connection.request` and `upload` raised "connection
+is closed" before `_send` could reach `_reconnect`, so any drop, even with
+nothing in flight, lost the session for the program. Around that unreachable
+code, the keepalive thread ended at the first drop, nothing ordered two
+threads reconnecting, and a request racing `close()` could reopen the
+connection (sweep G-5). Separately, `reflop init` wrote the round-trip time
+and local speed to `.reflop.toml` and the docs said placement used them, but
+nothing read the file (H-12); and `reflop run`'s `sitecustomize` hid the one
+the interpreter would have loaded, and complained in every Python without
+reflop that the program started (H-11).
+
+**Decision.**
+
+- A request on a dropped connection calls `_ensure_open`. It resumes the same
+  session when the drop came with nothing in flight but keepalive pings, once
+  per drop, under one lock that re-checks the state; otherwise it raises
+  `SessionLostError`. A failed request means the program has not seen what
+  the session did, so that session is never resumed.
+- One keepalive thread pings every 30 seconds for the connection's life,
+  skips a dropped connection (the program's next request reconnects) and
+  ends when `close()` sets it to stop. `close()` marks the connection
+  finished first, so nothing reconnects after it.
+- `auto` placement reads `.reflop.toml` from the working directory once and
+  uses its `local_flops` and `rtt_ms` for sessions on the pairing the file
+  names; values that are not finite, or not above zero (local speed) or at
+  least zero (round trip), are ignored.
+- The shim runs the next `sitecustomize` on `sys.path` before its own, and
+  says nothing when reflop is not installed in that interpreter unless
+  `REFLOP_DEBUG` is set.
+- `reflop run` exits 127 for a command that does not exist and 126 for one it
+  cannot execute; the speed test names the pairing its session used.
+
+**Alternatives.** Keeping "a drop loses the session" and deleting the dead
+code: simpler, but an idle network blip would throw away all server state
+although the server kept it. Resuming after a drop with requests in flight:
+the client has already failed those requests, so the program would go on
+from a state it never saw. Reading `.reflop.toml` for every pairing: its
+round-trip time belongs to the server it measured. The user chose
+reconnecting and using the measurements (2026-12-08).
+
+**Consequences.** A resumed session keeps its tensors, and the program sees
+no error. A session whose drop had a request in flight still needs
+`reflop.recover()` or `reflop.resume`. A stale `.reflop.toml` can bias
+`auto` placement until `reflop init` runs again; Python 3.10 has no
+`tomllib`, so the defaults always apply there. Tests:
+`tests/client/test_reconnect.py`, `tests/client/test_placement_measurements.py`,
+`test_shim.py` (`test_shim_runs_the_sitecustomize_it_hides_and_is_quiet_without_reflop`,
+`test_a_failing_hidden_sitecustomize_is_reported_not_fatal`), `test_run.py`
+(`test_a_command_that_cannot_start_exits_like_a_shell`), `test_reflop_test.py`
+(`test_header_names_the_pairing_the_session_used`).

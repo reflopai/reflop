@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- A client whose connection drops while it waits for nothing reconnects to
+  the same session at its next request, as the Guest guide said; it used to
+  raise `SessionLostError` and lose the session although the server kept it.
+  A drop with requests in flight still loses the session. Keepalive pings go
+  on after a reconnect, and nothing reconnects after `reflop.close()`
+  (ADR-109).
+- `auto` placement uses the local speed and round-trip time that `reflop
+  init` measured (`.reflop.toml` in the working directory) for the pairing it
+  measured; the file was written but never read.
+- `reflop run` keeps the interpreter's own `sitecustomize` (Debian's apport
+  hook, conda, coverage) working, and Pythons without reflop that the
+  command starts no longer print "shim not installed". A command that does
+  not exist exits with 127, one that is not executable with 126.
+- `reflop test` names the pairing it measured when `REFLOP_SERVER` chose
+  another than the default.
 - `torch.cat` onto a legacy empty tensor (`torch.tensor([])`) along a dim that
   only the other inputs have is accepted, as in PyTorch. Hugging Face's
   `DynamicCache` does this on every step, so `model.generate()` with the KV

@@ -253,3 +253,17 @@ def test_ignored_signals_stay_ignored(monkeypatch):
 
 def test_signal_name_falls_back_for_a_nameless_number():
     assert _signal_name(1_000_000) == "signal 1000000"
+
+
+@posix_only
+def test_a_command_that_cannot_start_exits_like_a_shell(tmp_path, child_path, capsys):
+    """127 for a missing command, 126 for one that is not executable; reflop
+    used to print a raw errno text and exit 1 (BUGS #110)."""
+    assert main(["run", str(tmp_path / "no-such-program"), "--flag"]) == 127
+    assert "no-such-program: command not found" in capsys.readouterr().err
+    script = tmp_path / "not-executable.sh"
+    script.write_text("#!/bin/sh\necho hi\n")
+    script.chmod(0o644)
+    assert main(["run", str(script)]) == 126
+    assert "permission denied" in capsys.readouterr().err
+    assert main(["run", str(tmp_path)]) == 126

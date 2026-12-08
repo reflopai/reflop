@@ -157,8 +157,9 @@ the exact line and library call behind each round trip, and every fix above came
 
 ### Compatibility gaps found on the way
 
-Not network findings, but they stopped real programs on a reFLOP device. Each needs an issue (the user's call); the
-census worked around them as noted in the program files.
+Not network findings, but they stopped real programs on a reFLOP device. The census worked around them as noted in
+the program files. Status (2026-12-08): GH PR #156 fixed the first, third and fourth (ADR-108); the second is now a
+clear `ReflopError`, by the user's choice, because PyTorch 2.15 lets only C++ backends provide device generators.
 
 - `torch.inference_mode()` around reFLOP ops fails: `RuntimeError: Cannot set version_counter for inference tensor`
   (torchvision's `accuracy()`; the census used `torch.no_grad()`).

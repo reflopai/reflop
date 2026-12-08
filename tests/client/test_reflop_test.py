@@ -188,3 +188,23 @@ def test_spinner_on_a_terminal():
         time.sleep(0.35)
     out = s.getvalue()
     assert "unet: eager" in out and "\r" in out and out.endswith("\r\033[K")
+
+
+def test_header_names_the_pairing_the_session_used(monkeypatch):
+    """REFLOP_SERVER chooses another pairing than the default; the header
+    named the default (BUGS #111). It names the session's own pairing."""
+    import types
+
+    from reflop import session, speedtest
+
+    gdev = types.SimpleNamespace(kind=1, index=0)
+    caps = types.SimpleNamespace(devices=[types.SimpleNamespace(device=gdev, name="RTX\x1b[31m 5070")])
+    conn = types.SimpleNamespace(entry=types.SimpleNamespace(name="lab-gpu"))
+    monkeypatch.setattr(session, "by_index", lambda i: types.SimpleNamespace(caps=caps, gdevice=gdev, conn=conn))
+    dev = types.SimpleNamespace(index=0)
+    assert speedtest.where_of(dev) == "lab-gpu cuda:0 RTX 5070"
+    assert speedtest.where_of(dev, "chosen") == "chosen cuda:0 RTX 5070"
+    conn.entry = None  # in-process sessions have no pairing
+    monkeypatch.setattr(session, "by_index", lambda i: types.SimpleNamespace(caps=caps, gdevice=gdev,
+                                                                             conn=types.SimpleNamespace()))
+    assert speedtest.where_of(dev) == "cuda:0 RTX 5070"

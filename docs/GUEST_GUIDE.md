@@ -238,8 +238,14 @@ The first `reflop.device()` call opens a session: a worker process on the
 server that holds your tensors. `reflop.close()` ends it and frees its GPU
 memory; the client also closes its sessions when your Python process exits.
 If the connection drops instead (network loss, a killed process), the server
-keeps the session for a while (`[session] ttl`, 30 minutes by default) so the
-client can reconnect. The server also drops a connection that takes no data
+keeps the session for a while (`[session] ttl`, 30 minutes by default). When
+the drop came while the client was waiting for nothing, for example a Wi-Fi
+change during a long CPU phase, your next operation reconnects to the same
+session and carries on; your tensors are still there. When requests were in
+flight, they raise `reflop.SessionLostError`, and so does every later request
+of that session: your program has not seen what those requests did. The client
+pings the server every 30 seconds, also after a reconnect, so idle NAT and SSH
+timeouts do not close the connection. The server also drops a connection that takes no data
 for 30 seconds while it is sending: a process stopped (Ctrl-Z, a debugger)
 in the middle of a large download loses that request, as on a network loss. A kept session whose client is gone gives up its GPU
 memory as soon as a new session needs it.
@@ -271,7 +277,7 @@ under one name add up). This needs reflopd 0.1.4 or newer.
 |---|---|
 | `reflop.UnsupportedOperatorError` | an operation has no form the server accepts; the message names it |
 | `reflop.OutOfMemoryError` | the GPU is full (other people use it too), or one graph needs more memory than the GPU has. It is also a `torch.OutOfMemoryError`, so code that catches that to shrink the batch works as is. Your session still works |
-| `reflop.SessionLostError` | the worker ended: the Owner killed it, a rail was hit, or it crashed. State on the server is gone, unless you use checkpoints: then `reflop.recover()` continues from the last one (see [Saving state](#saving-state)) |
+| `reflop.SessionLostError` | the worker ended (the Owner killed it, a rail was hit, or it crashed), or the connection dropped while requests were in flight (see [Sessions](#sessions)). State on the server is gone, unless you use checkpoints: then `reflop.recover()` continues from the last one (see [Saving state](#saving-state)) |
 | `reflop.ReflopRemoteError` | the server rejected a request; the message names the validation stage and the operator |
 
 Requests are sent without waiting for the answer, so an error can surface a few
@@ -647,7 +653,8 @@ graphs) needs the explicit API.
 
 The exit status is the command's own. If a signal kills the command, reFLOP
 says so (`reflop: python was killed by SIGSEGV (signal 11)`) and exits with
-128 + the signal number, as a shell would. See [Troubleshooting](#troubleshooting)
+128 + the signal number, as a shell would. A command that does not exist exits
+with 127, and one that is not executable with 126, also as a shell would. See [Troubleshooting](#troubleshooting)
 when a run crashes or hangs.
 
 On macOS, `reflop run` sets `OMP_NUM_THREADS=1` for the command unless you set
@@ -661,6 +668,13 @@ to your CPU are slower. To keep more threads, set the variable yourself
 (`OMP_NUM_THREADS=8 reflop run ...`). A program you start without `reflop run`
 (`python train.py` with `import reflop`) gets no default; on macOS run it as
 `OMP_NUM_THREADS=1 python train.py`.
+
+The shim is a `sitecustomize` module that `reflop run` puts first on
+`PYTHONPATH`. It runs the `sitecustomize` it hides first (your distribution's,
+conda's or coverage's), so those keep working. Every Python the command starts
+inherits it; one that does not have reflop installed (a tool with its own
+interpreter) starts as usual and prints nothing, unless `REFLOP_DEBUG=1` asks
+why the shim is missing there.
 
 ## Placement
 
@@ -677,7 +691,12 @@ The default, `"auto"`, runs operations on reFLOP tensors remotely. An operation
 the server cannot run falls back to your CPU, with a one-time warning naming the
 operation. An operation that mixes large local tensors with small reFLOP tensors
 may run locally when a cost model (your CPU speed, the server's speed, bandwidth,
-round-trip time; measured by `reflop init`) says that is faster.
+round-trip time) says that is faster. `reflop init` measures your CPU speed and
+the round-trip time and writes them to `.reflop.toml` in the current directory;
+programs started from that directory use them for the pairing it measured, and
+assume a LAN and a mid-range CPU otherwise (and always on Python 3.10, which
+cannot read the file). Run it again when your network changes. Values that
+are not positive numbers are ignored.
 
 Wherever an operation runs, writes behave as in PyTorch:
 
@@ -1029,7 +1048,8 @@ Works, tested against local training: MLPs, CNNs (ResNet-18), transformers
 with `scaled_dot_product_attention`, U-Nets (upsampling, concatenation, batch
 norm), LSTMs and GRUs (including `batch_first`, multiple layers), in-place
 operations and views, `out=` arguments, integer and boolean tensors, float16 and
-bfloat16, AdamW, Adam, SGD with momentum, autograd.
+bfloat16, AdamW, Adam, SGD with momentum, autograd, `torch.no_grad()` and
+`torch.inference_mode()`, and Hugging Face `generate()` with its KV cache.
 
 Does not work:
 
@@ -1166,7 +1186,7 @@ with `reflop run`:
 | `reflop use <name>` | select the default pairing |
 | `reflop --server <name> status` | show live device, limits, and usage details |
 | `reflop usage [--json]` | compute you have used on the server |
-| `reflop init` | measure round-trip time and local speed, write `.reflop.toml` |
+| `reflop init` | measure round-trip time and local speed, write `.reflop.toml` for `"auto"` placement ([Placement](#placement)) |
 | `reflop data build\|push\|ls\|rm` | datasets |
 | `reflop run <command>` | run a command here with `cuda` mapped to reFLOP |
 | `reflop verify` | compare small results with your CPU |

@@ -24,9 +24,10 @@ def _hf(batch, mask=False, **gen):
         model = GPT2LMHeadModel(cfg).to(dev).eval()
         g = torch.Generator().manual_seed(0)
         ids = torch.randint(1, 95, (batch, 8), generator=g).to(dev)
-        # use_cache=False: with the KV cache, generate fails on reflop today (DynamicCache concatenates onto an
-        # empty tensor along dim=-2, which the server's cat validation rejects; see ../FINDINGS.md). The cache
-        # changes the work per token, not where generate reads values.
+        # use_cache=False: with the KV cache, generate failed on reflop when the census ran (DynamicCache
+        # concatenates onto an empty tensor along dim=-2, which the server's cat validation rejected until
+        # GH PR #156; see ../FINDINGS.md). Kept so the counts stay comparable. The cache changes the work per
+        # token, not where generate reads values.
         kw = dict(max_new_tokens=NEW, min_new_tokens=NEW, pad_token_id=0, eos_token_id=95, use_cache=False)
         kw.update(gen)
         if mask:

@@ -270,7 +270,8 @@ range, and 0 is outside all of them.
 Quotas are about fairness, and there are none by default: Guests and you agree
 on usage among yourselves. When the GPU is full, the Guest whose allocation fails
 gets an `OUT_OF_MEMORY` error and their session keeps working. Sessions whose
-client disconnected without closing are kept for `[session] ttl`, but the
+client disconnected without closing are kept for `[session] ttl`, so a Guest
+whose connection dropped while idle reconnects to the same session, but the
 oldest of them on that GPU is ended (audit event `session_evicted`) when a new
 session cannot start or an allocation fails for lack of memory while running.
 A graph rejected because it needs more memory than the whole GPU never ends
