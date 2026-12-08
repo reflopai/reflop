@@ -4843,3 +4843,65 @@ says which directory to fix. Tests: `TestCheckOwnedRefusesAnotherUsersDir`,
 `TestReexecSandboxedReportsAPartialSandbox`,
 `TestReadStderrKeepsTheFirstReportAndLongLines`,
 `TestBootCodeKeepsTheWorkerDirExact`, `TestFetchOnceEndsAStalledDownload`.
+
+## ADR-108: Generic PyTorch device APIs on reFLOP: what works, and what refuses clearly
+
+**Context.** Running real libraries on a reFLOP device (the network-latency
+census, 2026-12-07) hit four gaps. Once reFLOP is PyTorch's current
+accelerator, `torch.accelerator.empty_cache()`, `synchronize()` and the
+memory statistics reach C++ allocator and stream hooks that a Python
+backend cannot register, and fail with an internal assert; accelerate's
+`free_memory()`, which `Trainer.train()` calls, is one caller.
+`torch.Generator(device=<reflop device>)` fails with a message about
+`PrivateUse1HooksInterface`: in PyTorch 2.15 the Python hooks
+(`torch._C._acc.register_python_privateuseone_hook`) cover only
+`is_available`, `has_primary_context` and `is_built`, so no Python backend
+can provide a device generator (checked on 2.15.0). Views inside
+`torch.inference_mode()` failed, and `torch.cat` onto a legacy empty tensor
+was refused by V3, which broke Hugging Face's KV cache. On CUDA,
+`_foreach_pow` with a float base and integer exponents returned the integer
+dtype on its fast path, unlike the CPU, the meta kernel and `torch.pow`, so
+the worker refused its own output.
+
+**Decision.**
+
+- `reflop/_torch_compat.py`, installed when the device registers, wraps
+  `torch.accelerator` (and `torch.accelerator.memory`). While reFLOP is the
+  current accelerator: `empty_cache()` and the `reset_` functions do
+  nothing; `synchronize()` waits like `reflop.synchronize()`; the memory
+  statistics raise a `ReflopError` that says the memory is on the server and
+  points to `reflop.usage()`. Otherwise PyTorch's function runs.
+- `torch.Generator` becomes a thin subclass whose constructor refuses the
+  reFLOP device with `DeviceGeneratorError` (a `ReflopError` and a
+  `NotImplementedError`, as PyTorch raised before) and returns an ordinary
+  `torch._C.Generator` for every other device. Its metaclass keeps
+  `isinstance` and `issubclass` true for generators PyTorch makes itself.
+- A view of a normal tensor made inside `inference_mode` is built with
+  inference mode off, as PyTorch does for its own views.
+- V3 takes `cat`'s rank from the first input that is not a legacy empty
+  tensor, as PyTorch's `cat` does; with only such inputs it still refuses a
+  dim beyond rank 1.
+- The worker runs `_foreach_pow.ScalarAndTensor` with a float base and an
+  integer exponent as one `pow` per tensor (`execute.KERNELS`), which gives
+  the dtype V4 validated; every other call keeps the fused kernel.
+
+**Alternatives.** Device generators: a CPU generator handed out for the
+reFLOP device, with seeded draws made on the client and uploaded, would let
+timm's `ModelEmaV3` run, at the cost of upload bandwidth; server-side
+generator state would need protocol, checkpoint and `reflop.seed` changes.
+The user chose the clear error for now (2026-12-08). Memory statistics:
+returning 0 would never break a caller but would report wrong numbers, and
+real numbers need a new server request; the user chose the error.
+`_foreach_pow`: copying CUDA's integer result would make CPU and CUDA
+sessions disagree, and refusing the case would break code that works on the
+CPU.
+
+**Consequences.** `torch.Generator` is not `torch._C.Generator` after
+`import reflop`: `type(g) is torch.Generator` is false for any generator,
+and a class that subclasses `torch.Generator` gets the wrapper's
+constructor. TorchScript and `torch.compile` still accept generators (both
+checked). Tests: `tests/client/test_torch_compat.py`,
+`tests/conformance/test_ops.py` (`test_cat_grows_from_a_legacy_empty_tensor`,
+`test_views_inside_inference_mode`, `test_foreach_pow_scalar_base_matches_cpu`),
+`tests/security/corpus/test_corpus.py`
+(`test_cat_takes_its_rank_from_inputs_that_are_not_legacy_empty`).

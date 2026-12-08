@@ -1117,6 +1117,16 @@ def _view(sess, func, args, kwargs):
     src = vals[0]
     if not isinstance(src, RemoteTensor):
         return _functional(sess, func, args, kwargs)
+    if torch.is_inference_mode_enabled() and not src.is_inference():
+        # As in PyTorch, a view of a normal tensor is a normal tensor even
+        # inside inference_mode: the view's version counter is its base's,
+        # and PyTorch cannot set one on an inference tensor (BUGS #131).
+        with torch.inference_mode(False):
+            return _view_of(sess, func, args, kwargs, vals, src)
+    return _view_of(sess, func, args, kwargs, vals, src)
+
+
+def _view_of(sess, func, args, kwargs, vals, src):
     func = _view_step(func, src)
     out_meta = run_meta(func, args, kwargs)
     _check_math_bits(func, out_meta)

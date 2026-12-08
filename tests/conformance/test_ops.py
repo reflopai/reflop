@@ -274,3 +274,54 @@ def test_ctc_loss_rejects_float_lengths(dev):
     tg = torch.ones(2, 2, dtype=torch.long).to(dev)
     with pytest.raises(RuntimeError, match="integral"):
         F.ctc_loss(lp, tg, torch.tensor([6.0, 6.0]).to(dev), torch.tensor([2, 2]).to(dev))
+
+
+def test_cat_grows_from_a_legacy_empty_tensor(dev):
+    """Hugging Face's DynamicCache starts each layer's keys as torch.tensor([])
+    and concatenates every step along dim=-2 (BUGS #134)."""
+    steps = [g(1, 2, 1, 4, seed=s) for s in range(3)]
+    ref = torch.tensor([])
+    cache = torch.tensor([]).to(dev)
+    for k in steps:
+        ref = torch.cat([ref, k], dim=-2)
+        cache = torch.cat([cache, k.to(dev)], dim=-2)
+    assert cache.shape == ref.shape == (1, 2, 3, 4)
+    assert torch.equal(cache.cpu(), ref)
+
+
+@pytest.mark.parametrize("name,fn", [
+    ("index_none", lambda t: t[None]),
+    ("view", lambda t: t.view(2, 3)),
+    ("split", lambda t: t.split(2)[1]),
+    ("unsqueeze_", lambda t: t.unsqueeze_(0)),
+    ("view_then_op", lambda t: t.view(2, 3) + 1),
+    ("view_of_new", lambda t: (t * 2)[None]),
+])
+def test_views_inside_inference_mode(dev, name, fn):
+    """A view of a tensor made outside torch.inference_mode() is a normal
+    tensor, as in PyTorch; reFLOP raised "Cannot set version_counter for
+    inference tensor" (BUGS #131; torchvision's accuracy() does target[None])."""
+    ref_t, t = torch.arange(6.0), torch.arange(6.0).to(dev)
+    with torch.inference_mode():
+        ref, out = fn(ref_t), fn(t)
+    assert out.is_inference() == ref.is_inference()
+    assert t._version == ref_t._version
+    assert torch.equal(out.cpu(), ref)
+
+
+@pytest.mark.parametrize("base,exps", [
+    (2.0, [torch.arange(4)]),
+    (2.5, [torch.arange(4), torch.arange(3)]),
+    (2.0, [torch.arange(3), torch.arange(3, dtype=torch.int32), torch.arange(3.0)]),
+    (0.9, [torch.tensor(3.0), torch.tensor(5.0)]),  # torch.optim's foreach Adam: betas to float steps
+    (2, [torch.arange(4)]),
+])
+def test_foreach_pow_scalar_base_matches_cpu(dev, base, exps):
+    """A float base and integer exponents give float, as pow and the CPU do;
+    CUDA's foreach fast path gave the integer dtype and the worker refused
+    its own output (BUGS #127)."""
+    ref = torch._foreach_pow(base, exps)
+    out = torch._foreach_pow(base, [e.to(dev) for e in exps])
+    for r, o in zip(ref, out):
+        assert o.dtype == r.dtype
+        assert torch.allclose(o.cpu().double(), r.double())
