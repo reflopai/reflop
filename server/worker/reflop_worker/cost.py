@@ -283,16 +283,118 @@ def _sdpa_workspace(backward):
         # The math path (and CPU flash, sized the same): scores, the causal
         # mask's add, _safe_softmax's result and masks (one bool), the
         # backward's dP and dS, a float32 copy of each input for
-        # float16/bfloat16, and matmul's copies of the inputs.
+        # float16/bfloat16, and matmul's copies of the inputs; on CUDA also
+        # the workspace cuBLAS takes for each of those matmuls (one at a time).
         ea = max(q.element_size(), 4)
         scores = b * h * l_ * s
         tensors = sum(_numel(t) for t in ts)
         return (scores * ((5 if backward else 4) * ea + 1) + l_ * s * (2 + ea)
-                + tensors * ea * (3 if backward else 2) + sum(_numel(t) for t in outs) * ea)
+                + tensors * ea * (3 if backward else 2) + sum(_numel(t) for t in outs) * ea
+                + (GEMM_WORKSPACE if device_type == "cuda" else 0))
     return ws
 
 
 GEMM_WORKSPACE = 32 << 20
+# Ops whose CUDA kernels call cuBLAS (directly, or inside cuSOLVER's batched
+# and triangular paths): PyTorch takes GEMM_WORKSPACE from the caching
+# allocator for each such call and gives it back afterwards. reflopd starts
+# workers with CUBLAS_WORKSPACE_CONFIG=:4096:8, which is that size. Measured
+# for every seed of the parity corpus on an RTX 5070 (torch 2.15); cuBLASLt's
+# paths (_addmm_activation, _scaled_mm) take 1 MiB, under the same bound.
+# reflop's RNN natives and cdist count it in their WORKSPACE entries.
+CUBLAS = frozenset({
+    "aten.mm.default", "aten.bmm.default", "aten.addmm.default", "aten.addbmm.default", "aten.baddbmm.default",
+    "aten.addmv.default", "aten.mv.default", "aten.dot.default", "aten.vdot.default",
+    "aten._addmm_activation.default", "aten._scaled_mm.default", "aten._int_mm.default",
+    "aten.affine_grid_generator.default", "aten.cholesky_solve.default", "aten.triangular_solve.default",
+    "aten.linalg_solve_triangular.default", "aten.linalg_cholesky_ex.default", "aten.linalg_lu_factor_ex.default",
+    "aten.linalg_lu_solve.default", "aten._linalg_solve_ex.default", "aten.linalg_inv_ex.default",
+    "aten._linalg_det.default", "aten._linalg_slogdet.default", "aten.linalg_qr.default", "aten._linalg_svd.default",
+    "aten._linalg_eigh.default", "aten.linalg_pinv.atol_rtol_tensor", "aten.linalg_matrix_exp.default",
+})
+
+
+def _mats(t):
+    """(matrices, rows, columns, element size) of a (..., m, n) tensor."""
+    return math.prod(t.shape[:-2]), t.shape[-2], t.shape[-1], t.element_size()
+
+
+_Mi = 1 << 20
+
+
+def _qr_words(m: int, n: int) -> int:
+    """cuSOLVER's geqrf/orgqr workspace in elements for an m x n matrix, as a
+    bound: it is sized by rows (48 Mi elements up to 256 rows, plus 8192 per
+    column past 2048 columns; 20 Mi up to 1024 rows; then about m * n, and
+    48 Mi again past 65536 rows), once per call whatever the batch. A
+    1 x 262144 float32 matrix asks for 8 GiB. Measured, plus a quarter."""
+    if m <= 256:
+        return 40 * _Mi + 10240 * max(n, 2048)
+    if m <= 1024:
+        return 24 * _Mi + 3 * m * n
+    return 12 * _Mi + m * n + (60 * _Mi if m > 65536 else 0)
+
+
+def _svd_words(b: int, m: int, n: int) -> int:
+    """An SVD factors a rectangular matrix through its QR first, then runs
+    on about five copies of the matrix; very tall or wide ones also take
+    about 256 elements per row or column."""
+    return _qr_words(max(m, n), min(m, n)) + 5 * b * m * n + 256 * max(m, n)
+
+
+def _eigh_bytes(t) -> int:
+    """cuSOLVER's eigh workspace (syevd one matrix at a time, syevj batched),
+    per matrix: 64 Ki elements plus about 5 n^2 and 300 n measured, here
+    80 Ki, 6 n^2 and 1024 n."""
+    b, _m, n, el = _mats(t)
+    return b * el * ((80 << 10) + 6 * n * n + 1024 * n)
+
+
+def _linalg_workspace(kind):
+    """What a CUDA linalg kernel allocates for the call besides its outputs
+    and the cuBLAS workspace (CUBLAS): cuSOLVER's workspaces and the
+    kernel's own temporaries, which V5 counted as nothing. Measured for
+    float32 to complex128, unbatched sizes 1 to 262144 a side, batches of 2
+    to 1024 and every mode, on an RTX 5070 (torch 2.15); each bound covers
+    every measurement with a margin, and 1 MiB covers the small temporaries
+    of the rest. The CPU kernels' LAPACK workspaces are host memory, which
+    the RAM rail watches, and are not counted."""
+    def ws(node, ins, outs, device_type) -> int:
+        if device_type != "cuda":
+            return 0
+        ts = [t for t in ins if isinstance(t, torch.Tensor)]
+        a = ts[0]
+        b, m, n, el = _mats(a) if a.dim() >= 2 else (1, 1, 1, a.element_size())
+        size = _bytes(a)
+        if kind == "qr":
+            w = el * _qr_words(m, n)
+        elif kind == "svd":
+            w = el * _svd_words(b, m, n)
+        elif kind == "pinv":
+            hermitian = len(node.args) > 3 and node.args[3] is True
+            w = _eigh_bytes(a) + 4 * size if hermitian else el * (_svd_words(b, m, n) + 4 * b * m * n)
+        elif kind == "eigh":
+            w = _eigh_bytes(a)
+        elif kind == "inv":
+            w = 3 * size
+        elif kind == "matrix_exp":
+            w = 15 * size
+        elif kind == "solve":   # _linalg_solve_ex, lu_solve and cholesky_solve copy their inputs
+            w = sum(_bytes(t) for t in ts) * 5 // 4
+        else:
+            w = 0
+        return w + (1 << 20)
+    return ws
+
+
+LINALG = {"aten.linalg_qr.default": "qr", "aten._linalg_svd.default": "svd",
+          "aten.linalg_pinv.atol_rtol_tensor": "pinv", "aten._linalg_eigh.default": "eigh",
+          "aten.linalg_inv_ex.default": "inv", "aten.linalg_matrix_exp.default": "matrix_exp",
+          "aten._linalg_solve_ex.default": "solve", "aten.linalg_lu_solve.default": "solve",
+          "aten.cholesky_solve.default": "solve", "aten.linalg_cholesky_ex.default": "small",
+          "aten.linalg_lu_factor_ex.default": "small", "aten._linalg_det.default": "small",
+          "aten._linalg_slogdet.default": "small", "aten.linalg_solve_triangular.default": "small",
+          "aten.triangular_solve.default": "small"}
 
 
 def rnn_dims(name, ins):
@@ -435,9 +537,10 @@ WORKSPACE = {"aten.affine_grid_generator.default": _affine_grid_workspace,
              "reflop.gru_bidir.default": _rnn_workspace, "reflop.gru_bidir_backward.default": _rnn_workspace,
              "aten._cdist_forward.default": _cdist_workspace,
              "aten._cdist_backward.default": _cdist_backward_workspace,
-             "aten._pdist_backward.default": _pdist_backward_workspace}
+             "aten._pdist_backward.default": _pdist_backward_workspace,
+             **{name: _linalg_workspace(kind) for name, kind in LINALG.items()}}
 # Ops whose WORKSPACE entry already counts the copies they make of their inputs.
-COPIES_IN_WORKSPACE = frozenset(WORKSPACE) - {"aten.affine_grid_generator.default", "aten._pdist_backward.default"}
+COPIES_IN_WORKSPACE = frozenset(WORKSPACE) - {"aten.affine_grid_generator.default", "aten._pdist_backward.default"} - set(LINALG)
 
 
 def input_copy_bytes(ins) -> int:
@@ -513,6 +616,8 @@ def analyze(prog: Program, input_bytes: int = 0) -> None:
         ws = w(node, ins, outs, device_type) if w else 0
         if not is_view and node.op.name not in COPIES_IN_WORKSPACE:
             ws += input_copy_bytes(ins)
+        if device_type == "cuda" and node.op.name in CUBLAS:
+            ws += GEMM_WORKSPACE
         if relayouts(node, metas):
             # The executor's copies of outputs laid out other than V4 says,
             # made after the kernel has freed its workspace.

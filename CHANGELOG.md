@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- On a GPU, the peak-memory estimate (V5) counts what CUDA's math
+  libraries take besides a kernel's outputs: the 32 MiB workspace cuBLAS
+  takes for every matrix multiply (`mm`, `bmm`, `addmm`, `matmul`, linear
+  layers, the linalg ops), and cuSOLVER's workspaces and the temporaries of
+  `qr`, `svd`, `pinv`, `eigh`, `inv`, `matrix_exp` and the solves. They were
+  counted as nothing: a QR of a 4x4 matrix took 192 MiB (complex128: 768
+  MiB), one of a 1x262144 float32 matrix asked for 8 GiB, and a
+  `matrix_exp` of a 2048x2048 complex128 matrix took 800 MiB more than the
+  estimate. Such graphs got past the `--device-memory` quota and the check
+  against the GPU's size and then failed with out-of-memory while running;
+  now they are refused when registered, with the quota error or, when the
+  GPU is too small, the out-of-memory error. Estimates (and the peak `reflop usage` reports) grow by 32 MiB
+  for graphs that multiply matrices on a GPU. CPU sessions are unchanged
+  (ADR-113).
 - `reflop.synchronize()` waits for every request still in flight before it
   raises an earlier request's error, as `torch.cuda.synchronize()` does:
   whether it returns or raises, nothing is running on the server afterwards.

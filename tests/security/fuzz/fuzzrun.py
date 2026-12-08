@@ -34,7 +34,7 @@ import graphgen
 import torch
 from google.protobuf.message import DecodeError
 from graphgen import Case
-from reflop_worker import cost, wire
+from reflop_worker import wire
 from reflop_worker._pb import compute_pb2 as cpb
 from reflop_worker._pb import graph_pb2 as gpb
 from reflop_worker._pb import worker_pb2 as wpb
@@ -94,12 +94,11 @@ class DeviceBytes:
     which LiveBytes cannot see (BUGS #89 item 2). On the CPU there is no
     allocator counter to read, so only LiveBytes runs there."""
 
-    # The allocator rounds each block up to 512 bytes; a few blocks per node.
+    # The allocator rounds each block up to 512 bytes: a few blocks per node,
+    # and one per tensor the graph takes or returns (fused optimizers take
+    # lists of them). cuBLAS's 32 MiB workspace per GEMM call is V5's own to
+    # count (cost.CUBLAS).
     ROUNDING = 512 * 8
-    # PyTorch's cuBLAS takes a 32 MiB workspace from the allocator for each
-    # GEMM call and gives it back afterwards (torch 2.15), so one is held at
-    # a time. V5 counts it only for reflop's RNN natives (cost.GEMM_WORKSPACE).
-    GEMM = cost.GEMM_WORKSPACE
 
     def __init__(self, device: torch.device) -> None:
         self.device = device
@@ -117,8 +116,8 @@ class DeviceBytes:
         self.peak = torch.cuda.max_memory_allocated(self.device) - self.base
         return False
 
-    def slack(self, nodes: int) -> int:
-        return self.GEMM + self.ROUNDING * max(nodes, 1)
+    def slack(self, nodes: int, tensors: int = 0) -> int:
+        return self.ROUNDING * max(nodes, 1) + 512 * tensors
 
 
 def allowance(registered: cpb.GraphRegistered, ex: cpb.Execute) -> int:
@@ -211,7 +210,7 @@ def decode(frame: bytes):
 def run_frames(sess, frs: list[bytes]) -> list[str]:
     """Run decoded frames through the session; the findings, if any."""
     findings: list[str] = []
-    registered, nodes = None, 0
+    registered, nodes, tensors = None, 0, 0
     for fr in frs:
         try:
             env = decode(fr)
@@ -261,7 +260,9 @@ def run_frames(sess, frs: list[bytes]) -> list[str]:
         if which == "register_graph":
             if body != "graph_registered":
                 return [f"register answered {body}"]
-            registered, nodes = r.graph_registered, len(req.register_graph.graph.nodes)
+            g = req.register_graph.graph
+            registered, nodes = r.graph_registered, len(g.nodes)
+            tensors = len(g.inputs) + len(g.outputs)
         elif which == "execute":
             if body != "execute_result":
                 return [f"execute answered {body}"]
@@ -278,7 +279,7 @@ def run_frames(sess, frs: list[bytes]) -> list[str]:
             limit = registered.peak_memory_bytes + allowance(registered, req.execute)
             if meter.peak > limit:
                 findings.append(f"execute held {meter.peak} bytes; V5 computed {registered.peak_memory_bytes}")
-            if dmeter is not None and dmeter.peak > limit + dmeter.slack(nodes):
+            if dmeter is not None and dmeter.peak > limit + dmeter.slack(nodes, tensors):
                 findings.append(f"execute allocated {dmeter.peak} device bytes; V5 computed "
                                 f"{registered.peak_memory_bytes}")
             _free_stored(sess, req.execute)
