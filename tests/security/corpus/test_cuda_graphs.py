@@ -423,3 +423,39 @@ def test_a_different_dataset_each_time_is_never_recorded(keep, monkeypatch, tmp_
         assert torch.equal(decode(r.returned[1]), table[ys[idx]])
     assert n["replays"] == 0
     ok_after(sess)
+
+
+def test_a_written_intermediate_is_recorded(keep, monkeypatch):
+    # atan2.out writes a copy of its `out` (ADR-058). When `out` is a node
+    # output, not a graph input, capture had no input for the copy to stand
+    # for: it raised KeyError after setting the graph, left the program in
+    # CAPTURE, and every later execute of it failed with ERROR_INTERNAL.
+    # A written input (here a stored handle) must still be committed.
+    sess = gsess()
+    HO = b"\x03" * 16
+    g = graph(sess, [(F32, (4,)), (F32, (4,)), (F32, (4,))],
+              [("aten.mul.Scalar", [tin(0), gpb.Arg(f=2.0)]),
+               ("aten.atan2.out", [tin(0), tin(1), tnode(0)]),
+               ("aten.atan2.out", [tin(1), tin(0), tin(2)])],
+              [(F32, (4,))], outputs=[(1, 0)])
+    h = register(sess, g).graph_registered.graph_hash
+    n = _spy(monkeypatch)
+    sess.handles.put_new(HO, torch.zeros(4, device="cuda"))
+    b = torch.randn(4)
+    for k in range(12):
+        a = torch.randn(4)
+        old = sess.handles.get(HO)
+        was = old.clone()
+        ex = cpb.Execute(graph_hash=h)
+        ex.bindings.append(tensor_binding(a))
+        ex.bindings.append(tensor_binding(b))
+        ex.bindings.append(cpb.Binding(handle=HO))
+        ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_RETURN))
+        r = call(sess, cpb.Envelope(request_id=2, execute=ex))[0]
+        assert r.WhichOneof("body") == "execute_result", (k, r)
+        torch.testing.assert_close(decode(r.execute_result.returned[0]), torch.atan2(a, b))
+        torch.testing.assert_close(sess.handles.get(HO).cpu(), torch.atan2(b, a))
+        assert sess.handles.get(HO) is not old and torch.equal(old, was)
+    assert sess.graphs.e[h].graph is not None and n["replays"] >= 6
+    ok_after(sess)
+

@@ -425,6 +425,12 @@ class GraphCache:
                 with torch.cuda.graph(graph, stream=side, capture_error_mode="thread_local"):
                     x.nodes(plans, genv, scalars, moved)
                 torch.cuda.synchronize(dev)
+                # Which input each written copy stands for (writes.py). A
+                # kernel that wrote a node output, not an input (atan2.out
+                # into an intermediate, batch norm's running stats computed
+                # in the graph), has nothing to commit.
+                where = {id(t): i for i, t in list(static.items()) + list(stable.items())}
+                written = [(where[id(root)], c) for root, c in moved.values() if id(root) in where]
         except Exception as err:  # noqa: BLE001 - any failure: this program keeps the normal path
             e.release()
             e.tries = MAX_TRIES
@@ -438,12 +444,9 @@ class GraphCache:
             # Warm-up and capture must not advance the Guest's random streams.
             torch.set_rng_state(cpu_rng)
             torch.cuda.set_rng_state(cuda_rng, dev)
-        where = {}
-        for i, t in list(static.items()) + list(stable.items()):
-            where[id(t)] = i
         e.graph, e.static, e.stable = graph, static, stable
         e.outs = [genv[s] for s in out_slots]
-        e.moved = [(where[id(root)], c) for root, c in moved.values()]
+        e.moved = written
         torch.cuda.empty_cache()
         e.held = torch.cuda.memory_reserved(dev) - before
         _log(f"{prog.graph_hash[:4].hex()}: recorded {len(plans)} nodes, {len(changing)} inputs copied, "

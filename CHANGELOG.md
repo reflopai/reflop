@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- On a GPU worker, a captured step in which an operator writes into a value
+  the step computed (`torch.atan2(a, b, out=t)` with `t` from the same step,
+  or training-mode batch norm with running statistics computed in the step)
+  failed on every call from the moment the worker tried to record it as a
+  CUDA graph. Now it is recorded, and any failure while recording keeps the
+  step on the usual path (ADR-111).
+- An execute whose returned values together would not fit in one protocol
+  frame (`max_frame_bytes`, 64 MiB by default) is refused with
+  `ERROR_RESOURCE_LIMIT` before it runs. It used to run, rebind its handles
+  and advance the random streams, then fail with an internal error when the
+  result was sent. The Python client already stores and fetches large
+  results, so only Guests that speak the protocol directly could hit this
+  (ADR-111).
+
 - Rotating the release key works: during a rotation `RELEASE_SIGNERS` lists
   two keys, and `scripts/sign-release.sh` and the PyPI workflow now read
   both (they read nothing and refused to sign or upload). A test checks the

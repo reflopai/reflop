@@ -5022,3 +5022,45 @@ a redirect to http. Tests: `TestReleaseSignersExtraction`,
 `TestReleaseKeysInSync`, `download` package tests,
 `test_downloads_refuse_a_redirect_to_plain_http`,
 `tests/client/test_install_script.py`.
+
+## ADR-111: Worker execute edge cases: written intermediates in CUDA graphs, and results that must fit a frame
+
+**Context.** The 2026-12-03 code sweep found two ways an execute could fail
+after doing work. (F-6) Kernels that write to an argument run on a copy
+(ADR-058), and the executor records which tensor each copy stands for so
+that the commit can move handles to it. When the worker recorded a program
+as a CUDA graph (ADR-076), it mapped each of those tensors to a graph input,
+and raised `KeyError` for one that was a node output instead: `atan2.out`
+into an intermediate, or training-mode batch norm on running statistics
+computed in the program. The error escaped after the graph was set, left
+the program in the capture state, and every later execute of it failed with
+`ERROR_INTERNAL`. (F-7) E1 checked each returned output alone against
+`max_fetch_bytes` (16 GiB), but all returned outputs travel in one
+`ExecuteResult` frame of at most `max_frame_bytes` (64 MiB). A larger result
+passed E1, the graph ran and committed (handles rebound, random streams
+advanced), and sending the result then failed, so the Guest saw an error
+for an execute whose side effects had happened.
+
+**Decision.**
+
+- Capture maps written copies to inputs inside its `try`, and keeps only
+  those whose tensor is a graph input. A written node output has no handle
+  to move, so it needs no commit. Any failure while recording turns the
+  program's graph off for good; the program keeps the usual path.
+- E1 sums the bytes of every `KIND_RETURN` output, plus a bound on the
+  protobuf framing (64 bytes and 10 per dimension for each tensor, 4 KiB per
+  frame), and refuses the execute with `ERROR_RESOURCE_LIMIT` when the sum
+  exceeds `max_frame_bytes`, before anything runs. The client already
+  inlines at most a quarter of a frame and stores the rest
+  (`session._plan_returns`), so it never meets the refusal.
+
+**Alternatives.** Splitting a large result over several frames: it would
+change the protocol for a case the client already avoids by storing and
+fetching. Checking the frame size after the graph runs and before the
+commit: the graph would still run for nothing, and the worker would first
+build a host copy of every returned tensor, which V5 does not count.
+
+**Consequences.** A raw-protocol Guest gets a clear refusal and must use
+`KIND_STORE` and `Fetch` for results that do not fit. Tests:
+`test_a_written_intermediate_is_recorded` (`test_cuda_graphs.py`) and
+`test_return_frame.py`.

@@ -161,7 +161,8 @@ message OutputSpec {
     KIND_INVALID = 0;
     KIND_STORE = 1;    // store as a new handle
     KIND_REBIND = 2;   // replace the value of an existing handle (same meta)
-    KIND_RETURN = 3;   // send the value back to the client
+    KIND_RETURN = 3;   // send the value back to the client; all returns of an
+                       // execute share one ExecuteResult frame (ADR-111)
     KIND_DISCARD = 4;
   }
   Kind kind = 1;

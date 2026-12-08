@@ -352,6 +352,11 @@ def _is_default(spec, val) -> bool:
     return spec.has_default and type(val) is type(spec.default) and val == spec.default
 
 
+# Bounds on the protobuf framing around returned tensors (Executor.bind): per
+# TensorData its tags, length prefixes and dtype, plus a varint per dimension;
+# per frame the envelopes, request id and the result's counters.
+RETURN_ENTRY_BYTES, MAX_VARINT_BYTES, RESULT_FRAME_BYTES = 64, 10, 4096
+
 # Plan kinds (Executor.compile).
 SIMPLE, SIMPLE_MULTI, FULL = 0, 1, 2
 
@@ -436,6 +441,7 @@ class Executor:
                     raise binding_error(f"input {i}: dataset tensor does not match the graph")
                 env[i] = t
         seen = set()
+        returned = 0
         for o, spec in enumerate(ex.outputs):
             k = cpb.OutputSpec
             if spec.kind == k.KIND_STORE:
@@ -453,10 +459,19 @@ class Executor:
                 seen.add(spec.handle)
             elif spec.kind == k.KIND_RETURN:
                 dt, shape = prog.output_meta[o]
-                if dtypes.nbytes_checked(shape, dt, self.limits.max_tensor_numel) > self.limits.max_fetch_bytes:
+                n = dtypes.nbytes_checked(shape, dt, self.limits.max_tensor_numel)
+                if n > self.limits.max_fetch_bytes:
                     raise ReflopError(cpb.ERROR_RESOURCE_LIMIT, f"output {o} is too large to return", E1)
+                returned += n + RETURN_ENTRY_BYTES + MAX_VARINT_BYTES * len(shape)
             elif spec.kind != k.KIND_DISCARD:
                 raise binding_error(f"output {o}: unknown output kind")
+        # Every returned tensor goes back in the one ExecuteResult frame, which
+        # is built after the commit: a frame too large to send would fail an
+        # execute whose handles were already rebound.
+        limit = int(self.limits.max_frame_bytes)
+        if limit and returned + RESULT_FRAME_BYTES > limit:
+            raise ReflopError(cpb.ERROR_RESOURCE_LIMIT, f"returned outputs total about {returned} bytes, more than "
+                              f"one {limit}-byte frame holds; store them and fetch them instead", E1)
         # Counted here, or the commit would store some outputs and then fail (#25).
         new = sum(spec.kind == cpb.OutputSpec.KIND_STORE for spec in ex.outputs)
         if new and len(self.handles) + new > self.handles.max:

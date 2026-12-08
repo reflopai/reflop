@@ -550,7 +550,7 @@ Every stage fails closed with a structured error code. No device allocation happ
 | V4 Meta inference | Execute the graph on PyTorch `meta` tensors (or FakeTensor) to obtain every intermediate shape/dtype. Compare with client-declared output shapes. | Shape mismatch, broadcasting errors |
 | V5 Safety | Per-node cost functions → FLOP estimate; liveness analysis → peak memory estimate; check against **safety rails** (§9.6) and **optional quotas** (off by default) | Peak memory larger than physical device memory; output tensor that would breach the host-RAM floor |
 | *(registered)* | Cache the validated graph and execution plan under its server-computed hash | |
-| E1 Bindings (every execute) | Handles exist, belong to this identity/session, match declared shape/dtype; inline tensors within limits | Another identity's handle, shape mismatch |
+| E1 Bindings (every execute) | Handles exist, belong to this identity/session, match declared shape/dtype; inline tensors within limits; returned outputs together fit in one frame (ADR-111) | Another identity's handle, shape mismatch |
 | E2 Runtime checks (every execute) | `IDX` bounds checks, integer zero-divisor checks, `RESTRICTED` runtime predicates (e.g. `masked_scatter` source size) | Index −1 or ≥ size |
 | E3 Execute | Static op table dispatch with watchdog (if enabled) | — |
 
