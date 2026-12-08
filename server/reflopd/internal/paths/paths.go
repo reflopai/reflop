@@ -8,11 +8,11 @@ package paths
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
+	"syscall"
 )
 
 // Layout holds reflopd's directories.
@@ -100,17 +100,61 @@ func xdg(env, def string) string {
 	return def
 }
 
-// Ensure creates all directories with owner-only permissions.
+// Ensure creates all directories with owner-only permissions. A directory
+// that already exists must belong to the user running reflopd: the run
+// directory can fall back to a predictable name in the shared /tmp, where
+// another local user could create it first and then replace the sockets
+// and the pid file inside it.
 func (l Layout) Ensure() error {
 	for _, d := range []string{l.Config, l.State, l.Runtime, l.Run, l.Scratch, l.Identities(), l.Store(), l.Snapshots(), l.Audit()} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return err
 		}
-		if err := os.Chmod(d, 0o700); err != nil && !errors.Is(err, os.ErrPermission) {
+		if err := checkOwned(d, os.Geteuid()); err != nil {
+			return err
+		}
+		if err := os.Chmod(d, 0o700); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// checkOwned refuses a directory that another user owns. A symlink is
+// followed only when it also belongs to uid, so the Owner may link a
+// directory elsewhere but a link another user planted is refused.
+func checkOwned(dir string, uid int) error {
+	li, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if li.Mode()&os.ModeSymlink != 0 {
+		if owner, ok := fileUID(li); !ok || owner != uid {
+			return fmt.Errorf("%s is a symlink that belongs to uid %d, not to you (uid %d); remove it, or set "+
+				"XDG_RUNTIME_DIR (or a shorter REFLOP_HOME) if it is the run directory", dir, owner, uid)
+		}
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	if owner, ok := fileUID(fi); !ok || owner != uid {
+		return fmt.Errorf("%s belongs to uid %d, not to you (uid %d); reflopd will not use it. If it is the run "+
+			"directory under /tmp, another local user may have created it: set XDG_RUNTIME_DIR (or a shorter "+
+			"REFLOP_HOME), or remove it", dir, owner, uid)
+	}
+	return nil
+}
+
+func fileUID(fi os.FileInfo) (int, bool) {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return -1, false
+	}
+	return int(st.Uid), true
 }
 
 func (l Layout) Identities() string    { return filepath.Join(l.State, "identities") }

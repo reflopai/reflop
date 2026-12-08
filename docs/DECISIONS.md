@@ -4775,3 +4775,71 @@ critical path is loss.
 CPU with reflopd and the worker. Results with private details removed are
 committed under each study's `data/`; raw output stays in the gitignored
 `results/`. The README's chart now comes from the per-latency study.
+
+## ADR-107: reflopd's own directories, sockets and sandbox fail closed
+
+**Context.** The 2026-12-03 code sweep found gaps in how reflopd treats its
+own directories, sockets and sandbox. When the run directory
+path is too long for a Unix socket and `XDG_RUNTIME_DIR` is unset, reflopd
+uses `/tmp/reflop-<hash of the home path>`, a name another local user can
+predict. `paths.Ensure` accepted that directory even when someone else
+owned it, ignoring the `EPERM` from `chmod`; its owner could then replace
+`control.sock` and `bridge.sock` or point `reflopd.pid` somewhere else.
+Only the daemon checked who was on the other end of a socket (SO_PEERCRED);
+`reflopd status` and SSH pipe mode did not check the daemon (B-2). Smaller
+gaps in the same area (C-10): if Landlock confined the re-exec thread and
+the seccomp step then failed, reflopd went on with one confined thread and
+the rest unconfined; the daemon's seccomp denylist allowed `unshare`,
+`chroot` and `process_madvise`; a worker could print a sandbox report line
+after start-up and replace what reflopd recorded about its sandbox; one
+stderr line over 1 MiB stopped the reader; the worker's boot string passed
+its directory as a Go `%q` string, which is not a Python literal for every
+path; and a runtime download had no timeout at all.
+
+**Decision.**
+
+- `Ensure` checks every directory it creates or finds: it must be a
+  directory owned by the effective uid, and a symlink is followed only when
+  it belongs to that uid too. Anything else stops reflopd with a message
+  that names the directory and suggests `XDG_RUNTIME_DIR` or a shorter
+  `REFLOP_HOME`. `chmod` errors are no longer ignored.
+- `ControlClient` and `bridgeStdio` read SO_PEERCRED from the daemon's side
+  and refuse a process that runs as neither this uid nor root.
+- The pid file is written through `WriteFileAtomic` (temp file and rename),
+  so it never follows a link at its path.
+- `ReexecSandboxed` wraps an error that comes after Landlock or seccomp
+  already applied in `ErrPartlySandboxed`, and `reflopd serve` stops on it.
+  An error before either applied still only warns, as before, so hosts
+  without Landlock keep starting (Guest sessions are refused there anyway,
+  ADR-082).
+- The daemon's denylist adds `unshare`, `chroot` and `process_madvise`.
+  Workers get their namespaces from `clone(2)`, so nothing reflopd runs
+  needs them.
+- Only the first sandbox report on a worker's stderr counts. The helper
+  writes it before it executes Python on every path, so a later one can
+  only come from the worker; it is logged as output.
+- Stderr lines over 1 MiB are cut, marked `[line cut]`, and reading goes on.
+- The boot string passes the worker directory as hex and decodes it with
+  `os.fsdecode`, so every byte reaches `sys.path` unchanged.
+- A runtime download attempt that receives nothing (no response, or no
+  body bytes) for 60 seconds ends, and `fetch` retries it. There is still no
+  limit on the whole download, which is gigabytes on a slow link.
+
+**Alternatives.** A random `/tmp` directory recorded in the state
+directory would also stop another user from blocking the predictable name,
+but every client would have to read that record first, and SSH pipe mode
+already records the run directory in `authorized_keys` (ADR-092). Refusing
+the directory closes the hijack; another user can still keep reflopd from
+starting in that rare setup, and the message tells the Owner how to avoid
+the fallback. Refusing symlinks outright would break Owners who link
+`~/.local/share/reflop` to a larger disk. An overall download timeout would
+fail slow but working links.
+
+**Consequences.** A reflopd whose directories belong to another account,
+for example left behind by an earlier root run, now refuses to start and
+says which directory to fix. Tests: `TestCheckOwnedRefusesAnotherUsersDir`,
+`TestEnsureRefusesARootOwnedRunDir`, `TestClientsRefuseADaemonOfAnotherUser`,
+`TestDaemonFilterDeniesNamespaceSyscalls`,
+`TestReexecSandboxedReportsAPartialSandbox`,
+`TestReadStderrKeepsTheFirstReportAndLongLines`,
+`TestBootCodeKeepsTheWorkerDirExact`, `TestFetchOnceEndsAStalledDownload`.

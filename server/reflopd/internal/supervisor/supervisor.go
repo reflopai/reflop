@@ -7,6 +7,7 @@ package supervisor
 import (
 	"bufio"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -195,7 +196,7 @@ func SpawnWithFilter(ctx context.Context, spec Spec, filter func(pid int) ([]byt
 	self := "/proc/self/exe"
 	// -I: isolated mode (no environment, user site or cwd on sys.path). The
 	// worker package path is fixed by reflopd, never by a Guest.
-	boot := fmt.Sprintf("import sys; sys.path.insert(0, %q); from reflop_worker.main import main; main()", spec.WorkerDir)
+	boot := bootCode(spec.WorkerDir)
 	argv := []string{spec.Python, "-I", "-B", "-c", boot}
 	cfg := sandbox.ExecConfig{
 		Argv: argv,
@@ -380,13 +381,31 @@ func (w *Worker) failure(err error) error {
 	return fmt.Errorf("%w\nworker output:\n  %s", err, strings.Join(tail, "\n  "))
 }
 
+// bootCode is the worker's `python -c` program. The package directory goes
+// in as hex and is decoded with os.fsdecode, so any path reaches sys.path
+// byte for byte (Go's %q is not a Python literal for every string).
+func bootCode(workerDir string) string {
+	return fmt.Sprintf("import os, sys; sys.path.insert(0, os.fsdecode(bytes.fromhex(%q))); "+
+		"from reflop_worker.main import main; main()", hex.EncodeToString([]byte(workerDir)))
+}
+
+// maxStderrLine caps one stderr line; the rest of a longer line is dropped.
+const maxStderrLine = 1 << 20
+
+// readStderr logs the worker's stderr. Only the first sandbox report counts:
+// the helper writes it before it executes the worker, so a later line that
+// looks like a report came from the worker itself and is logged as output.
 func (w *Worker) readStderr(r *os.File, report chan<- sandbox.HelperReport) {
 	defer r.Close()
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64<<10), 1<<20)
-	for sc.Scan() {
-		line := sc.Text()
-		if rep, ok := sandbox.ParseReport(line); ok {
+	br := bufio.NewReaderSize(r, 64<<10)
+	seen := false
+	for {
+		line, err := readLine(br, maxStderrLine)
+		if err != nil && line == "" {
+			return
+		}
+		if rep, ok := sandbox.ParseReport(line); ok && !seen {
+			seen = true
 			select {
 			case report <- rep:
 			default:
@@ -397,15 +416,46 @@ func (w *Worker) readStderr(r *os.File, report chan<- sandbox.HelperReport) {
 			if rep.Error != "" {
 				w.Spec.Log("worker %s sandbox: %s", w.Spec.Name, rep.Error)
 			}
+		} else {
+			w.mu.Lock()
+			w.stderr = append(w.stderr, line)
+			if len(w.stderr) > 200 {
+				w.stderr = w.stderr[100:]
+			}
+			w.mu.Unlock()
+			w.Spec.Log("worker %s: %s", w.Spec.Name, line)
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// readLine reads one line without its line ending, keeping at most max
+// bytes of it; the rest of a longer line is read and dropped, so one long
+// line never stops the reader (which would leave the worker writing into a
+// closed pipe).
+func readLine(br *bufio.Reader, max int) (string, error) {
+	var buf []byte
+	cut := false
+	for {
+		frag, err := br.ReadSlice('\n')
+		if room := max - len(buf); room > 0 {
+			if len(frag) > room {
+				frag, cut = frag[:room], true
+			}
+			buf = append(buf, frag...)
+		} else if len(frag) > 0 {
+			cut = true
+		}
+		if err == bufio.ErrBufferFull {
 			continue
 		}
-		w.mu.Lock()
-		w.stderr = append(w.stderr, line)
-		if len(w.stderr) > 200 {
-			w.stderr = w.stderr[100:]
+		line := strings.TrimRight(string(buf), "\r\n")
+		if cut {
+			line += " [line cut]"
 		}
-		w.mu.Unlock()
-		w.Spec.Log("worker %s: %s", w.Spec.Name, line)
+		return line, err
 	}
 }
 

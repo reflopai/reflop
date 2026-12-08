@@ -3,6 +3,7 @@
 package sandbox
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -23,6 +24,8 @@ var daemonDeny = append([]int{
 	unix.SYS_ADJTIMEX, unix.SYS_QUOTACTL, unix.SYS_FANOTIFY_INIT, unix.SYS_SETNS, unix.SYS_FSOPEN,
 	unix.SYS_FSMOUNT, unix.SYS_MOVE_MOUNT, unix.SYS_OPEN_TREE, unix.SYS_FSPICK, unix.SYS_MOUNT_SETATTR,
 	unix.SYS_KCMP, unix.SYS_PIDFD_GETFD, unix.SYS_IO_URING_SETUP, unix.SYS_IO_URING_ENTER, unix.SYS_IO_URING_REGISTER,
+	// Workers get their namespaces from clone(2), never from unshare(2).
+	unix.SYS_UNSHARE, unix.SYS_CHROOT, unix.SYS_PROCESS_MADVISE,
 }, daemonArchDeny...)
 
 // DaemonFilter is a denylist filter for reflopd itself.
@@ -66,32 +69,45 @@ func InstallFilterSelf(f []unix.SockFilter) error {
 // DaemonSandboxEnv marks a reflopd that already sandboxed itself.
 const DaemonSandboxEnv = "REFLOP_DAEMON_SANDBOXED"
 
+// installDaemonFilter is InstallFilterSelf; tests replace it to fail.
+var installDaemonFilter = InstallFilterSelf
+
+// ErrPartlySandboxed marks a ReexecSandboxed error after Landlock or the
+// seccomp filter already applied to the calling thread: the process is then
+// half inside the sandbox (one thread confined, the rest not), and must not
+// go on serving.
+var ErrPartlySandboxed = errors.New("the daemon is only partly sandboxed")
+
 // ReexecSandboxed applies Landlock and the daemon seccomp filter on a
 // locked thread and re-executes the current binary with argv,
 // so that every thread of the daemon starts inside the sandbox (Landlock
-// before ABI 8 cannot restrict existing threads). It returns only on error.
+// before ABI 8 cannot restrict existing threads). It returns only on error;
+// an error that wraps ErrPartlySandboxed means the caller must stop.
 func ReexecSandboxed(rules []PathRule, bindPorts []uint16, argv []string) error {
 	runtime.LockOSThread()
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		return err
 	}
+	partly := func(err error) error { return err }
 	if LandlockABI() > 0 {
 		if _, err := restrictWithPorts(rules, bindPorts); err != nil {
 			return fmt.Errorf("landlock: %w", err)
 		}
+		partly = func(err error) error { return fmt.Errorf("%w: %w", ErrPartlySandboxed, err) }
 	}
 	if SeccompAvailable() {
 		f, _ := DaemonFilter()
-		if err := InstallFilterSelf(f); err != nil {
-			return fmt.Errorf("seccomp: %w", err)
+		if err := installDaemonFilter(f); err != nil {
+			return partly(fmt.Errorf("seccomp: %w", err))
 		}
+		partly = func(err error) error { return fmt.Errorf("%w: %w", ErrPartlySandboxed, err) }
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		return err
+		return partly(err)
 	}
 	env := append(os.Environ(), DaemonSandboxEnv+"=1")
-	return unix.Exec(exe, argv, env)
+	return partly(unix.Exec(exe, argv, env))
 }
 
 type netPortAttr struct {

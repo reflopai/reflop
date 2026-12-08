@@ -141,6 +141,11 @@ func runServe(f serveFlags) error {
 	}
 	if os.Getenv(sandbox.DaemonSandboxEnv) == "" && !f.noSandbox {
 		if err := sandbox.ReexecSandboxed(daemonRules(l), listenPorts(listen), serveArgv(f)); err != nil {
+			// Part of the sandbox may already apply to this thread only; a
+			// daemon half inside it is worse than none, so stop.
+			if errors.Is(err, sandbox.ErrPartlySandboxed) {
+				return fmt.Errorf("could not sandbox the daemon itself: %w (start with --no-self-sandbox to run without it)", err)
+			}
 			fmt.Fprintf(os.Stderr, "reflopd: could not sandbox the daemon itself: %v\n", err)
 		}
 	}
@@ -158,7 +163,10 @@ func runServe(f serveFlags) error {
 	if err := srv.Listen(); err != nil {
 		return err
 	}
-	os.WriteFile(l.PIDFile(), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600)
+	// Through a temp file and rename: never follows a link at the pid file's path.
+	if err := config.WriteFileAtomic(l.PIDFile(), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600); err != nil {
+		logger.Printf("pid file: %v", err)
+	}
 	defer os.Remove(l.PIDFile())
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)

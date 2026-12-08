@@ -25,6 +25,12 @@ func TestMain(m *testing.M) {
 	if os.Getenv(childEnv) == "1" {
 		os.Exit(seccompChild())
 	}
+	switch os.Getenv(daemonChildEnv) {
+	case "filter":
+		os.Exit(daemonFilterChild())
+	case "partly":
+		os.Exit(partlySandboxedChild())
+	}
 	os.Exit(m.Run())
 }
 

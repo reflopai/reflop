@@ -27,6 +27,7 @@ import (
 	goruntime "runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/reflopai/reflop/server"
@@ -456,7 +457,13 @@ func Remove(dir string) error {
 	return os.RemoveAll(dir)
 }
 
+// No overall timeout: a runtime archive is gigabytes on a slow link. A
+// download that stops is caught by fetchStall instead.
 var httpClient = &http.Client{Timeout: 0}
+
+// fetchStall ends one download attempt that has received nothing (no
+// response, or no body bytes) for this long; fetch then retries.
+var fetchStall = 60 * time.Second
 
 func fetch(ctx context.Context, a Artifact, dir string) error {
 	dst := filepath.Join(dir, a.SHA256)
@@ -496,6 +503,25 @@ func fetchOnce(ctx context.Context, url, part string) error {
 	}
 	defer f.Close()
 	off, _ := f.Seek(0, io.SeekEnd)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stalled := false
+	var mu sync.Mutex
+	watchdog := time.AfterFunc(fetchStall, func() {
+		mu.Lock()
+		stalled = true
+		mu.Unlock()
+		cancel()
+	})
+	defer watchdog.Stop()
+	wrap := func(err error) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if stalled && err != nil {
+			return fmt.Errorf("no data for %s: %w", fetchStall, err)
+		}
+		return err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
@@ -506,7 +532,7 @@ func fetchOnce(ctx context.Context, url, part string) error {
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return err
+		return wrap(err)
 	}
 	defer resp.Body.Close()
 	switch {
@@ -523,8 +549,22 @@ func fetchOnce(ctx context.Context, url, part string) error {
 	default:
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	_, err = io.Copy(f, resp.Body)
-	return err
+	_, err = io.Copy(f, &progressReader{r: resp.Body, onRead: func() { watchdog.Reset(fetchStall) }})
+	return wrap(err)
+}
+
+// progressReader calls onRead after every read that returned data.
+type progressReader struct {
+	r      io.Reader
+	onRead func()
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.onRead()
+	}
+	return n, err
 }
 
 func hashMatches(path, want string) (bool, string) {

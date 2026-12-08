@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- reflopd checks that each of its directories belongs to the account it runs
+  as, and stops with a message naming the directory when one does not. The
+  run directory can fall back to a predictable name under `/tmp` when the
+  home path is long and `XDG_RUNTIME_DIR` is unset; it used to be accepted
+  even when another local user had created it. `reflopd` commands and SSH
+  pipe mode refuse a socket served by another user, and the pid file is
+  written without following a link (ADR-107).
+- reflopd stops instead of serving when its own sandbox applied only in
+  part, and its seccomp denylist adds `unshare`, `chroot` and
+  `process_madvise`. Only a worker's first sandbox report counts, a stderr
+  line over 1 MiB no longer stops the reader, the worker directory reaches
+  Python unchanged, and a runtime download that receives nothing for 60
+  seconds is retried instead of hanging (ADR-107).
 - `benchmark/per-latency/` and `benchmark/overhead-breakdown/` (ADR-106):
   throughput against round-trip time (0 to 100 ms, through a delay proxy) and
   where a training step's extra time goes (network, reflopd, the client, the

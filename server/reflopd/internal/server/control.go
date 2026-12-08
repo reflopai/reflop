@@ -80,6 +80,28 @@ func peerIsOwner(c net.Conn) bool {
 	return ok && (uid == os.Getuid() || uid == 0)
 }
 
+// daemonPeerUID is peerUID; tests replace it to play another user's daemon.
+var daemonPeerUID = peerUID
+
+// daemonIsOwn checks SO_PEERCRED from the client side: the process behind
+// the control or bridge socket must run as this user (or root). Without it,
+// a local user who got hold of the run directory could answer as reflopd.
+func daemonIsOwn(c net.Conn) error {
+	uc, ok := c.(*net.UnixConn)
+	if !ok {
+		return errors.New("the reflopd socket is not a Unix socket")
+	}
+	uid, ok := daemonPeerUID(uc)
+	if !ok {
+		return errors.New("could not read the uid of the process behind the reflopd socket")
+	}
+	if uid != os.Geteuid() && uid != 0 {
+		return fmt.Errorf("the process behind the reflopd socket runs as uid %d, not as you (uid %d); "+
+			"refusing to talk to it", uid, os.Geteuid())
+	}
+	return nil
+}
+
 func (s *Server) acceptControl(ctx context.Context, ln net.Listener) {
 	for {
 		c, err := ln.Accept()
@@ -779,6 +801,9 @@ func ControlClient(layout paths.Layout, req ControlRequest, timeout time.Duratio
 		return ControlResponse{}, fmt.Errorf("reflopd is not running (%v)", err)
 	}
 	defer c.Close()
+	if err := daemonIsOwn(c); err != nil {
+		return ControlResponse{}, err
+	}
 	c.SetDeadline(time.Now().Add(timeout))
 	if err := json.NewEncoder(c).Encode(req); err != nil {
 		return ControlResponse{}, err
@@ -799,6 +824,9 @@ func bridgeStdio(layout paths.Layout, identityID string, stdin io.Reader, stdout
 		return fmt.Errorf("reflopd is not running on this host: %v", err)
 	}
 	defer c.Close()
+	if err := daemonIsOwn(c); err != nil {
+		return err
+	}
 	if _, err := fmt.Fprintf(c, "reflop-bridge 1 %s\n", identityID); err != nil {
 		return err
 	}

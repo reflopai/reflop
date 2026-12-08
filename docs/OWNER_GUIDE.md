@@ -509,7 +509,7 @@ Guests see their own lifetime totals with `reflop usage` (and a summary in
 | `~/.local/share/reflop/runtime/` | pinned runtimes and the worker package, read-only |
 | `~/.local/share/reflop/audit/` | audit log, one JSON-lines file per day |
 | `~/.cache/reflop/scratch/` | per-session scratch, deleted when a session ends |
-| `$XDG_RUNTIME_DIR/reflop/` | control socket and SSH bridge socket (owner-only) |
+| `$XDG_RUNTIME_DIR/reflop/` | control socket and SSH bridge socket (owner-only; reflopd refuses one another user owns) |
 
 Level 1 uses `/etc/reflop`, `/var/lib/reflop` and `/run/reflop`. Guests never
 name a path; every location is chosen by reflopd.
@@ -679,4 +679,6 @@ if something is unsafe.
 | a Guest's `reflop pair` fails with `invalid, expired or already used invite` | the Guest is not told which, on purpose. The daemon log (`journalctl --user -u reflopd`) and `reflopd audit` (event `pair_failed`, field `reason`) say it: expired (and when), already used (any earlier attempt uses an invite up, even a failed one), unknown to this server, or a wrong secret. Make a new invite with `reflopd invite` |
 | `reflop pair` on the Guest says the invite expired although you made it recently | the message shows the invite's expiry and the Guest's clock, both in UTC. If the Guest's clock is wrong, the Guest has to fix it; compare `date -u` on both machines |
 | `another reflopd is already running` | `reflopd status`, then `reflopd stop` |
+| `... belongs to uid N, not to you (uid M); reflopd will not use it` | one of reflopd's directories belongs to another account. If it is your own leftover (for example from running reflopd as root), `chown` it back. If it is a `/tmp/reflop-...` run directory you did not make, another user created it first: set `XDG_RUNTIME_DIR` (or use a shorter `REFLOP_HOME`) and remove it. Clients refuse a daemon socket served by another user for the same reason |
+| `the daemon is only partly sandboxed` | reflopd confined itself only in part and stopped instead of serving that way. Run `reflopd doctor`; `--no-self-sandbox` starts it without its own sandbox |
 | CUDA errors after a driver update | `reflopd selftest`; if the variant changed, `reflopd runtime install` |
