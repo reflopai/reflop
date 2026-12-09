@@ -239,8 +239,9 @@ is sent.
   once per epoch or per logging interval, in a `reflop.metrics` module that mirrors the common metric APIs.
 - The server pushes the values a step's request asked for as soon as they exist, rather than waiting for a fetch
   request, so a deferred value usually arrives before anyone looks at it.
-- The sync tracer from phase 0, shipped as a diagnostic (`reflop doctor --syncs` or an environment variable):
-  for every blocking read, the line that caused it and what it cost, with the non-blocking alternative.
+- The sync tracer from phase 0, shipped as a diagnostic: for every blocking read, the line that caused it and
+  what it cost, with the non-blocking alternative. **Shipped** as `reflop.trace_syncs()` and
+  `REFLOP_TRACE_SYNCS=1` (ADR-115), with the Guest guide's "Round trips" section.
 
 **Gain.** Explicit reads stop being bubbles in code that uses the integrations, without changing its structure.
 Together with R1 or R3 it covers the most common loop: log the loss every step.

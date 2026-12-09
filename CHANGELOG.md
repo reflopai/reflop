@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `reflop.trace_syncs()` and `REFLOP_TRACE_SYNCS=1` show where a program
+  waits for the server. For each place that waits, the report gives the
+  round trips, the time spent waiting, the line and library call that made
+  the wait, and how to avoid it when that is known. The Guest guide has a
+  new "Round trips" section with the common waits in real training code
+  and the setting or rewrite that removes each (ADR-115).
+- `torch.distributions` checks its arguments and samples in one round trip
+  instead of two, and uploads nothing: `torch._is_all_true` and
+  `torch._is_any_true` run on the server. They used to run on the client,
+  which fetched the mask, uploaded the result and fetched it again
+  (ADR-115).
 - On a GPU, `torch.aminmax` over the whole tensor with `keepdim=True`
   returns results that keep every dim as 1, as on the CPU. The worker
   refused its own output with an internal error, because CUDA's kernel

@@ -216,6 +216,46 @@ same steps kept 33–89%. A model keeps half its loopback speed when the round
 trip reaches (steps between reads) × (its step time), so read rarely, or late
 with `fetch_async`.
 
+### Round trips
+
+Your program waits for the server only when it needs an answer. Each such wait
+is a round trip: a step that waits B times takes its time on a loopback
+connection plus B × the round trip. Libraries make reads you never wrote, so
+B is often higher than the `.item()` calls in your own code suggest.
+
+To see where your program waits, trace it:
+
+```python
+with reflop.trace_syncs():
+    for _ in range(20):
+        train_step()
+```
+
+When the block ends, a report goes to stderr. For each place that waits, it
+gives the round trips, the time spent waiting, the line and library call that
+made the wait, and the change that avoids it when one is known.
+`REFLOP_TRACE_SYNCS=1 python train.py` traces the whole program and reports at
+exit. Divide by your number of steps for B. The count is the same with an
+in-process session (`reflop.device(local="cpu")`), so you can find the waits
+without a server. Only the time waited depends on the network.
+
+The common round trips, as measured on reFLOP 0.7.1 with real training code,
+and how to avoid each. Every change here gives the same results:
+
+| Where | Round trips | Avoid it with |
+|---|---|---|
+| `loss.item()`, accuracy counters, `float(t)` in your loop | 1 per read | `reflop.fetch_async` read a few steps later. Or keep counters on the device (`correct += (pred == y).sum()`) and read them once per logging interval |
+| `reflop.fetch_async(t).result()` one step later | about half a round trip per step at 50 ms | read it at least (round trip / step time) steps after starting it |
+| `GradScaler` with float16 and a non-fused optimizer | 1 per step | a fused optimizer (`AdamW(fused=True)`, `SGD(fused=True)`): reFLOP's fused kernels take `found_inf` on the server. With bfloat16, no `GradScaler` is needed |
+| Hugging Face `Trainer` defaults | 3.2 per step | `TrainingArguments(logging_nan_inf_filter=False)`: 1.2 per step (its NaN filter reads the loss twice per micro-batch) |
+| `torch.distributions` | 1 per distribution and per `log_prob`, `sample` check | `validate_args=False`, `torch.distributions.Distribution.set_default_validate_args(False)`, or `python -O` |
+| Lightning `self.log(..., prog_bar=True)` every step | 2 per step | log per-step values without `prog_bar` |
+| boolean-mask indexing (`logits[mask]`), `torch.nonzero` | 2 or 3 per use | `ignore_index` in the loss, or `torch.where` weights instead of selecting |
+| `clip_grad_norm_(error_if_nonfinite=True)`, `ReduceLROnPlateau.step(loss)` | 1 per call | the `clip_grad_norm_` default; call the scheduler once per epoch |
+
+`clip_grad_norm_` with its defaults, LR schedulers other than
+`ReduceLROnPlateau`, and moving batches to the device never wait.
+
 ### Large eager models and Python's garbage collector
 
 An eager step makes Python objects for every operation it records, and they
@@ -1176,6 +1216,10 @@ program's pid. `kill -USR1 <pid>` from another terminal, or `Ctrl-\` in this one
 prints the Python stack of every thread and lets the program go on. Without
 `REFLOP_DEBUG`, SIGUSR1 is left to your program. Ctrl-C reaches the program,
 which prints its traceback before reFLOP exits.
+
+**Steps are much slower than the GPU should take.** Run the program with
+`REFLOP_TRACE_SYNCS=1`. At exit it lists each place that waited for the
+server and how to avoid the wait (see [Round trips](#round-trips)).
 
 **The connection fails.** Errors in SSH pipe mode end with what ssh said, for
 example `(ssh: me@gpu: Permission denied (publickey).)`. That text comes
