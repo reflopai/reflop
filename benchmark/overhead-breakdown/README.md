@@ -86,7 +86,7 @@ Worker categories (the replay rung):
 | encode and send | answers serialized | decode and encode |
 | aten | each node's PyTorch call (`OpOverload._op`) | PyTorch execution |
 | natives | reFLOP's native ops (`natives.call`: fused RNN layers, attention) | PyTorch execution |
-| graph replay | a CUDA graph replay, its input copies and output clones | PyTorch execution |
+| graph replay | a CUDA graph replay, its input copies and output copies | PyTorch execution |
 | fetch | a read: waiting for the GPU, the copy back | PyTorch execution |
 
 "Worker: PyTorch execution vs native" is what the worker spends running the model (aten + natives + graph replay
