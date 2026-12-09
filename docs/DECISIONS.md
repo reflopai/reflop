@@ -5472,3 +5472,10 @@ native optimizer (Guest guide, "Numerics"). Tests:
 and `clip_grad_norm_` record, every built-in optimizer's default step
 against native PyTorch's foreach step on the session's device bit for bit
 with no client fallback, and `_foreach_copy_`).
+
+The live suite's a15 reference (`reference_train.py`) forced the
+single-tensor code, to match reFLOP before this change. It asks for foreach
+now (`reflop_optimizer`), so it keeps matching reFLOP; a15's plain momentum
+SGD gave the same results either way, but Nesterov SGD leaves another
+`.grad` behind. `tests/benchmark/test_live_suite.py` holds the reference to
+reFLOP for eight optimizers on the CPU.

@@ -13,6 +13,9 @@
   they differed in the last bits. `torch._foreach_copy_`, which Rprop's
   foreach step uses, runs as one copy per tensor on the server instead of on
   your CPU (ADR-118).
+- The live suite's native reference for a15 runs optimizers with foreach,
+  as reFLOP now does (ADR-118). It still forced the single-tensor code,
+  which a15's momentum SGD did not notice but Nesterov SGD would.
 - The per-latency study was run again on 0.7.3, and the README's chart, the
   study's graphs and the Guest guide's latency numbers now come from that run.
   Captured steps on loopback take up to 28% less time than in 0.7.1 (MLP 0.23 to

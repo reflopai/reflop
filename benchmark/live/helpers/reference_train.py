@@ -38,6 +38,18 @@ def without_cudnn(model):
     return model
 
 
+def reflop_optimizer(params, kind: str):
+    """The optimizer as reFLOP runs it. reFLOP's tensors take PyTorch's multi-tensor (foreach) code when foreach is
+    left to PyTorch (ADR-118), as CUDA tensors do; on the CPU, PyTorch picks the single-tensor code instead. The two
+    can round differently and leave different .grad behind (foreach SGD with Nesterov adds momentum into it), so
+    the reference asks for foreach where the optimizer leaves the choice open."""
+    opt = wl.optimizer(params, kind)
+    for g in opt.param_groups:
+        if g.get("foreach") is None and not g.get("fused"):
+            g["foreach"] = True
+    return opt
+
+
 def main():
     d = Path(sys.argv[1])
     req = json.loads((d / "request.json").read_text())
@@ -50,12 +62,7 @@ def main():
     model = model.to(dev)
     if dev.type == "cuda":
         without_cudnn(model)
-    opt = wl.optimizer(model.parameters(), req["optimizer"])
-    # PyTorch's optimizers use their multi-tensor (foreach) code on CUDA and the single-tensor code for reFLOP's
-    # tensors; the two leave different .grad behind (foreach SGD with Nesterov adds momentum into it).
-    for g in opt.param_groups:
-        if g.get("foreach") is None and not g.get("fused"):
-            g["foreach"] = False
+    opt = reflop_optimizer(model.parameters(), req["optimizer"])
     step = wl.make_step(model, opt, w.loss)
     losses = [step(x.to(dev), y.to(dev)).item() for x, y in inp["batches"]]
     torch.save({"losses": losses,
