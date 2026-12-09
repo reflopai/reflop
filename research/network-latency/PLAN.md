@@ -185,7 +185,9 @@ they share, and the alternative to it is to keep adding special cases. Beyond re
 ~0.5 ms request floor from tiny steps (GH#106: the worker runs an MLP step in 0.15-0.19 ms, the Guest sees
 0.50-0.62 ms, so about 3x of room) and lets a whole loop body be one CUDA graph launch per iteration with no
 Python between iterations. It is also what detached jobs ([`research/detached-jobs`](../detached-jobs/PLAN.md))
-are built on.
+are built on. (2026-12-09: GH#106 is closed. The ~0.5 ms was mostly the benchmark's own sync, one round trip per 20 steps,
+plus the worker's CPU per execute, about 0.2 ms for the MLP, which ADR-117 halved. Measured from a Mac Guest at
+a 5.8 ms round trip, 500 steps per sync ran at 0.22 ms per step, the loopback figure.)
 
 ### R3. Speculative run-ahead: keep the GPU busy through the bubble
 

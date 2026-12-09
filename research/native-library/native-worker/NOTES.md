@@ -15,7 +15,7 @@ recommended:
 | The LSTM gap (point 5 of section 3) | Addressed differently: one node per recurrent layer, ADR-077 and ADR-078 (0.6.1) |
 | The `complex32` fuzz finding | Fixed (CHANGELOG, `complex32` entry) |
 | Step C: C++ executor over libtorch (PLAN M8) | Open. Conditional on what is left after A and B |
-| Step D: AOT fused kernels | Open, case by case: the "signed kernel packs" of the plan's section 4 |
+| Step D: AOT fused kernels | Open, case by case: the "signed kernel packs" of the plan's sections 4 and 13 (2026-12-09: the measured target is the recurrent layers; spike X5) |
 | Full runtime (own kernels, no ATen) | Not recommended (section 2). Decision 2 of the plan (the opset) decides whether it comes back |
 
 Nothing here is decided beyond what shipped; an ADR is needed before any of the open items is built.
