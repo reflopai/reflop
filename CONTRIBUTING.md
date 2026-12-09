@@ -39,7 +39,9 @@ would make a probe skip or pass without testing the sandbox is a failure. See
   one change: the `opset.yaml` entry with a new id, a validator for any `IDX`,
   `ALLOC`, `RESTRICTED` or `DDS` flag, a cost function, a conformance test, a
   security test for each flag, and `python codegen/gen.py`. CI checks that
-  generated files are current.
+  generated files are current. A change to `proto/reflop/v1` also needs
+  `python codegen/gen.py` after `codegen/gen_proto.sh`: it regenerates the
+  worker's frame checks (`wire_generated.py`, ADR-117).
 - Op ids are permanent; never reuse one.
 - Never cache a per-execute check
   ([rule R7](docs/PLAN.md#0-agent-working-rules)). Caching structural
@@ -101,7 +103,7 @@ issue or pull request; follow [SECURITY.md](SECURITY.md) first.
 
 | Path | What |
 |---|---|
-| `proto/reflop/v1/` | wire protocol; `codegen/gen_proto.sh` regenerates Go and Python code |
+| `proto/reflop/v1/` | wire protocol; `codegen/gen_proto.sh` regenerates Go and Python code, then `codegen/gen.py` the worker's frame checks |
 | `opset/v1/opset.yaml` | the operator whitelist; `codegen/gen.py` generates the tables |
 | `server/reflopd/internal/runtime/lock.json` | the pinned compute runtime; `codegen/lock_runtime.py` regenerates it (needs `uv` and the `gh` CLI, which verifies the CPython build's attestation) and prints the changed pins to review |
 | `server/reflopd/` | the Go daemon |

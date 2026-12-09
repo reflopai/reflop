@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The worker spends less CPU time on each step. It checks every request
+  for unknown fields and enum values (invariant I11) with code generated
+  per message type, which never copies tensor data: 143 µs instead of 664
+  for a ResNet-18 step's request, about 1 µs instead of 21 ms for a 64 MiB
+  upload chunk. A step replayed as a CUDA graph copies its inputs in and its
+  outputs out with one launch each, instead of one per tensor. Measured in
+  the worker alone, a captured step takes 49 % less time for a small MLP,
+  34 % less for attention, 25 % for LoRA, and 13 % for a CNN and ResNet-18.
+  What the worker accepts and refuses does not change (ADR-117).
 - Uploads and fetches copy tensor data fewer times on the Guest, and a large
   upload hashes its bytes while it sends them. A 256 MiB upload takes 144 ms
   of client CPU instead of 290 ms, and a fetch 125 ms instead of 186 ms. Over

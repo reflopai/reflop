@@ -202,8 +202,7 @@ def decode(frame: bytes):
     """What the worker's control loop does with a frame (wire.Channel.recv)."""
     msg = wpb.WorkerEnvelope()
     msg.ParseFromString(frame)
-    wire.check_no_unknown(msg)
-    wire.check_enums(msg)
+    wire.check_frame(msg)
     return msg
 
 

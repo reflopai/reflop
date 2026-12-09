@@ -9,56 +9,42 @@ import threading
 
 from google.protobuf.message import Message
 
+from . import wire_generated
 from ._pb import worker_pb2
-
-
-def _repeated(fd) -> bool:
-    """FieldDescriptor.label is gone in protobuf 7; is_repeated is newer."""
-    if hasattr(fd, "is_repeated"):
-        return bool(fd.is_repeated)
-    return fd.label == fd.LABEL_REPEATED
 
 _HDR = struct.Struct(">I")
 
 
-class ProtocolError(Exception):
-    pass
+# One class for every frame error: the generated checks raise it.
+ProtocolError = wire_generated.ProtocolError
+
+
+def _check(msg: Message, unknown: bool, enums: bool) -> None:
+    """The generated check of msg's type (wire_generated.py, ADR-117): it
+    reads only message and enum fields, each by a literal attribute (I2),
+    so a frame's tensor data is never copied into Python."""
+    f = wire_generated.CHECKS.get(type(msg))
+    if f is None:
+        raise ProtocolError(f"no frame check for {msg.DESCRIPTOR.full_name}")
+    f(msg, unknown, enums)
+
+
+def check_frame(msg: Message) -> None:
+    """Invariant I11 for a decoded frame: no unknown field and no undeclared
+    enum value anywhere in the tree, in one pass."""
+    _check(msg, True, True)
 
 
 def check_no_unknown(msg: Message) -> None:
     """Reject unknown fields anywhere in the tree (invariant I11)."""
-    from google.protobuf import unknown_fields
-
-    if len(unknown_fields.UnknownFieldSet(msg)) > 0:
-        raise ProtocolError(f"unknown fields in {msg.DESCRIPTOR.full_name}")
-    for fd, value in msg.ListFields():
-        if fd.message_type is None:
-            continue
-        if _repeated(fd):
-            if fd.message_type.GetOptions().map_entry:
-                continue
-            for v in value:
-                check_no_unknown(v)
-        else:
-            check_no_unknown(value)
+    _check(msg, True, False)
 
 
 def check_enums(msg: Message) -> None:
-    """Reject enum values not declared in their enum (open proto3 enums)."""
-    for fd, value in msg.ListFields():
-        if fd.enum_type is not None:
-            vals = value if _repeated(fd) else [value]
-            for v in vals:
-                if v not in fd.enum_type.values_by_number:
-                    raise ProtocolError(f"unknown enum value {v} for {fd.full_name}")
-        elif fd.message_type is not None:
-            if _repeated(fd):
-                if fd.message_type.GetOptions().map_entry:
-                    continue
-                for v in value:
-                    check_enums(v)
-            else:
-                check_enums(value)
+    """Reject enum values not declared in their enum (open proto3 enums).
+    An unset enum field reads as its default, which proto3 requires to be
+    declared, so the checks read every enum field."""
+    _check(msg, False, True)
 
 
 class Channel:
@@ -88,8 +74,7 @@ class Channel:
             raise ProtocolError(f"frame of {n} bytes exceeds limit {self.max_frame}")
         msg = worker_pb2.WorkerEnvelope()
         msg.ParseFromString(self._read_exact(n))
-        check_no_unknown(msg)
-        check_enums(msg)
+        check_frame(msg)
         return msg
 
     def send(self, msg: Message) -> None:

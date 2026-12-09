@@ -730,7 +730,10 @@ network), so the parts add up to the whole loss:
 - **The server's checks cost time only on small steps.** Validating each
   request cost 0.04–0.48 ms per captured step for MLP, CNN, LoRA and
   ResNet-18; for models that keep the GPU busy it runs while the GPU works
-  and costs nothing.
+  and costs nothing. Since that run the worker checks requests about four
+  times faster and copies a CUDA graph's inputs and outputs in one launch
+  each. Measured in the worker alone, a captured MLP step takes half the
+  time, and LoRA, CNN and ResNet-18 steps 13–25 % less (ADR-117).
 - **Some captured steps beat native PyTorch on the server.** A step replayed as
   a [CUDA graph](#cuda-graphs-on-the-server) launches its kernels for less
   than eager PyTorch does (MLP, CNN, LoRA).

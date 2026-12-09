@@ -85,7 +85,8 @@ def _log(msg: str) -> None:
 
 class Entry:
     __slots__ = ("state", "count", "scalars", "inputs", "same", "tries", "misses", "graph", "static", "stable",
-                 "outs", "moved", "times", "held", "ranges", "queued")
+                 "outs", "moved", "times", "held", "ranges", "queued", "copy_in", "copy_dst", "uniq", "out_ref",
+                 "moved_ref")
 
     def __init__(self) -> None:
         self.state = COUNT
@@ -104,10 +105,17 @@ class Entry:
         self.held = 0
         self.ranges: dict = {}
         self.queued: list = []            # per timed normal execute: host time to queue it / its time
+        # The copies around a replay, worked out at the capture (replay):
+        self.copy_in: list = []           # input indexes copied into the graph's buffers
+        self.copy_dst: list = []          # those buffers, in the same order
+        self.uniq: list = []              # the graph's tensors copied out, each once
+        self.out_ref: list = []           # per program output: an index into uniq, or (the input it passes through,)
+        self.moved_ref: list = []         # per written copy: (input index, an index into uniq or (input,))
 
     def release(self) -> None:
         self.graph = None
         self.static, self.stable, self.outs, self.moved = {}, {}, [], []
+        self.copy_in, self.copy_dst, self.uniq, self.out_ref, self.moved_ref = [], [], [], [], []
 
 
 class GraphCache:
@@ -447,6 +455,26 @@ class GraphCache:
         e.graph, e.static, e.stable = graph, static, stable
         e.outs = [genv[s] for s in out_slots]
         e.moved = written
+        e.copy_in = list(static)
+        e.copy_dst = [static[i] for i in e.copy_in]
+        # Which graph tensors a replay copies out of the pool: each once,
+        # however many outputs or written copies it is. An input passed
+        # through is immutable and not copied.
+        stable_ids = {id(t) for t in stable.values()}
+        uniq, pos = [], {}
+
+        def ref(t):
+            if id(t) in stable_ids:
+                return (t,)
+            k = pos.get(id(t))
+            if k is None:
+                k = pos[id(t)] = len(uniq)
+                uniq.append(t)
+            return k
+
+        e.out_ref = [ref(t) for t in e.outs]
+        e.moved_ref = [(i, ref(t)) for i, t in written]
+        e.uniq = uniq
         torch.cuda.empty_cache()
         e.held = torch.cuda.memory_reserved(dev) - before
         _log(f"{prog.graph_hash[:4].hex()}: recorded {len(plans)} nodes, {len(changing)} inputs copied, "
@@ -460,24 +488,20 @@ class GraphCache:
             return None
         t0 = time.perf_counter()
         with torch.inference_mode():
-            for i, st in e.static.items():
-                st.copy_(env[i])
+            # One launch for all the input copies and one for all the output
+            # copies: empty_like keeps a dense tensor's strides as clone()
+            # does (clone is empty_like and copy_), and the output copies
+            # are new tensors, as clone()'s were.
+            if e.copy_in:
+                torch._foreach_copy_(e.copy_dst, [env[i] for i in e.copy_in])
             e.graph.replay()
-            copies: dict = {}
-            stable_ids = {id(t) for t in e.stable.values()}
-
-            def out(t):
-                if id(t) in stable_ids:
-                    return t  # an input passed through: immutable, no copy
-                c = copies.get(id(t))
-                if c is None:
-                    c = copies[id(t)] = t.clone()
-                return c
-
-            outs = [out(t) for t in e.outs]
+            news = [torch.empty_like(t) for t in e.uniq]
+            if news:
+                torch._foreach_copy_(news, e.uniq)
+            outs = [r[0] if type(r) is tuple else news[r] for r in e.out_ref]
             moved = {}
-            for i, t in e.moved:
-                c = out(t)
+            for i, r in e.moved_ref:
+                c = r[0] if type(r) is tuple else news[r]
                 moved[id(c)] = [env[i], c]
         _plans, _nslots, out_slots = prog._compiled
         for k, s in enumerate(out_slots):

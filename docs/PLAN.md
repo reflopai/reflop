@@ -1088,7 +1088,7 @@ reflop/
 ├── pkg/                       # Go shared by reflopd and libreflop: reflopv1, wire, opset, sshhost
 ├── server/
 │   ├── reflopd/               # Go: cmd/reflopd, internal/{auth,sshpipe,server,store,rails,usage,supervisor,sandbox,cgroup,runtime,gpu,audit,config,selfupdate,cli,…}
-│   └── worker/reflop_worker/  # Python: main, wire, graph, meta, cost, execute, handles, validators, natives, datasets, safetensors, sandbox, ops_generated
+│   └── worker/reflop_worker/  # Python: main, wire, graph, meta, cost, execute, handles, validators, natives, datasets, safetensors, sandbox, ops_generated, wire_generated
 ├── client/python/reflop/      # device, tensor (RemoteTensor), trace, capture, decomp, optim, natives, _placement, shim, client, data/, cli/, update
 ├── clib/                      # M7: libreflop (Go c-shared, ADR-017) + C and C++ headers
 ├── scripts/sign-release.sh    # offline release signing
