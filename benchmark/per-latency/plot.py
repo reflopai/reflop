@@ -164,17 +164,37 @@ THEMES = {
 ACCENT = "#ff5a1f"
 
 
-def readme_html(cells, rows, kicker: str, theme: str) -> str:
+README_TITLE = "Share of native CUDA speed kept, by round trip"
+README_FOOT = ("Owner RTX 5070 · batch 32 · data already on the GPU · reflop.capture on · loss read every 20 steps\n"
+               "Guest and Owner on one machine; round trip added by a delay proxy")
+
+
+def chart_height(n_rows: int, foot: str) -> int:
+    """The page height readme_html lays out for n_rows rows and the footer's lines (550 for the README chart)."""
+    return 145 + 38 * (n_rows - 1) + 43 + 45 + 19 * foot.count("\n") + 32
+
+
+def readme_html(cells, rows, kicker: str, theme: str, *, rtts=None, labels=None, title: str = README_TITLE,
+                foot: str = README_FOOT, col0: int = 135, col_step: int = 175) -> str:
+    """The chart as a page: rows x round trips of retained %, bars past README_HIGH in the accent colour.
+
+    Defaults draw the README's chart; benchmark/llm-lora/plot.py passes its own rows, labels, title and footer
+    (labels longer than the README's need a larger col0)."""
     t = THEMES[theme]
-    col_x = [135 + 175 * i for i in range(len(README_RTTS))]
+    rtts = rtts or README_RTTS
+    labels = labels or README_LABEL
+    col_x = [col0 + col_step * i for i in range(len(rtts))]
+    legend_top = 145 + 38 * (len(rows) - 1) + 43
+    foot_top = legend_top + 45
+    height = chart_height(len(rows), foot)
     parts = []
-    for i, rtt in enumerate(README_RTTS):
+    for i, rtt in enumerate(rtts):
         note = '<span class="note">about a LAN</span>' if rtt == 5 else ""
         parts.append(f'<div class="head" style="left:{col_x[i]}px">{rtt} ms{note}</div>')
     for row, w in enumerate(rows):
         y = 145 + 38 * row
-        parts.append(f'<div class="label" style="top:{y}px">{html.escape(README_LABEL[w])}</div>')
-        for i, rtt in enumerate(README_RTTS):
+        parts.append(f'<div class="label" style="top:{y}px">{html.escape(labels[w])}</div>')
+        for i, rtt in enumerate(rtts):
             v = cells[(w, rtt)]
             hot = v >= README_HIGH
             color = ACCENT if hot else t["fill"]
@@ -189,7 +209,7 @@ def readme_html(cells, rows, kicker: str, theme: str) -> str:
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&display=block" rel="stylesheet">
 <style>
 html, body {{ margin: 0; background: transparent; }}
-body {{ position: relative; width: 840px; height: 550px; overflow: hidden; color: {t["ink"]};
+body {{ position: relative; width: 840px; height: {height}px; overflow: hidden; color: {t["ink"]};
         font-family: "Space Grotesk", sans-serif; -webkit-font-smoothing: antialiased; }}
 .mono {{ font-family: "JetBrains Mono", monospace; }}
 .kicker {{ position: absolute; left: 40px; top: 32.5px; font: 400 13px/1 "JetBrains Mono", monospace;
@@ -199,7 +219,7 @@ body {{ position: relative; width: 840px; height: 550px; overflow: hidden; color
 .head {{ position: absolute; top: 112px; font-weight: 600; font-size: 17px; line-height: 1; }}
 .note {{ font: 400 10px/1 "JetBrains Mono", monospace; letter-spacing: 0.3px; color: {t["muted"]};
          margin-left: 6px; }}
-.label {{ position: absolute; right: {840 - 123}px; height: 20px; line-height: 20px; font-weight: 500;
+.label {{ position: absolute; right: {840 - col0 + 12}px; height: 20px; line-height: 20px; font-weight: 500;
           font-size: 15.3px; white-space: nowrap; }}
 .track {{ position: absolute; width: 109px; height: 20px; border-radius: 3px; background: {t["track"]};
           overflow: hidden; }}
@@ -207,21 +227,20 @@ body {{ position: relative; width: 840px; height: 550px; overflow: hidden; color
 .value {{ position: absolute; width: 37px; height: 20px; line-height: 20px; text-align: right; font-weight: 600;
           font-size: 13.5px; }}
 .value.hot {{ color: {ACCENT}; }}
-.legend {{ position: absolute; top: 454px; left: 135px; font: 400 10px/10px "JetBrains Mono", monospace;
+.legend {{ position: absolute; top: {legend_top}px; left: {col0}px; font: 400 10px/10px "JetBrains Mono", monospace;
            letter-spacing: 1.8px; text-transform: uppercase; color: {t["muted"]}; white-space: nowrap; }}
 .legend .sw {{ display: inline-block; width: 23px; height: 10px; border-radius: 3px; vertical-align: top;
                margin-right: 6px; }}
 .legend .item2 {{ position: absolute; left: 283px; top: 0; }}
-.foot {{ position: absolute; left: 40px; top: 499px; font: 400 12px/19px "JetBrains Mono", monospace;
+.foot {{ position: absolute; left: 40px; top: {foot_top}px; font: 400 12px/19px "JetBrains Mono", monospace;
          color: {t["muted"]}; white-space: pre; }}
 </style></head><body>
 <div class="kicker">{html.escape(kicker)}</div>
-<div class="title">Share of native CUDA speed kept, by round trip</div>
+<div class="title">{html.escape(title)}</div>
 {"".join(parts)}
 <div class="legend"><span class="sw" style="background:{t["track"]}"></span>Full track = native CUDA speed<span
   class="item2"><span class="sw" style="background:{ACCENT}"></span>70% or more kept</span></div>
-<div class="foot">Owner RTX 5070 · batch 32 · data already on the GPU · reflop.capture on · loss read every 20 steps
-Guest and Owner on one machine; round trip added by a delay proxy</div>
+<div class="foot">{html.escape(foot)}</div>
 </body></html>
 """
 
@@ -246,18 +265,23 @@ def readme_chart(table, data: Path, out: Path):
     print("README chart (captured, loss read every 20 steps), " + ", ".join(f"{r} ms" for r in README_RTTS) + ":")
     print("; ".join(f"{README_LABEL[w]} " + ", ".join(f"{cells[(w, r)]:.0f}" for r in README_RTTS) + "%"
                     for w in rows))
+    render({theme: readme_html(cells, rows, kicker, theme) for theme in THEMES}, out, "benchmark", 550)
+
+
+def render(pages: dict[str, str], out: Path, stem: str, height: int) -> None:
+    """Screenshot each theme's page to out/<stem>-<theme>.png at twice the size (840 x height CSS pixels)."""
     exe = chrome()
     if not exe:
-        print("no Chrome or Chromium found: README chart not drawn", file=sys.stderr)
+        print(f"no Chrome or Chromium found: {stem} chart not drawn", file=sys.stderr)
         return
     with tempfile.TemporaryDirectory() as tmp:
-        for theme in THEMES:
+        for theme, text in pages.items():
             page = Path(tmp) / f"{theme}.html"
-            page.write_text(readme_html(cells, rows, kicker, theme))
-            png = out / f"benchmark-{theme}.png"
+            page.write_text(text)
+            png = out / f"{stem}-{theme}.png"
             subprocess.run([exe, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
                             f"--user-data-dir={tmp}/profile", "--force-device-scale-factor=2",
-                            "--window-size=840,550", "--default-background-color=00000000",
+                            f"--window-size=840,{height}", "--default-background-color=00000000",
                             "--virtual-time-budget=10000", f"--screenshot={png}", page.as_uri()],
                            check=True, capture_output=True)
             print(f"wrote {png}")

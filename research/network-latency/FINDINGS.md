@@ -137,6 +137,9 @@ growth interval. The guards should instead become server-side selections (`torch
 fused optimizers already do), which is R2's drop-in-replacement path without its IR change. Server run-ahead
 (R3's first half) is unaffected.
 
+(2026-12-10: this holds for eager steps. Under `reflop.capture` a replay does not run the step's Python, so a
+wrong guess can be discarded on the server and the step redone eagerly: R10 in PLAN.md.)
+
 **3. The order.** With the guards gone, framework-driven training (Lightning, `Trainer`) is left with logging reads
 at its logging interval, the "every 20/100 steps" columns of PLAN.md section 1 (GPT: 64-86% at 50 ms). What is left
 after that splits in two:

@@ -247,6 +247,7 @@ and how to avoid each. Every change here gives the same results:
 | `loss.item()`, accuracy counters, `float(t)` in your loop | 1 per read | `reflop.fetch_async` read a few steps later. Or keep counters on the device (`correct += (pred == y).sum()`) and read them once per logging interval |
 | `reflop.fetch_async(t).result()` one step later | about half a round trip per step at 50 ms | read it at least (round trip / step time) steps after starting it |
 | `GradScaler` with float16 and a non-fused optimizer | 1 per step | a fused optimizer (`AdamW(fused=True)`, `SGD(fused=True)`): reFLOP's fused kernels take `found_inf` on the server. With bfloat16, no `GradScaler` is needed |
+| Hugging Face decoder models (Qwen, Llama, SmolLM and others) called without an `attention_mask` | 1 per forward, and `reflop.capture` refuses the step | transformers' packed-sequence check reads the position ids on every forward. If your batches never pack several sequences into one row, replace it with its answer: `import transformers.masking_utils as mu; mu.find_packed_sequence_indices = lambda position_ids: None`. With an `attention_mask`, the padding check reads it instead, and there is no workaround yet |
 | Hugging Face `Trainer` defaults | 3.2 per step | `TrainingArguments(logging_nan_inf_filter=False)`: 1.2 per step (its NaN filter reads the loss twice per micro-batch) |
 | `torch.distributions` | 1 per distribution and per `log_prob`, `sample` check | `validate_args=False`, `torch.distributions.Distribution.set_default_validate_args(False)`, or `python -O` |
 | Lightning `self.log(..., prog_bar=True)` every step | 2 per step | log per-step values without `prog_bar` |
@@ -686,6 +687,13 @@ That doubled the shortest steps (a captured MLP step took 1.1–1.2 ms instead o
 speed, from 0.6.1's one operation per layer. Anything that waits for the server
 every step pays the whole round trip each time; to log a value every step, use
 [`reflop.fetch_async`](#reading-a-value-without-waiting).
+
+The [LLM fine-tuning study](../benchmark/llm-lora/README.md) does the same for
+LoRA on Qwen2.5 (batch 4 × 512 tokens, loss read every step, transformers'
+packed-sequence check replaced as in [Round trips](#round-trips)). Captured,
+Qwen2.5-1.5B kept 82% of native speed at a 5 ms round trip and 73% at 100 ms;
+eager, about 40–45%. Larger models fit a 12 GB GPU only at smaller batches,
+and reFLOP needs more GPU memory than native PyTorch for full fine-tuning.
 
 ### Round trip and where the time goes
 

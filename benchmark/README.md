@@ -183,13 +183,14 @@ per 20 timed steps out of the comparison.
 
 ## Latency and overhead studies
 
-Two studies outside the live suite run on the Owner alone, against a throwaway reflopd they start themselves:
+Studies outside the live suite run on the Owner alone, against a throwaway reflopd they start themselves:
 
 | Directory | What it measures |
 |---|---|
 | [per-latency/](per-latency/README.md) | training throughput kept against native PyTorch at 0-100 ms round trip (a delay proxy), per workload, mode and read pattern |
 | [overhead-breakdown/](overhead-breakdown/README.md) | where a step's extra time goes at a fixed round trip: network, reflopd, the Guest's client, the worker's validation and executor, and the model run itself |
 | [upload-overlap/](upload-overlap/README.md) | whether a batch uploaded every step overlaps the server's work, over a bandwidth-capped link, with and without a read every step |
+| [llm-lora/](llm-lora/README.md) | LoRA and full fine-tuning of Hugging Face LLMs (Qwen2.5 0.5B-3B, SmolLM3-3B, Qwen3-4B) against native PyTorch, eager and captured, over round trips of 0-100 ms at 1 and 10 Gbit/s; also the weights' upload time |
 
 ## Not covered
 
