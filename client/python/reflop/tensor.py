@@ -1539,6 +1539,21 @@ def _copy_(sess, func, args, kwargs):
     return dst
 
 
+def _foreach_copy_(sess, func, args, kwargs):
+    """aten._foreach_copy_ (Rprop's foreach step, ASGD's capturable one) is
+    not in the opset: one copy_ per pair, each on copy_'s own path. Without
+    this it ran on the client CPU, or failed where local fallback is off."""
+    dsts, srcs, non_blocking = normalize(func, args, kwargs)
+    if len(dsts) != len(srcs):
+        raise RuntimeError(f"Tensor lists must have the same number of tensors, got {len(dsts)} and {len(srcs)}")
+    for dst, src in zip(dsts, srcs):
+        if isinstance(dst, RemoteTensor) or isinstance(src, RemoteTensor):
+            _copy_(sess, aten.copy_.default, (dst, src, non_blocking), {})
+        else:
+            with torch._C._DisableTorchDispatch():
+                dst.copy_(src, non_blocking)
+
+
 def _upload_target(dst, src) -> None:
     """cpu_tensor.to(dev) runs C++ _to_copy: empty_strided with the source's
     strides, then copy_. The upload is contiguous instead (ADR-087), so the
@@ -1713,6 +1728,7 @@ _SPECIALS = {
     "aten._local_scalar_dense.default": _local_scalar,
     "aten._to_copy.default": _to_copy,
     "aten.copy_.default": _copy_,
+    "aten._foreach_copy_.default": _foreach_copy_,
     "aten.fill_.Scalar": _fill_,
     "aten.fill_.Tensor": _fill_,
     "aten.zero_.default": _zero_,

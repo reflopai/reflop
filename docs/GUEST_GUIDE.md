@@ -728,7 +728,10 @@ network), so the parts add up to the whole loss:
 - **Eager steps lose most of their time on your machine.** Recording each
   operation and PyTorch's own work around it are 44–94% of the loss; a GPT
   step spent 10.9 ms in recording and 3.0 ms building its graph, against a
-  native step of 5.4 ms. Use `reflop.capture` for steps that repeat.
+  native step of 5.4 ms. Use `reflop.capture` for steps that repeat. That
+  run used plain SGD. Since then optimizers record one operation for all
+  parameters instead of one per parameter (see [Numerics](#numerics)), and an
+  eager AdamW step through reflopd takes 26–35% less time (ADR-118).
 - **Captured steps lose it to the network and the GPU.** Your machine's share
   falls to a few percent. For small models the round trip of each read is
   most of what is left; LSTM and GRU lose on slower kernels (see
@@ -1240,6 +1243,17 @@ LSTM and GRU run their steps on the server with matmuls that follow
 `tf32_matmul` (see [Recurrent layers](#recurrent-layers)), where cuDNN's
 RNNs follow `tf32_cudnn`. Compare with `torch.backends.cudnn.flags(enabled=False)`
 around the native BatchNorm and recurrent layers.
+
+Optimizers and `clip_grad_norm_`/`clip_grad_value_` pick PyTorch's foreach
+implementation for reflop tensors, as native PyTorch does for CUDA
+tensors: one operation for all parameters instead of one per parameter.
+So the default `Adam` or `AdamW` on a GPU session gives the same parameters
+bit for bit as on native CUDA. Native PyTorch on the CPU picks the
+per-parameter loop instead, which rounds differently for NAdam, RAdam,
+ASGD and `Adam(capturable=True)`. To compare a
+server-CPU run with a native CPU one, pass `foreach=True` to the native
+optimizer. Passing `foreach=False` on reFLOP still works, with one
+operation per parameter.
 
 With `deterministic` on a GPU session, `F.interpolate` (bilinear,
 trilinear, bicubic), `F.pad(mode="replicate")` and
