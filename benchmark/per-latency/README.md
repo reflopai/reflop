@@ -18,8 +18,9 @@ benchmark/.venv/bin/python benchmark/per-latency/plot.py benchmark/per-latency/r
 ```
 
 `plot.py` draws `graphs/` from a run's `summary.csv`, and the README's chart (`docs/images/benchmark-{light,dark}.png`)
-with headless Chrome or Chromium, which loads Space Grotesk from Google Fonts; `--no-readme` skips the chart. It
-prints the chart's numbers for the image's alt text.
+with headless Chrome or Chromium, which loads Space Grotesk from Google Fonts; `--no-readme` skips the chart. The
+image holds only the chart (no title, setup or legend: those are in the README's text). It prints the chart's
+numbers for the image's alt text.
 
 `run.py` needs an installed reflopd runtime (`~/.local/share/reflop/runtime/`, from `reflopd up`). It starts its
 own daemon on a free loopback port, with a throwaway home whose runtime is hard-linked from the installed one and

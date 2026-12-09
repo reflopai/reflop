@@ -37,10 +37,6 @@ OVERHEAD_MARGIN = 1.25        # assumption: reFLOP's cost per layer is higher th
 RTTS = [5, 20, 50, 100]       # as in the two charts above it
 SIZES = [("3B", 3, 36), ("5B", 5, 40), ("10B", 10, 48), ("15B", 15, 48), ("20B", 20, 52), ("30B", 30, 64),
          ("50B", 50, 72)]
-TITLE = "Projected: LoRA share of native speed, by model size"
-FOOT = ("Speculative: extrapolated from two measured models (Qwen2.5-0.5B and 1.5B); none of these was run\n"
-        "native 210 ms per billion parameters (a GPU 2x an RTX 5070) · reFLOP 5.9 ms per layer · one read per step\n"
-        "One GPU per session: LoRA in bf16 does not fit above about 30-35B today")
 
 
 def kept(billions: float, layers: int, rtt: float) -> float:
@@ -59,9 +55,8 @@ def main() -> None:
     cells = {(name, rtt): math.floor(kept(b, layers, rtt)) for name, b, layers in SIZES for rtt in RTTS}
     print("projection, " + ", ".join(f"{r} ms" for r in RTTS) + ": " + "; ".join(
         f"{n} " + ", ".join(f"{cells[(n, r)]:.0f}" for r in RTTS) + "%" for n in rows))
-    pages = {theme: chart.readme_html(cells, rows, "Projection · not measured", theme, rtts=RTTS, labels=labels,
-                                      title=TITLE, foot=FOOT) for theme in chart.THEMES}
-    chart.render(pages, a.images, "benchmark-projection", chart.chart_height(len(rows), FOOT))
+    pages = {theme: chart.readme_html(cells, rows, theme, rtts=RTTS, labels=labels) for theme in chart.THEMES}
+    chart.render(pages, a.images, "benchmark-projection", chart.chart_height(len(rows)))
 
 
 if __name__ == "__main__":

@@ -287,40 +287,54 @@ for x, y in data:
 
 ## Benchmark
 
-Share of native CUDA speed kept at each round-trip time, on an RTX 5070.
+Each bar is the share of native CUDA speed kept at that round-trip time;
+orange means 70% or more. Owner: RTX 5070. Guest and Owner ran on one
+machine, with the round trip added by a delay proxy.
+
+### Training by model
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-dark.png">
-    <img alt="Share of native CUDA speed kept by round-trip time, from the 0.7.3 latency study of 9 December 2026 (Owner RTX 5070, batch 32, data already on the GPU, reflop.capture on, loss read every 20 steps; Guest and Owner on one machine, round trip added by a delay proxy). At 5 ms (about a LAN), 20, 50 and 100 ms: GPT 90, 80, 65, 50%; ResNet-18 89, 78, 59, 41%; UNet 82, 76, 59, 43%; Attention 75, 47, 27, 15%; CNN 60, 31, 15, 8%; LSTM 40, 27, 16, 10%; GRU 28, 19, 12, 7%; MLP 50, 17, 7, 4%." src="docs/images/benchmark-light.png" width="840">
+    <img alt="Share of native speed kept, at 5, 20, 50 and 100 ms: GPT 90, 80, 65, 50%; ResNet-18 89, 78, 59, 41%; UNet 82, 76, 59, 43%; Attention 75, 47, 27, 15%; CNN 60, 31, 15, 8%; LSTM 40, 27, 16, 10%; GRU 28, 19, 12, 7%; MLP 50, 17, 7, 4%." src="docs/images/benchmark-light.png" width="840">
   </picture>
 </p>
 
+reFLOP 0.7.3, captured, batch 32, data on the GPU, loss read every 20 steps.
 Each value read back costs one round trip, so short steps feel the distance
-most. Read with [`reflop.fetch_async`](docs/GUEST_GUIDE.md#reading-a-value-without-waiting)
-to skip the wait; [`reflop.trace_syncs()`](docs/GUEST_GUIDE.md#round-trips)
+most. [`reflop.fetch_async`](docs/GUEST_GUIDE.md#reading-a-value-without-waiting)
+skips the wait; [`reflop.trace_syncs()`](docs/GUEST_GUIDE.md#round-trips)
 finds the reads libraries make.
+
+### Fine-tuning Qwen2.5 with LoRA
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-llm-dark.png">
-    <img alt="Share of native CUDA speed kept when fine-tuning Qwen2.5 with LoRA, by round-trip time, from the LLM benchmark of 10 December 2026 (Owner RTX 5070, LoRA r=16 on every linear layer, bf16, batch 4 x 512 tokens, loss read every step; Guest and Owner on one machine, round trip added by a delay proxy at 1 Gbit/s; transformers' packed-sequence check skipped on both sides). At 5, 20, 50 and 100 ms: Qwen2.5-1.5B captured 82, 79, 78, 73%; Qwen2.5-0.5B captured 67, 68, 63, 56%; Qwen2.5-1.5B eager 44, 42, 42, 40%; Qwen2.5-0.5B eager 28, 28, 27, 25%." src="docs/images/benchmark-llm-light.png" width="840">
+    <img alt="Share of native speed kept, at 5, 20, 50 and 100 ms: Qwen2.5-1.5B captured 82, 79, 78, 73%; Qwen2.5-0.5B captured 67, 68, 63, 56%; Qwen2.5-1.5B eager 44, 42, 42, 40%; Qwen2.5-0.5B eager 28, 28, 27, 25%." src="docs/images/benchmark-llm-light.png" width="840">
   </picture>
 </p>
 
-Captured LoRA on Qwen2.5-1.5B keeps 73% even at 100 ms. The benchmark skips
-transformers' per-forward packed-sequence check, which `reflop.capture`
-refuses ([how](benchmark/llm-lora/README.md)).
+LoRA r=16 on every linear layer, bf16, batch 4 × 512 tokens, loss read every
+step, 1 Gbit/s. transformers' per-forward packed-sequence check, which
+`reflop.capture` refuses, was skipped on both sides
+([how](benchmark/llm-lora/README.md)).
+
+### Projected: larger models
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-projection-dark.png">
-    <img alt="Projection, not measured: the share of native CUDA speed reFLOP would keep for LoRA fine-tuning of larger models, extrapolated from the two measured Qwen2.5 models (native 210 ms per billion parameters, for a GPU twice as fast as an RTX 5070; reFLOP 5.9 ms per layer; one read per step). At 5, 20, 50 and 100 ms: 3B 74, 73, 70, 66%; 5B 81, 80, 78, 75%; 10B 87, 87, 86, 84%; 15B 91, 91, 90, 89%; 20B 93, 92, 92, 91%; 30B 94, 94, 93, 92%; and 50B 96, 95, 95, 95%. One GPU per session: LoRA in bf16 does not fit above about 30-35B today." src="docs/images/benchmark-projection-light.png" width="840">
+    <img alt="Projected, not measured. Share of native speed kept, at 5, 20, 50 and 100 ms: 3B 74, 73, 70, 66%; 5B 81, 80, 78, 75%; 10B 87, 87, 86, 84%; 15B 91, 91, 90, 89%; 20B 93, 92, 92, 91%; 30B 94, 94, 93, 92%; 50B 96, 95, 95, 95%." src="docs/images/benchmark-projection-light.png" width="840">
   </picture>
 </p>
 
-Projected, not measured: native time grows with parameters, reFLOP's cost
-only with layers, so larger models keep more.
+Not measured. Extrapolated from the two runs above: native time grows with
+parameters, reFLOP's cost only with layers. Assumes a GPU twice as fast as an
+RTX 5070 and 25% more reFLOP overhead. One session uses one GPU, so bf16 LoRA
+fits up to about 30–35B.
+
+### Other results
 
 - **Upload data once.** A [dataset](docs/GUEST_GUIDE.md#datasets) cut a CNN
   step from 142 ms to 2.3 ms ([if you must upload](docs/GUEST_GUIDE.md#uploading-a-batch-every-step)).
