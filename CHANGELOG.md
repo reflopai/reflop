@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A worker no longer keeps a CPU core busy while it waits for a busy GPU.
+  When a read waited long the last time, the worker sleeps until the GPU is
+  done instead of spinning; short waits still spin, so small steps keep
+  their speed. Eight Guests training a captured CNN at once used 0.72 CPU
+  cores in their workers instead of 7.9, at the same throughput; a single
+  GPU-bound Guest's worker uses about half a core instead of one (ADR-119).
 - Optimizers and `clip_grad_norm_`/`clip_grad_value_` take PyTorch's
   foreach path on reflop tensors, as native PyTorch does on CUDA. PyTorch
   picks it only for tensor types it knows, and a reFLOP parameter was not

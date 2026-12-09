@@ -5479,3 +5479,65 @@ now (`reflop_optimizer`), so it keeps matching reFLOP; a15's plain momentum
 SGD gave the same results either way, but Nesterov SGD leaves another
 `.grad` behind. `tests/benchmark/test_live_suite.py` holds the reference to
 reFLOP for eight optimizers on the CPU.
+
+## ADR-119: A read that waited long on the GPU sleeps on a blocking event next time
+
+**Context.** A worker kept a CPU core busy for as long as its GPU was
+behind (GH#178). a14's captured CNN at batch 128, the loss read every 5
+steps: one worker used 0.97 cores, and eight concurrent workers 7.9 cores
+in all, though the GPU set the pace. A py-spy profile of the worker
+(`--native`, the worker started as reflopd starts it) put 39 % of its time
+in the host copy of the read (`.cpu()`), inside libcuda, `clock_gettime`
+and mutex calls: CUDA's default spin while it waits for the work queued
+before the copy. The rest was real work (op dispatch and kernel launches).
+Reads take two paths: a fetch of a stored value (`Session.fetch`) and a
+value an execute returns inline (`Executor.finish`, `tensor_bytes`).
+
+**Decision.** `reflop_worker/hostwait.py` keeps, per CUDA session, how long
+the last read waited: from just before its first host copy of a device
+tensor to the end of that copy. If that wait was longer than 500 µs, the
+next read first records an event made with `torch.cuda.Event(blocking=True)`
+on the current stream and waits on it, which puts the thread to sleep
+until the queued work is done; the copy after it is then quick. Shorter
+waits keep CUDA's spin. Both read paths share the session's state. The copy
+is unchanged: `.cpu()` remains what orders the read after the work, and
+the extra wait only comes before it.
+
+**Alternatives.**
+
+- Always waiting on a blocking event. A blocking wait wakes up about
+  45 µs late; a small captured step that reads its loss every step lost
+  11–13 % (MLP b32 3880 → 3375 steps/s, LoRA b32 2563 → 2276).
+- Spinning on `Event.query()` in Python for a while, then blocking. The
+  loop holds the GIL, which `.cpu()` and `Event.synchronize()` release, so
+  the worker's reader thread waited: small steps lost 7–10 % even with
+  the copy issued first into pinned memory.
+- `cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync)` for the whole
+  context. PyTorch has no API for it, and ctypes is allowed only in
+  `sandbox.py` (ADR-004).
+- A 1000 µs threshold. It cost at most 1–2 % but kept spinning for waits of
+  0.5–1 ms, such as the CNN b128 step read every step (0.91 cores).
+
+**Consequences.** Measured with the worker started as reflopd starts it
+(`benchmark/overhead-breakdown/direct.py`), `main`'s worker against this
+change, 3 alternating rounds, idle RTX 5070, median steps per second and
+worker CPU cores:
+
+| Case | steps/s before | after | worker cores before | after |
+|---|---:|---:|---:|---:|
+| CNN b128, read every 5 steps | 718.2 | 716.0 (−0.3 %) | 0.96 | 0.53 |
+| CNN b128, read every step | 611.4 | 596.9 (−2.4 %) | 0.91 | 0.51 |
+| ResNet-18 b32, every 5 | 263.7 | 261.2 (−0.9 %) | 0.98 | 0.76 |
+| ResNet-18 b32, every step | 210.7 | 205.6 (−2.4 %) | 0.93 | 0.65 |
+| MLP b32, every step | 3974.0 | 3958.4 (−0.4 %) | 0.73 | 0.73 |
+| MLP b32, every 20 | 8250.6 | 8301.4 (+0.6 %) | 0.89 | 0.87 |
+| LoRA b32, every step | 2568.2 | 2582.8 (+0.6 %) | 0.80 | 0.80 |
+
+Through a throwaway reflopd over loopback, a14 with 8 Guests: the workers
+used 0.72 cores in all instead of 7.9, at 92.6k samples/s instead of 93.0k.
+Small steps keep spinning and do not change. A read after a long wait
+returns up to about 45 µs later than before, which over a network is a
+small part of the round trip. Other waits in the worker (data-dependent
+checks, snapshot writers) still spin. Tests: `tests/client/test_host_wait.py`
+(the decisions, with a fake event; on CUDA, a fetched value and a returned
+value after a busy GPU, each through its own path, exact).
