@@ -254,16 +254,18 @@ class Daemon:
 
 
 class Proxy:
-    """delay_proxy.py on a free port in front of 127.0.0.1:<target>, adding rtt_ms of round trip."""
+    """delay_proxy.py on a free port in front of 127.0.0.1:<target>, adding rtt_ms of round trip (and, with
+    mbit, capping the bandwidth each way)."""
 
-    def __init__(self, target: int, rtt_ms: float) -> None:
-        self.target, self.rtt_ms = target, rtt_ms
+    def __init__(self, target: int, rtt_ms: float, mbit: float = 0.0) -> None:
+        self.target, self.rtt_ms, self.mbit = target, rtt_ms, mbit
         self.port = free_port()
         self.proc: subprocess.Popen | None = None
 
     def __enter__(self) -> Proxy:
         self.proc = subprocess.Popen([sys.executable, "-I", str(HERE / "delay_proxy.py"), "--listen",
-                                      str(self.port), "--target", str(self.target), "--rtt-ms", str(self.rtt_ms)],
+                                      str(self.port), "--target", str(self.target), "--rtt-ms", str(self.rtt_ms),
+                                      "--mbit", str(self.mbit)],
                                      start_new_session=True)
         wait_port(self.port)
         return self

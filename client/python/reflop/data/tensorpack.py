@@ -12,6 +12,7 @@ machine; the server only ever sees tensors (non-goal N7).
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import importlib
 import json
@@ -33,13 +34,11 @@ MANIFEST_TO_DTYPE = {v[0]: k for k, v in DTYPES.items()}
 
 def _tensor_bytes(t: torch.Tensor) -> bytes:
     t = t.detach().contiguous().cpu()
-    n = t.numel() * t.element_size()
-    if n == 0:
+    if t.numel() == 0:
         return b""
-    buf = bytearray(n)
-    # as_strided: reshape(-1) keeps the stride of a size-1 dim (x[::12]).
-    torch.frombuffer(buf, dtype=torch.uint8).copy_(t.as_strided((t.numel(),), (1,)).view(torch.uint8))
-    return bytes(buf)
+    # One copy, into the bytes (S4). Not .numpy(): that would make the
+    # storage of the caller's tensor non-resizable.
+    return ctypes.string_at(t.data_ptr(), t.numel() * t.element_size())
 
 
 def _write_shard(path: Path, tensors: dict[str, torch.Tensor]) -> tuple[str, int]:

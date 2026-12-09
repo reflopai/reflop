@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import atexit
 import collections
+import ctypes
 import os
 import secrets
 import sys
@@ -144,20 +145,30 @@ def _close_at_exit() -> None:
                              f"{store.path!r}) to continue\n")
 
 
-def _tensor_from_data(td: cpb.TensorData | None, meta: gpb.TensorMeta, data: bytes) -> torch.Tensor:
-    """A tensor from a server's TensorMeta and bytes. The bytes must be
-    exactly what the meta declares: the server never chooses an allocation
-    larger than the data it sent, and no result is uninitialized memory."""
+def _tensor_from_data(td: cpb.TensorData | None, meta: gpb.TensorMeta, data: bytes | list[bytes]) -> torch.Tensor:
+    """A tensor from a server's TensorMeta and bytes (or the chunks of a
+    fetch, in order). The bytes must be exactly what the meta declares: the
+    server never chooses an allocation larger than the data it sent, and no
+    result is uninitialized memory. The bytes are copied once, straight into
+    the tensor's own storage (S4)."""
     from .connection import server_meta
 
     dt, shape, nbytes = server_meta(meta)
-    if len(data) != nbytes:
-        raise ReflopError(f"the server sent {len(data)} bytes for a {str(dt).removeprefix('torch.')}"
+    parts = [data] if isinstance(data, (bytes, bytearray)) else data
+    got = sum(len(p) for p in parts)
+    if got != nbytes:
+        raise ReflopError(f"the server sent {got} bytes for a {str(dt).removeprefix('torch.')}"
                           f"{list(shape)} tensor, which has {nbytes}")
     if nbytes == 0:
         return torch.empty(shape, dtype=dt)  # no elements
-    buf = bytearray(data)
-    return torch.frombuffer(buf, dtype=torch.uint8).view(dt).reshape(shape).clone()
+    # memmove, not a numpy view: sharing memory with numpy would make the
+    # storage non-resizable, and a tensor from .cpu() is resizable.
+    out = torch.empty(nbytes, dtype=torch.uint8)
+    dst = out.data_ptr()
+    for p in parts:
+        ctypes.memmove(dst, bytes(p) if isinstance(p, bytearray) else p, len(p))
+        dst += len(p)
+    return out.view(dt).reshape(shape)
 
 
 def _as_expected(t: torch.Tensor, meta) -> torch.Tensor:
@@ -173,20 +184,14 @@ def _as_expected(t: torch.Tensor, meta) -> torch.Tensor:
     return t
 
 
-def _flat(t: torch.Tensor) -> torch.Tensor:
-    # A contiguous tensor's elements, 1-d: reshape(-1) keeps the stride of a
-    # size-1 dim (x[::12]), which view(torch.uint8) refuses.
-    return t.as_strided((t.numel(),), (1,))
-
-
 def tensor_bytes(t: torch.Tensor) -> bytes:
+    """t's elements, contiguous, as bytes: one copy (S4). string_at, not
+    .numpy(): a numpy view would make the storage of the caller's tensor
+    non-resizable."""
     t = t.detach().contiguous().cpu()
-    n = t.numel() * t.element_size()
-    if n == 0:
+    if t.numel() == 0:
         return b""
-    buf = bytearray(n)
-    torch.frombuffer(buf, dtype=torch.uint8).copy_(_flat(t).view(torch.uint8))
-    return bytes(buf)
+    return ctypes.string_at(t.data_ptr(), t.numel() * t.element_size())
 
 
 class Session:
@@ -734,9 +739,9 @@ class Session:
         for i in range(n):
             if i not in metas:
                 raise ReflopError("the server's fetch response is missing a tensor")
-            data = b"".join(parts.get(i, []))
-            self.stats["bytes_down"] += len(data)
-            out.append(_as_expected(_tensor_from_data(None, metas[i], data), expect[i] if expect else None))
+            chunks = parts.get(i, [])
+            self.stats["bytes_down"] += sum(len(c) for c in chunks)
+            out.append(_as_expected(_tensor_from_data(None, metas[i], chunks), expect[i] if expect else None))
         return out
 
     def fetch(self, v: Value, meta=None) -> torch.Tensor:

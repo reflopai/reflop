@@ -316,7 +316,8 @@ for x, y in data:
   and a 4.0 ms round trip, these cases keep **0.2–76%** of native speed,
   depending on how much a step uploads. A [dataset](docs/GUEST_GUIDE.md#datasets)
   keeps the data on the server at 8 bytes per sample, and took the CNN from
-  **142 ms** to **2.3 ms** per step.
+  **142 ms** to **2.3 ms** per step. When a batch must be uploaded each step,
+  [send `uint8` and upload the next batch before reading a value](docs/GUEST_GUIDE.md#uploading-a-batch-every-step).
 - **Long runs are stable.** A 20-minute soak ran 83,400 steps at a constant
   14.1 ms/step, with flat memory use.
 

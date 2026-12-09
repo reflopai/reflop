@@ -422,6 +422,52 @@ whatever the number of tensors in the dataset). `ds.batch(indices)`
 gathers specific rows. Augmentation written as tensor operations (slicing for
 crops, `flip`, arithmetic) runs on the server too.
 
+### Uploading a batch every step
+
+A step that uploads its batch runs at the speed of your link. reFLOP already
+sends tensors as fast as plain ssh does, so the only ways to win are to send
+fewer bytes or to keep the server busy meanwhile. In the 0.6.0 live run (4 ms
+round trip), captured steps with data on the server kept a median 57% of
+native speed; uploading the batch every step, 2.8%. Push the dataset when you
+can. When the data must be uploaded (generated each step, streamed, or too
+large to push):
+
+- **Send the smallest dtype and convert on the server.** Images as `uint8`,
+  normalized after the upload, are 4× fewer bytes than `float32`. Token ids fit
+  in `int32` (half of `int64`), and masks as `bool` are 1 byte per element:
+
+  ```python
+  x = images_uint8.to(dev).float().div_(255).sub_(mean).div_(std)
+  y = labels.to(dev).long()
+  ```
+
+- **Upload the next batch before you read a value.** Uploads and the server's
+  work run at the same time, so a loop that never reads takes about the longer
+  of the two per step. A read in the middle (`loss.item()`) waits for the step
+  to finish before the next upload starts, so the two add up, plus a round
+  trip. Start the next batch's `.to(dev)` before the read:
+
+  ```python
+  x = next_batch().to(dev)
+  for step in range(steps):
+      loss = train_step(x)
+      x = next_batch().to(dev)   # uploads while the server runs this step
+      log(loss.item())
+  ```
+
+  Measured over a 100 Mbit/s link with a 5 ms round trip, with a 1 MiB batch
+  and a step that takes 78 ms on the GPU (`benchmark/upload-overlap`):
+
+  | Loop | ms per step |
+  |---|---:|
+  | upload only | 85 |
+  | upload and step, read every 20 steps | 89 |
+  | read every step, then upload the next batch | 173 |
+  | upload the next batch, then read | 92 |
+
+  `reflop.fetch_async` (see [Reading a value without waiting](#reading-a-value-without-waiting))
+  removes the wait altogether.
+
 ## reflop.capture
 
 In eager mode your Python runs every step and every operation is recorded:

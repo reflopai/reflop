@@ -189,6 +189,7 @@ Two studies outside the live suite run on the Owner alone, against a throwaway r
 |---|---|
 | [per-latency/](per-latency/README.md) | training throughput kept against native PyTorch at 0-100 ms round trip (a delay proxy), per workload, mode and read pattern |
 | [overhead-breakdown/](overhead-breakdown/README.md) | where a step's extra time goes at a fixed round trip: network, reflopd, the Guest's client, the worker's validation and executor, and the model run itself |
+| [upload-overlap/](upload-overlap/README.md) | whether a batch uploaded every step overlaps the server's work, over a bandwidth-capped link, with and without a read every step |
 
 ## Not covered
 
