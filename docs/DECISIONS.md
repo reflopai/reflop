@@ -5406,3 +5406,69 @@ a plain `ListFields` walk on random message trees with unknown fields and
 undeclared enum values planted at any depth, hand-made frames, and a check
 for every message type), plus the existing CUDA graph corpus, which runs
 every captured program with graphs on and off.
+
+## ADR-118: Optimizers take the foreach path on reflop tensors
+
+**Context.** Eager steps are bound by recording on the client (GH#109,
+ADR-100). A probe of 0.7.3 found that most of a large model's eager AdamW
+step was spent recording its optimizer. PyTorch's optimizers with
+`foreach=None` (the default), and `clip_grad_norm_` and `clip_grad_value_`,
+use the foreach implementation (one `_foreach_*` op for all parameters) only
+when `type(p)` is in an allow-list: `torch.optim.optimizer._foreach_supported_types`
+(`Tensor`, `Parameter`) for the optimizers, `torch.utils._foreach_utils._foreach_supported_types`
+(`Tensor`) for the clipping functions. A reflop parameter is a
+`RemoteTensor`, so each of them ran its per-parameter loop. An AdamW step
+on ResNet-18 recorded 766 ops instead of 278, and GPT's `clip_grad_norm_`
+110 instead of 8. On CUDA, native PyTorch's default is foreach, which rounds
+differently from the loop for the Adam family, so a reFLOP Guest's default
+Adam and AdamW did not match native CUDA bit for bit (GPT: up to 3.6e-4
+after 10 steps).
+
+**Decision.** `_torch_compat.install()` (run when the backend is registered)
+adds `RemoteTensor` to both lists. PyTorch adds its own tensor subclass,
+`DTensor`, to the same two lists the same way. A list that a PyTorch version
+lacks is skipped, which leaves the loop. Only reflop tensors are affected; a
+`foreach` or `fused` argument the Guest passes still decides.
+
+`aten._foreach_copy_` (Rprop's foreach step and ASGD's capturable one) is
+not in the opset. It would have run on the client CPU, or failed where local
+fallback is off, so the client records it as one `copy_` per pair, each on
+`copy_`'s own path.
+
+**Alternatives.**
+
+- A Guest-guide tip to pass `foreach=True`. It needs no code, but helps only
+  Guests who read it, and the default would keep differing from native CUDA.
+- Leaving the default, with more per-op trimming in the client (ADR-100's
+  path): the probe put a cheaper in-place path and a `detach` fast path at
+  2-4 % of an eager ResNet-18 step each.
+- Adding `_foreach_copy` to the opset. It would save a node per parameter
+  for Rprop only, against a new server op.
+
+**Consequences.** The foreach ops were already in the opset (RESTRICTED,
+with the `foreach_lengths` check) and reachable with `foreach=True`, so the
+server accepts nothing new. Measured on an idle RTX 5070 through a
+throwaway reflopd over loopback, default AdamW, batch 32, loss read every 20
+steps, before and after alternating for 2 rounds (ms per step):
+
+| Workload | eager before | eager after | captured before | captured after |
+|---|---:|---:|---:|---:|
+| MLP | 2.80 | 2.08 (−26 %) | 0.23-0.81 | 0.19-0.51 (−17 to −40 % per round) |
+| CNN | 5.02 | 3.68 (−27 %) | | |
+| ResNet-18 | 23.42 | 15.15 (−35 %) | 6.64 | 5.02 (−24 %) |
+| GPT | 22.46 | 15.31 (−32 %) | 7.15 | 6.02 (−16 %) |
+| LoRA MLP | 4.91 | 3.63 (−26 %) | 0.43 | 0.28 (−35 %) |
+
+Captured steps used `AdamW(capturable=True)`, which `reflop.capture` needs.
+Through that reflopd, the default Adam and AdamW on a GPU session give the
+same parameters bit for bit as native CUDA (MLP, GPT; 10 steps). Results
+change in the last bits against earlier reFLOP runs for the optimizers whose
+loop and foreach paths round differently: on CUDA the Adam family, NAdam,
+RAdam, Adagrad and ASGD; on the server CPU Adam with `capturable=True`,
+NAdam, RAdam and ASGD (up to 3.4e-6 after 3-10 steps). Native PyTorch on the
+CPU picks the loop, so a server-CPU comparison passes `foreach=True` to the
+native optimizer (Guest guide, "Numerics"). Tests:
+`tests/client/test_foreach_optimizers.py` (both lists, the ops an SGD step
+and `clip_grad_norm_` record, every built-in optimizer's default step
+against native PyTorch's foreach step on the session's device bit for bit
+with no client fallback, and `_foreach_copy_`).

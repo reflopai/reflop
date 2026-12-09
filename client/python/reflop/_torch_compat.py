@@ -11,6 +11,13 @@ PyTorch 2.15 only C++ can give a backend its generators.
 
 install() wraps these functions. Each wrapper acts only when reflop is the
 device addressed and otherwise calls PyTorch's own function.
+
+install() also adds RemoteTensor to PyTorch's lists of tensor types that
+take the foreach path (GH#109, ADR-118). Optimizers with foreach=None and
+clip_grad_norm_/clip_grad_value_ check `type(p)` against those lists, and a
+reflop parameter is a RemoteTensor, so they ran one op per parameter where
+native CUDA runs one op for all of them. PyTorch adds its own DTensor to the
+same two lists the same way.
 """
 
 from __future__ import annotations
@@ -120,12 +127,28 @@ def _install_generator() -> None:
     torch.Generator = Generator
 
 
+def _install_foreach() -> None:
+    """Let foreach=None pick the foreach path for reflop tensors, as it does
+    for CUDA tensors. A list missing in some PyTorch version is skipped: the
+    optimizer then keeps its per-parameter loop, which is correct, only slower."""
+    import torch.optim.optimizer as optim_mod
+    import torch.utils._foreach_utils as foreach_utils
+
+    from .tensor import RemoteTensor
+
+    for mod in (optim_mod, foreach_utils):
+        types = getattr(mod, "_foreach_supported_types", None)
+        if isinstance(types, list) and RemoteTensor not in types:
+            types.append(RemoteTensor)
+
+
 def install() -> None:
     """Install the wrappers once (device.register calls it)."""
     global _installed
     if _installed:
         return
     _installed = True
+    _install_foreach()
     _install_accelerator()
     if torch.Generator is torch._C.Generator:
         _install_generator()
