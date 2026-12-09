@@ -353,6 +353,74 @@ longer wait behind uploads.
 **Costs and risks.** Memory on the server for the ring (bounded, counted in quotas); ordering and back-pressure
 semantics; I6 parsing rules for every streamed buffer.
 
+### R10. Guarded capture: library guards checked next to the GPU
+
+**Problem.** Measured on 2026-12-10 (`benchmark/llm-lora`, RTX 5070, throwaway reflopd behind the delay proxy):
+every forward of a Hugging Face decoder model reads one value from the device. Without an attention mask it is
+`masking_utils.find_packed_sequence_indices` (`if (mask[:, -1] == 0).all():`, on position ids the model built
+itself as an `arange`); with one it is `_ignore_causal_mask_sdpa`'s `fast_all(padding_mask)`. Eager steps pay a
+round trip per forward, and `reflop.capture` refuses the step, because the step's Python depends on the value.
+With the packed check replaced by its answer ("not packed"), Qwen2.5-0.5B LoRA (batch 4 x 512) keeps 68-73 % of
+native speed captured at 0 ms and 56 % at 100 ms; eager keeps 25-28 %. The census's other guards (GradScaler's
+`found_inf`, `Trainer`'s NaN filter, `torch.distributions` validation) have the same shape: Python control flow
+on a value that is almost always the same.
+
+**Idea.** `reflop.capture` records the reads it refuses today, as guards:
+
+1. While it records a step (its eager calls), each read inside the step (`bool(t)`, `t.item()`, a small
+   `.tolist()`) is logged with the node that produced it and the value the client gave to Python.
+2. If two calls record the same graph and the same read values, the step's segments become one program, and each
+   read becomes a guard node `guard(t, value)`. The work after the read was recorded from that value already.
+3. A replay is one Execute. The worker evaluates each guard where it stands: a device-to-host read on the Owner
+   (microseconds, no network), compared with the recorded value.
+4. All guards hold: the execute commits as today. One fails: the worker stops there, commits nothing and answers
+   `GUARD_FAILED` with the guard's index. The client runs that call's step function eagerly, which reads the real
+   value and takes the real branch, then resends the requests it had pipelined after it.
+
+A replay whose guards hold runs the operations and constants the eager call would have run. A replay whose guard
+fails leaves no trace and is redone eagerly. Results equal the eager loop either way.
+
+**Why the objection to value speculation does not apply.** FINDINGS ("What this changes in the plan", point 2)
+rejected client value speculation because the Guest's Python runs the predicted branch and cannot be rewound. A
+replay does not run the step's Python at all, so a failed guard leaves nothing to rewind: the client still holds
+the call's arguments and runs the function as if the call had not been captured. Python outside the step (the
+loop, the next batch) has run, but it never saw a value of the failed step, because every read waits for the
+earlier executes in order.
+
+**Why native PyTorch has nothing like it.** On a local GPU, checking a value costs the same sync as reading it.
+On reFLOP the read is a network round trip and the check is a local sync next to the GPU. This is TorchDynamo's
+idea of guards, applied to tensor values; it pays only when the reader is far from the device.
+
+**Gain.** Every stable guard leaves the critical path. `B` drops to the reads the user makes, which can be deferred
+(R4, `fetch_async`). The patched benchmark above is the upper bound: a guard that always holds.
+
+**Costs and risks.**
+
+- Pipelining: the client has sent later requests by the time a guard fails. It keeps every request since the last
+  confirmed execute (arguments held), the server refuses the session's executes after a failed guard until the
+  client acknowledges it, and the client resends them. A session state and a protocol message.
+- RNG: the worker uses the process's global generators, and a failed execute does not restore them today. A
+  guarded execute saves the generator states before it runs and restores them when a guard fails.
+- CUDA graphs: a host read cannot sit inside a CUDA graph, so a guarded step is recorded as segments split at its
+  guards. Large steps lose little; small ones lose a launch per segment.
+- Guards that flip (padding present or not from batch to batch, GradScaler while the scale calibrates) cost one
+  step's GPU work plus a round trip per failure. Capture stops guarding a read after a few failures and warns
+  with the line, as `trace_syncs` does. A later stage keeps one program per observed set of values, chosen on the
+  server by the guard: R2's `Cond`, derived from traces instead of written by the user.
+- Reads whose value never repeats (a float loss, a norm) cannot be guarded; those steps stay eager, as today.
+- Memory: a guard can fail only while the step's old state still exists, which reFLOP keeps until commit today
+  (rebinds apply at the end; there is no buffer donation). Donation, wanted for full fine-tuning's VRAM
+  (PERFORMANCE.md), could then apply only after a step's last guard.
+- A new op, `reflop.guard`, validated like any op, with fuzzer and parity coverage.
+
+**Invariants.** No Guest code runs on the server: a guard compares a tensor with a constant. I3: the program and
+its peak memory are validated before it runs; a guard adds nothing to the peak. I4: the program's checks run on
+every execute, up to the guard that stops it. A wrong recorded value cannot give a wrong result: the guard fails,
+or it holds and the replay takes the branch the eager call would have taken.
+
+**Relation to R2 and R3.** R2 needs a functional API or replacements for library code; R10 works on unchanged
+library code inside `reflop.capture`. R3's run-ahead stays the answer for reads the user makes every step.
+
 ## 4. Out of bounds
 
 **Running the Guest's Python on the Owner** (in a sandboxed interpreter, WebAssembly, or any other form) would
@@ -475,6 +543,31 @@ time in the control poll; cost of one observation write; steps per second agains
 [`research/retorch`](../retorch/PLAN.md) (section 12.1); the combined reading is in
 [`research/README.md`](../README.md).
 
+### X2: how often guards fail, and what they would buy
+
+The test of R10's bet before any protocol change. Not run yet.
+
+**Question.** Do the guards in real loops hold often enough, and what does checking one next to the GPU cost?
+
+**Part A: stability, client only** (`research/network-latency/x2-guards/`). Extend the sync tracer to log the value
+of every read with its source line, and run each program for 1,000 steps: Hugging Face `Trainer` with and without
+an attention mask, with dynamic padding and with length-bucketed batches; a plain loop over `benchmark/llm-lora`'s
+models; GradScaler with float16 (calibration and growth intervals); the `torch.distributions` RL loop; Lightning.
+Per source line: distinct values, failures (a value that differs from the previous step's), and the steps they
+fall on.
+
+**Part B: cost of the local check, native only.** `benchmark/llm-lora`'s models with a
+`torch.cuda.synchronize()` plus a one-element `.item()` inserted where each guard stands, against the same loop
+without it. That is the guard's own cost on the Owner, with nothing about the network.
+
+**Gates.**
+
+- G1: outside GradScaler's calibration, each guard fails at most once in 1,000 steps after the first 10.
+- G2: the inserted local reads cost under 3 % of the step for the `benchmark/llm-lora` models.
+
+**Ends with.** Decision 5 below, with the failure counts and the estimated gain at 0-100 ms (from the patched
+`benchmark/llm-lora` run, the upper bound).
+
 ## 6. Order and decisions
 
 ```
@@ -485,6 +578,8 @@ Phase 0  sync census + tracer  ──►  decides the order below
             │                                   │
             └────────────────────────────────► R3 speculative run-ahead (needs R1's iteration semantics
                                                  and R9's server-side inputs for uploaded data)
+            └─► R10 guarded capture (X2 first; independent of R1/R2, reuses capture and the commit at the end
+                                     of an execute)
 R5, R6, R7, R8, R9: independent; picked by what the census finds
 ```
 
@@ -497,3 +592,5 @@ Decisions that belong to the user, each with the tradeoff written up first:
    pays for mispredicted work.
 3. Whether a second transport (R7) is worth its review and maintenance cost.
 4. Which of these change the user-facing API (R1, R2, R4) and which must stay transparent.
+5. Whether `reflop.capture` may replay steps whose Python read a value (R10): a new op, a session state after a
+   failed guard and RNG restore on the worker, in exchange for capturing unchanged Hugging Face models.

@@ -255,23 +255,49 @@ class Daemon:
 
 class Proxy:
     """delay_proxy.py on a free port in front of 127.0.0.1:<target>, adding rtt_ms of round trip (and, with
-    mbit, capping the bandwidth each way)."""
+    mbit, capping the bandwidth each way).
 
-    def __init__(self, target: int, rtt_ms: float, mbit: float = 0.0) -> None:
+    control=True: the proxy also listens on self.control_port, and set() (or set_link() from another process)
+    changes the link of open connections. bdp_window=True: the proxy's queue also holds the bytes in flight, so
+    a long round trip does not cap the rate (delay_proxy.py --bdp-window)."""
+
+    def __init__(self, target: int, rtt_ms: float, mbit: float = 0.0, control: bool = False,
+                 bdp_window: bool = False) -> None:
         self.target, self.rtt_ms, self.mbit = target, rtt_ms, mbit
         self.port = free_port()
+        self.control_port = free_port() if control else 0
+        self.bdp_window = bdp_window
         self.proc: subprocess.Popen | None = None
 
     def __enter__(self) -> Proxy:
-        self.proc = subprocess.Popen([sys.executable, "-I", str(HERE / "delay_proxy.py"), "--listen",
-                                      str(self.port), "--target", str(self.target), "--rtt-ms", str(self.rtt_ms),
-                                      "--mbit", str(self.mbit)],
-                                     start_new_session=True)
+        cmd = [sys.executable, "-I", str(HERE / "delay_proxy.py"), "--listen", str(self.port), "--target",
+               str(self.target), "--rtt-ms", str(self.rtt_ms), "--mbit", str(self.mbit)]
+        if self.control_port:
+            cmd += ["--control", str(self.control_port)]
+        if self.bdp_window:
+            cmd += ["--bdp-window"]
+        self.proc = subprocess.Popen(cmd, start_new_session=True)
         wait_port(self.port)
+        if self.control_port:
+            wait_port(self.control_port)
         return self
+
+    def set(self, rtt_ms: float, mbit: float) -> None:
+        set_link(self.control_port, rtt_ms, mbit)
+        self.rtt_ms, self.mbit = rtt_ms, mbit
 
     def __exit__(self, *exc) -> None:
         stop(self.proc)
+
+
+def set_link(control_port: int, rtt_ms: float, mbit: float) -> None:
+    """Change a running delay_proxy.py's link (started with --control); returns once it is set."""
+    with socket.create_connection(("127.0.0.1", control_port), timeout=10) as s, s.makefile("rw") as f:
+        f.write(f"{rtt_ms} {mbit}\n")
+        f.flush()
+        answer = f.readline().strip()
+    if answer != "ok":
+        raise RuntimeError(f"delay_proxy refused the link {rtt_ms} ms, {mbit} Mbit/s: {answer!r}")
 
 
 def json_lines(text: str) -> list[dict]:
