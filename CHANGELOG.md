@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- On a GPU, `torch.aminmax` over the whole tensor with `keepdim=True`
+  returns results that keep every dim as 1, as on the CPU. The worker
+  refused its own output with an internal error, because CUDA's kernel
+  returns 0-d results there (ADR-114).
+
 ## 0.7.2 (2026-12-08)
 
 - On a GPU, the peak-memory estimate (V5) counts what CUDA's math

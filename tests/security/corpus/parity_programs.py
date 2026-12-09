@@ -54,6 +54,7 @@ PROGRAMS = [
                    x.logcumsumexp(0), torch.var_mean(x, 1)[0], torch.std_mean(x, 2)[1]), (3, 4, 5)),
     _fw(lambda x: (x.argmax(1), x.argmin(), x.max(1), x.min(0), x.sort(1), x.topk(2, 1), x.kthvalue(2, 2),
                    x.median(1), x.nanmedian(0), x.mode(1), x.cummax(1), x.cummin(0), x.aminmax(dim=1),
+                   x.aminmax(keepdim=True),
                    (x > 0).any(1), (x > 0).all(0), (x > 0).any((0, 1)), (x > 0).all((1,)),
                    torch.nonzero_static(x > 0, size=5)), (3, 4, 5)),
     _bk(lambda x: (x.softmax(1), x.log_softmax(-1), F.glu(x, 1)), (3, 4, 5)),

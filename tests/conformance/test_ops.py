@@ -6,6 +6,7 @@ bools and half precision."""
 
 from __future__ import annotations
 
+import math
 import os
 
 import pytest
@@ -325,3 +326,20 @@ def test_foreach_pow_scalar_base_matches_cpu(dev, base, exps):
     for r, o in zip(ref, out):
         assert o.dtype == r.dtype
         assert torch.allclose(o.cpu().double(), r.double())
+
+
+@pytest.mark.parametrize("dtype", [torch.uint8, torch.int64, torch.float32, torch.bool])
+@pytest.mark.parametrize("shape", [(2, 3, 4), (1, 1, 1), (5,), ()])
+@pytest.mark.parametrize("dim,keepdim", [(None, True), (None, False), (0, True), (0, False)])
+def test_aminmax_keeps_dims_like_cpu(dev, dtype, shape, dim, keepdim):
+    """aminmax over every element with keepdim=True keeps each dim as 1, as
+    the CPU and the meta kernel do; CUDA returned 0-d results and the worker
+    refused its own output (BUGS #137)."""
+    if dim is not None and not shape:
+        return
+    ref_t = (torch.arange(math.prod(shape)) % 7).reshape(shape).to(dtype)
+    ref = torch.aminmax(ref_t, dim=dim, keepdim=keepdim)
+    out = torch.aminmax(ref_t.to(dev), dim=dim, keepdim=keepdim)
+    for r, o in zip(ref, out):
+        assert (o.shape, o.dtype) == (r.shape, r.dtype)
+        assert torch.equal(o.cpu(), r)

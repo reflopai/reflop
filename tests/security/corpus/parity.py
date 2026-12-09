@@ -347,7 +347,9 @@ def native(call: Call, device="cpu"):
 
 def _run(spec, pos, kw, device):
     """The reference: PyTorch's kernel, or for a reflop-native op the
-    worker's own implementation (natives.py), which runs PyTorch kernels."""
+    worker's own implementation (natives.py), which runs PyTorch kernels.
+    Where the worker replaces a kernel that disagrees with its own meta
+    kernel (execute.KERNELS), the replacement."""
     if natives.is_native(spec):
         if device == "meta":
             return natives.meta(spec.name, pos, kw)
@@ -356,6 +358,8 @@ def _run(spec, pos, kw, device):
         # The worker adjusts these arguments before the kernel (execute.PRE).
         pos = list(pos)
         execute.PRE[spec.name](types.SimpleNamespace(op=spec), pos, kw, device == "cuda")
+    if device != "meta" and spec.name in execute.KERNELS:
+        return execute.KERNELS[spec.name](*pos, **kw)
     return spec.fn(*pos, **kw)
 
 

@@ -5175,3 +5175,33 @@ higher, so a Guest near the quota or the GPU's size is refused up front.
 LAPACK's workspaces on the CPU are host memory, under the RAM rail, and
 are still not counted. Tests: `test_linalg_memory_cuda.py`, the CUDA graph
 fuzzer.
+
+## ADR-114: `aminmax` over every element keeps its dims on CUDA
+
+**Context.** The CUDA graph fuzzer (seed 12) found that on CUDA,
+`aminmax` with `dim=None` and `keepdim=True` returns 0-d results for every
+dtype. The CPU and the meta kernel return shape `[1] * self.dim()`, and
+PyTorch warns that it resized a non-empty output. V4 validated the meta
+shape, so E3 refused the worker's own output with `ERROR_INTERNAL`. It
+failed closed, but the call works on the CPU. No other reduction differs
+this way (checked: `sum`, `mean`, `amax`, `amin`, `var`, `std` and their
+`_mean` forms, `logsumexp`, the norms, `any`, `all`, `argmax`, `argmin`,
+`nansum`, `count_nonzero`).
+
+**Decision.** The worker replaces the kernel (`execute.KERNELS`, as for
+`_foreach_pow` in ADR-108). When `dim` is None, `keepdim` is true and the
+input has at least one dim, it calls `aminmax` without `keepdim` and
+reshapes both results to `[1] * self.dim()`. Every other call goes
+straight to the kernel. The parity test's reference uses the same
+replacement, as it already applies `execute.PRE`.
+
+**Alternatives.** An `outmeta.py` rule that gives the 0-d shape on CUDA
+would match native CUDA PyTorch. But then CPU and CUDA sessions would
+return different shapes for the same program, and code written against
+the documented `keepdim` behavior would break only on a GPU Owner.
+ADR-108 made the same choice for `_foreach_pow`: follow the CPU.
+
+**Consequences.** On a CUDA Owner, a Guest gets the CPU's shape, not the
+one native CUDA PyTorch gives. Tests: `test_aminmax_keeps_dims_like_cpu`
+(`tests/conformance/test_ops.py`), the parity seed `x.aminmax(keepdim=True)`
+and the fuzz corpus case `aminmax-keepdim-all-dims.bin`.
