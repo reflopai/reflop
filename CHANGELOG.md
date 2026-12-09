@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.3 (2026-12-09)
 
 - The worker spends less CPU time on each step. It checks every request
   for unknown fields and enum values (invariant I11) with code generated
