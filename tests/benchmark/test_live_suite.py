@@ -549,3 +549,35 @@ def test_keychain_cleanup_uses_the_clients_account(live, monkeypatch):
     assert a13.keychain_account(a13.A) == keys._account()
     monkeypatch.delenv("USER")
     assert a13.keychain_account(a13.A) == keys._account()
+
+
+@pytest.mark.parametrize("kind", ["momentum", "nesterov", "adam", "adamw", "rmsprop", "adagrad", "adadelta", "adamax"])
+def test_a15_reference_runs_the_optimizer_as_reflop_does(live, kind):
+    """a15's native reference must run each optimizer as reFLOP does. Since ADR-118 reFLOP's tensors take PyTorch's
+    foreach code; the reference forced the single-tensor code, whose Nesterov SGD leaves another .grad behind.
+    Checked on the CPU, where native PyTorch would pick the single-tensor code by itself."""
+    import reflop
+    import torch
+    from live import workloads as wl
+    from live.helpers import reference_train
+
+    w = wl.WORKLOADS["mlp"]
+    batches = [w.batch(8, 100 + i) for i in range(3)]
+    init = wl.build("mlp", 0).state_dict()
+
+    def train(device, make_opt):
+        model = wl.build("mlp", 0)
+        model.load_state_dict(init)
+        model = model.to(device)
+        step = wl.make_step(model, make_opt(model.parameters()), w.loss)
+        for x, y in batches:
+            step(x.to(device), y.to(device))
+        return ({k: v.detach().cpu() for k, v in model.state_dict().items()},
+                {k: p.grad.detach().cpu() for k, p in model.named_parameters()})
+
+    dev = reflop.device(index=115, local="cpu")
+    got = train(dev, lambda ps: wl.optimizer(ps, kind))                        # a15's remote_run
+    ref = train("cpu", lambda ps: reference_train.reflop_optimizer(ps, kind))  # a15's native reference
+    for g, r in zip(got, ref):
+        for k in r:
+            assert torch.equal(g[k], r[k]), (kind, k, (g[k] - r[k]).abs().max().item())
