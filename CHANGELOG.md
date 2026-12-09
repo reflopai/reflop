@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.4 (2026-12-10)
 
 - The README's benchmark charts and notes moved out of "Fast steady-state
   training" into their own, much shorter "Benchmark" section, with each note
