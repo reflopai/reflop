@@ -36,7 +36,7 @@ GPU_SPEEDUP = 2.0             # assumption: larger models run on a faster GPU
 OVERHEAD_MARGIN = 1.25        # assumption: reFLOP's cost per layer is higher than measured
 RTTS = [5, 20, 50, 100]       # as in the two charts above it
 SIZES = [("3B", 3, 36), ("5B", 5, 40), ("10B", 10, 48), ("15B", 15, 48), ("20B", 20, 52), ("30B", 30, 64),
-         ("50B", 50, 72), ("100B", 100, 88), ("500B", 500, 120), ("1T", 1000, 128)]
+         ("50B", 50, 72)]
 TITLE = "Projected: LoRA share of native speed, by model size"
 FOOT = ("Speculative: extrapolated from two measured models (Qwen2.5-0.5B and 1.5B); none of these was run\n"
         "native 210 ms per billion parameters (a GPU 2x an RTX 5070) · reFLOP 5.9 ms per layer · one read per step\n"
@@ -55,7 +55,7 @@ def main() -> None:
     a = p.parse_args()
     rows = [name for name, _, _ in SIZES]
     labels = {name: name for name in rows}
-    # Rounded down, so nothing shows as 100 % (1T is 99.6 %).
+    # Rounded down, like the measured charts.
     cells = {(name, rtt): math.floor(kept(b, layers, rtt)) for name, b, layers in SIZES for rtt in RTTS}
     print("projection, " + ", ".join(f"{r} ms" for r in RTTS) + ": " + "; ".join(
         f"{n} " + ", ".join(f"{cells[(n, r)]:.0f}" for r in RTTS) + "%" for n in rows))
