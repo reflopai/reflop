@@ -5311,3 +5311,98 @@ uploads take 290 → 144 ms of client CPU, fetches 186 → 125 ms. Peak host
 memory per transfer drops by one or two copies of the tensor. Over loopback
 to a throwaway reflopd, a step that uploads 64 MiB took 144 → 107 ms. Over a
 WAN link the link still dominates. Tests: `tests/client/test_transfer_copies.py`.
+
+## ADR-117: Generated frame checks and batched graph copies in the worker
+
+**Context.** With a captured step replayed as a CUDA graph (ADR-076), a small
+model's step is set by the worker's own CPU time, not by its kernels
+(GH#106: about 0.2 ms per MLP execute, the worker busy the whole time). The
+overhead breakdown (`benchmark/overhead-breakdown`, 2026-12-07) and a
+profile of its recorded sessions showed where that time went:
+
+- The invariant I11 checks (`wire.check_no_unknown`, `wire.check_enums`)
+  walked every request twice with `ListFields()`, which builds a list of
+  every set field and copies each `bytes` field into Python: 0.69 ms per
+  ResNet-18 step (618 messages per execute), about a quarter of the worker's
+  time on captured MLP and CNN steps, and a copy of the tensor data of every
+  upload chunk (21.8 ms for a 64 MiB frame).
+- Around each graph replay, every changing input was copied into the
+  graph's buffer with its own `copy_` and every output cloned out of the
+  graph's pool with its own `clone()`: 31 kernel launches for the MLP step.
+- `Executor.bind` and `finish` read protobuf enum constants through class
+  attributes and converted shapes to tuples for every binding.
+
+**Decision.**
+
+- `codegen/gen.py` generates `reflop_worker/wire_generated.py` from the
+  worker's protobuf modules: one function per message type that rejects
+  unknown fields (`UnknownFieldSet`) and undeclared enum values in the
+  message, then calls the function of each set message field. It reads only
+  message and enum fields, each by a literal attribute (I2), takes a oneof's
+  member from one `WhichOneof` call, and never reads a scalar or `bytes`
+  field. `wire.check_frame` runs both checks in one pass, and the main loop
+  uses it; `check_no_unknown` and `check_enums` remain. A message type with
+  no generated function is refused. The generator stops on a map field or a
+  field named after a Python keyword. `gen.py --check` keeps the file
+  current, like the op table.
+- A graph replay copies all changing inputs with one `torch._foreach_copy_`
+  into the graph's buffers. It copies the outputs out of the pool by
+  allocating them with `torch.empty_like` and filling them with one more
+  `torch._foreach_copy_`. That is what `clone()` does (`empty_like`, then
+  `copy_`), so the outputs keep the same strides and are new tensors, as
+  before. Which graph tensors are copied, each once, and which outputs pass
+  an input through, is worked out at the capture instead of per replay.
+- `bind` and `finish` read the kinds from module constants and compare
+  `torch.Size` with the input's shape tuple directly. Every check stays,
+  with the same errors.
+
+**Alternatives.**
+
+- Comparing `ByteSize()` before and after `DiscardUnknownFields()` detects
+  unknown fields exactly in C, but it encodes the whole frame twice: 3.4 ms
+  for a 4 MiB upload chunk.
+- A per-type plan walked with `getattr(msg, name)` was as fast, but a
+  `getattr` with a runtime name is what I2's static check bans in worker
+  code, with no exceptions. Generated code reads the same fields by
+  literal name.
+- Closed enums (protobuf editions) would turn undeclared values into
+  unknown fields during parsing, but that changes the schema for reflopd and
+  the client.
+- The scalar re-checks (ADR-095) were left alone. Running them once per
+  program would cache a per-execute check (R7), and one `inference_mode`
+  around the loop instead of one per node saves 0.6 µs a node.
+- Handing the graph's pool tensors to handles instead of copying them out
+  would save the output copies. It is not done, because it needs proof that
+  nothing still holds the previous value: a pending fetch, the snapshot
+  writer, or another handle.
+- E12, a static memory arena per program (PERFORMANCE.md), was measured and
+  not built. A cached CUDA allocation costs 0.34-0.42 µs, and the tensor
+  object over arena memory would cost as much as the one it replaces.
+
+**Consequences.** Measured by replaying the overhead breakdown's 22
+recorded sessions in an in-process worker (`replay.py`: the worker alone,
+with an infinitely fast Guest and link). The worker from `main` and this
+change alternated for 3 rounds, on an idle RTX 5070. Median ms per step,
+reading the loss every 20 steps:
+
+| Workload | before | after | change |
+|---|---:|---:|---:|
+| MLP | 0.197 | 0.101 | −49 % |
+| Attention | 1.674 | 1.098 | −34 % |
+| LoRA MLP | 0.316 | 0.238 | −25 % |
+| CNN | 0.518 | 0.452 | −13 % |
+| ResNet-18 | 3.934 | 3.415 | −13 % |
+| Autoencoder | 0.265 | 0.238 | −10 % |
+| LSTM, GRU, BiLSTM, GPT, U-Net | | | 0 to −7 % |
+
+The eager sessions show the same changes. Reading the loss after every step,
+every workload is 2-30 % faster. The attention step's graph is now kept:
+its replay used to be judged "not faster" than the normal path. The I11
+checks of a ResNet-18 execute take 143 µs instead of 664, and an upload
+chunk of any size takes about 1 µs instead of time that grows with its
+bytes. What the worker accepts and refuses does not change. Tests:
+`tests/security/corpus/test_wire_checks.py` (the generated checks against
+a plain `ListFields` walk on random message trees with unknown fields and
+undeclared enum values planted at any depth, hand-made frames, and a check
+for every message type), plus the existing CUDA graph corpus, which runs
+every captured program with graphs on and off.

@@ -379,6 +379,12 @@ def _is_default(spec, val) -> bool:
 # per frame the envelopes, request id and the result's counters.
 RETURN_ENTRY_BYTES, MAX_VARINT_BYTES, RESULT_FRAME_BYTES = 64, 10, 4096
 
+# Binding and output kinds, read once (Executor.bind runs per execute).
+_IN_TENSOR, _IN_SCALAR, _IN_DATASET = (gpb.GraphInput.KIND_TENSOR, gpb.GraphInput.KIND_SCALAR,
+                                       gpb.GraphInput.KIND_DATASET_REF)
+_OUT_STORE, _OUT_REBIND, _OUT_RETURN, _OUT_DISCARD = (cpb.OutputSpec.KIND_STORE, cpb.OutputSpec.KIND_REBIND,
+                                                      cpb.OutputSpec.KIND_RETURN, cpb.OutputSpec.KIND_DISCARD)
+
 # Plan kinds (Executor.compile).
 SIMPLE, SIMPLE_MULTI, FULL = 0, 1, 2
 
@@ -417,12 +423,15 @@ class Executor:
             raise binding_error(f"graph has {len(prog.outputs)} outputs, got {len(ex.outputs)} output specs")
         env: list = [None] * nslots
         scalars: list = [None] * len(prog.inputs)
-        K = gpb.GraphInput
+        table = self.handles.t
         for i, (spec, b) in enumerate(zip(prog.inputs, ex.bindings)):
             which = b.WhichOneof("value")
-            if spec.kind == K.KIND_TENSOR:
+            kind = spec.kind
+            if kind == _IN_TENSOR:
                 if which == "handle":
-                    t = self.handles.get(b.handle)
+                    t = table.get(b.handle)
+                    if t is None:
+                        t = self.handles.get(b.handle)  # raises ERROR_UNKNOWN_HANDLE
                 elif which == "inline":
                     if len(b.inline.data) > self.limits.max_inline_tensor_bytes:
                         raise ReflopError(cpb.ERROR_RESOURCE_LIMIT, "inline tensor exceeds the limit", E1)
@@ -431,11 +440,12 @@ class Executor:
                     t = tensor_from_bytes(b.inline.data, spec.dtype, spec.shape, self.device)
                 else:
                     raise binding_error(f"input {i}: expected a tensor binding")
-                if t.dtype != spec.dtype or tuple(t.shape) != spec.shape:
+                # torch.Size is a tuple: it compares with spec.shape as is.
+                if t.dtype != spec.dtype or t.shape != spec.shape:
                     raise binding_error(f"input {i}: bound tensor is {t.dtype}{list(t.shape)}, the graph expects "
                                         f"{spec.dtype}{list(spec.shape)}")
                 env[i] = t
-            elif spec.kind == K.KIND_SCALAR:
+            elif kind == _IN_SCALAR:
                 if which != "scalar":
                     raise binding_error(f"input {i}: expected a scalar binding")
                 sw = b.scalar.WhichOneof("value")
@@ -450,7 +460,7 @@ class Executor:
                     scalars[i] = float(b.scalar.f)
                 else:
                     scalars[i] = complex(b.scalar.c.real, b.scalar.c.imag)
-            elif spec.kind == K.KIND_DATASET_REF:
+            elif kind == _IN_DATASET:
                 if which != "dataset":
                     raise binding_error(f"input {i}: expected a dataset binding")
                 ds = self.datasets.get(b.dataset.dataset_id)
@@ -464,28 +474,34 @@ class Executor:
                 env[i] = t
         seen = set()
         returned = 0
+        new = 0
         for o, spec in enumerate(ex.outputs):
-            k = cpb.OutputSpec
-            if spec.kind == k.KIND_STORE:
-                check_new(spec.handle)
-                if spec.handle in self.handles.t or spec.handle in seen:
+            kind = spec.kind
+            if kind == _OUT_STORE:
+                h = spec.handle
+                check_new(h)
+                if h in table or h in seen:
                     raise ReflopError(cpb.ERROR_HANDLE_EXISTS, f"output {o}: handle already exists", E1)
-                seen.add(spec.handle)
-            elif spec.kind == k.KIND_REBIND:
-                old = self.handles.get(spec.handle)
+                seen.add(h)
+                new += 1
+            elif kind == _OUT_REBIND:
+                h = spec.handle
+                old = table.get(h)
+                if old is None:
+                    old = self.handles.get(h)  # raises ERROR_UNKNOWN_HANDLE
                 dt, shape = prog.output_meta[o]
                 if old.dtype != dt or tuple(old.shape) != tuple(shape):
                     raise binding_error(f"output {o}: rebind changes the tensor's dtype or shape")
-                if spec.handle in seen:
+                if h in seen:
                     raise binding_error(f"output {o}: handle used twice")
-                seen.add(spec.handle)
-            elif spec.kind == k.KIND_RETURN:
+                seen.add(h)
+            elif kind == _OUT_RETURN:
                 dt, shape = prog.output_meta[o]
                 n = dtypes.nbytes_checked(shape, dt, self.limits.max_tensor_numel)
                 if n > self.limits.max_fetch_bytes:
                     raise ReflopError(cpb.ERROR_RESOURCE_LIMIT, f"output {o} is too large to return", E1)
                 returned += n + RETURN_ENTRY_BYTES + MAX_VARINT_BYTES * len(shape)
-            elif spec.kind != k.KIND_DISCARD:
+            elif kind != _OUT_DISCARD:
                 raise binding_error(f"output {o}: unknown output kind")
         # Every returned tensor goes back in the one ExecuteResult frame, which
         # is built after the commit: a frame too large to send would fail an
@@ -495,7 +511,6 @@ class Executor:
             raise ReflopError(cpb.ERROR_RESOURCE_LIMIT, f"returned outputs total about {returned} bytes, more than "
                               f"one {limit}-byte frame holds; store them and fetch them instead", E1)
         # Counted here, or the commit would store some outputs and then fail (#25).
-        new = sum(spec.kind == cpb.OutputSpec.KIND_STORE for spec in ex.outputs)
         if new and len(self.handles) + new > self.handles.max:
             raise ReflopError(cpb.ERROR_RESOURCE_LIMIT, f"storing {new} outputs would exceed "
                               f"{self.handles.max} live handles", E1)
@@ -790,7 +805,6 @@ class Executor:
         """Commit: point handles at the written copies, then store, rebind or
         return the outputs (outs[k] is the value of program output k)."""
         res = cpb.ExecuteResult()
-        K = cpb.OutputSpec
         from .safetensors import resolved
 
         # Before the outputs, so that an output stored or rebound to the
@@ -800,11 +814,12 @@ class Executor:
             # Handles hold plain values: a conj() or _neg_view() output would
             # keep its lazy bit, and later raw copies (reads, snapshots) drop it.
             t = resolved(v)
-            if spec.kind == K.KIND_STORE:
+            kind = spec.kind
+            if kind == _OUT_STORE:
                 self.handles.put_new(spec.handle, t)
-            elif spec.kind == K.KIND_REBIND:
+            elif kind == _OUT_REBIND:
                 old.append(self.handles.replace(spec.handle, t))
-            elif spec.kind == K.KIND_RETURN:
+            elif kind == _OUT_RETURN:
                 from .safetensors import tensor_bytes
 
                 res.returned.append(cpb.TensorData(

@@ -62,7 +62,7 @@ def replay(path: str, prof: instrument.Prof | None, profile: bool) -> list[dict]
         data = wpb.WorkerEnvelope(client=env).SerializeToString(deterministic=True)
         out_bytes[0] += len(data)
 
-    check_unknown, check_enums = wire.check_no_unknown, wire.check_enums
+    check_frame = wire.check_frame
     results, cur = [], None
     torch_prof = None
     for kind, payload in recs:
@@ -72,15 +72,13 @@ def replay(path: str, prof: instrument.Prof | None, profile: bool) -> list[dict]
                 msg = wpb.WorkerEnvelope()
                 msg.ParseFromString(payload)
                 t1 = perf()
-                check_unknown(msg)
-                check_enums(msg)
+                check_frame(msg)
                 prof.add("decode", t1 - t0)
                 prof.add("protocol_checks", perf() - t1)
             else:
                 msg = wpb.WorkerEnvelope()
                 msg.ParseFromString(payload)
-                check_unknown(msg)
-                check_enums(msg)
+                check_frame(msg)
             session.handle(msg.client, send)
             continue
         m = payload.decode()

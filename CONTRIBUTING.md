@@ -39,7 +39,9 @@ would make a probe skip or pass without testing the sandbox is a failure. See
   one change: the `opset.yaml` entry with a new id, a validator for any `IDX`,
   `ALLOC`, `RESTRICTED` or `DDS` flag, a cost function, a conformance test, a
   security test for each flag, and `python codegen/gen.py`. CI checks that
-  generated files are current.
+  generated files are current. A change to `proto/reflop/v1` also needs
+  `python codegen/gen.py` after `codegen/gen_proto.sh`: it regenerates the
+  worker's frame checks (`wire_generated.py`, ADR-117).
 - Op ids are permanent; never reuse one.
 - Never cache a per-execute check
   ([rule R7](docs/PLAN.md#0-agent-working-rules)). Caching structural

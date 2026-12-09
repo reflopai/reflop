@@ -79,7 +79,7 @@ Worker categories (the replay rung):
 
 | Category | Code | Bucket |
 |---|---|---|
-| decode, protocol checks | WorkerEnvelope parse; `check_no_unknown`, `check_enums` | decode and encode; validation |
+| decode, protocol checks | WorkerEnvelope parse; `wire.check_frame` (`check_no_unknown` and `check_enums` before ADR-117) | decode and encode; validation |
 | register, graph hash | `Session.register` (builder, shape inference and cost analysis for a new graph; the hash for every one) | validation |
 | bind, recheck, runtime checks, graph check pass | `Executor.bind`, `meta.recheck_scalars`, `validators.check_runtime`, `GraphCache.check_pass` | validation |
 | executor, graph cache, finish, handle, free, upload | the executor loop and plan bookkeeping, the CUDA graph cache, the output checks and commit, request dispatch | executor (Python) |
@@ -251,6 +251,8 @@ because it ran while the GPU was still busy with earlier kernels.
   0.69 ms per step, more than input binding (0.32) or the scalar re-checks
   (0.27). It walks a few hundred small messages (one binding and one output spec per
   parameter and buffer) in Python every step. For GPU-bound models (U-Net, GPT, the RNNs) the same work is hidden.
+  After this run, ADR-117 replaced that walk with checks generated per message type (0.69 → 0.15 ms per ResNet-18
+  step, instrumented replay) and batched the copies around a CUDA graph replay.
 - **Some steps run faster in the worker than natively** (the hatched bars). MLP, CNN and LoRA: the worker
   replays the step as a CUDA graph, which launches its kernels for less CPU time than eager PyTorch and pays for
   the validation on top. ResNet-18 is not recorded (the worker judges it device-bound); its kernels simply took
