@@ -110,6 +110,35 @@ class _StreamCheck:
                 raise ReflopError("the server's fetch response ended before every tensor arrived")
 
 
+_HASH_IN_THREAD = 8 << 20
+
+
+class _Sha256:
+    """The SHA-256 of an upload's bytes. Of a large one, computed on another
+    thread while the chunks are encoded and sent (hashlib releases the GIL),
+    and joined for the final chunk, the only one that carries it (S4)."""
+
+    def __init__(self, data: bytes) -> None:
+        self._digest: bytes | None = None
+        self._thread = None
+        if len(data) < _HASH_IN_THREAD:
+            self._digest = hashlib.sha256(data).digest()
+            return
+        self._thread = threading.Thread(target=self._run, args=(data,), name="reflop-upload-sha256", daemon=True)
+        self._thread.start()
+
+    def _run(self, data: bytes) -> None:
+        self._digest = hashlib.sha256(data).digest()
+
+    def digest(self) -> bytes:
+        if self._thread is not None:
+            self._thread.join()
+            self._thread = None
+        if self._digest is None:
+            raise RuntimeError("upload hash failed")
+        return self._digest
+
+
 class Connection:
     """Base class; subclasses implement _send(Envelope)."""
 
@@ -227,7 +256,7 @@ class Connection:
             self._pending[rid] = (fut, None, None)
         if _syncs.on:
             _syncs.sent()
-        sha = hashlib.sha256(data).digest()
+        sha = _Sha256(data)
         n = len(data)
         step = self.chunk_bytes
         off = 0
@@ -238,7 +267,7 @@ class Connection:
             if off == 0:
                 u.meta.CopyFrom(meta)
             if final:
-                u.sha256 = sha
+                u.sha256 = sha.digest()
             try:
                 self._send(cpb.Envelope(request_id=rid, upload_tensor=u))
             except Exception as e:  # noqa: BLE001

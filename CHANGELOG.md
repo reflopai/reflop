@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Uploads and fetches copy tensor data fewer times on the Guest, and a large
+  upload hashes its bytes while it sends them. A 256 MiB upload takes 144 ms
+  of client CPU instead of 290 ms, and a fetch 125 ms instead of 186 ms. Over
+  loopback to a real reflopd, a step that uploads 64 MiB went from 144 ms to
+  107 ms. The bytes sent and received do not change, and a fetched tensor is
+  an ordinary tensor of its own, as before (ADR-116).
+- The Guest guide shows how to upload a batch every step without paying for
+  it twice: send `uint8` and convert on the server, and upload the next batch
+  before reading a value. Uploads already run while the server works. A read
+  in the middle of the loop made the two add up (ADR-116).
 - `reflop.trace_syncs()` and `REFLOP_TRACE_SYNCS=1` show where a program
   waits for the server. For each place that waits, the report gives the
   round trips, the time spent waiting, the line and library call that made

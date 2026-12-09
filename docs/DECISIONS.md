@@ -5265,3 +5265,49 @@ blocks because too much is in flight) is not a wait the tracer sees. The
 count of round trips does not depend on the transport, so an in-process
 session (`local=`) finds the same waits as a server; the time waited does
 depend on it. Tests: `tests/client/test_sync_trace.py`.
+
+## ADR-116: Fewer host copies per transfer; no upload prefetch
+
+**Context.** A step that uploads its batch runs at the link's speed
+(GH#108), and reFLOP already sends as fast as plain ssh. Two cheaper things
+were left. The Guest copied each tensor about six times on an upload and
+about seven on a fetch, counting the frame read (sweep finding S4). And it
+was not known whether an upload overlaps the server's work on the previous
+step, which decides whether reFLOP needs to prefetch batches itself.
+
+**Decision.**
+
+- `tensor_bytes` copies the elements once into `bytes`
+  (`ctypes.string_at`). A fetch copies the chunks once, with `memmove`,
+  into the storage of a new `torch.empty` tensor. It used to join them,
+  copy them to a `bytearray`, and clone the result. Frames are read into
+  one buffer of the frame's size and parsed from it. A frame of 64 KiB or
+  more is written as two writes, the header and then the body, instead of
+  being joined into one copy. The dataset pack writer (`reflop data
+  build`) copies tensors once as well.
+- A numpy view is not used for either copy: sharing a tensor's memory with
+  numpy makes its storage non-resizable, which would change the caller's
+  tensor on an upload and the returned tensor on a fetch.
+- An upload of 8 MiB or more computes its SHA-256 on another thread while
+  its chunks are encoded and sent (`hashlib` releases the GIL), and the
+  final chunk waits for it. The frames and the hash are the same bytes as
+  before.
+- No prefetch in reFLOP. Measured with `benchmark/upload-overlap` (100
+  Mbit/s, 5 ms round trip): uploads already overlap the server's work by
+  95% at 256 KiB, 1 MiB and 8 MiB per step, including batches larger than
+  the link buffers. They add up only when the loop reads a value between
+  the step and the next upload. The Guest guide shows the order that
+  avoids that.
+
+**Alternatives.** Encoding upload frames by hand around the tensor bytes
+would avoid the per-chunk copy and the protobuf copy. But that is a second
+encoder for a protocol message. The protobuf runtime only accepts `bytes`
+for the data field, so the per-chunk slice stays. Compression is a
+separate decision (GH#108): it needs a codec, decompression limits on the
+server and a threat-model review.
+
+**Consequences.** Measured with the client's own code paths on 256 MiB:
+uploads take 290 → 144 ms of client CPU, fetches 186 → 125 ms. Peak host
+memory per transfer drops by one or two copies of the tensor. Over loopback
+to a throwaway reflopd, a step that uploads 64 MiB took 144 → 107 ms. Over a
+WAN link the link still dominates. Tests: `tests/client/test_transfer_copies.py`.

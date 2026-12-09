@@ -58,6 +58,7 @@ def _repeated(fd) -> bool:
     return fd.label == fd.LABEL_REPEATED
 
 _HDR = struct.Struct(">I")
+_JOIN_BELOW = 64 << 10  # frames smaller than this go out as one write with their header
 INVITE_PREFIX = "reflop1-"
 
 
@@ -91,19 +92,27 @@ class Framer:
         _check_unknown(env)
         return env
 
-    def _exact(self, n: int) -> bytes:
-        buf = bytearray()
-        while len(buf) < n:
-            chunk = self.rfile.read(n - len(buf))
-            if not chunk:
+    def _exact(self, n: int) -> bytearray:
+        # Read into one buffer of the frame's size: no growing, no copy to
+        # bytes (ParseFromString takes a bytearray; S4).
+        buf = bytearray(n)
+        view = memoryview(buf)
+        got = 0
+        while got < n:
+            k = self.rfile.readinto(view[got:])
+            if not k:
                 raise EOFError("connection closed")
-            buf += chunk
-        return bytes(buf)
+            got += k
+        return buf
 
     def write(self, env: cpb.Envelope) -> None:
         data = env.SerializeToString(deterministic=True)
         with self.wlock:
-            self.wfile.write(_HDR.pack(len(data)) + data)
+            if len(data) < _JOIN_BELOW:
+                self.wfile.write(_HDR.pack(len(data)) + data)
+            else:  # a large frame: no copy to put the header in front
+                self.wfile.write(_HDR.pack(len(data)))
+                self.wfile.write(data)
             self.wfile.flush()
 
     def close(self) -> None:
