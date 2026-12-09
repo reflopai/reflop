@@ -107,8 +107,8 @@ measurement: it extrapolates the two models above with kept = N / (N + O + RTT),
 with the parameters (420 ms per billion on the RTX 5070, from Qwen2.5-1.5B) and O, reFLOP's own cost, with the
 layers (4.7 ms per layer). Without adjustment the model reproduces the measured 55 % (0.5B) and 73 % (1.5B) at
 100 ms. The chart then takes N half as long (larger models run on faster GPUs, and reFLOP's cost does not shrink
-with the GPU) and O 25 % higher, and rounds down. It ignores memory: one session has one GPU, so LoRA in bf16 does
-not fit above about 30-35B today.
+with the GPU) and O 25 % higher, and rounds down, and stops at 50B. It ignores memory:
+one session has one GPU, so LoRA in bf16 does not fit above about 30-35B today.
 
 ```sh
 benchmark/.venv/bin/python benchmark/llm-lora/projection.py

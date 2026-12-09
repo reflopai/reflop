@@ -4,18 +4,16 @@
     benchmark/.venv/bin/python benchmark/per-latency/plot.py benchmark/per-latency/data/<date>
 
 writes graphs/retained_vs_rtt_read{1,20,100}.png and graphs/retained_heatmaps.png (matplotlib), and
-docs/images/benchmark-{light,dark}.png (an HTML page rendered by headless Chrome: Space Grotesk from Google
-Fonts, JetBrains Mono). It prints the README chart's numbers, for the image's alt text. --no-readme skips the
-README chart; without Chrome it is skipped with a note.
+docs/images/benchmark-{light,dark}.png (an HTML page rendered by headless Chrome, Space Grotesk from Google
+Fonts; only the chart, no title or notes: those are in the README). It prints the README chart's numbers, for
+the image's alt text. --no-readme skips the README chart; without Chrome it is skipped with a note.
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
-import datetime as dt
 import html
-import json
 import shutil
 import subprocess
 import sys
@@ -164,35 +162,32 @@ THEMES = {
 ACCENT = "#ff5a1f"
 
 
-README_TITLE = "Share of native CUDA speed kept, by round trip"
-README_FOOT = ("Owner RTX 5070 · batch 32 · data already on the GPU · reflop.capture on · loss read every 20 steps\n"
-               "Guest and Owner on one machine; round trip added by a delay proxy")
+TOP = 20          # y of the column heads
+ROW0 = TOP + 33   # y of the first row
+ROW_STEP = 38
 
 
-def chart_height(n_rows: int, foot: str) -> int:
-    """The page height readme_html lays out for n_rows rows and the footer's lines (550 for the README chart)."""
-    return 145 + 38 * (n_rows - 1) + 43 + 45 + 19 * foot.count("\n") + 32
+def chart_height(n_rows: int) -> int:
+    """The page height readme_html lays out for n_rows rows."""
+    return ROW0 + ROW_STEP * (n_rows - 1) + 20 + TOP
 
 
-def readme_html(cells, rows, kicker: str, theme: str, *, rtts=None, labels=None, title: str = README_TITLE,
-                foot: str = README_FOOT, col0: int = 135, col_step: int = 175) -> str:
+def readme_html(cells, rows, theme: str, *, rtts=None, labels=None, col0: int = 135, col_step: int = 175) -> str:
     """The chart as a page: rows x round trips of retained %, bars past README_HIGH in the accent colour.
 
-    Defaults draw the README's chart; benchmark/llm-lora/plot.py passes its own rows, labels, title and footer
-    (labels longer than the README's need a larger col0)."""
+    Only the chart: column heads, row labels, bars and values. Title, setup and legend go in the README text.
+    Defaults draw the README's first chart; benchmark/llm-lora passes its own rows and labels (labels longer than
+    the README's need a larger col0)."""
     t = THEMES[theme]
     rtts = rtts or README_RTTS
     labels = labels or README_LABEL
     col_x = [col0 + col_step * i for i in range(len(rtts))]
-    legend_top = 145 + 38 * (len(rows) - 1) + 43
-    foot_top = legend_top + 45
-    height = chart_height(len(rows), foot)
+    height = chart_height(len(rows))
     parts = []
     for i, rtt in enumerate(rtts):
-        note = '<span class="note">about a LAN</span>' if rtt == 5 else ""
-        parts.append(f'<div class="head" style="left:{col_x[i]}px">{rtt} ms{note}</div>')
+        parts.append(f'<div class="head" style="left:{col_x[i]}px">{rtt} ms</div>')
     for row, w in enumerate(rows):
-        y = 145 + 38 * row
+        y = ROW0 + ROW_STEP * row
         parts.append(f'<div class="label" style="top:{y}px">{html.escape(labels[w])}</div>')
         for i, rtt in enumerate(rtts):
             v = cells[(w, rtt)]
@@ -211,14 +206,7 @@ def readme_html(cells, rows, kicker: str, theme: str, *, rtts=None, labels=None,
 html, body {{ margin: 0; background: transparent; }}
 body {{ position: relative; width: 840px; height: {height}px; overflow: hidden; color: {t["ink"]};
         font-family: "Space Grotesk", sans-serif; -webkit-font-smoothing: antialiased; }}
-.mono {{ font-family: "JetBrains Mono", monospace; }}
-.kicker {{ position: absolute; left: 40px; top: 32.5px; font: 400 13px/1 "JetBrains Mono", monospace;
-           letter-spacing: 2.6px; text-transform: uppercase; color: {t["muted"]}; }}
-.title {{ position: absolute; left: 40px; top: 51.5px; font-weight: 600; font-size: 25.4px; line-height: 1;
-          letter-spacing: -0.2px; }}
-.head {{ position: absolute; top: 112px; font-weight: 600; font-size: 17px; line-height: 1; }}
-.note {{ font: 400 10px/1 "JetBrains Mono", monospace; letter-spacing: 0.3px; color: {t["muted"]};
-         margin-left: 6px; }}
+.head {{ position: absolute; top: {TOP}px; font-weight: 600; font-size: 17px; line-height: 1; }}
 .label {{ position: absolute; right: {840 - col0 + 12}px; height: 20px; line-height: 20px; font-weight: 500;
           font-size: 15.3px; white-space: nowrap; }}
 .track {{ position: absolute; width: 109px; height: 20px; border-radius: 3px; background: {t["track"]};
@@ -227,20 +215,8 @@ body {{ position: relative; width: 840px; height: {height}px; overflow: hidden; 
 .value {{ position: absolute; width: 37px; height: 20px; line-height: 20px; text-align: right; font-weight: 600;
           font-size: 13.5px; }}
 .value.hot {{ color: {ACCENT}; }}
-.legend {{ position: absolute; top: {legend_top}px; left: {col0}px; font: 400 10px/10px "JetBrains Mono", monospace;
-           letter-spacing: 1.8px; text-transform: uppercase; color: {t["muted"]}; white-space: nowrap; }}
-.legend .sw {{ display: inline-block; width: 23px; height: 10px; border-radius: 3px; vertical-align: top;
-               margin-right: 6px; }}
-.legend .item2 {{ position: absolute; left: 283px; top: 0; }}
-.foot {{ position: absolute; left: 40px; top: {foot_top}px; font: 400 12px/19px "JetBrains Mono", monospace;
-         color: {t["muted"]}; white-space: pre; }}
 </style></head><body>
-<div class="kicker">{html.escape(kicker)}</div>
-<div class="title">{html.escape(title)}</div>
 {"".join(parts)}
-<div class="legend"><span class="sw" style="background:{t["track"]}"></span>Full track = native CUDA speed<span
-  class="item2"><span class="sw" style="background:{ACCENT}"></span>70% or more kept</span></div>
-<div class="foot">{html.escape(foot)}</div>
 </body></html>
 """
 
@@ -252,20 +228,16 @@ def chrome() -> str | None:
     return None
 
 
-def readme_chart(table, data: Path, out: Path):
+def readme_chart(table, out: Path):
     cells = {}
     for w in README_WORKLOADS:
         for r in README_RTTS:
             cells[(w, r)] = table[(w, README_MODE, README_SYNC, r)]["retained_pct"]
     rows = sorted(README_WORKLOADS, key=lambda w: -cells[(w, README_SORT_RTT)])
-    run = json.loads((data / "run.json").read_text())
-    version = run["machine"]["reflopd"].lstrip("v")
-    day = dt.datetime.fromisoformat(run["started"])
-    kicker = f"{version} benchmark · {day.day} {day:%B %Y}"
     print("README chart (captured, loss read every 20 steps), " + ", ".join(f"{r} ms" for r in README_RTTS) + ":")
     print("; ".join(f"{README_LABEL[w]} " + ", ".join(f"{cells[(w, r)]:.0f}" for r in README_RTTS) + "%"
                     for w in rows))
-    render({theme: readme_html(cells, rows, kicker, theme) for theme in THEMES}, out, "benchmark", 550)
+    render({theme: readme_html(cells, rows, theme) for theme in THEMES}, out, "benchmark", chart_height(len(rows)))
 
 
 def render(pages: dict[str, str], out: Path, stem: str, height: int) -> None:
@@ -289,7 +261,7 @@ def render(pages: dict[str, str], out: Path, stem: str, height: int) -> None:
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("data", type=Path, help="a run's directory with summary.csv and run.json")
+    p.add_argument("data", type=Path, help="a run's directory with summary.csv")
     p.add_argument("--graphs", type=Path, default=HERE / "graphs")
     p.add_argument("--images", type=Path, default=REPO / "docs" / "images")
     p.add_argument("--no-readme", action="store_true", help="skip the README chart")
@@ -300,7 +272,7 @@ def main():
     heatmaps(table, a.graphs)
     print(f"wrote {a.graphs}/retained_vs_rtt_read{{1,20,100}}.png and retained_heatmaps.png")
     if not a.no_readme:
-        readme_chart(table, a.data, a.images)
+        readme_chart(table, a.images)
 
 
 if __name__ == "__main__":

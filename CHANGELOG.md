@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The README's benchmark charts and notes moved out of "Fast steady-state
+  training" into their own, much shorter "Benchmark" section, with each note
+  under its chart and a subheading per benchmark. The chart images hold only
+  the bars: their titles, dates, setup and legend are now README text. The
+  projection chart stops at 50B (100B, 500B and 1T were dropped as
+  unrealistic).
 - A new study, `benchmark/llm-lora`, fine-tunes Hugging Face LLMs (Qwen2.5,
   SmolLM3, Qwen3) with LoRA or in full, natively and through a throwaway
   reflopd, eager and captured, over round trips of 0–100 ms at 1 and

@@ -11,7 +11,6 @@ round trip, at --mbit (the link rate does not change step times: a step sends 16
 from __future__ import annotations
 
 import argparse
-import datetime as dt
 import importlib.util
 import json
 from pathlib import Path
@@ -28,10 +27,6 @@ ROWS = [("qwen2.5-1.5b", "capture"), ("qwen2.5-0.5b", "capture"), ("qwen2.5-1.5b
 LABELS = {("qwen2.5-1.5b", "capture"): "1.5B · capture", ("qwen2.5-0.5b", "capture"): "0.5B · capture",
           ("qwen2.5-1.5b", "eager"): "1.5B · eager", ("qwen2.5-0.5b", "eager"): "0.5B · eager"}
 RTTS = [5, 20, 50, 100]
-TITLE = "Fine-tuning Qwen2.5 with LoRA: native speed kept"
-FOOT = ("Owner RTX 5070 · LoRA r=16 on every linear layer · bf16 · batch 4 x 512 tokens · loss read every step\n"
-        "Guest and Owner on one machine; round trip added by a delay proxy, 1 Gbit/s each way\n"
-        "transformers' packed-sequence check skipped on both sides (see benchmark/llm-lora)")
 
 
 def main() -> None:
@@ -51,12 +46,9 @@ def main() -> None:
             cells[((key, mode), rtt)] = native[key] / r["ms_per_step"] * 100
     print("LLM chart, " + ", ".join(f"{r} ms" for r in RTTS) + ": " + "; ".join(
         f"{LABELS[w]} " + ", ".join(f"{cells[(w, r)]:.0f}" for r in RTTS) + "%" for w in ROWS))
-    day = dt.date.fromisoformat(a.data.name)  # data/<YYYY-MM-DD>
-    kicker = f"LLM benchmark · {day.day} {day:%B %Y}"
-    pages = {theme: chart.readme_html(cells, ROWS, kicker, theme, rtts=RTTS,
-                                      labels=LABELS, title=TITLE, foot=FOOT, col0=170, col_step=165)
+    pages = {theme: chart.readme_html(cells, ROWS, theme, rtts=RTTS, labels=LABELS, col0=170, col_step=165)
              for theme in chart.THEMES}
-    chart.render(pages, a.images, "benchmark-llm", chart.chart_height(len(ROWS), FOOT))
+    chart.render(pages, a.images, "benchmark-llm", chart.chart_height(len(ROWS)))
 
 
 if __name__ == "__main__":
