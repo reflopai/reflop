@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- The per-latency study was run again on 0.7.3, and the README's chart, the
+  study's graphs and the Guest guide's latency numbers now come from that run.
+  Captured steps on loopback take up to 28% less time than in 0.7.1 (MLP 0.23 to
+  0.17 ms, ResNet-18 4.1 to 3.5 ms), from the worker's lower CPU time per step
+  (ADR-117); eager steps are unchanged. Captured attention now runs at the same
+  speed in every session. `benchmark/per-latency/plot.py` draws the graphs and
+  the README's chart from a run's results.
+
 ## 0.7.3 (2026-12-09)
 
 - The worker spends less CPU time on each step. It checks every request

@@ -206,13 +206,13 @@ sent before the read failed, `.result()` raises that error rather than return a
 value that may be stale, as every read does; a failure of a later request
 surfaces at your next read or `reflop.synchronize()`.
 
-How much reading costs follows one rule. In the 0.7.1
+How much reading costs follows one rule. In the 0.7.3
 [latency study](../benchmark/per-latency/README.md) (11 models, round trips of
 0 to 100 ms), every read cost exactly one round trip and nothing else waited on
 the network: a step took its time on a loopback connection plus the round trip
 divided by the steps between reads. At a 5 ms round trip, captured steps that
-read the loss every step kept 4–45% of native speed; read every 20 steps, the
-same steps kept 33–89%. A model keeps half its loopback speed when the round
+read the loss every step kept 4–44% of native speed; read every 20 steps, the
+same steps kept 28–90%. A model keeps half its loopback speed when the round
 trip reaches (steps between reads) × (its step time), so read rarely, or late
 with `fetch_async`.
 
@@ -574,7 +574,9 @@ it; the worker decides for each step by measuring:
   the same model can differ when the graph is barely faster. In the 0.7.1
   latency study, captured attention at batch 32 settled at about 1.2 ms per step
   in some sessions and 1.8 ms in others, and the autoencoder's graph was kept in
-  one session and judged not faster in another.
+  one session and judged not faster in another. Since 0.7.3 a replay copies its
+  inputs and outputs in one launch each, and in the 0.7.3 study every session of
+  both ran at the same speed (attention 0.95–1.09 ms per step).
 
 In the 0.6.0 benchmark run (RTX 5070, data on the server), the server ran a
 captured LSTM step in 3.9–5.0 ms instead of 9.7–10.5 ms, and GRU in 3.3–5.2 ms
@@ -690,22 +692,26 @@ every step pays the whole round trip each time; to log a value every step, use
 Two studies in `benchmark/` run on one machine against a throwaway reflopd and
 add the round trip with a delay proxy, so nothing but the round trip changes
 between their points. The [per-latency study](../benchmark/per-latency/README.md)
-times 11 models at 0 to 100 ms; with `reflop.capture`, batch 32 and the loss read
-every 20 steps:
+times 11 models at 0 to 100 ms (0.7.3, 9 December 2026); with `reflop.capture`,
+batch 32 and the loss read every 20 steps:
 
 | Model | 0 ms | 5 ms | 20 ms | 50 ms | 100 ms |
 |---|---:|---:|---:|---:|---:|
-| GPT | 91% | 89% | 78% | 64% | 52% |
-| U-Net | 90% | 87% | 74% | 59% | 45% |
-| ResNet-18 | 88% | 82% | 71% | 53% | 40% |
-| Attention | 81% | 48% | 44% | 26% | 16% |
-| CNN | 87% | 61% | 31% | 16% | 9% |
-| LSTM | 42% | 37% | 26% | 16% | 10% |
-| MLP | 99% | 46% | 18% | 8% | 4% |
+| GPT | 93% | 90% | 80% | 65% | 50% |
+| ResNet-18 | 101% | 89% | 78% | 59% | 41% |
+| U-Net | 93% | 82% | 76% | 59% | 43% |
+| Attention | 88% | 75% | 47% | 27% | 15% |
+| CNN | 100% | 60% | 31% | 15% | 8% |
+| LSTM | 48% | 40% | 27% | 16% | 10% |
+| MLP | 113% | 50% | 17% | 7% | 4% |
+
+Above 100%, the captured step ran faster than native PyTorch: the worker replays
+it as a CUDA graph, which launches many small kernels faster than eager PyTorch
+does.
 
 ![Share of native speed kept by round trip, per model, captured and eager, loss read every 20 steps](../benchmark/per-latency/graphs/retained_vs_rtt_read20.png)
 
-Eager steps keep 11–38% even at 0 ms, and their curves are nearly flat: the
+Eager steps keep 10–39% even at 0 ms, and their curves are nearly flat: the
 cost there is your own machine recording each operation, which the network
 does not change. The [heatmaps](../benchmark/per-latency/graphs/retained_heatmaps.png)
 show every model with the loss read every step, every 20 and every 100 steps.
