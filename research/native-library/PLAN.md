@@ -130,6 +130,7 @@ in a validated graph and runs them with fused kernels built ahead of time by reF
 covered by the release signature. The Guest selects semantics, never a kernel; ADR-070 (`reflop.sdpa`, "the
 worker picks its kernel") is the model. With today's opset they are a performance follow-up to server-side
 graph rewrites, gated on a measured gap. They matter most here, because a small opset is slow without fusion.
+Section 13 asks whether they pay on today's opset, where the one large measured gap is the recurrent layers.
 
 The native library does not have to settle this at the start. It can emit today's opset through a lowering
 table, and the table can change later without changing user code.
@@ -272,6 +273,8 @@ None of these is decided.
 2. **The opset.** Keep the ATen-level opset for the native library (section 4, "Keep"), or plan for macro-ops and
    signed kernel packs?
 3. **A browser transport** for thin clients (section 10).
+4. **Kernels on the server beyond PyTorch's** (section 13): revisit ADR-051 for RNNs with worker-built arguments
+   (K1), ship reFLOP's own kernels (K2), or neither. Spike X5 measures it first.
 
 ## 12. Prior art to read
 
@@ -284,3 +287,80 @@ From memory. Verify each before quoting it, and check the license before reading
 | Whole-program export | `torch.export`, ExecuTorch | Option B |
 | Counter-based random numbers | Philox, Threefry (Salmon et al.) | Section 3, rule 7 |
 | Python Array API standard | data-apis.org | Section 3, rule 8 |
+
+## 13. Signed kernel packs on today's opset
+
+Moved here from `PERFORMANCE.md` (roadmap E7's follow-up) on 2026-12-09, after group A of the performance work
+(ADR-117) left the worker's own CPU time small. Section 4 introduced kernel packs for the macro-op opset; this
+section asks whether they pay on today's opset, where the gap is measured. Nothing here is built or decided.
+
+**What a kernel pack is.** reFLOP's own fused kernels, built ahead of time by the release process and covered by
+the release signature, run by the worker when it recognizes a pattern in a validated graph. The Guest selects
+semantics, never a kernel: ADR-070 (`reflop.sdpa`, "the worker picks its kernel") is the model. There is no
+compiler in the worker (I1): the compiler runs on the release machine, never on Guest input.
+
+### 13.1 Where the GPU time goes (measured)
+
+The overhead breakdown (`benchmark/overhead-breakdown`, 2026-12-07, 0.7.1, RTX 5070, batch 32, captured) gives
+the GPU's busy time per step, native PyTorch against the worker:
+
+| Workload | Native GPU ms | Worker GPU ms | Gap |
+|---|---:|---:|---:|
+| LSTM | 0.60 | 1.52 | 2.5x |
+| GRU | 0.33 | 1.56 | 4.7x |
+| BiLSTM | 1.28 | 2.83 | 2.2x |
+| Attention | 0.83 | 1.04 | 1.25x |
+| MLP, CNN, LoRA, autoencoder | 0.08-0.36 | 0.11-0.44 | 1.2-1.4x |
+| U-Net, GPT | 4.30, 5.49 | 4.70, 5.75 | 1.05-1.1x |
+| ResNet-18 | 3.60 | 3.30 | 0.9x |
+
+The recurrent layers are the only large gap: 70-84 % of their captured loss, with the worker's Python fully
+hidden behind the kernels. The cause is ADR-051: `_cudnn_rnn` is banned because it crashed on Guest-chosen
+arguments, so reFLOP's sequence op (ADR-077, ADR-078) runs the fused cell kernel once per timestep, where
+cuDNN runs the whole sequence in a few persistent kernels. Elsewhere the gap is within 10-40 % of a small busy
+time, and the small models are not paced by the GPU anyway. Fused elementwise kernels for them would not show.
+
+### 13.2 Candidate designs
+
+| | Design | Gains | Costs |
+|---|---|---|---|
+| K1 | **cuDNN's RNN with arguments the worker builds**, as ADR-071 did for the fused attention kernels. The Guest sends `reflop.lstm`/`gru` as today; the worker builds every argument of `_cudnn_rnn` itself (weight layout, strides, `batch_sizes`) from shapes V4 already checked, and keeps today's path as the fallback | NVIDIA's kernel, so close to native GPU time; no kernel code of reFLOP's | ADR-051's crashes came from arguments a Guest chose (`weight_stride0=0`, `batch_sizes` starting with 0 or holding `2**31`); built by the worker they are no longer the Guest's, but the kernel stays closed source and changes with each cuDNN. V5 cannot bound memory: training mode's reserve buffer size is known only to cuDNN, so the worker needs a proven upper bound or a measured table per shape class. Results are not bit-identical to the cell path |
+| K2 | **reFLOP's own sequence kernels** in the signed release: a persistent LSTM/GRU kernel per supported architecture, picked by the worker for `reflop.lstm`/`gru` nodes | Full control of bounds and memory; the kernel can be fuzzed like the worker; no closed-source code on Guest input | Native code that reFLOP writes, reviews, fuzzes and maintains per SM architecture and per runtime build (`cu126`, `cu132`); memory-safety bugs become reFLOP's (ADR-051 shows how fused kernels on Guest input go); a small team is unlikely to beat cuDNN, though it only has to beat one cell kernel per timestep. Release builds must stay reproducible (the release-signing concerns of the 2026-12-03 sweep) |
+| K3 | **Fused elementwise chains** (bias + activation, optimizer foreach steps) for small models | Fewer kernels per step | The measured gap is under 0.1 ms per step, on models the network or the Guest paces. Not worth a kernel |
+
+Rewrites onto kernels PyTorch already ships (roadmap E7's first part) stay in `PERFORMANCE.md`: they add no
+kernel code and are ordinary performance work. Today the only pattern with a measured gap is the RNNs, and no
+existing ATen kernel closes it besides the banned one.
+
+### 13.3 Rules any kernel pack follows
+
+From the plan's section 4 and the notes' step D: one ADR per kernel, with its meta function, bounds checks and
+a fuzz corpus; the Guest names semantics, the worker picks the kernel and builds its arguments; the per-execute
+checks run as before (I4); V5 counts the kernel's memory; nothing is compiled in the worker (I1); the binary is
+built by the release process and covered by its signature; correctness is shown against the path it replaces
+(within a stated tolerance, because a fused kernel is not bit-identical).
+
+### 13.4 X5: the RNN kernel spike
+
+Branch `enhance/spike-rnn-kernels`, code in `research/native-library/rnn-kernels/`. It changes nothing in
+`server/worker/`.
+
+1. **Ceiling.** Native PyTorch with cuDNN against the worker's sequence op (in-process, CUDA graphs on) for the
+   live suite's LSTM, GRU and BiLSTM shapes, batch 8, 32 and 128, forward and training step. This repeats
+   13.1 with more shapes and tells what K1 or K2 could buy at most.
+2. **K1's safety.** Call `_cudnn_rnn` only with worker-built arguments, over the shapes V4 accepts for
+   `reflop.lstm`/`gru` (the graph fuzzer's generator), in a memory-capped scope. Record every crash, every
+   failure after allocation and the reserve buffer's size per shape, and whether a closed-form upper bound
+   holds.
+3. **K2's cost.** Not prototyped in this spike. Estimate it from 1 (the time a kernel must reach) and from the
+   size of an existing open-source persistent RNN kernel, with its license checked first.
+
+Gates, fixed before the run: K1 goes to the user only if (a) captured LSTM and GRU steps get at least 30 %
+faster at batch 32, (b) no crash or post-allocation failure on worker-built arguments in 10,000 fuzzed shapes,
+and (c) the reserve buffer has a bound V5 can use. Otherwise K1 is recorded as rejected with its numbers.
+
+### 13.5 Decision for the user
+
+Decision 4 of section 11: revisit ADR-051 for RNNs with worker-built arguments (K1), ship reFLOP's own kernels
+(K2), or neither. K1 runs closed-source NVIDIA code on shapes a Guest chose, though not on arguments it chose;
+K2 makes memory safety reFLOP's own. Either needs a threat-model update before anything is built.

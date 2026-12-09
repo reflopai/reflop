@@ -14,7 +14,7 @@ belongs here when its answer could change reFLOP's shape: if it succeeds, the de
 |---|---|---|
 | [network-latency/](network-latency/PLAN.md) | How can a Guest keep most of native speed when the GPU is tens of milliseconds away? | Plan written; nothing built |
 | [retorch/](retorch/PLAN.md) | Would a PyTorch-compatible client without PyTorch underneath make remote compute faster, and by how much? | Plan written; nothing built (X2 spike planned) |
-| [native-library/](native-library/PLAN.md) | Should reFLOP get a second, PyTorch-free frontend designed for a remote GPU, and later a server without PyTorch? | Plan written (X4 spike planned); a native worker was studied in 2026-11 and its cheap steps shipped |
+| [native-library/](native-library/PLAN.md) | Should reFLOP get a second, PyTorch-free frontend designed for a remote GPU, and later a server without PyTorch? Should the server run kernels beyond PyTorch's (signed kernel packs)? | Plan written (X4 and X5 spikes planned); a native worker was studied in 2026-11 and its cheap steps shipped |
 | [server-autodiff/](server-autodiff/PLAN.md) | Can the worker derive the backward pass from a validated forward graph, and fit programs to the GPU's memory? | Plan written (X3 spike planned); needs a decision on I4 |
 | [detached-jobs/](detached-jobs/PLAN.md) | Can work continue with no client connected, and be observed, probed, rewound and branched later? | Plan written; needs bounded programs |
 | [content-addressing/](content-addressing/PLAN.md) | What changes if every result and every hosted file gets an identity computed from how it was made? | Plan written; nothing built |
@@ -93,7 +93,7 @@ Where remote compute is stuck today (written against 0.6.1; the numbers are reFL
 
 | Limit | Evidence | Topic |
 |---|---|---|
-| The client paces every step | A request floor of ~0.5 ms per captured step: the worker runs an MLP step in 0.15-0.19 ms, the Guest sees 0.50-0.62 ms (GH#106) | network-latency, X1 |
+| The client paces every step | A request floor of ~0.5 ms per captured step: the worker runs an MLP step in 0.15-0.19 ms, the Guest sees 0.50-0.62 ms (GH#106). Closed 2026-12-09: mostly the benchmark's sync every 20 steps plus the worker's CPU per execute, which ADR-117 halved for the MLP | network-latency, X1 |
 | A host read costs a round trip | `.item()` every step waits one RTT. At 20 ms RTT a 1 ms step that reads its loss runs at about 5 % of native | network-latency |
 | Eager recording is slow | 20-30 µs per op on the client (ADR-002, GH#109) | retorch, native-library |
 | Capture is fragile | Two eager runs to verify, no host reads, no drifting Python scalars, fixed shapes (`capture.py`) | native-library |
@@ -102,6 +102,7 @@ Where remote compute is stuck today (written against 0.6.1; the numbers are reFL
 | The laptop must stay awake and online | A session waits `session.ttl` (30 min) for its client, but makes no progress alone | detached-jobs |
 | Uploads run at link speed | reFLOP matches plain ssh; the link is the limit (GH#108) | content-addressing |
 | The Guest must trust the Owner's results and with its data | Results are trusted by design (PLAN §12; `reflop verify` is a diagnostic). N1: the server sees plaintext | Audited results (GH#166); confidentiality rejected below |
+| Recurrent layers are slow on the GPU | cuDNN's RNN is banned (ADR-051), so the worker runs a cell kernel per timestep: a captured LSTM step keeps the GPU busy 1.52 ms against 0.60 ms native, GRU 1.56 against 0.33 | native-library section 13 |
 | PyTorch on both ends | `torch>=2.6` on the client; a pinned PyTorch in the worker; 592 operators to validate; worker start 1.36 s; a Python loop per node | native-library |
 
 Pipelining already hides the RTT for captured steps that read nothing. The topics target what pipelining cannot
@@ -113,11 +114,13 @@ hide.
 |---|---|---|---|---|---|
 | X2 | [retorch](retorch/PLAN.md) section 12.1 | Only for M5, M6 | Medium | — | A recorder without PyTorch (native-library N1); the reTorch facade |
 | X4 | [native-library](native-library/PLAN.md) section 9 | Only for step 5 | Small | — | A JAX frontend (option C) |
-| X1 | [network-latency](network-latency/PLAN.md) section 5 | Yes | Medium | — | Bounded programs; where GH#106's floor is |
+| X1 | [network-latency](network-latency/PLAN.md) section 5 | Yes | Medium | — | Bounded programs (GH#106's floor was located without it, 2026-12-09) |
 | X3 | [server-autodiff](server-autodiff/PLAN.md) section 3 | For timing; the inventory runs on CPU | Medium to large | X2's forward-only graphs help | Server-side autodiff |
+| X5 | [native-library](native-library/PLAN.md) section 13.4 | Yes | Small to medium | — | Kernels beyond PyTorch's for RNNs (K1 or K2) |
 
 Suggested order: X2 and X4 first. They need no GPU for most of their work, change nothing on a server, and X2
-answers questions in two topics. Then X1, the largest bet. X3 after X2.
+answers questions in two topics. Then X1, the largest bet. X3 after X2. X5 is independent of the others and
+small, but needs the GPU.
 
 What the two main results mean together:
 

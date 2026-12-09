@@ -151,7 +151,8 @@ a real PyTorch tensor object alive for every value, and let PyTorch's autograd d
 A captured replay runs no user Python and records nothing. Its overhead (median 0.56 ms) is:
 
 - the request path, about 0.3-0.5 ms per step (GH#106): the worker runs an MLP step in 0.15-0.19 ms and the
-  Guest sees 0.50-0.62 ms;
+  Guest sees 0.50-0.62 ms (2026-12-09: GH#106 closed; this was mostly the benchmark's sync every 20 steps plus
+  the worker's CPU per execute, which ADR-117 halved for the MLP);
 - the worker's Python loop per node on programs it does not replay as a CUDA graph;
 - GPU time above native where a fused kernel is banned (ADR-051: LSTM and GRU keep 14-35 % of native in
   0.6.0);
