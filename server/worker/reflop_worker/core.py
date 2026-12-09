@@ -7,6 +7,7 @@ from __future__ import annotations
 import collections
 import hashlib
 import os
+import time
 
 import torch
 
@@ -22,6 +23,7 @@ from .errors import FatalError, ReflopError
 from .execute import Executor, graph_hash, oom_message, tensor_from_bytes
 from .graph import Builder
 from .handles import HandleTable, check_new
+from .hostwait import HostWait
 from .meta import infer
 from .ops_generated import OPS
 from .safetensors import MAX_HEADER, RESERVED, SafetensorsError, flat, parse_header, resolved
@@ -163,6 +165,7 @@ class Session:
             names = {OPS[i].name for i in self.enabled}
             natives.RNN_FUSED = all(n in names for n in natives.RNN_CELL_OPS)
         self.builder = Builder(self.limits, self.enabled_set, frozenset(self.caps), self.gdevice)
+        self.host_wait = HostWait() if self.device.type == "cuda" else None
         self.handles = HandleTable(self.limits.max_handles_per_session or (1 << 22))
         self.datasets: dict = {}
         self.programs: collections.OrderedDict[bytes, object] = collections.OrderedDict()
@@ -173,7 +176,7 @@ class Session:
         self.executor = Executor(self.device, self.handles, self.datasets, self.limits,
                                  flops_quota=init.execute_flops_quota,
                                  device_memory_quota=init.device_memory_quota_bytes,
-                                 cuda_graphs=init.cuda_graphs)
+                                 cuda_graphs=init.cuda_graphs, host_wait=self.host_wait)
         self._apply_numerics(init.numerics)
         torch.manual_seed(init.seed)
         self.writer = Writer(self)
@@ -354,8 +357,15 @@ class Session:
         # now and then in the full e2e suite (ADR-035). Every frame is built
         # before the first is sent, as before.
         frames = []
+        wait = self.host_wait if any(t.is_cuda for t in tensors) else None
+        if wait is not None:
+            t0 = time.perf_counter()
+            wait.before()
         for i, t in enumerate(tensors):
             b = _host_copy(t)
+            if wait is not None and t.is_cuda:
+                wait.after(time.perf_counter() - t0)
+                wait = None
             n = b.numel()
             meta = gpb.TensorMeta(dtype=dtypes.TORCH_TO_PB[t.dtype], shape=list(t.shape))
             for off in range(0, max(n, 1), chunk):

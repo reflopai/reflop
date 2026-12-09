@@ -398,8 +398,10 @@ def is_cuda_fatal(e: BaseException) -> bool:
 
 class Executor:
     def __init__(self, device: torch.device, handles, datasets: dict, limits: cpb.Limits,
-                 flops_quota: int = 0, device_memory_quota: int = 0, cuda_graphs: bool = False) -> None:
+                 flops_quota: int = 0, device_memory_quota: int = 0, cuda_graphs: bool = False,
+                 host_wait=None) -> None:
         self.device = device
+        self.host_wait = host_wait  # HostWait for the values an execute returns (ADR-119)
         self.handles = handles
         self.datasets = datasets
         self.limits = limits
@@ -810,6 +812,7 @@ class Executor:
         # Before the outputs, so that an output stored or rebound to the
         # same handle replaces the written copy.
         old = writes.commit(moved, self.handles)
+        wait, t_wait = self.host_wait, 0.0
         for spec, v in zip(ex.outputs, outs):
             # Handles hold plain values: a conj() or _neg_view() output would
             # keep its lazy bit, and later raw copies (reads, snapshots) drop it.
@@ -822,9 +825,16 @@ class Executor:
             elif kind == _OUT_RETURN:
                 from .safetensors import tensor_bytes
 
+                first = wait is not None and t.is_cuda
+                if first:
+                    t_wait = time.perf_counter()
+                    wait.before()
                 res.returned.append(cpb.TensorData(
                     meta=gpb.TensorMeta(dtype=dtypes.TORCH_TO_PB[t.dtype], shape=list(t.shape)),
                     data=tensor_bytes(t)))
+                if first:
+                    wait.after(time.perf_counter() - t_wait)
+                    wait = None
         if old and self.graphs is not None:
             # A graph that reads a rebound tensor in place would keep it alive.
             self.graphs.released(old)

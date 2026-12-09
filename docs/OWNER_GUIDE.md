@@ -28,6 +28,7 @@ train, and what to check when something looks wrong.
 | OS | Linux, x86_64 or aarch64, glibc ≥ 2.28 (Ubuntu 20.04+, Debian 11+, RHEL 8+, Fedora, Arch) |
 | GPU | Optional. NVIDIA with driver ≥ 580 and a Turing or newer GPU uses PyTorch 2.15 + CUDA 13.2; driver ≥ 525 with a Maxwell to Hopper GPU uses PyTorch 2.14.1 + CUDA 12.6; anything else serves the CPU only |
 | Kernel | Landlock (5.13+, enabled in the kernel's LSM list) and seccomp. Both are present on every mainstream distribution kernel and WSL2 |
+| CPU | Up to one core per Guest who trains at the same time: each session's worker does its work on one thread. A worker that keeps waiting for a busy GPU sleeps while it waits instead of keeping its core busy (ADR-119) |
 | Disk | About 5 GB for the CUDA runtime, plus Guest datasets |
 | Root | Not needed. `sudo` is used only for the optional Level 1 install |
 
