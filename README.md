@@ -294,7 +294,8 @@ for x, y in data:
   steps, captured GPT keeps 78% of native speed at a 20 ms round trip and an
   MLP 18%. Reading it every step costs a full round trip per step; use
   [`reflop.fetch_async`](docs/GUEST_GUIDE.md#reading-a-value-without-waiting)
-  to log it. [Per-latency results](benchmark/per-latency/README.md) cover
+  to log it, and [`reflop.trace_syncs()`](docs/GUEST_GUIDE.md#round-trips)
+  to find the reads that libraries make for you. [Per-latency results](benchmark/per-latency/README.md) cover
   11 models from 0 to 100 ms, and the
   [overhead breakdown](benchmark/overhead-breakdown/README.md) shows where the
   rest of the time goes: in eager mode it is mostly the client recording each

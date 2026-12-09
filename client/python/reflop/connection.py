@@ -17,6 +17,7 @@ import threading
 from concurrent.futures import Future
 from typing import TYPE_CHECKING
 
+from . import _syncs
 from ._pb import compute_pb2 as cpb
 from .errors import OutOfMemoryError, ReflopError, ReflopRemoteError, SessionLostError, sanitize
 
@@ -200,6 +201,8 @@ class Connection:
             check = _StreamCheck(n, self.max_response_bytes)
         with self._lock:
             self._pending[rid] = (fut, [] if stream else None, check)
+        if _syncs.on:
+            _syncs.sent()
         try:
             self._send(env)
         except Exception as e:  # noqa: BLE001
@@ -212,7 +215,7 @@ class Connection:
         return self.request(env, stream=True)
 
     def call(self, env: cpb.Envelope, timeout: float | None = None) -> cpb.Envelope:
-        return self.request(env).result(timeout)
+        return _syncs.wait(self.request(env), timeout)
 
     def upload(self, handle: bytes, meta, data: bytes) -> Future:
         """Stream one tensor; the future resolves on the final frame's reply."""
@@ -222,6 +225,8 @@ class Connection:
         fut: Future = Future()
         with self._lock:
             self._pending[rid] = (fut, None, None)
+        if _syncs.on:
+            _syncs.sent()
         sha = hashlib.sha256(data).digest()
         n = len(data)
         step = self.chunk_bytes

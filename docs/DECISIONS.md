@@ -5205,3 +5205,63 @@ ADR-108 made the same choice for `_foreach_pow`: follow the CPU.
 one native CUDA PyTorch gives. Tests: `test_aminmax_keeps_dims_like_cpu`
 (`tests/conformance/test_ops.py`), the parity seed `x.aminmax(keepdim=True)`
 and the fuzz corpus case `aminmax-keepdim-all-dims.bin`.
+
+## ADR-115: The sync tracer ships as a diagnostic; `_is_all_true` runs on the server
+
+**Context.** Over a network, a step takes its loopback time plus one round
+trip for each time the Guest waits for an answer. The 2026-12-07 census
+(`research/network-latency/FINDINGS.md`) counted those waits in real
+training code with a research tracer. Most came from library guards the
+user never wrote: GradScaler's `found_inf` read, `Trainer`'s NaN filter,
+`torch.distributions`' argument checks, Lightning's progress bar. Users
+cannot find these without a tool. One of them was reFLOP's own cost:
+`torch._is_all_true` is not in the opset, so each `torch.distributions`
+check fetched the mask, ran it on the client, uploaded the 0-dim result,
+and fetched it back for `bool()`. That made two round trips and an upload
+where one round trip is enough.
+
+**Decision.**
+
+- `reflop._syncs` records each wait at the client's wait points: a read
+  answered inline (`_execute`), a fetch, `synchronize()`, a control
+  request (`Connection.call`) and a `fetch_async` value that has not
+  arrived. Sending a request also goes through it. A wait counts as a round
+  trip when a request was sent since the previous wait, as in the census.
+  Each wait is recorded with:
+  - the aten op that waited. While tracing is on, the dispatch entry is
+    wrapped to keep it in a thread-local stack;
+  - the innermost run of Python frames outside reflop, so code that reflop
+    calls back (a step under `reflop.capture`) is named;
+  - the time spent.
+- `reflop.trace_syncs()` returns a context manager that prints a report at
+  the end of the block. It has the totals, `sources` and `report()`.
+  `REFLOP_TRACE_SYNCS=1` traces the whole program and reports at exit. The
+  report adds a hint for the waits the census found a fix for.
+- Off, the hooks cost one module attribute check per wait and per request
+  sent. The dispatch wrapper exists only while a trace is active.
+- `aten._is_all_true` and `aten._is_any_true` decompose on the client to
+  `aten.all` and `aten.any`, which are in the opset. The result is the same
+  0-dim bool tensor. A non-bool input raises `RuntimeError`, as PyTorch's
+  kernel asserts.
+- The Guest guide's "Round trips" section lists the common waits with
+  their measured cost and the setting or rewrite that avoids each.
+
+**Alternatives.** A `reflop doctor --syncs <script>` command: it would have
+to run the program the way `reflop run` does. The environment variable
+works with any launcher, `reflop run` included. Patching the
+`concurrent.futures.Future` class the connection uses, as the research
+prototype did, catches every `.result()`, but it also catches done
+callbacks and the reader thread. Those have to be filtered out by stack
+inspection, and the class is swapped for the whole program. Keeping a
+result that ran on the client local while it is read right away (the
+census's `torch.unique`): that touches the fallback's write rules
+(ADR-034), so it is left for later.
+
+**Consequences.** A wait reached through a path that does not use the
+hooks is not counted. Today every blocking wait on a session goes through
+them, except `reflop.capture`'s timed trial replays (once per captured
+signature) and checkpoint requests. Upload flow control (a send that
+blocks because too much is in flight) is not a wait the tracer sees. The
+count of round trips does not depend on the transport, so an in-process
+session (`local=`) finds the same waits as a server; the time waited does
+depend on it. Tests: `tests/client/test_sync_trace.py`.

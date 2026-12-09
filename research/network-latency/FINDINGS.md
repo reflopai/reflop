@@ -85,7 +85,7 @@ Grouping every bubble in the table above by its source:
    | transformers mask preparation (`find_packed_sequence_indices`, `_ignore_causal_mask_sdpa`) | 1 per forward | every model that builds a causal mask, training and generation |
    | transformers `warn_if_padding_and_no_attention_mask` | 1 per forward without an attention mask | generation |
    | transformers stopping criteria | 1 per token | generation |
-   | `torch.distributions` argument and sample validation (`_all_true_or_runtime_assert`) | 2 per check: `torch._is_all_true` waits, then `bool()` fetches again | every distribution built on a reFLOP tensor, by default (`validate_args` defaults to `__debug__`) |
+   | `torch.distributions` argument and sample validation (`_all_true_or_runtime_assert`) | 2 per check: `torch._is_all_true` waits, then `bool()` fetches again (1 since ADR-115: `_is_all_true` runs on the server as `all`) | every distribution built on a reFLOP tensor, by default (`validate_args` defaults to `__debug__`) |
 
 2. **Explicit per-step reads for logging and metrics** (`loss.item()`, accuracy counters into an average meter):
    the whole of B in script-style loops (torchvision 3, timm 1), and the Lightning progress bar.

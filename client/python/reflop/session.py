@@ -18,6 +18,7 @@ from typing import Any
 import torch
 
 from . import _opset_generated as opset
+from . import _syncs
 from ._pb import compute_pb2 as cpb
 from ._pb import graph_pb2 as gpb
 from .errors import ReflopError, ReflopRemoteError, SessionLostError
@@ -440,7 +441,7 @@ class Session:
                 first = e
             for f in list(self.inflight):
                 try:
-                    f.result()
+                    _syncs.wait(f)
                 except Exception:  # noqa: BLE001 - surfaced by raise_async
                     pass
             self.inflight.clear()
@@ -627,7 +628,7 @@ class Session:
         self.pending_free.extend(temp)
         if ret_pos or wait:
             try:
-                r = fut.result()  # raises ReflopRemoteError
+                r = _syncs.wait(fut)  # raises ReflopRemoteError
             except ReflopRemoteError:
                 if reg is not None and reg.exception() is not None:
                     # This graph failed validation (for example it needs more
@@ -711,7 +712,7 @@ class Session:
             return self._fetch_handles(handles, expect)
 
     def _fetch_handles(self, handles: list[bytes], expect: list | None = None) -> list[torch.Tensor]:
-        frames = self.conn.request_stream(cpb.Envelope(fetch=cpb.Fetch(handles=handles))).result()
+        frames = _syncs.wait(self.conn.request_stream(cpb.Envelope(fetch=cpb.Fetch(handles=handles))))
         # Executes are sent without waiting. One that failed left the handles it
         # would have rebound with their old contents, so this data may be
         # stale. The server answers in order and the failure's callback has
@@ -806,7 +807,8 @@ class AsyncRead:
         if self._value is not None:
             return self._value
         try:
-            frames = self._fut.result(timeout)
+            # Recorded only when it has to wait: the value has not arrived.
+            frames = self._fut.result(timeout) if self._fut.done() else _syncs.wait(self._fut, timeout, deferred=True)
         except BaseException:
             if self._fut.done() and self._error is not None:
                 self._raise_earlier()

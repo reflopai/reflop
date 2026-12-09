@@ -78,7 +78,22 @@ def _conj_physical(x):
     return aten.clone.default(aten._conj.default(x))
 
 
+def _bool_reduce(name, op):
+    def f(x):
+        # torch.distributions validates every argument and sample with
+        # bool(torch._is_all_true(valid)). Not in the opset, it ran on the
+        # client: a fetch, an upload of the 0-dim result, and a second fetch
+        # for bool(). all/any give the same 0-dim bool on the server, so the
+        # check is one round trip (PERFORMANCE.md L2).
+        if x.dtype != torch.bool:
+            raise RuntimeError(f"{name}: expected a bool tensor, got {x.dtype}")
+        return op(x)
+    return f
+
+
 TABLE = {
+    aten._is_all_true.default: _bool_reduce("_is_all_true", aten.all.default),
+    aten._is_any_true.default: _bool_reduce("_is_any_true", aten.any.default),
     aten._conj_physical.default: _conj_physical,
     aten._thnn_fused_lstm_cell.default: _thnn_fused_lstm_cell,
     aten._thnn_fused_lstm_cell_backward_impl.default: _thnn_fused_lstm_cell_backward_impl,

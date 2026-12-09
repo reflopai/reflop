@@ -28,6 +28,7 @@ from .api import (
     stats,
     step_boundary,
     synchronize,
+    trace_syncs,
     usage,
 )
 from .capture import CaptureError, capture
@@ -45,9 +46,13 @@ from ._tied import install as _install_tied  # noqa: E402
 
 _install_tied()
 
+from ._syncs import start_from_env as _trace_syncs_from_env  # noqa: E402
+
+_trace_syncs_from_env()
+
 __all__ = [
     "device", "numerics", "capture", "CaptureError", "fetch", "placement", "seed", "step_boundary", "synchronize", "fetch_async", "close", "stats", "usage",
-    "save", "load", "snapshots", "delete_snapshot", "checkpoint_tag", "checkpoint_state", "recover", "resume",
+    "trace_syncs", "save", "load", "snapshots", "delete_snapshot", "checkpoint_tag", "checkpoint_state", "recover", "resume",
     "ReflopError", "ReflopRemoteError", "OutOfMemoryError", "SessionLostError", "UnsupportedOperatorError",
     "dataset", "__version__",
 ]

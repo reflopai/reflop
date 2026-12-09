@@ -151,6 +151,29 @@ def fetch_async(t: torch.Tensor):
     return t._rf_storage.session.fetch_async(value_of(t))
 
 
+def trace_syncs(*, print_report: bool = True, depth: int = 3, file=None):
+    """Record where the program waits for the server, while the `with` block
+    runs (ADR-115).
+
+        with reflop.trace_syncs():
+            for step in range(20):
+                train_step()
+
+    Each wait for an answer (`.item()`, `bool()`, `.cpu()`, a library's
+    check) is a round trip that the network delay adds to the step. At the
+    end of the block a report goes to stderr (`file=` to change it,
+    `print_report=False` for none): the round trips per place, the line and
+    library call that made them (`depth` callers deep), the time spent
+    waiting, and a rewrite that avoids the wait where one is known. The
+    returned object has the totals (`round_trips`, `waits`, `seconds`,
+    `requests`), `sources` and `report()`. Divide by your number of steps
+    for the round trips per step. `REFLOP_TRACE_SYNCS=1` traces the whole
+    program and reports at exit."""
+    from ._syncs import SyncTrace
+
+    return SyncTrace(print_report=print_report, depth=depth, file=file)
+
+
 def seed(n: int) -> None:
     """Seed every open session's RNG and remember the seed for future sessions."""
     _session.seed(n)
