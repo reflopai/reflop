@@ -99,3 +99,17 @@ Share of native speed kept (native ms / reFLOP ms), 1 Gbit/s; 10 Gbit/s is withi
   batch 2: 7.0 GB; reFLOP ran out of memory at ~11 GB), because the worker keeps the old and new copies of every
   updated tensor (weights and AdamW state) until the step ends. Qwen2.5-3B LoRA at batch 4 did not fit natively
   either; the 3B models and Qwen3-4B were not run.
+
+## Projection to larger models
+
+`projection.py` draws the README's third chart (`docs/images/benchmark-projection-{light,dark}.png`). It is not a
+measurement: it extrapolates the two models above with kept = N / (N + O + RTT), where N, the native step, grows
+with the parameters (420 ms per billion on the RTX 5070, from Qwen2.5-1.5B) and O, reFLOP's own cost, with the
+layers (4.7 ms per layer). Without adjustment the model reproduces the measured 55 % (0.5B) and 73 % (1.5B) at
+100 ms. The chart then takes N half as long (larger models run on faster GPUs, and reFLOP's cost does not shrink
+with the GPU) and O 25 % higher, and rounds down. It ignores memory: one session has one GPU, so LoRA in bf16 does
+not fit above about 30-35B today.
+
+```sh
+benchmark/.venv/bin/python benchmark/llm-lora/projection.py
+```

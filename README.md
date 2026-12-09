@@ -294,6 +294,13 @@ for x, y in data:
   </picture>
 </p>
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-projection-dark.png">
+    <img alt="Projection, not measured: the share of native CUDA speed reFLOP would keep for LoRA fine-tuning of larger models, extrapolated from the two measured Qwen2.5 models (native 210 ms per billion parameters, for a GPU twice as fast as an RTX 5070; reFLOP 5.9 ms per layer; one read per step). At 5, 20, 50 and 100 ms: 3B 74, 73, 70, 66%; 5B 81, 80, 78, 75%; 10B 87, 87, 86, 84%; 15B 91, 91, 90, 89%; 20B 93, 92, 92, 91%; 30B 94, 94, 93, 92%; 50B 96, 95, 95, 95%; 100B 97, 97, 97, 97%; 500B and 1T 99% at every round trip. One GPU per session: LoRA in bf16 does not fit above about 30-35B today." src="docs/images/benchmark-projection-light.png" width="840">
+  </picture>
+</p>
+
 - **Each value you read back costs one round trip.** Nothing else waits on the
   network, so long steps barely notice the distance and short ones feel every
   millisecond. Reading the loss every 20 steps at a 20 ms round trip, captured
@@ -308,6 +315,12 @@ for x, y in data:
   from the GPU in every forward to check for packed sequences, and
   `reflop.capture` refuses a step that does; the benchmark replaces that
   check with its answer ([`benchmark/llm-lora`](benchmark/llm-lora/README.md)).
+- **Larger models should keep more (a projection, not a measurement).** The
+  third chart extrapolates the two measured models: native step time grows
+  with the parameters, reFLOP's own cost only with the layers, so the share
+  kept rises with size. It assumes a GPU twice as fast as the RTX 5070 and
+  25% more overhead than measured, and no model above 1.5B has been run. One
+  session uses one GPU, so LoRA in bf16 stops fitting above about 30–35B.
 - **Where the rest goes.** In eager mode, mostly the client recording each
   operation; with capture, mostly the network and, for LSTM and GRU, slower
   GPU kernels than cuDNN's

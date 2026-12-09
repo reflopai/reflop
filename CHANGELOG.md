@@ -7,8 +7,9 @@
   reflopd, eager and captured, over round trips of 0–100 ms at 1 and
   10 Gbit/s. On an RTX 5070, captured LoRA on Qwen2.5-1.5B kept 82% of
   native speed at 5 ms and 73% at 100 ms with the loss read every step; eager
-  kept 40–45%. The README has a second chart with these numbers, and its
-  benchmark notes are shorter. transformers reads a value from the GPU in
+  kept 40–45%. The README has a second chart with these numbers, a third
+  that projects them to larger models (marked as not measured), and shorter
+  benchmark notes. transformers reads a value from the GPU in
   every forward of these models to check for packed sequences, which
   `reflop.capture` refuses; the study replaces the check with its answer, and
   the Guest guide's round-trip table shows how. The delay proxy of
