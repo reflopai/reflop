@@ -1105,6 +1105,12 @@ Does not work:
 GPU results can differ from your CPU's in the last bits (TF32 is on for
 convolutions by default, and some GPU kernels are not deterministic).
 
+Where a CUDA kernel returns a different shape or dtype than the CPU's, a
+GPU session gives the CPU's. `torch.aminmax` over the whole tensor with
+`keepdim=True` keeps every dim as 1, and `torch._foreach_pow` with a float
+base and integer exponents returns floats. Native CUDA PyTorch returns 0-d
+results and integers in those two cases.
+
 `model.to(dev)` keeps a parameter shared by two modules (tied embedding and
 output weights) as one parameter, as on CUDA, and so does moving it back.
 The parameters are new objects, so make the optimizer after the move.

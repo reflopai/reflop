@@ -307,8 +307,23 @@ def _foreach_pow_scalar_and_tensor(base, exponent):
     return torch.ops.aten._foreach_pow.ScalarAndTensor(base, exponent)
 
 
+def _aminmax(self, *, dim=None, keepdim=False):
+    """CUDA's aminmax over every element (dim=None) drops the dims keepdim
+    keeps and returns 0-d results; the CPU and the meta kernel give
+    [1] * self.dim(), which V4 validated (BUGS #137). That case runs
+    without keepdim and is reshaped to the kept shape."""
+    if dim is None and keepdim and self.dim() > 0:
+        lo, hi = torch.ops.aten.aminmax.default(self)
+        kept = (1,) * self.dim()
+        return lo.reshape(kept), hi.reshape(kept)
+    return torch.ops.aten.aminmax.default(self, dim=dim, keepdim=keepdim)
+
+
 # Kernels replaced by a function with the same arguments and results.
-KERNELS = {"aten._foreach_pow.ScalarAndTensor": _foreach_pow_scalar_and_tensor}
+KERNELS = {
+    "aten._foreach_pow.ScalarAndTensor": _foreach_pow_scalar_and_tensor,
+    "aten.aminmax.default": _aminmax,
+}
 
 
 Tensor = torch.Tensor
