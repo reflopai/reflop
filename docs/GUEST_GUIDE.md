@@ -1122,8 +1122,22 @@ To pin one graph, for runs that must repeat exactly, pass
 `attention="decomp"`, or set `REFLOP_CAPTURE_ATTENTION` for every capture. In the 30 November measurements (RTX 5070) the 4-layer GPT
 ran captured steps at batch 128 in 9.1 ms instead of 19.0 under bfloat16
 autocast (native: 7.8 ms) and 24.2 ms instead of 26.9 in float32, and at
-batch 32 in float32 it kept the decomposition, which was faster there. Eager
+batch 32 in float32 it kept the decomposition, which was faster there
+before the change above. Eager
 steps took 11–26 % less time.
+
+The server hands your query, key and value to the fused kernels without
+copying them when their layout allows it, which is the usual
+`x.view(B, L, H, E).transpose(1, 2)` of a projection; other layouts are
+copied first. It also leaves out the copy behind the usual
+`.transpose(1, 2).contiguous()` after attention, and when a step's forward
+and backward attention are in the same request (a captured step, or an eager
+step you do not read between forward and backward), the backward reuses the
+forward's saved state as native PyTorch's autograd does, instead of running
+the forward kernel again. On the server (RTX 5070, batch 32) that took
+18–21 % off a captured attention step and 11–13 % off a 4-layer GPT step,
+and the GPT step captured in float32 at batch 32 now keeps the one
+operation.
 
 Fused kernels round differently from the math path. A session opened with
 `numerics={"deterministic": True}` uses the math path, which gives PyTorch's

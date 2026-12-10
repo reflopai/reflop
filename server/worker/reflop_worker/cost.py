@@ -590,6 +590,10 @@ def analyze(prog: Program, input_bytes: int = 0) -> None:
     # alive as long as they live.
     out_bytes: dict = {}
     last_use = alias_last_use(prog)
+    # Attention state a forward node keeps for its backward (rewrites.py,
+    # ADR-122): alive from the forward to the end of the backward.
+    held = prog.rewrites.held if prog.rewrites is not None else {}
+    releasing: dict[int, int] = {}
     expiring: dict[int, list] = {}
     for r, last in last_use.items():
         expiring.setdefault(last, []).append(r)
@@ -623,6 +627,12 @@ def analyze(prog: Program, input_bytes: int = 0) -> None:
             # made after the kernel has freed its workspace.
             ws = max(ws, sum(_bytes(m) for m in outs))
         peak = max(peak, live + ws)
+        if node.index in held:
+            end, b = held[node.index]
+            live += b
+            releasing[end] = releasing.get(end, 0) + b
+            peak = max(peak, live)
+        live -= releasing.pop(node.index, 0)
         for r in expiring.get(node.index, []):
             if r.node >= 0:
                 live -= out_bytes.get(r, 0)

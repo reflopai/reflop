@@ -329,8 +329,9 @@ time, and the small models are not paced by the GPU anyway. Fused elementwise ke
 | K3 | **Fused elementwise chains** (bias + activation, optimizer foreach steps) for small models | Fewer kernels per step | The measured gap is under 0.1 ms per step, on models the network or the Guest paces. Not worth a kernel |
 
 Rewrites onto kernels PyTorch already ships (roadmap E7's first part) stay in `PERFORMANCE.md`: they add no
-kernel code and are ordinary performance work. Today the only pattern with a measured gap is the RNNs, and no
-existing ATen kernel closes it besides the banned one.
+kernel code and are ordinary performance work. E7's measurement (2026-12-10, ADR-122) found attention's copies
+around the fused kernels and closed them on the worker; generic rewrites (dead nodes, duplicates) had nothing to
+remove. The one large measured gap left is the RNNs, and no existing ATen kernel closes it besides the banned one.
 
 ### 13.3 Rules any kernel pack follows
 

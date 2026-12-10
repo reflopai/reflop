@@ -235,26 +235,87 @@ def _math_probs(q, k, v, is_causal, scale):
     return qs, kt, v, aten._safe_softmax(attn, -1), -sf if s < 0 else sf, sf
 
 
-def sdpa(query, key, value, is_causal=False, scale=None):
+# The fused CUDA kernels read their tensor arguments through their strides,
+# but only some layouts: the flash kernel faults ("misaligned address", which
+# loses the CUDA context) on a start address that is not a multiple of 16
+# bytes, and the efficient kernel refuses strides that are not (GH#187). An
+# argument is passed as it is when it starts 16-byte aligned, every stride
+# (size-1 dims too) is a multiple of 16 bytes, the last stride is 1, its
+# elements span less than 2**31, and it is either contiguous or rows of the
+# (batch, sequence, heads, head dim) layout transposed to (B, H, L, E), the
+# layout PyTorch's own attention modules pass (ADR-122). Anything else gets a
+# fresh contiguous copy, which meets all of that. The results are the same
+# bits either way (tests/security/corpus/test_sdpa_layouts.py).
+
+
+def _kernel_ready(t) -> bool:
+    if t.dim() != 4 or t.data_ptr() % 16:
+        return False
+    st = t.stride()
+    a = 16 // t.element_size()
+    if st[3] != 1 or st[0] % a or st[1] % a or st[2] % a:
+        return False
+    b, h, l_, e = t.shape
+    if sum((n - 1) * x for n, x in zip(t.shape, st)) >= 1 << 31:
+        return False
+    if t.is_contiguous():
+        return True
+    sb, sh, sl = st[0], st[1], st[2]
+    return sh >= e and sl >= h * sh and sb >= l_ * sl
+
+
+def _kernel_input(t, cuda: bool):
+    if not cuda:
+        return t.contiguous()
+    if _kernel_ready(t):
+        return t
+    return torch.empty(t.shape, dtype=t.dtype, device=t.device).copy_(t)
+
+
+def _fused_inputs(kind, query, key, value, scale):
+    q, scale, sign = _positive_scale(query, scale)
+    cuda = kind != "cpu_flash"
+    return _kernel_input(q, cuda), _kernel_input(key, cuda), _kernel_input(value, cuda), scale, sign
+
+
+def sdpa(query, key, value, is_causal=False, scale=None, raw=False, held=None, slot=None):
+    """raw: return the fused kernel's output in the kernel's own layout
+    (rewrites.py: its only reader is a view that does not care). held: a
+    dict for this execute; the fused kernel's output and state go into
+    held[slot] for the matching reflop.sdpa_backward (ADR-122)."""
     kind = kernel(query, key, value, is_causal, query.device.type)
     if kind != "math":
-        q, scale, _ = _positive_scale(query, scale)
-        out, _ = _fused_forward(kind, q.contiguous(), key.contiguous(), value.contiguous(), is_causal, scale)
-        return out.contiguous()
+        q, k, v, s, _ = _fused_inputs(kind, query, key, value, scale)
+        out, st = _fused_forward(kind, q, k, v, is_causal, s)
+        if held is not None:
+            # A view of its own, never the tensor returned: `.contiguous()`
+            # can return out itself, and buffer donation (ADR-120) and copy
+            # elision (rewrites.py) see other holders only by the storage's
+            # use count, which counts tensors, not references to one.
+            held[slot] = (kind, query, key, value, out.view(out.shape), st)
+        return out if raw else out.contiguous()
     _, _, v, p, _, _ = _math_probs(query, key, value, is_causal, scale)
     return torch.matmul(p, v).to(query.dtype).contiguous()
 
 
-def sdpa_backward(grad_out, query, key, value, is_causal=False, scale=None):
+def sdpa_backward(grad_out, query, key, value, is_causal=False, scale=None, raw=(), held=None, slot=None):
+    """raw: the outputs (0 dq, 1 dk, 2 dv) to return in the kernel's own
+    layout. held, slot: where the forward of this same execute left its
+    output and state (sdpa); used only if it ran the same kernel on these
+    same tensor objects, else the forward runs again."""
     kind = kernel(query, key, value, is_causal, query.device.type)
     if kind != "math":
-        q, scale, sign = _positive_scale(query, scale)
-        q, k, v = q.contiguous(), key.contiguous(), value.contiguous()
-        out, st = _fused_forward(kind, q, k, v, is_causal, scale)
-        dq, dk, dv = _fused_backward(kind, grad_out.contiguous(), q, k, v, out, st, is_causal, scale)
+        q, k, v, s, sign = _fused_inputs(kind, query, key, value, scale)
+        kept = held.pop(slot, None) if held is not None else None
+        if kept is not None and kept[0] == kind and kept[1] is query and kept[2] is key and kept[3] is value:
+            out, st = kept[4], kept[5]
+        else:
+            out, st = _fused_forward(kind, q, k, v, is_causal, s)
+        g = _kernel_input(grad_out, kind != "cpu_flash")
+        dq, dk, dv = _fused_backward(kind, g, q, k, v, out, st, is_causal, s)
         if sign != 1.0:
             dq = dq * sign
-        return dq.contiguous(), dk.contiguous(), dv.contiguous()
+        return tuple(x if i in raw else x.contiguous() for i, x in enumerate((dq, dk, dv)))
     qs, kt, v, p, qf, kf = _math_probs(query, key, value, is_causal, scale)
     g = grad_out.to(p.dtype)
     dp = torch.matmul(g, v.transpose(-2, -1))
@@ -264,6 +325,15 @@ def sdpa_backward(grad_out, query, key, value, is_causal=False, scale=None):
     dk = (torch.matmul(qs.transpose(-2, -1), ds) * kf).transpose(-2, -1)
     dt = query.dtype
     return dq.to(dt).contiguous(), dk.to(dt).contiguous(), dv.to(dt).contiguous()
+
+
+def attention(name: str, pos, kw, plan, held: dict):
+    """reflop.sdpa(_backward) run as rewrites.py planned it: plan is
+    (raw output indices, forward node index or -1, keep state)."""
+    raw, fwd, keep = plan
+    if name == "reflop.sdpa.default":
+        return sdpa(*pos, **kw, raw=0 in raw, held=held if keep else None, slot=fwd)
+    return sdpa_backward(*pos, **kw, raw=raw, held=held if fwd >= 0 else None, slot=fwd)
 
 # ---------------------------------------------------------------- recurrent sequences (ADR-077)
 #

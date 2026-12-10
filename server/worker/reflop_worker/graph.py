@@ -75,6 +75,7 @@ class Program:
     peak_bytes: int = 0
     view_output_bytes: int = 0  # part of peak_bytes: copies of non-contiguous view outputs
     rechecks: list = field(default_factory=list)  # nodes whose V4 checks read a scalar input's value
+    rewrites: object = None  # rewrites.Rewrites, planned before V5 (ADR-122); None runs the graph as sent
 
 
 def _base(t: str) -> str:
