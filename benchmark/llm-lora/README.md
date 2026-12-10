@@ -41,6 +41,11 @@ here never pack sequences, so by default `train.py` replaces the check with its 
 sides. The numbers are therefore what a Guest gets with that one-line change, not with transformers as it is.
 `--packed-check` keeps the check: eager then waits two round trips per step instead of one, and capture fails.
 
+`reflop.gcapture` (ADR-124) replays the step with the check kept: the read becomes a guard that the server checks
+on every replay. In the ADR-124 run (in-process CUDA worker, RTX 5070, Qwen2.5-0.5B LoRA), gcapture with the check
+took 359.4 ms per step, capture with it replaced 358.6, and eager 1033.9 (3 shuffled rounds of 5 repeats, median).
+`--mode gcapture --packed-check` runs it.
+
 ## Running it
 
 ```sh

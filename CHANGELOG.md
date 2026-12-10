@@ -11,7 +11,9 @@
   few lengths replay too. Results are the same bits as eager.
   Qwen2.5-0.5B LoRA took 359 ms per step instead of 1034
   eagerly (RTX 5070, in-process worker). `reflop.capture` is unchanged
-  (ADR-124, GUEST_GUIDE "reflop.gcapture").
+  (ADR-124, GUEST_GUIDE "reflop.gcapture"). `reflop.trace_syncs` and the
+  error `reflop.capture` raises for a read now point to it, and
+  `benchmark/llm-lora/train.py` has `--mode gcapture`.
 
 - Full fine-tuning needs no more GPU memory than native PyTorch. For
   Qwen2.5-0.5B (bf16, batch 2 × 512, AdamW) the peak was one copy of the

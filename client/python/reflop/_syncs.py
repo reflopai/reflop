@@ -65,6 +65,10 @@ def _hint(what: str, callers: list[dict], deferred: bool) -> str | None:
     if "amp/grad_scaler.py" in files:
         return ("GradScaler reads found_inf every step unless the optimizer is fused: use "
                 "AdamW(fused=True) or SGD(fused=True), or bfloat16 without a GradScaler")
+    if "transformers/masking_utils.py" in files:
+        return ("transformers' mask code reads a value every forward to choose a path: run the step under "
+                "reflop.gcapture, which checks the value on the server instead (or see the Guest guide, "
+                "\"Round trips\", for replacing the packed-sequence check)")
     if "transformers/trainer.py" in files and re.search(r"isnan|isinf", code):
         return "set TrainingArguments(logging_nan_inf_filter=False)"
     if "torch/distributions/" in files:

@@ -323,7 +323,9 @@ finds the reads libraries make.
 LoRA r=16 on every linear layer, bf16, batch 4 × 512 tokens, loss read every
 step, 1 Gbit/s. transformers' per-forward packed-sequence check, which
 `reflop.capture` refuses, was skipped on both sides
-([how](benchmark/llm-lora/README.md)).
+([how](benchmark/llm-lora/README.md)). `reflop.gcapture` keeps the check
+and runs as fast: Qwen2.5-0.5B took 359.4 ms per step under it and 358.6
+under capture with the check skipped (in-process worker, no network).
 
 ### Projected: larger models
 

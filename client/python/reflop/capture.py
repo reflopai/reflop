@@ -121,7 +121,8 @@ _SYNC = ("reflop.capture: the step reads a tensor's value on the host partway th
          ".cpu(), float(t), print(t), `if t:`, or an op that runs on the client) and its Python depends on what it "
          "reads, so its work is split into several graphs. Replaying would skip that Python and the work before "
          "the read. Return the tensor and read it after the step, use capturable=True optimizers (non-capturable "
-         "ASGD, and LBFGS, read values every step), or call the step without reflop.capture.")
+         "ASGD, and LBFGS, read values every step), or call the step without reflop.capture. If the value "
+         "chooses a branch and repeats (a mask check, a flag), reflop.gcapture checks it on the server instead.")
 
 
 def _sig(args):
