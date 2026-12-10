@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 (2026-12-11)
 
 - Steps under `reflop.gcapture` now run as CUDA graphs on the server. A
   check that needs values on the GPU (a guard, `binary_cross_entropy`'s
