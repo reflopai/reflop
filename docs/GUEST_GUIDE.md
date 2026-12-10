@@ -247,7 +247,7 @@ and how to avoid each. Every change here gives the same results:
 | `loss.item()`, accuracy counters, `float(t)` in your loop | 1 per read | `reflop.fetch_async` read a few steps later. Or keep counters on the device (`correct += (pred == y).sum()`) and read them once per logging interval |
 | `reflop.fetch_async(t).result()` one step later | about half a round trip per step at 50 ms | read it at least (round trip / step time) steps after starting it |
 | `GradScaler` with float16 and a non-fused optimizer | 1 per step | a fused optimizer (`AdamW(fused=True)`, `SGD(fused=True)`): reFLOP's fused kernels take `found_inf` on the server. With bfloat16, no `GradScaler` is needed |
-| Hugging Face decoder models (Qwen, Llama, SmolLM and others) called without an `attention_mask` | 1 per forward, and `reflop.capture` refuses the step | transformers' packed-sequence check reads the position ids on every forward. If your batches never pack several sequences into one row, replace it with its answer: `import transformers.masking_utils as mu; mu.find_packed_sequence_indices = lambda position_ids: None`. With an `attention_mask`, the padding check reads it instead, and there is no workaround yet |
+| Hugging Face decoder models (Qwen, Llama, SmolLM and others) | 1 per forward, and `reflop.capture` refuses the step | transformers' mask code reads a value on every forward: the packed-sequence check reads the position ids, and with an `attention_mask` the padding check reads the mask. [`reflop.gcapture`](#reflopgcapture-reads-and-changing-shapes) turns these reads into checks on the server, so a replayed step waits for none of them. Without gcapture, and without an `attention_mask`: if your batches never pack several sequences into one row, replace the packed-sequence check with its answer, `import transformers.masking_utils as mu; mu.find_packed_sequence_indices = lambda position_ids: None` |
 | Hugging Face `Trainer` defaults | 3.2 per step | `TrainingArguments(logging_nan_inf_filter=False)`: 1.2 per step (its NaN filter reads the loss twice per micro-batch) |
 | `torch.distributions` | 1 per distribution and per `log_prob`, `sample` check | `validate_args=False`, `torch.distributions.Distribution.set_default_validate_args(False)`, or `python -O` |
 | Lightning `self.log(..., prog_bar=True)` every step | 2 per step | log per-step values without `prog_bar` |
@@ -526,6 +526,8 @@ your Python function is not run. Rules (checked, not assumed):
   after the call (as `loss.item()` above). A step that reads on two calls in a
   row raises `reflop.CaptureError`. Optimizers that read values every step,
   such as `LBFGS` and `ASGD` without `capturable=True`, cannot be captured.
+  A read that decides a branch, as in Hugging Face models' mask code, is what
+  [`reflop.gcapture`](#reflopgcapture-reads-and-changing-shapes) is for.
 - A step can have up to the server's `max_nodes` operations (1,000,000 by
   default). A longer one runs eagerly and warns.
 - The returned tensors are the same objects every call, with new contents (like
@@ -614,6 +616,52 @@ the wire; in the 0.6.0 benchmark run it took a CNN step from 142 ms to
 
 `torch.compile` does not work with reFLOP tensors (TorchDynamo cannot trace this
 kind of tensor subclass). `reflop.capture` gives the same benefit.
+
+### reflop.gcapture: reads and changing shapes
+
+`reflop.capture` refuses a step whose Python reads a device value and branches
+on it. Hugging Face decoders do this in their mask code, so they run eagerly.
+It also records again each time the shapes switch, so batches of a few
+lengths never replay. `reflop.gcapture` handles both. It needs a server that
+lists the `guarded_capture` capability; an older one splits such a step as
+`reflop.capture` does:
+
+```python
+step = reflop.gcapture(train_step)          # same use as reflop.capture
+```
+
+- It keeps a plan per signature (the shapes, dtypes and Python values of the
+  arguments), up to `max_plans` (8 by default, least recently used dropped
+  first). Each new signature runs eagerly twice before it replays.
+- A small read (up to 4096 bytes, such as `if mask.all():` or `.item()` of a
+  flag) becomes a guard when two recordings read the same value. On every
+  replay the server checks that the value is still the same, next to the GPU,
+  without a round trip. If it differs, the replay changes nothing and the call
+  runs eagerly with the real value. You get the eager result either way.
+- Only reads before the step's first write of a stored tensor (an optimizer
+  step, a `.grad`), first random op and first op run on your machine are
+  guarded. A value that changes every call (a loss, a count) cannot be
+  guarded: such a step stays eager, and gcapture warns with the reason.
+- Replays are sent without waiting for their guards, as with
+  `reflop.capture`. Reading a result waits for its guards. When a guard
+  fails, the calls sent after it run again, and the tensors they returned
+  get the new values. Do not refill a CPU argument in place after the call
+  returns: such a call cannot run again, and that raises `reflop.CaptureError`.
+- A signature whose guards fail on more than half of its replays runs
+  eagerly for a while, then tries again.
+- Pad to a few fixed lengths: `pad_to_multiple_of` in the tokenizer or
+  collator, with the padding masked out of the loss (`labels=-100`). Padding
+  each batch to its own longest sequence gives too many shapes to replay;
+  gcapture warns when its plans keep being replaced.
+- A guarded step never runs as a CUDA graph on the server. Its other rules
+  are those of `reflop.capture` above.
+
+`step.replays`, `step.guard_failures` and `step.counts` say what it did. In
+the measurements for ADR-124 (RTX 5070, in-process worker), Qwen2.5-0.5B LoRA
+training with transformers unmodified took 359 ms per step under
+`reflop.gcapture` and 1034 eagerly. On a small test decoder whose padding
+came and went at random, 96 % of the steps replayed and the losses were the
+same bits as eager.
 
 ## Testing your connection
 

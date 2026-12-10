@@ -173,6 +173,21 @@ class _Sha256:
         return self._digest
 
 
+# Requests that may run behind a guarded execute whose guards have not been
+# confirmed yet (ADR-124): none of them reads or changes what a failed guard
+# would have the client redo. Uploads do not go through request().
+_NO_GUARD_WAIT = frozenset({"free", "register_graph", "ping", "clear_guard_fence", "close_session"})
+
+
+def _settle_guards(fut: Future, exc: BaseException | None = None) -> None:
+    g = getattr(fut, "reflop_guards", None)
+    if g is not None and not g.done():
+        if exc is None:
+            g.set_result(None)
+        else:
+            g.set_exception(exc)
+
+
 class Connection:
     """Base class; subclasses implement _send(Envelope)."""
 
@@ -187,6 +202,9 @@ class Connection:
         # The session's numerics as the worker reports them (kpb.Numerics),
         # once a session is open.
         self.numerics = None
+        # Called before a request that must not run behind an unconfirmed
+        # guarded execute (Session.confirm_guards, ADR-124).
+        self.guard_hook = None
 
     @staticmethod
     def _print_event(ev: cpb.Event) -> None:
@@ -224,11 +242,18 @@ class Connection:
         if entry is None:
             return  # unknown or late response: ignore (never act on it)
         fut, frames, check = entry
-        if env.WhichOneof("body") == "error":
+        body = env.WhichOneof("body")
+        if body == "guards_passed":
+            # A guarded execute's guards all held (ADR-124); its result follows.
+            _settle_guards(fut)
+            return
+        if body == "error":
             with self._lock:
                 self._pending.pop(env.request_id, None)
+            e = _err(env.error)
+            _settle_guards(fut, e)
             if not fut.done():
-                fut.set_exception(_err(env.error))
+                fut.set_exception(e)
             return
         if frames is not None:
             try:
@@ -248,6 +273,7 @@ class Connection:
                 return
         with self._lock:
             self._pending.pop(env.request_id, None)
+        _settle_guards(fut)
         if not fut.done():
             fut.set_result(frames if frames is not None else env)
 
@@ -255,17 +281,26 @@ class Connection:
         with self._lock:
             pending, self._pending = self._pending, {}
         for fut, _, _ in pending.values():
+            _settle_guards(fut, exc)
             if not fut.done():
                 fut.set_exception(exc)
 
     # -------------------------------------------------------------- requests
 
-    def request(self, env: cpb.Envelope, stream: bool = False) -> Future:
+    def request(self, env: cpb.Envelope, stream: bool = False, guarded: bool = False) -> Future:
+        """Send env. With `guarded` (a reflop.gcapture replay, ADR-124), the
+        future has a second one, `reflop_guards`, that resolves when the
+        execute's guards have held, and the request does not wait for earlier
+        guarded executes."""
+        if self.guard_hook is not None and not guarded and env.WhichOneof("body") not in _NO_GUARD_WAIT:
+            self.guard_hook()
         if self.closed:
             self._ensure_open()
         rid = next(self._ids)
         env.request_id = rid
         fut: Future = Future()
+        if guarded:
+            fut.reflop_guards = Future()
         check = None
         if stream:
             n = len(env.fetch.handles) if env.WhichOneof("body") == "fetch" else 0
@@ -328,6 +363,10 @@ class Connection:
 
     def reseed(self, seed: int) -> None:
         self.call(cpb.Envelope(reseed=cpb.Reseed(seed=seed)))
+
+    def clear_guard_fence(self) -> None:
+        """Acknowledge a failed guard: the worker runs requests again (ADR-124)."""
+        self.call(cpb.Envelope(clear_guard_fence=cpb.ClearGuardFence()))
 
     def close(self, keep_checkpoint: bool = False) -> None:
         self.closed = True

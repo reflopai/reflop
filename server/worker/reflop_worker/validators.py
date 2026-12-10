@@ -839,6 +839,31 @@ def alloc_static(node, a):
     return
 
 
+GUARD_MAX_BYTES = 4096  # a guard compares a small value the client read (ADR-124)
+
+
+def guard_static(node, a):
+    s, e = a["self"], a["expected"]
+    if not (_is_t(s) and _is_t(e)):
+        raise _bad(node, "both arguments must be tensors")
+    if s.dtype != e.dtype or tuple(s.shape) != tuple(e.shape):
+        raise _bad(node, f"expected value has {e.dtype} {tuple(e.shape)}, the guarded value {s.dtype} {tuple(s.shape)}")
+    if s.numel() * s.element_size() > GUARD_MAX_BYTES:
+        raise _bad(node, f"a guarded value may hold at most {GUARD_MAX_BYTES} bytes")
+
+
+def guard_runtime(node, a):
+    """Bitwise comparison, so NaN equals the same NaN and -0.0 differs from
+    0.0: the guard holds exactly when the eager read would have seen the
+    same bytes. One sync, like every check that reads a value."""
+    s, e = a["self"], a["expected"]
+    sb = s.reshape(-1).contiguous().view(torch.uint8)
+    eb = e.to(s.device).reshape(-1).contiguous().view(torch.uint8)
+    if not torch.equal(sb, eb):
+        raise ReflopError(cpb.ERROR_GUARD_FAILED, f"{node.op.name}: the value differs from the recorded one", R,
+                          node.index, node.op.id)
+
+
 STATIC = {
     "dim_index": dim_index_static, "advanced_index": advanced_index_static, "embedding": embedding_static,
     "embedding_backward": embedding_backward_static, "embedding_bag": embedding_bag_static,
@@ -850,7 +875,7 @@ STATIC = {
     "ctc": ctc_static, "foreach_lengths": foreach_lengths_static,
     "fused_optim": fused_optim_static, "dataset_gather": dataset_gather_static, "alloc": alloc_static,
     "sdpa": sdpa_static, "rnn_sequence": rnn_sequence_static, "rnn_stack": rnn_stack_static,
-    "rnn_bidir": rnn_bidir_static,
+    "rnn_bidir": rnn_bidir_static, "guard": guard_static,
 }
 
 RUNTIME = {
@@ -862,7 +887,7 @@ RUNTIME = {
     "shift_amount": shift_amount_runtime, "masked_scatter": masked_scatter_runtime,
     "multinomial": multinomial_runtime, "as_strided": as_strided_runtime, "ctc": ctc_runtime,
     "dataset_gather": dataset_gather_runtime, "bounds_check": bounds_check_runtime, "bce": bce_runtime,
-    "probability": probability_runtime, "normal_std": normal_std_runtime,
+    "probability": probability_runtime, "normal_std": normal_std_runtime, "guard": guard_runtime,
 }
 
 # Every validator named in the opset must exist: checked below at import, and

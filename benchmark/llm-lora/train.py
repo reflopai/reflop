@@ -13,7 +13,8 @@ The loop is what a Guest following the Guest guide writes: synthetic token ids m
 every step (batch x seq int64, 16 KiB at batch 4 x 512), forward with labels (the model shifts them), backward,
 AdamW, `gc.freeze()` once the model and optimizer exist. The loss is read every --read-every steps (default
 every step, as a progress bar does), and every timed repeat ends with a read. `--mode capture` wraps the step in
-`reflop.capture` and makes AdamW `capturable=True`, as the guide requires.
+`reflop.capture` and makes AdamW `capturable=True`, as the guide requires; `--mode gcapture` does the same with
+`reflop.gcapture`, which takes transformers' packed-sequence check as a guard (use it with --packed-check).
 
 With --backend reflop and --control, each link in --nets is set on delay_proxy.py (lab.set_link) before its
 warm-up, so one session, with the model uploaded once, is measured over every link.
@@ -103,7 +104,7 @@ def upload_probe(a, base, model, dev, nets) -> None:
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--backend", choices=["cuda", "reflop"], required=True)
-    p.add_argument("--mode", choices=["eager", "capture"], default="eager")
+    p.add_argument("--mode", choices=["eager", "capture", "gcapture"], default="eager")
     p.add_argument("--model", required=True, help="a Hugging Face id (from the local cache) or a directory")
     p.add_argument("--method", choices=["lora", "full"], default="lora")
     p.add_argument("--batch", type=int, default=4)
@@ -179,7 +180,7 @@ def run(a, base: dict) -> None:
 
     params = [t for t in model.parameters() if t.requires_grad]
     lr = a.lr if a.lr is not None else (1e-4 if a.method == "lora" else 1e-5)
-    capture = a.backend == "reflop" and a.mode == "capture"
+    capture = a.backend == "reflop" and a.mode in ("capture", "gcapture")
     if capture:
         opt = torch.optim.AdamW(params, lr=torch.tensor(lr, device=dev), capturable=True)
     else:
@@ -198,7 +199,7 @@ def run(a, base: dict) -> None:
     if capture:
         import reflop
 
-        step_fn = reflop.capture(train_step)
+        step_fn = (reflop.gcapture if a.mode == "gcapture" else reflop.capture)(train_step)
     else:
         step_fn = train_step
     gc.collect()

@@ -379,7 +379,8 @@ def _max_int(v):
 def _call(sess, env):
     out = []
     sess.handle(env, out.append)
-    return out[0]
+    # A graph with a reflop.guard node gets GuardsPassed before its result (ADR-124).
+    return next(r for r in out if r.WhichOneof("body") != "guards_passed")
 
 
 def infer_outputs(sess, call: Call):

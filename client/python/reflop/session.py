@@ -33,6 +33,11 @@ MAX_DEVICE_INDEX = 127  # PyTorch stores device indexes as signed 8-bit integers
 _ASYNC_WHAT = {"upload": "uploading a tensor", "free": "freeing tensors", "register": "checking a graph",
                "execute": "running a graph"}
 
+# A guarded execute that failed a guard, and the ones the worker refused after
+# it until the client acknowledged (ADR-124).
+_GUARD_CODES = (cpb.ERROR_GUARD_FAILED, cpb.ERROR_GUARD_FENCED)
+GUARD_MAX_BYTES = 4096  # as the worker's validators.GUARD_MAX_BYTES
+
 _sessions: dict[int, Session] = {}
 _default: list[Session] = []
 _glock = threading.Lock()
@@ -206,6 +211,28 @@ def tensor_view(t: torch.Tensor) -> tuple[memoryview, torch.Tensor]:
     return memoryview((ctypes.c_char * n).from_address(t.data_ptr())).cast("B"), t
 
 
+class GuardRec:
+    """A session's state while a reflop.gcapture step records (ADR-124)."""
+
+    __slots__ = ("guards", "why", "dead", "scanned", "rng", "untracked", "params")
+
+    def __init__(self) -> None:
+        self.guards: list[tuple[Value, Value]] = []  # (the guard node's value, the expected CPU value)
+        self.why = ""        # why a read could not be guarded (the first one)
+        self.dead = False    # a read was flushed: the step is split, nothing after it is a guard
+        self.scanned = 0     # trace nodes already checked for RNG ops
+        self.rng = False
+        self.untracked = 0   # uploads with no source tensor: an op run on the client
+        self.params: dict = {}  # id -> leaf tensor that requires grad, seen by an op (.grad rebinding)
+
+    def saw(self, leaves) -> None:
+        from .tensor import RemoteTensor
+
+        for x in leaves:
+            if isinstance(x, RemoteTensor) and x.requires_grad and x.is_leaf:
+                self.params[id(x)] = x
+
+
 class Session:
     unread_error: BaseException | None = None  # raised once but swallowed by repr (see keep_unread)
     backward_error: BaseException | None = None  # an op failed on the autograd thread (_backward.keep)
@@ -232,6 +259,14 @@ class Session:
         self.pending_free: list[bytes] = []
         self._sending_frees = False
         self.upload_log: list | None = None  # set by reflop.capture while it records a step
+        # reflop.gcapture (ADR-124): the recording step's GuardRec, and the
+        # guarded replays sent whose guards are not confirmed yet, oldest
+        # first. Other device work waits for them (confirm_guards).
+        self.gcap_rec: GuardRec | None = None
+        self.guarded: list = []
+        # Held while confirming guards: not self.lock, which a rerun step's
+        # backward takes on PyTorch's autograd thread (ADR-124).
+        self.guard_lock = threading.RLock()
         self.capture_split = ""  # "long" when a recorded step outgrew one graph (maybe_flush)
         # Attention inside reflop.capture (ADR-072): which graph each attention
         # call signature replays faster with, "op" (reflop.sdpa) or "decomp",
@@ -276,6 +311,7 @@ class Session:
             # A seed call during this request may have changed the remembered seed.
             self.set_seed(seed)
             applied_seed = seed
+        conn.guard_hook = self.confirm_guards
 
     # -------------------------------------------------------------- op recording
 
@@ -325,6 +361,8 @@ class Session:
         """Upload a CPU tensor. `source` is the tensor the program moved (before
         any dtype cast); reflop.capture uses it to rebind per-step uploads."""
         with self.lock:
+            if self.gcap_rec is not None and source is None:
+                self.gcap_rec.untracked += 1
             h = self.new_handle()
             self._upload(h, t)
             if self.upload_log is not None and source is not None:
@@ -399,6 +437,9 @@ class Session:
     def _track(self, fut, what: str) -> None:
         def done(f):
             e = f.exception()
+            if (e is not None and getattr(f, "reflop_guards", None) is not None
+                    and getattr(e, "code", None) in _GUARD_CODES):
+                return  # confirm_guards handles it: the call runs again
             if e is not None and self.async_error is None:
                 self.async_error = e
                 self.async_what = what
@@ -439,6 +480,138 @@ class Session:
             raise type(e)(e.code, f"{what} failed: {e.message}", e.stage, e.node, e.op_name) from e
         raise e
 
+    # -------------------------------------------------------------- reflop.gcapture (ADR-124)
+
+    def confirm_guards(self) -> None:
+        """Wait until every guarded replay in flight has passed its guards.
+
+        A replay whose guard failed changed nothing on the server, and the
+        worker refused every request after it until acknowledged. Acknowledge,
+        run that call eagerly, and issue the calls queued behind it again, in
+        order: each is rebuilt from the client's state, and the tensors the
+        first issue returned get the new values."""
+        if not self.guarded:
+            return
+        with self.guard_lock:
+            while self.guarded:
+                e = self.guarded[0]
+                try:
+                    _syncs.wait(e.fut.reflop_guards)
+                except ReflopRemoteError as err:
+                    if err.code == cpb.ERROR_GUARD_FAILED:
+                        self._recover_guards()
+                        continue
+                    self._drop_guarded(err)
+                    self.raise_async()
+                    raise
+                except BaseException as err:
+                    self._drop_guarded(err)
+                    raise
+                self.guarded.pop(0)
+
+    def _settled(self, entries) -> bool:
+        """Wait for entries' executes; whether one failed a guard."""
+        failed = False
+        for e in entries:
+            try:
+                _syncs.wait(e.fut)
+            except ReflopRemoteError as err:
+                failed = failed or err.code == cpb.ERROR_GUARD_FAILED
+            except Exception:  # noqa: BLE001 - a lost connection: the caller raises its own error
+                pass
+        return failed
+
+    def _drop_guarded(self, err: BaseException) -> None:
+        """An error that is not a guard's: the queued calls are not run again.
+        Their returned tensors raise it."""
+        entries, self.guarded = self.guarded, []
+        if self._settled(entries) and not self.conn.closed:
+            self.conn.clear_guard_fence()
+        for e in entries:
+            e.lose(err)
+
+    def _recover_guards(self) -> None:
+        entries, self.guarded = self.guarded, []
+        i = 0
+        try:
+            self._settled(entries)
+            self.conn.clear_guard_fence()
+            for i, e in enumerate(entries):
+                e.redo(eager=i == 0)
+        except BaseException as err:
+            for rest in entries[i:]:
+                rest.lose(err)
+            raise
+
+    def _guarded_read(self, rec: GuardRec, returns: list) -> list | None:
+        """While reflop.gcapture records a step: the values of `returns`,
+        computed by a graph of their ancestors in the trace that stores
+        nothing, each also recorded as a guard node in the trace. None when a
+        read cannot be guarded (the caller then flushes, which splits the
+        step): after a write of a stored tensor, a random op or an op run on
+        the client, or more than GUARD_MAX_BYTES at once."""
+        self.raise_async()
+        for st in list(self.dirty):
+            v = st.value
+            if st.handle is not None and v is not None and v.kind in (NODE, CPU):
+                rec.why = rec.why or "write"
+                return None
+        nodes = self.trace.nodes
+        for k in range(rec.scanned, len(nodes)):
+            if opset.OPS[nodes[k].name][1] & opset.FLAG_RNG:
+                rec.rng = True
+        rec.scanned = len(nodes)
+        if rec.rng:
+            rec.why = rec.why or "rng"
+            return None
+        if rec.untracked:
+            rec.why = rec.why or "client"
+            return None
+        out: list = [None] * len(returns)
+        vals, pos, total = [], [], 0
+        for i, v in enumerate(returns):
+            if v.kind == SCALAR:
+                out[i] = torch.tensor(v.payload)  # a Python value the client already has
+                continue
+            if v.kind == DATASET:
+                return None
+            total += v.meta.numel() * v.meta.element_size()
+            if total > GUARD_MAX_BYTES:
+                rec.why = rec.why or "large"
+                return None
+            if v.kind != NODE:
+                # A stored or uploaded tensor read as it is: through a node, so the read graph has an output.
+                v = self.record_simple("aten.clone.default", torch.ops.aten.clone.default, [v, None], v.meta)[0]
+            vals.append(v)
+            pos.append(i)
+        if not vals:
+            return out
+        built = GraphBuilder(self.trace, self.gdevice, vals, as_strided="aten.as_strided.default" in self.enabled).build()
+        if built.graph_hash not in self.registered:
+            self.register_graph(built.graph, built.graph_hash)
+        ex = cpb.Execute(graph_hash=built.graph_hash)
+        temp = self.bind_inputs(ex, built.input_values)
+        ex.outputs.extend(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_RETURN) for _ in vals)
+        fut = self.conn.request(cpb.Envelope(execute=ex))
+        self.stats["executes"] += 1
+        self.pending_free.extend(temp)
+        try:
+            r = _syncs.wait(fut)
+        except ReflopRemoteError:
+            self.raise_async()
+            raise
+        returned = r.execute_result.returned
+        if len(returned) != len(vals):
+            raise ReflopError(f"the server returned {len(returned)} tensors for an execute that asked for {len(vals)}")
+        for k, td in enumerate(returned):
+            t = _as_expected(_tensor_from_data(td, td.meta, td.data), vals[k].meta)
+            self.stats["bytes_down"] += len(td.data)
+            expected = self.cpu_value(t)
+            g = self.record_simple("reflop.guard.default", None, [vals[k], expected], vals[k].meta)[0]
+            rec.guards.append((g, expected))
+            out[pos[k]] = t
+        return out
+
     def report_at_exit(self, wait: float) -> None:
         """At interpreter exit: wait up to `wait` seconds for requests in
         flight, then write an error that was never raised to stderr."""
@@ -472,12 +645,16 @@ class Session:
         torch.cuda.synchronize(), nothing is running afterwards, whether
         this returns or raises. Reads (.item(), .cpu()) still raise such an
         error at once."""
+        first = None
+        try:
+            self.confirm_guards()  # not under the lock (see flush)
+        except Exception as e:  # noqa: BLE001 - raised after the wait, as below
+            first = e
         with self.lock:
-            first = None
             try:
                 self.flush()
             except Exception as e:  # noqa: BLE001 - an earlier request's error: raised after the wait
-                first = e
+                first = first or e
             for f in list(self.inflight):
                 try:
                     _syncs.wait(f)
@@ -513,6 +690,16 @@ class Session:
         With `defer`, nothing waits: each value in `returns` comes back as an
         AsyncRead whose fetch is already on its way (reflop.fetch_async)."""
         returns = returns or []
+        # Before the lock: recovery may rerun a step, whose backward runs on
+        # PyTorch's autograd thread and takes the lock there.
+        self.confirm_guards()
+        rec = self.gcap_rec
+        if rec is not None and returns and plan is None and not defer and not rec.dead:
+            with self.lock:
+                got = self._guarded_read(rec, returns)
+            if got is not None:
+                return got
+            rec.dead = True
         with self.lock:
             self.raise_async()
             outputs: list[Value] = []
@@ -652,6 +839,12 @@ class Session:
                              as_strided="aten.as_strided.default" in self.enabled).build()
         if plan is not None:
             plan["built"] = built
+            if plan.get("guards"):
+                # reflop.gcapture's replay graph: this one plus its guards,
+                # whose outputs are discarded. This execute leaves them out: the
+                # values they check were read already.
+                plan["built_guarded"] = GraphBuilder(self.trace, self.gdevice, outputs + plan["guards"],
+                                                     as_strided="aten.as_strided.default" in self.enabled).build()
         self.stats["flushes"] += 1
         reg = None
         if built.graph_hash not in self.registered:

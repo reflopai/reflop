@@ -15,7 +15,7 @@ class ProtocolError(Exception):
 
 _E0 = frozenset({0, 1, 2})  # reflop.v1.TransportKind
 _E1 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14})  # reflop.v1.DType
-_E2 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27})  # reflop.v1.ErrorCode
+_E2 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29})  # reflop.v1.ErrorCode
 _E3 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8, 9})  # reflop.v1.ValidationStage
 _E4 = frozenset({0, 1, 2, 3, 4})  # reflop.v1.OutputSpec.Kind
 _E5 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8})  # reflop.v1.Event.Kind
@@ -348,6 +348,21 @@ def _m_reflop_v1_Reseeded(m, u, e):
         raise ProtocolError("unknown fields in reflop.v1.Reseeded")
 
 
+def _m_reflop_v1_ClearGuardFence(m, u, e):
+    if u and len(_uf.UnknownFieldSet(m)):
+        raise ProtocolError("unknown fields in reflop.v1.ClearGuardFence")
+
+
+def _m_reflop_v1_GuardFenceCleared(m, u, e):
+    if u and len(_uf.UnknownFieldSet(m)):
+        raise ProtocolError("unknown fields in reflop.v1.GuardFenceCleared")
+
+
+def _m_reflop_v1_GuardsPassed(m, u, e):
+    if u and len(_uf.UnknownFieldSet(m)):
+        raise ProtocolError("unknown fields in reflop.v1.GuardsPassed")
+
+
 def _m_reflop_v1_GetUsage(m, u, e):
     if u and len(_uf.UnknownFieldSet(m)):
         raise ProtocolError("unknown fields in reflop.v1.GetUsage")
@@ -455,6 +470,8 @@ def _m_reflop_v1_Envelope(m, u, e):
         _m_reflop_v1_DescribeSnapshot(m.describe_snapshot, u, e)
     elif w == "native_baseline":
         _m_reflop_v1_NativeBaseline(m.native_baseline, u, e)
+    elif w == "clear_guard_fence":
+        _m_reflop_v1_ClearGuardFence(m.clear_guard_fence, u, e)
     elif w == "error":
         _m_reflop_v1_Error(m.error, u, e)
     elif w == "hello_response":
@@ -509,6 +526,10 @@ def _m_reflop_v1_Envelope(m, u, e):
         _m_reflop_v1_SnapshotDescription(m.snapshot_description, u, e)
     elif w == "native_baseline_result":
         _m_reflop_v1_NativeBaselineResult(m.native_baseline_result, u, e)
+    elif w == "guard_fence_cleared":
+        _m_reflop_v1_GuardFenceCleared(m.guard_fence_cleared, u, e)
+    elif w == "guards_passed":
+        _m_reflop_v1_GuardsPassed(m.guards_passed, u, e)
 
 
 def _m_reflop_v1_PackBegin(m, u, e):
@@ -876,6 +897,9 @@ CHECKS = {
     compute_pb2.Event: _m_reflop_v1_Event,
     compute_pb2.Reseed: _m_reflop_v1_Reseed,
     compute_pb2.Reseeded: _m_reflop_v1_Reseeded,
+    compute_pb2.ClearGuardFence: _m_reflop_v1_ClearGuardFence,
+    compute_pb2.GuardFenceCleared: _m_reflop_v1_GuardFenceCleared,
+    compute_pb2.GuardsPassed: _m_reflop_v1_GuardsPassed,
     compute_pb2.GetUsage: _m_reflop_v1_GetUsage,
     compute_pb2.DeviceUsage: _m_reflop_v1_DeviceUsage,
     compute_pb2.UsageReport: _m_reflop_v1_UsageReport,

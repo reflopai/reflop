@@ -17,7 +17,9 @@ from . import dtypes
 from ._pb import compute_pb2 as cpb
 from ._pb import graph_pb2 as gpb
 from .errors import ReflopError, invalid, limit
-from .ops_generated import FLAG_ALLOC, FLAG_BANNED, FLAG_CLIENT, OPS, OPSET_VERSION
+from .ops_generated import FLAG_ALLOC, FLAG_BANNED, FLAG_CLIENT, FLAG_RNG, OPS, OPSET_VERSION
+
+GUARD = "reflop.guard.default"
 
 SUPPORTED_OPSETS = (OPSET_VERSION,)
 
@@ -76,6 +78,7 @@ class Program:
     view_output_bytes: int = 0  # part of peak_bytes: copies of non-contiguous view outputs
     rechecks: list = field(default_factory=list)  # nodes whose V4 checks read a scalar input's value
     rewrites: object = None  # rewrites.Rewrites, planned before V5 (ADR-122); None runs the graph as sent
+    last_guard: int = -1  # index of the last reflop.guard node, or -1 (ADR-124)
 
 
 def _base(t: str) -> str:
@@ -95,6 +98,21 @@ def _fixed_len(core: str) -> int | None:
     i = core.find("[")
     inner = core[i + 1:-1]
     return int(inner) if inner else None
+
+
+def _last_guard(nodes: list) -> int:
+    """The index of the last reflop.guard node, or -1. A program whose guard
+    fails must leave the session as it was (ADR-124): no random op may run
+    before its last guard, since it would advance the session's generator."""
+    last = -1
+    for n in nodes:
+        if n.op.name == GUARD:
+            last = n.index
+    for n in nodes[:max(last, 0)]:
+        if n.op.flags & FLAG_RNG:
+            raise invalid(f"{n.op.name} draws random numbers before the program's last reflop.guard",
+                          cpb.STAGE_V2_STRUCTURE, n.index, n.op.id)
+    return last
 
 
 class Builder:
@@ -143,7 +161,9 @@ class Builder:
         for r in outputs:
             if r.node == -1 and inputs[r.index].kind != gpb.GraphInput.KIND_TENSOR:
                 raise invalid("only tensors can be graph outputs", S)
-        return Program(g.device, inputs, nodes, outputs, out_meta)
+        prog = Program(g.device, inputs, nodes, outputs, out_meta)
+        prog.last_guard = _last_guard(nodes)
+        return prog
 
     def _meta(self, m: gpb.TensorMeta, stage: int) -> tuple:
         if m.dtype not in dtypes.PB_TO_TORCH:

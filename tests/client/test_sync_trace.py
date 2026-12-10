@@ -181,6 +181,11 @@ def test_report_names_the_place_and_the_hint(dev, capsys):
     assert "never waited" in capsys.readouterr().err and t.round_trips == 0
 
 
+def test_transformers_mask_reads_point_to_gcapture():
+    callers = [{"file": "/v/site-packages/transformers/masking_utils.py", "code": "if (diff != 1).any():"}]
+    assert "reflop.gcapture" in _syncs._hint("aten.is_nonzero.default", callers, False)
+
+
 def test_callers_are_the_innermost_code_outside_reflop():
     # Code that reflop calls back (a step under reflop.capture) is where a
     # wait comes from, not the reflop call around it.

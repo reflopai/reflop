@@ -38,6 +38,10 @@ def bounds_check(index, size, sentinel=None):
     return index  # the check itself runs in validators (E2)
 
 
+def guard(t, expected):
+    return t  # the comparison runs in validators (E2)
+
+
 def nonzero_count(t):
     return torch.count_nonzero(t).to(torch.int64)
 
@@ -973,7 +977,7 @@ IMPL = {
     "lstm_stack": lstm_stack, "lstm_stack_backward": lstm_stack_backward, "gru_stack": gru_stack,
     "gru_stack_backward": gru_stack_backward,
     "lstm_bidir": lstm_bidir, "lstm_bidir_backward": lstm_bidir_backward, "gru_bidir": gru_bidir,
-    "gru_bidir_backward": gru_bidir_backward,
+    "gru_bidir_backward": gru_bidir_backward, "guard": guard,
 }
 
 
@@ -1000,7 +1004,7 @@ def meta(name: str, pos, kw):
         if idx.dim() != 1:
             raise ValueError("indices must be 1-D")
         return torch.empty((idx.shape[0], *ds.shape[1:]), dtype=ds.dtype, device="meta")
-    if short == "bounds_check":
+    if short in ("bounds_check", "guard"):
         return torch.empty_like(a[0], device="meta")
     if short in ("nonzero_count", "mask_count"):
         return torch.empty((), dtype=torch.int64, device="meta")

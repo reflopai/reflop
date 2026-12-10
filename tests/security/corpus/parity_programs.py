@@ -536,6 +536,7 @@ def DIRECT():
             Call("aten.view_as.default", [y, _g(2, 6, seed=1)]),
             Call("reflop.mask_count.default", [y]),
             Call("reflop.nonzero_count.default", [y]),
+            Call("reflop.guard.default", [y, y.clone()]),
             # mat2 column-major, as b.t() gives it; a CPU session has no fp8.
             Call("aten._scaled_mm.default", [_g(16, 32).to(torch.float8_e4m3fn),
                                              _g(32, 16, seed=1).to(torch.float8_e4m3fn), torch.tensor(1.0),

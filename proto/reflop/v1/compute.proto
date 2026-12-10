@@ -53,6 +53,8 @@ enum ErrorCode {
   ERROR_CANCELLED = 25;
   ERROR_TIMEOUT = 26;            // Owner watchdog
   ERROR_BUSY = 27;               // e.g. max concurrent sessions quota
+  ERROR_GUARD_FAILED = 28;       // a reflop.guard value differed (gcapture, ADR-124)
+  ERROR_GUARD_FENCED = 29;       // refused after a failed guard, until ClearGuardFence
 }
 
 enum ValidationStage {
@@ -352,6 +354,16 @@ message Event {
 message Reseed { uint64 seed = 1; }
 message Reseeded {}
 
+// Guarded capture (reflop.gcapture, ADR-124). When a reflop.guard fails, the
+// session refuses device work (ERROR_GUARD_FENCED) until the client sends
+// ClearGuardFence: requests it pipelined behind the failed execute were built
+// on a guess that turned out wrong. Uploads, frees, graph registration and
+// pings are not fenced. GuardsPassed is a non-final frame on an execute's
+// stream, sent as soon as the program's last guard has held.
+message ClearGuardFence {}
+message GuardFenceCleared {}
+message GuardsPassed {}
+
 // GetUsage asks for the calling identity's own cumulative compute usage
 // (servers that list the "usage" capability). Answered with UsageReport.
 message GetUsage {}
@@ -449,6 +461,7 @@ message Envelope {
     RecoverSession recover_session = 35;
     DescribeSnapshot describe_snapshot = 36;
     NativeBaseline native_baseline = 37;
+    ClearGuardFence clear_guard_fence = 38;
 
     // server → client
     Error error = 100;
@@ -478,5 +491,7 @@ message Envelope {
     SessionRecovered session_recovered = 124;
     SnapshotDescription snapshot_description = 125;
     NativeBaselineResult native_baseline_result = 126;
+    GuardFenceCleared guard_fence_cleared = 127;
+    GuardsPassed guards_passed = 128;
   }
 }

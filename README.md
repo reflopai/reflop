@@ -285,6 +285,11 @@ for x, y in data:
 > Adam's bias correction or a Python learning-rate schedule, are detected and
 > refused. Use `capturable=True` or tensor learning rates.
 
+A step whose Python reads a value to pick a branch (Hugging Face models'
+mask checks) or whose shapes change between batches takes `reflop.gcapture`
+instead: the reads become guards that the server checks on every replay, and
+each shape gets its own plan ([Guest guide](docs/GUEST_GUIDE.md#reflopgcapture-reads-and-changing-shapes)).
+
 ## Benchmark
 
 Each bar is the share of native CUDA speed kept at that round-trip time;
@@ -318,7 +323,9 @@ finds the reads libraries make.
 LoRA r=16 on every linear layer, bf16, batch 4 × 512 tokens, loss read every
 step, 1 Gbit/s. transformers' per-forward packed-sequence check, which
 `reflop.capture` refuses, was skipped on both sides
-([how](benchmark/llm-lora/README.md)).
+([how](benchmark/llm-lora/README.md)). `reflop.gcapture` keeps the check
+and runs as fast: Qwen2.5-0.5B took 359.4 ms per step under it and 358.6
+under capture with the check skipped (in-process worker, no network).
 
 ### Projected: larger models
 
