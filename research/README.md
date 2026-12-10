@@ -20,6 +20,7 @@ belongs here when its answer could change reFLOP's shape: if it succeeds, the de
 | [content-addressing/](content-addressing/PLAN.md) | What changes if every result and every hosted file gets an identity computed from how it was made? | Plan written; nothing built |
 | [multi-owner/](multi-owner/PLAN.md) | Can jobs move from Owner to Owner directly, and can several Owners train one model? | Plan written; scope decision (PLAN N3) first |
 | [multi-gpu/](multi-gpu/PLAN.md) | Can a Guest spread a model that does not fit one GPU over all their paired GPUs with one call, and move tensors between GPUs of one machine without the network? | Plan written (X6 spike planned); direction chosen by the user (fitting, not speed) |
+| [guarded-capture/](guarded-capture/PLAN.md) | Can `reflop.capture` replay steps whose Python reads a value or whose shapes change, with guards checked next to the GPU and a plan per shape? | Spike X7 done: all four gates pass (bit-identical, every Hugging Face step replays, same speed as patched capture); product design decided (PLAN decisions 5-7) |
 | [wasm-tier/](wasm-tier/PLAN.md) | Should a sandboxed WebAssembly tier run the non-tensor parts of a bounded program? | Placeholder; changes I1, the user's decision alone |
 
 ## How a topic is organized
