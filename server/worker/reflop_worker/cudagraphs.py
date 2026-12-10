@@ -239,7 +239,7 @@ class GraphCache:
         dev = self.dev
         try:
             for p in cp:
-                (_, node, _fn, _native, ptmpl, ktmpl, dyn, outs, check, _u, _f, _pre, _post, _w, ranged, _d) = p
+                (_, node, _fn, _native, ptmpl, ktmpl, dyn, outs, check, _u, _f, _pre, _post, _w, ranged, _d, _a) = p
                 pos = ptmpl.copy()
                 kw = ktmpl.copy() if ktmpl else {}
                 for is_kw, key, kind, val in dyn:

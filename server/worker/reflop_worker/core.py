@@ -10,7 +10,7 @@ import time
 
 import torch
 
-from . import dtypes, natives
+from . import dtypes, natives, rewrites
 from ._pb import capabilities_pb2 as kpb
 from ._pb import compute_pb2 as cpb
 from ._pb import graph_pb2 as gpb
@@ -264,6 +264,7 @@ class Session:
             # checks are never cached.
             prog = self.builder.build(g)
             infer(prog, self.limits)
+            prog.rewrites = rewrites.plan(prog, self.device.type)
             analyze(prog, input_bytes(prog))
             total = self.dev_info.total_memory_bytes
             if total and prog.peak_bytes > total:

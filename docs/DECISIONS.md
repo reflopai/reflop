@@ -2644,7 +2644,9 @@ already allowed; stage 2 adds the fused CUDA kernels under an allowlist.
   inside the node (the user's option B): nothing a Guest built reaches a
   kernel argument the Guest could not already set, no state lives on the
   server between executes, and recovery, snapshots and capture need
-  nothing extra. It costs one more forward per backward.
+  nothing extra. It costs one more forward per backward. (ADR-122: when
+  the forward is in the same execute, its own state is used instead; still
+  none between executes and none from the Guest.)
 - The worker picks the kernel per call. On a CPU session it takes
   PyTorch's CPU flash kernel (`_scaled_dot_product_flash_attention_for_cpu`,
   already enabled) when Q, K and V share a head dim, no dim is empty (an
@@ -2743,7 +2745,11 @@ drop the stage if GPU steps stay slower.
   out (its workspace size is known only to cuDNN). Every argument is the
   worker's: contiguous copies of q, k, v and grad_out, dropout 0, no mask
   or bias, and an out, logsumexp and Philox state from a forward the
-  worker just ran (option B). Outputs are returned contiguous.
+  worker just ran (option B). Outputs are returned contiguous. (ADR-122:
+  inputs whose layout the kernels take are passed as they are, every other
+  one is copied, including a misaligned contiguous one, GH#187; an output
+  only a transpose-and-clone reads stays in the kernel's layout; a backward
+  takes the state of a forward in the same execute.)
 - The allowlist (`natives.kernel`): not deterministic; no empty dim; float16,
   bfloat16 or float32; head dims of query and value multiples of 8 and at
   most 256; every tensor under 2**31 elements. Flash for float16/bfloat16
@@ -5701,7 +5707,13 @@ hop:
 - Guest. An upload reads its chunks from the tensor's own memory
   (`session.tensor_view`, a ctypes view; no copy for a contiguous CPU tensor,
   and the tensor's storage stays resizable), and every chunk is sent before
-  `conn.upload` returns. [DECISION PENDING: hand-encoded frame vs Envelope per chunk]
+  `conn.upload` returns. Each chunk's frame is encoded by hand
+  (`connection.upload_frame`): the serialized envelope and `UploadTensor`
+  fields up to the data field's length prefix, then the chunk's bytes, so a
+  chunk is never copied into a protobuf message. Protobuf accepts fields in
+  any order, and the frame parses to the same message as one built and
+  serialized; this reverses ADR-116's note that hand-encoding was rejected
+  as a second encoder (the user's call, 2026-12-10).
 
 **Alternatives.**
 
@@ -5745,3 +5757,116 @@ device memory at its first chunk instead of its last, and is no longer
 refused by the worker's host memory budget, which it does not use; the
 cgroup limits are unchanged. reflopd keeps up to 8 MiB per connection
 between frames, and its encoder keeps a pool of buffers of up to 8 MiB.
+
+## ADR-122: Validated rewrites of how a program runs (E7), and the layouts the fused attention kernels take (GH#187)
+
+**Context.** E7 of the performance roadmap: rewrite a validated program into
+a faster plan without changing what it computes. Measured first (2026-12-10,
+RTX 5070, the 22 recorded sessions of `benchmark/overhead-breakdown` replayed
+on the worker under torch.profiler, against native PyTorch's kernels for the
+same steps):
+
+- The generic rewrites gain nothing on these workloads: no program has a
+  dead node, and the only pure duplicates are GPT's causal mask built once
+  per layer (about 0.5 % of its step). The client already prunes.
+- Attention pays for copies native PyTorch does not make. Per layer,
+  `reflop.sdpa(_backward)` copied q, k, v, grad_out, the output and the
+  three gradients into contiguous tensors (ADR-071), and the client's
+  `.transpose(1, 2).contiguous()` after attention recorded a clone of each
+  (PyTorch's kernels return (B, L, H, E) memory, where that clone is a
+  no-op natively). GPT trained eagerly ran 68 copy kernels per step where
+  native runs 4 (420 µs, 7 % of its GPU time); the attention workload 34
+  against 2.
+- The backward runs the forward kernel again (option B, ADR-070), about
+  300 µs per GPT step.
+
+While testing strided inputs we found GH#187: `.contiguous()` returns a
+contiguous tensor as it is, whatever its start address, so a view that
+starts one element into its storage reached the flash kernel, which failed
+with "misaligned address" and lost the worker's CUDA context (the Guest's
+own session); the efficient kernel refused it, and refuses strides that are
+not a multiple of 16 bytes even on size-1 dims.
+
+**Decision.** A rewrite plan per registered graph (`rewrites.plan`, after
+V4, before V5); only `Executor.compile` reads it. The wire graph, its hash
+and every check are unchanged.
+
+- Copy elision. A clone whose argument comes from a node, is read for the
+  last time by the clone and is not a program output may hand on that
+  argument instead of copying it. It does so at run time only when the
+  argument has the dtype, shape and strides V4 gave the clone, starts at
+  offset 0, fills its storage exactly and is the only tensor on that
+  storage (the storage use count, as buffer donation checks it, ADR-120).
+  Integer clones always copy (their verified value ranges take another
+  path). Otherwise the clone copies as before.
+- Attention outputs in the kernel's layout. An output of
+  `reflop.sdpa(_backward)` whose one reader is a transpose or permute,
+  whose one reader in turn is such a clone to `contiguous_format`, is not
+  copied to contiguous: nothing else reads its strides, and the clone then
+  finds the transposed view already contiguous (copy elided) or copies it.
+- Attention state kept for the backward (the user's decision, 2026-12-10).
+  A `reflop.sdpa_backward` that reads the same query, key and value values
+  and the same `is_causal` and scale as a `reflop.sdpa` earlier in the same
+  program takes the output, logsumexp and Philox state that forward
+  computed instead of running the forward kernel again, if the forward ran
+  a fused kernel on those same tensor objects (checked when it runs). The
+  state is the worker's own and lives only within the execute; the Guest
+  never supplies it, so ADR-070's reason for option B stands. It is held
+  from the forward node to the backward node, and V5 counts it there
+  (`rewrites.held_bytes`: the output and logsumexp, each rounded up to
+  2 MiB, plus 2 MiB). Only the first matching backward of a forward reuses
+  it; the math path keeps no state.
+- Fused kernel inputs (the user's decision, 2026-12-10; this changes part
+  of ADR-071 and fixes GH#187). A tensor reaches the flash or efficient
+  kernel as it is only when its start address and every stride (size-1
+  dims included) are multiples of 16 bytes, its last stride is 1, its
+  elements span less than 2**31, and it is contiguous or the (batch,
+  sequence, heads, head dim) rows PyTorch's attention modules pass,
+  transposed to (B, H, L, E): stride(H) ≥ E, stride(L) ≥ H·stride(H),
+  stride(B) ≥ L·stride(L). Anything else gets a fresh contiguous copy,
+  which always meets the rule (the allocator aligns it, and E is a
+  multiple of 8). CPU flash keeps contiguous inputs.
+
+**Alternatives.**
+
+- Changing `reflop.sdpa`'s output meta to the kernel's (B, L, H, E) layout,
+  so the client would not record the clone at all: the client and the
+  worker must agree on strides (GH#123), so it needs a capability and both
+  sides to change, for the same result as eliding the clone on the worker.
+- Keeping the backward's forward recompute (option B as it was): 4–5 %
+  slower GPT steps; chosen against by the user, since the kept state never
+  leaves the execute.
+- Keeping contiguous copies of every fused-kernel input and fixing only
+  GH#187's alignment: about 4 % slower attention steps. The strided path
+  gives bit-identical results (`tests/security/corpus/test_sdpa_layouts.py`
+  over every layout the rule takes and the ones it refuses).
+- Pattern rewrites of the decomposed attention (`_safe_softmax`'s all/where,
+  the per-layer causal mask): about 4 % of GPT's captured step at best, and
+  `reflop.capture`'s trial now picks the fused op for that step anyway.
+
+**Consequences.** Worker alone (`benchmark/overhead-breakdown` replay, CUDA
+graphs on), main against this change, median of 3 alternating rounds:
+GPT trained eagerly 6.10 → 5.43 ms per step (−11 %), GPT captured with
+the fused op 6.12 → 5.29 ms (−13.5 %, now faster than the decomposition's
+5.59, so `reflop.capture`'s trial picks the op for the 4-layer GPT at batch
+32 in float32, where it kept the decomposition before), the attention
+workload −18 to −21 % captured and eager, ResNet-18 and U-Net −3 to −4 %;
+MLP, CNN, LoRA, autoencoder and the recurrent models within the spread of
+the rounds (they have no attention and little to elide). With the client in
+its own process (`DirectConnection`, no reflopd): captured attention 1.18 →
+0.96 ms (−19 %), captured GPT 5.76 → 5.59 ms (−3 %, the op now chosen);
+eager steps, paced by the client's recording, gain less (attention −5 %, GPT
+within noise).
+
+Values: the attention workload's losses are the same bits as before with
+CUDA graphs on and off; every layout the rule takes gives the same forward
+and gradients as contiguous copies; the copy elision and the raw outputs
+never change a value (`tests/security/corpus/test_rewrites.py`, which also
+covers each refusal). A misaligned attention input no longer loses the
+session. The sdpa fuzzer (`graphgen.sdpa_case`) now builds some inputs
+through view ops, as an offset view or as sliced (B, L, H·E + pad) rows
+transposed; 4 seeds × 1250 cases on CUDA pass. Memory: copies elided and inputs not copied only lower the use; the
+kept attention state raises V5's peak by at most its held bytes between the
+forward and the backward (about what native PyTorch's autograd keeps).
+`cudagraphs.check_pass` unpacks the executor's plans, so it reads the new
+plan field too.

@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- A misaligned attention input no longer ends the session. Query, key or
+  value given as a view that starts part-way into a 16-byte block (for
+  example one element into a tensor) reached PyTorch's flash attention
+  kernel unchanged, because it was already contiguous; on fp16 and bf16 the
+  kernel failed with "misaligned address", which lost the worker's GPU
+  context, and on fp32 the efficient kernel refused it. The server now
+  copies any input whose address or strides the fused kernels do not take
+  (GH#187, ADR-122).
+
+- Attention steps on a GPU run fewer copies and one fused kernel less.
+  On the server alone (RTX 5070, batch 32) a captured attention step takes
+  18–21 % less time and a 4-layer GPT step 11–13 % less; with the client in
+  the loop, captured attention steps took 19 % less and captured GPT steps
+  3 % less. The server
+  passes query, key and value to the fused attention kernels as they are when
+  their layout allows it (the (batch, sequence, heads, head dim) rows models
+  produce), keeps the kernels' output layout where only a
+  `.transpose(1, 2).contiguous()` reads it and skips that copy, and, when a
+  step's forward and backward attention are in the same request, the
+  backward uses the forward's saved state instead of running the forward
+  kernel again. Results are bit for bit the same, except that GPT-style
+  models captured in float32 may now use the fused kernels where the
+  measured decomposition was faster before. The server holds that state
+  from forward to backward: about the attention output's size per layer,
+  as native PyTorch's autograd does (ADR-122).
+
 - Uploads keep up with a 10 Gbit/s link. They stopped at 4.4–5.6 Gbit/s,
   limited by copies and hashing on the client, reflopd and the worker, not
   by the link. On one machine 1 GiB now uploads at 12–15 Gbit/s (was 5);

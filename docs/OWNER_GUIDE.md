@@ -541,7 +541,8 @@ capabilities = { fp8 = false }   # Tier 2 groups (linalg, complex, fp8, rnn_fuse
                                  # cdist_backward, fused_attention) are on by default;
                                  # false turns one off. fused_attention: Guests' attention
                                  # on a GPU may run PyTorch's flash and efficient kernels,
-                                 # on inputs the worker builds (ADR-071). cuda_graphs
+                                 # on inputs the worker builds or checks (ADR-071,
+                                 # ADR-122). cuda_graphs
                                  # (on by default): a GPU worker may replay a Guest's
                                  # captured step as a CUDA graph when that is faster,
                                  # for more GPU memory (see CUDA graphs below, ADR-076).

@@ -428,7 +428,11 @@ def sdpa_case(r: random.Random, sess) -> Case:
     allowlist's edges: head dims either side of a multiple of 8 and of 256,
     sequences either side of the kernels' block sizes, batch or heads at the
     65535 grid limit, every dtype, shapes one off, scales the kernels get
-    wrong, a scale as a runtime input (V4 sees 1.0), and NaN/inf values."""
+    wrong, a scale as a runtime input (V4 sees 1.0), and NaN/inf values.
+    Some inputs arrive through view ops, in the layouts the worker hands
+    the kernels as they are or copies (ADR-122, GH#187): a contiguous view
+    one or more elements into its storage, and (B, L, H*E + pad) rows
+    sliced, viewed as (B, L, H, E) and transposed."""
     dt = r.choice((torch.float16, torch.bfloat16, torch.float32, torch.float32, torch.float16, torch.bfloat16, torch.float64,
                    torch.int64, torch.bool))
     big = r.random() < 0.05
@@ -463,11 +467,37 @@ def sdpa_case(r: random.Random, sess) -> Case:
     g = gpb.Graph(opset_version=1, device=sess.gdevice)
     K = gpb.GraphInput
     sources = []
+    ins = []
     for d, shape in zip(dts, shapes):
-        g.inputs.append(K(kind=K.KIND_TENSOR, meta=gpb.TensorMeta(dtype=TORCH_TO_PB[d], shape=shape)))
+        layout = r.choice(("offset", "rows")) if len(shape) == 4 and r.random() < 0.3 else None
+        n = math.prod(shape)
+        if layout == "offset":
+            off = r.choice((1, 2, 3, 4, 7, 8))
+            stored = [n + off]
+        elif layout == "rows":
+            b_, h_, l_, e_ = shape
+            pad = r.choice((0, 1, 3, 8, 2 * h_ * e_))
+            stored = [b_, l_, h_ * e_ + pad]
+        else:
+            stored = shape
+        g.inputs.append(K(kind=K.KIND_TENSOR, meta=gpb.TensorMeta(dtype=TORCH_TO_PB[d], shape=stored)))
+        ref = gpb.Arg(tensor=gpb.ValueRef(graph_input=len(g.inputs) - 1))
+
+        def node(name, *args):
+            g.nodes.append(gpb.Node(op_id=_OP_ID[name], args=list(args)))
+            return gpb.Arg(tensor=gpb.ValueRef(node_output=gpb.NodeOutput(node=len(g.nodes) - 1, output=0)))
+
+        if layout == "offset":
+            ref = node("aten.slice.Tensor", ref, gpb.Arg(i=0), gpb.Arg(i=off), gpb.Arg(i=off + n), gpb.Arg(i=1))
+            ref = node("aten.view.default", ref, gpb.Arg(ints=gpb.Int64List(values=shape)))
+        elif layout == "rows":
+            ref = node("aten.slice.Tensor", ref, gpb.Arg(i=2), gpb.Arg(i=0), gpb.Arg(i=h_ * e_), gpb.Arg(i=1))
+            ref = node("aten.view.default", ref, gpb.Arg(ints=gpb.Int64List(values=[b_, l_, h_, e_])))
+            ref = node("aten.transpose.int", ref, gpb.Arg(i=1), gpb.Arg(i=2))
+        ins.append(ref)
         roll = r.random()
         if d.is_floating_point:
-            x = torch.randn(shape, generator=torch.Generator().manual_seed(r.randrange(1 << 30))).to(d)
+            x = torch.randn(stored, generator=torch.Generator().manual_seed(r.randrange(1 << 30))).to(d)
             if roll < 0.05:
                 x = x * 6e4
             elif roll < 0.08:
@@ -475,7 +505,7 @@ def sdpa_case(r: random.Random, sess) -> Case:
             elif roll < 0.1:
                 x.zero_()
         else:
-            x = torch.zeros(shape, dtype=d)
+            x = torch.zeros(stored, dtype=d)
         sources.append(x)
     roll = r.random()
     if roll < 0.4:
@@ -486,11 +516,10 @@ def sdpa_case(r: random.Random, sess) -> Case:
         g.inputs.append(K(kind=K.KIND_SCALAR, meta=gpb.TensorMeta(dtype=gpb.DTYPE_FLOAT64)))
         sources.append(r.choice(_SDPA_SCALES))
         scale = gpb.Arg(tensor=gpb.ValueRef(graph_input=len(g.inputs) - 1))
-    ins = [gpb.Arg(tensor=gpb.ValueRef(graph_input=i)) for i in range(len(shapes))]
     name = "reflop.sdpa_backward.default" if backward else "reflop.sdpa.default"
     g.nodes.append(gpb.Node(op_id=_OP_ID[name], args=[*ins, gpb.Arg(b=r.random() < 0.5), scale]))
     for k in range(3 if backward else 1):
-        g.outputs.append(gpb.ValueRef(node_output=gpb.NodeOutput(node=0, output=k)))
+        g.outputs.append(gpb.ValueRef(node_output=gpb.NodeOutput(node=len(g.nodes) - 1, output=k)))
     _set_output_meta(r, sess, g)
     return Case("sdpa", g, sources, _output_kinds(r, len(g.outputs)))
 

@@ -15,7 +15,7 @@ import time
 import torch
 from torch.utils._pytree import tree_flatten
 
-from . import cost, dtypes, meta, natives, validators, writes
+from . import cost, dtypes, meta, natives, rewrites, validators, writes
 from ._pb import compute_pb2 as cpb
 from ._pb import graph_pb2 as gpb
 from .errors import FatalError, ReflopError
@@ -517,6 +517,37 @@ def _donation(node, prog: Program, outputs: set, peers: dict, outs, slot):
     return twin._op, lst, tuple(cands), tuple(c[1] for c in cands if c[1] >= 0)
 
 
+class _Elide:
+    """A clone that may return its argument (rewrites.py): the argument's
+    slot, and the other slots of its alias class (_alias_classes)."""
+
+    __slots__ = ("slot", "peers")
+
+    def __init__(self, slot: int, peers: tuple) -> None:
+        self.slot, self.peers = slot, peers
+
+
+def _elided(x, out, env: list, peers: tuple) -> bool:
+    """Whether a clone can hand on its argument x instead of copying it
+    (ADR-122): x has the dtype, shape and strides V4 gave the clone, starts
+    at offset 0, fills its storage exactly, is the only tensor on that
+    storage, and no other live value of its alias class is x itself
+    (contiguous() and to() return their argument, so x can be the very
+    tensor a handle holds; the use count counts tensors, not references to
+    one). A copy would then hold the same bytes in the same layout, and
+    nothing else can see x's memory. out is the clone's (slot, dtype, shape,
+    used, lay)."""
+    _s, dt, shape, _used, lay = out
+    if not (isinstance(x, torch.Tensor) and x.dtype == dt and x.shape == shape and x.stride() == lay[0]
+            and x.storage_offset() == 0 and x.untyped_storage().nbytes() == x.numel() * x.element_size()
+            and _use_count(x) == 2):
+        return False
+    for s in peers:
+        if env[s] is x:
+            return False
+    return True
+
+
 def is_cuda_fatal(e: BaseException) -> bool:
     s = str(e)
     return any(k in s for k in ("device-side assert", "CUDA error: an illegal", "CUDA error: unspecified launch",
@@ -673,8 +704,10 @@ class Executor:
         run(); (SIMPLE_MULTI, node, fn, ptmpl, ktmpl, dyn, pairs, outs,
         free, None) for a node that is simple but for having several
         outputs (and no possible donation); and (FULL, node, fn, native, ptmpl, ktmpl,
-        dyn, outs, check, uninit, free, pre, post, wplan, ranged, don) for
-        every other node. don is _donation's answer, or None. Each entry of out/outs is
+        dyn, outs, check, uninit, free, pre, post, wplan, ranged, don, att)
+        for every other node. don is _donation's answer, an _Elide (a clone
+        rewrites.py lets return its argument), or None; att is the plan
+        natives.attention takes, or None. Each entry of out/outs is
         (slot, dtype, shape, used, lay): lay is None, or the strides V4
         inferred and whether a kernel's other layout may be copied into
         them (_relayout).
@@ -695,6 +728,7 @@ class Executor:
             return r.index if r.node < 0 else base[r.node] + r.index
 
         outputs = set(prog.outputs)
+        rw = prog.rewrites or rewrites.NONE
         peers = None  # _alias_classes, made when a node may donate
         donors: set = set()  # graph inputs some node may write in place
         expiring: dict[int, list] = {}
@@ -777,12 +811,24 @@ class Executor:
                 if all(not is_kw and kind == 0 for is_kw, _, kind, _ in dyn):
                     pairs = tuple((key, val) for _, key, _, val in dyn)
                 if len(outs) == 1:
+                    if don is None and node.index in rw.elide and outs[0][4] is not None:
+                        if peers is None:
+                            peers = _alias_classes(prog, slot)
+                        arg = slot(node.args[0])
+                        cls = peers.get(arg, (arg,))
+                        if cls is not None:
+                            don = _Elide(arg, tuple(s for s in cls if s != arg))
                     plans.append((SIMPLE, node, fn, ptmpl, ktmpl, tuple(dyn), pairs, outs[0], free, don))
                 else:
                     plans.append((SIMPLE_MULTI, node, fn, ptmpl, ktmpl, tuple(dyn), pairs, tuple(outs), free, None))
             else:
+                att = None
+                if native and (node.index in rw.raw or node.index in rw.keep or node.index in rw.reuse):
+                    att = (rw.raw.get(node.index, frozenset()),
+                           node.index if node.index in rw.keep else rw.reuse.get(node.index, -1),
+                           node.index in rw.keep)
                 plans.append((FULL, node, fn, native, ptmpl, ktmpl, tuple(dyn), tuple(outs), check,
-                              uninit, free, pre, post, wplan, ranged, don))
+                              uninit, free, pre, post, wplan, ranged, don, att))
         prog._donors = tuple(sorted(donors))
         prog._compiled = (plans, nslots, [slot(r) for r in prog.outputs])
         return prog._compiled
@@ -869,16 +915,27 @@ class Executor:
         cuda = dev.type == "cuda"
         node = None
         Tensor = torch.Tensor
+        held: dict = {}  # attention state from a forward node for its backward (rewrites.py)
         try:
             with torch.inference_mode():
                 for plan in plans:
                     kind_ = plan[0]
                     if kind_ != FULL:
                         _, node, fn, ptmpl, ktmpl, dyn, pairs, outs, free, don = plan
-                        if don is not None and donate is not None and _donate(don, env, donate, moved):
-                            fn = don[0]
-                            if don[3]:
-                                written.extend(don[3])
+                        if don is not None:
+                            if isinstance(don, _Elide):
+                                # Earlier nodes' locals must not hold tensors
+                                # here: _elided counts who shares the storage.
+                                pos = kw = out = flat = t = v = r = wr = None
+                                if id(env[don.slot]) not in moved and _elided(env[don.slot], outs, env, don.peers):
+                                    env[outs[0]] = env[don.slot]
+                                    for f in free:
+                                        env[f] = None
+                                    continue
+                            elif donate is not None and _donate(don, env, donate, moved):
+                                fn = don[0]
+                                if don[3]:
+                                    written.extend(don[3])
                         pos = ptmpl.copy()
                         if pairs is not None:
                             for key, val in pairs:
@@ -936,7 +993,7 @@ class Executor:
                             env[f] = None
                         continue
                     (_, node, fn, native, ptmpl, ktmpl, dyn, outs, check, uninit, free, pre, post, wplan,
-                     ranged, don) = plan
+                     ranged, don, att) = plan
                     pos = ptmpl.copy()
                     kw = ktmpl.copy() if ktmpl else {}
                     for is_kw, key, kind, val in dyn:
@@ -966,7 +1023,12 @@ class Executor:
                         if don[3]:
                             written.extend(don[3])
                     else:
-                        out = natives.call(node.op.name, pos, kw, dev) if native else fn(*pos, **kw)
+                        if not native:
+                            out = fn(*pos, **kw)
+                        elif att is None:
+                            out = natives.call(node.op.name, pos, kw, dev)
+                        else:
+                            out = natives.attention(node.op.name, pos, kw, att, held)
                     flat = _tensors(out)
                     if len(flat) != len(outs):
                         raise ReflopError(cpb.ERROR_INTERNAL, f"{node.op.name}: produced {len(flat)} outputs, "
