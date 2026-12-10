@@ -2,7 +2,7 @@
 """X7 correctness and coverage: each workload eagerly, under reflop.capture and under gcapture, in its own process
 on an in-process worker; every step's returned loss and the final parameters must be bit-identical to eager.
 
-    PYTHONPATH=server/worker benchmark/.venv/bin/python research/guarded-capture/x7/correctness.py --steps 200
+    PYTHONPATH=server/worker benchmark/.venv/bin/python research/completed/guarded-capture/x7/correctness.py --steps 200
     ... correctness.py --only llm_pad_flip --steps 100 --device cuda
 
 Writes results/<run>/<workload>.<mode>.pt and prints one line per workload. Exit status 1 if any gcapture run

@@ -575,9 +575,12 @@ it; the worker decides for each step by measuring:
   11 ms per step instead of 3.5).
 - The results are the same bit for bit, dropout's random numbers included.
   Every check on your inputs still runs before every replay: an index out of
-  range is refused with the same error as without a graph. A step whose checks
-  must read values on the GPU (such as `binary_cross_entropy`, which checks
-  that its inputs are between 0 and 1) is never recorded.
+  range is refused with the same error as without a graph. An operation whose
+  check must read values on the GPU (such as `binary_cross_entropy`, which
+  checks that its inputs are between 0 and 1, or a `reflop.gcapture` guard)
+  splits the step: since 0.8.0 the parts between such operations are recorded
+  as graphs, and the operations themselves run between them with their checks,
+  on every replay.
 - A graph keeps its own memory on the GPU (4–114 MiB per graph in the
   benchmark run, at most two per session), plus about 70 MiB for the worker's
   first graph. The worker records one only when that fits in half the GPU's
@@ -653,8 +656,10 @@ step = reflop.gcapture(train_step)          # same use as reflop.capture
   collator, with the padding masked out of the loss (`labels=-100`). Padding
   each batch to its own longest sequence gives too many shapes to replay;
   gcapture warns when its plans keep being replaced.
-- A guarded step never runs as a CUDA graph on the server. Its other rules
-  are those of `reflop.capture` above.
+- Since 0.8.0 a guarded step can run as [CUDA graphs](#cuda-graphs-on-the-server)
+  on the server, split at its guards. On a small test decoder (in-process
+  worker, RTX 5070) a step took 1.9 ms with graphs instead of 4.7. Its other
+  rules are those of `reflop.capture` above.
 
 `step.replays`, `step.guard_failures` and `step.counts` say what it did. In
 the measurements for ADR-124 (RTX 5070, in-process worker), Qwen2.5-0.5B LoRA

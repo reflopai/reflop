@@ -1,6 +1,6 @@
 # Spike X7: guarded capture with a plan per signature
 
-Research code ([../../README.md](../../README.md)): nothing here is imported by `client/` or `server/`, and
+Research code ([../../../README.md](../../../README.md)): nothing here is imported by `client/` or `server/`, and
 nothing here changes the protocol, the opset or the worker. What was learned is in
 [../FINDINGS.md](../FINDINGS.md) (section X7); the gates are in [../PLAN.md](../PLAN.md) section 5.
 
@@ -14,9 +14,9 @@ nothing here changes the protocol, the opset or the worker. What was learned is 
 ```sh
 PY=benchmark/.venv/bin/python      # has transformers and peft (benchmark/llm-lora/requirements.txt)
 PYTHONPATH=server/worker systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 --quiet --collect -- \
-  $PY research/guarded-capture/x7/correctness.py --steps 200 --out research/guarded-capture/x7/results/correct-cpu
+  $PY research/completed/guarded-capture/x7/correctness.py --steps 200 --out research/completed/guarded-capture/x7/results/correct-cpu
 PYTHONPATH=server/worker systemd-run --user --scope -p MemoryMax=24G --quiet --collect -- \
-  $PY research/guarded-capture/x7/bench.py --out research/guarded-capture/x7/results/bench
+  $PY research/completed/guarded-capture/x7/bench.py --out research/completed/guarded-capture/x7/results/bench
 ```
 
 `results/` is raw output and stays out of git; FINDINGS.md quotes the numbers.

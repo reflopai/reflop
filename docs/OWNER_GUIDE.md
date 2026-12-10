@@ -581,7 +581,10 @@ Guests cannot ask for it. The worker records only programs it has already
 validated, and only when every check on the Guest's inputs can still run
 before each replay. It keeps a graph only if it measured it at least 3 %
 faster than the usual path, and it never records steps the GPU itself paces.
-Each decision is a `cuda graph:` line in the daemon log (`journalctl --user
+Since 0.8.0 an operation whose check needs values on the GPU (a Guest's
+`reflop.gcapture` guard, for example) no longer keeps the step out: the
+worker records the parts around it as graphs and runs it between them, with
+its check, on every replay (ADR-125). Each decision is a `cuda graph:` line in the daemon log (`journalctl --user
 -u reflopd`), for example `kept, 3.855 ms vs 9.652 ms per execute, holds
 38.0 MiB`.
 

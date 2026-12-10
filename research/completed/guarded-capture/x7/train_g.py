@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Run benchmark/llm-lora/train.py with `reflop.capture` replaced by the spike's gcapture, unmodified otherwise.
 
-    python research/guarded-capture/x7/train_g.py --backend reflop --mode capture --packed-check ...
+    python research/completed/guarded-capture/x7/train_g.py --backend reflop --mode capture --packed-check ...
 
 Prints one more JSON line at exit: {"kind": "gcapture", ...} with what gcapture did.
 """
@@ -15,7 +15,7 @@ import runpy
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TRAIN = os.path.join(HERE, "..", "..", "..", "benchmark", "llm-lora", "train.py")
+TRAIN = os.path.join(HERE, "..", "..", "..", "..", "benchmark", "llm-lora", "train.py")
 
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(os.path.abspath(TRAIN)))

@@ -9,7 +9,7 @@ check replaced by its answer) is the guard's own cost, with nothing about the ne
 Variants alternate per round (A, B, B, A, ...), each a fresh process. Needs an idle GPU.
 
     systemd-run --user --scope -p MemoryMax=24G benchmark/.venv/bin/python \\
-        research/guarded-capture/baseline/guardcost.py --rounds 3 --out research/guarded-capture/baseline/results/x2b
+        research/completed/guarded-capture/baseline/guardcost.py --rounds 3 --out research/completed/guarded-capture/baseline/results/x2b
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ import statistics
 import subprocess
 import sys
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", ".."))
 TRAIN = os.path.join(ROOT, "benchmark", "llm-lora", "train.py")
 
 CASES = [  # (label, train.py arguments)

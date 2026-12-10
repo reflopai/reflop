@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Steps under `reflop.gcapture` now run as CUDA graphs on the server. A
+  check that needs values on the GPU (a guard, `binary_cross_entropy`'s
+  input check) used to keep the whole program out of graphs; now the
+  program is recorded as graphs around it, and it runs between them with
+  its check, on every replay. Labels padded with `-100` and position ids
+  like `arange(n) + offset` no longer need a read on the GPU for their
+  index checks, so Hugging Face steps under `reflop.capture` (with the
+  packed-sequence check patched out) are recorded too. On a small test
+  decoder (RTX 5070, in-process worker) a gcapture'd step took 1.9 ms
+  instead of 4.7, with the same bits. A step whose shapes change with its
+  data can be recorded and dropped again more often (ADR-125).
+
 - New: `reflop.gcapture`, a `reflop.capture` for steps that read a value to
   choose a branch or whose shapes change between batches. Hugging Face
   models train under it with transformers unmodified: their mask checks

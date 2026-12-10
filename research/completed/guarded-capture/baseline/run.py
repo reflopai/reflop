@@ -2,7 +2,7 @@
 """Run the baseline probe: each workload in its own process, eagerly (every step's key) and under reflop.capture
 (what it did on each call). Writes one JSON line per step to results/<run>/<workload>.<mode>.jsonl.
 
-    PYTHONPATH=server/worker benchmark/.venv/bin/python research/guarded-capture/baseline/run.py --steps 1000
+    PYTHONPATH=server/worker benchmark/.venv/bin/python research/completed/guarded-capture/baseline/run.py --steps 1000
     ... run.py --only llm_pad_longest --steps 200
 
 In-process worker on the CPU (no GPU, no network): keys and outcomes do not depend on either.
