@@ -2,6 +2,119 @@
 
 What has been learned so far, against [PLAN.md](PLAN.md). Newest first.
 
+## Spike X7: gcapture prototype (2026-12-10)
+
+**Question.** Does C1 (a plan per signature) plus guards in a step's prefix (decision 2) give the eager result
+bit for bit, replay the steps the baseline predicted, recover from a failing guard, and run as fast as capture
+with transformers' check patched out? Gates X7-1 to X7-4 (PLAN.md section 5), fixed before the runs.
+
+**Method.** [x7/](x7/README.md). `x7/gcapture.py` subclasses `reflop.capture.Captured` and patches the session
+from outside. While a step records, a small host read with no stored-tensor write, no random op and no client-side
+op before it does not split the trace. A throwaway graph computes its value and the read becomes a guard. A replay
+first runs the guards' ancestor graph P as its own execute and compares the values bit for bit, then sends the
+step's graph M as `reflop.capture` does, or runs the call eagerly if a guard differs. Branch
+`enhance/spike-guarded-capture` from main `7e5c48a`; torch 2.15.0, transformers 5.27.0, peft 0.22.0.
+
+The emulation costs more than the product would. P is a second execute the client waits for (free in-process,
+one round trip over a network), and it computes the guards' ancestors a second time. In the product the guards
+would be nodes inside M.
+
+### Gates
+
+| Gate | Result |
+|---|---|
+| X7-1 correctness: bit-identical to eager on CPU, 15 workloads x 200 steps | **pass**: 200/200 losses and all final parameters, every workload. Reported on CUDA (not gated): also bit-identical, 7 workloads (MLP, no mask, LoRA, the flip, LoRA with dropout, GradScaler foreach, multi-scale) x 200 steps, with the same replay shares and guard failures as on CPU |
+| X7-2 coverage: at least 95 % replay after 10 steps | **pass**: 99.5-100 % for the fixed-shape Hugging Face workloads and buckets of 32, 98.9 % multi-scale, 100 % controls |
+| X7-3 a failing guard (`llm_pad_flip`) | **pass** after one fix (below): 8 flips, 8 guard failures, each run eagerly with the eager loss, the next batch replays; 96.3 % replayed |
+| X7-4 speed (`benchmark/llm-lora`, RTX 5070) | **pass**: gcapture unpatched +0.0 to +0.1 % against patched capture, 1.98-2.86x faster than eager |
+
+### Coverage and guards (CPU, 200 steps, `x7/correctness.py`)
+
+| Workload | today: replayed | gcapture: replayed | guard failures / checks | plans | guard graph P, nodes of M |
+|---|---:|---:|---:|---:|---:|
+| MLP (control) | 100 % | 100 % | — | 1 | — |
+| Qwen2, `use_cache` on (control) | 100 % | 100 % | — | 1 | — |
+| Qwen2, no mask | 0 % | **100 %** | 0 / 197 | 1 | 15 of 744 |
+| same, LoRA | 0 % | **100 %** | 0 / 197 | 1 | 15 of 871 |
+| LoRA with dropout 0.1 | 0 % | **100 %** | 0 / 197 | 1 | 15 of 908 |
+| Qwen2, mask of ones | 0 % | **100 %** | 0 / 197 | 1 | 3 of 744 |
+| Qwen2, padded to max length | 0 % | **100 %** | 0 / 197 | 1 | 5 of 757 (2 guards) |
+| Qwen2, packed sequences | 0 % | **100 %** | 0 / 197 | 1 | 11 of 766 |
+| Qwen2, buckets of 32 (4 shapes) | 0 % | **99.5 %** | 0 / 192 | 4 | 5 of 757 |
+| Qwen2, padded to max, every 25th batch unpadded | 0 % | **96.3 %** | 8 / 197 | 1 | 5 of 757 |
+| Qwen2, dynamic padding | 0 % | 11.1 % | 0 / 21 | 8 (150 evicted) | 5 of 757 |
+| Multi-scale CNN | 11.1 % | **98.9 %** | — | 3 | — |
+| GradScaler, Adam foreach | 0 % | **99.5 %** | 1 / 197 | 1 | 40 of 58 |
+| GradScaler, fused Adam, float lr | 100 % | 100 % | — | 1 | — |
+| Boolean-mask loss | 0 % | 11.6 % | 169 / 191 | 1 | 3 of 60 |
+
+Time per step on the CPU worker, ms (eager / capture / gcapture): no mask 38.8 / 39.8 / 9.0, LoRA 41.2 / 42.0 /
+10.2, packed 39.1 / 39.4 / 9.6, the flip workload 39.7 / 39.8 / 11.1. "Today" is `reflop.capture` as shipped: it
+raises `CaptureError` on the first read and the step then runs eagerly.
+
+What the numbers say:
+
+- **The coverage matches the baseline's P3 prediction workload by workload.** Every Hugging Face step that today's
+  capture refuses replays under gcapture, with dropout too: transformers' reads come before the first random op.
+- **Dynamic padding stays eager, and gcapture says why.** After the LRU has replaced 8 plans it warns once that
+  shapes change too often and names `pad_to_multiple_of`. Boolean masking gets the warning that the graph changes
+  every call. Neither raises.
+- **The boolean-mask count is a guard that almost always fails.** 169 of 191 checks failed: each costs the guard
+  graph (3 nodes here) and then the eager call. The 22 replays are batches whose count happened to equal the last
+  one. A product version should stop checking after a few failures in a row for a signature, as the baseline's
+  C4 says (a count is data, not a branch).
+- **GradScaler's `found_inf` passes the prefix rule.** Decision 2 called it a guard "in the middle", left for
+  later, but no stored tensor is written and no random op runs before it (`baseline/positions.py`: 0 writes), so
+  the mechanical rule accepts it. It is 40 of 58 nodes into the step, so a failure wastes about 70 % of the step's
+  work; it failed once in 197 steps (one overflow) and every loss stayed exact. Whether the product rule should
+  also cap where in the step a guard may sit is a question for the user.
+
+### The fix X7-3 needed
+
+The first run of `llm_pad_flip` had 16 guard failures for 8 flips. The rule was "replace the plan when two
+recordings agree", and the flip at step 30 agreed with the one at step 5, so the plan switched to the unpadded
+variant; the next two padded batches then failed their guard until two padded recordings switched it back. A plan
+is now replaced only by recordings on consecutive calls of its signature: a replay in between resets the count.
+After the fix each flip costs exactly one eager step.
+
+### Speed (gate X7-4)
+
+`x7/bench.py`: `benchmark/llm-lora/train.py` on the in-process CUDA worker (`REFLOP_LOCAL=cuda`: no network, no
+sandbox), RTX 5070 idle, bf16, batch 4 x 512 (full fine-tuning batch 2), gradient checkpointing, attention fixed to
+`reflop.sdpa` (`REFLOP_CAPTURE_ATTENTION=op`). Eager and gcapture run transformers unpatched (`--packed-check`);
+capture runs with the check patched out, the upper bound. 3 rounds in shuffled order, fresh process per run, 20
+warm-up steps, 5 repeats of 10 steps, the loss read every 10 steps; median (min-max) of the 15 repeats, ms per step.
+
+| Model | eager | capture, patched (upper bound) | gcapture, unpatched | gcapture vs capture | vs eager |
+|---|---:|---:|---:|---:|---:|
+| Qwen2.5-0.5B, LoRA | 1027.3 (1000.3-1049.2) | 359.6 (355.7-362.6) | 359.6 (358.5-363.1) | +0.0 % | 2.86x faster |
+| Qwen2.5-0.5B, full, batch 2 | 500.9 (497.8-512.2) | 181.7 (180.9-183.6) | 181.8 (180.1-183.2) | +0.1 % | 2.75x faster |
+| Qwen2.5-1.5B, LoRA | 1580.2 (1565.2-1594.6) | 797.8 (797.0-804.5) | 798.2 (797.2-799.7) | +0.1 % | 1.98x faster |
+
+Every gcapture run replayed all 67 calls after its 3 recordings, with no guard failure. The guard execute (5-15
+nodes, then a wait for one boolean) costs nothing measurable next to a GPU-paced step. Over a network the
+emulation would add one round trip per step. The product's guard node would not: it costs one device-to-host read
+inside the execute, which the baseline measured at +0.05 to +0.14 % (gate G2).
+
+### Caveats found
+
+- **`p.grad` with several plans.** Tensors a step creates and keeps (`p.grad` under `zero_grad(set_to_none=True)`)
+  belong to the plan that recorded them. With more than one plan, `p.grad` between steps can show another plan's
+  copy, and each plan keeps its own set alive (memory: one gradient set per plan). Parameters are exact; the
+  product has to either document this or rebind `.grad` on each replay.
+- **The guard graph in the emulation recomputes the prefix.** For the LLM steps that is 3-15 nodes of 744-908, so
+  it costs little, but GradScaler's 40 of 58 nodes are computed twice per replay here.
+
+### What this means for the product
+
+1. The design holds: bit-identical, the coverage predicted, a flip costs one eager step. Building
+   `reflop.gcapture` with `reflop.guard` nodes inside the program is the next step.
+2. Policy details the product needs that the plan did not have: replace a plan only on consecutive recordings;
+   warn on shape churn; back off from a guard that keeps failing.
+3. Three questions this raised were put to the user and decided (PLAN.md section 6, decisions 5-7): the failure
+   protocol when later executes are already queued, whether a guard may sit anywhere before the first write
+   (GradScaler), and `.grad` with several plans.
+
 ## Baseline (2026-12-10)
 
 **Question.** Which training steps does `reflop.capture` replay today, why not the others, and how much would each

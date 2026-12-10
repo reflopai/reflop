@@ -3,9 +3,9 @@
 Can `reflop.capture` cover the steps it refuses today, those whose Python reads a value or whose shapes change
 from batch to batch, without giving up the guarantee that a replay gives the eager result?
 
-Status: baseline measured (2026-12-10), see [FINDINGS.md](FINDINGS.md); decisions 1 and 2 taken (section 6), spike X7
-next. Nothing in the product is built. Working
-name of the API under study: `reflop.gcapture`.
+Status: baseline measured and spike X7 done (2026-12-10), see [FINDINGS.md](FINDINGS.md): gates X7-1 to X7-4 pass.
+Decisions 1, 2 and 5-7 taken (section 6). Nothing in the product is built. Working name of the API under study:
+`reflop.gcapture`.
 
 This topic merges two items that were planned apart: R10 (guarded capture, `research/network-latency/PLAN.md`)
 and E8 (a capture cache keyed by shape, `PERFORMANCE.md`, roadmap). They share the client code (`capture.py`), the
@@ -119,6 +119,21 @@ Next: spike X7, a prototype of C1 and prefix guards (section 6) in `research/gua
 worker from outside (research/README.md "Rules for spikes"), timed on `benchmark/llm-lora` unpatched against the
 patched capture (the upper bound) and eager.
 
+X7 gates, fixed on 2026-12-10 before the runs (`x7/README.md` has the method):
+
+- X7-1 (correctness): on the in-process CPU worker, every step's returned loss and the final parameters under
+  gcapture are bit-identical to eager, for every workload of the baseline plus a guard flip (`llm_pad_flip`) and
+  LoRA with dropout (`llm_lora_dropout`), 200 steps each. On CUDA (not deterministic between runs) the same runs
+  are reported, not gated.
+- X7-2 (coverage): at least 95 % of the steps after the first 10 replay for the fixed-shape Hugging Face workloads
+  (no mask, LoRA, mask of ones, padded to the maximum, packed, LoRA with dropout), buckets of 32 and multi-scale;
+  the control (MLP, `use_cache` on) stays at least 95 %.
+- X7-3 (a failing guard): in `llm_pad_flip` every unpadded batch fails its guard, runs eagerly with the eager
+  result, and the next batch replays again (at least 90 % of steps after the first 10 replay).
+- X7-4 (speed): on `benchmark/llm-lora` in-process on the RTX 5070, transformers unpatched, gcapture is within 5 %
+  of `reflop.capture` with the check patched out (the upper bound) and faster than eager, for Qwen2.5-0.5B LoRA,
+  0.5B full fine-tuning (batch 2) and 1.5B LoRA.
+
 ## 6. Decisions
 
 Taken by the user on 2026-12-10, after the baseline:
@@ -130,6 +145,19 @@ Taken by the user on 2026-12-10, after the baseline:
    tensor, evaluated before the rest of the program. Failing such a guard leaves nothing to undo, so X7 needs no
    donation fence and no RNG restore. It covers every Hugging Face case measured. Guards in the middle of a step
    (GradScaler's `found_inf`) were the alternative: more coverage, much more to verify; left for later.
+
+Taken by the user on 2026-12-10, after spike X7:
+
+5. **Failure protocol: pipelined, with a fence on the server.** A failed guard commits nothing and puts the session
+   in a refused state: every later execute fails until the client acknowledges. The client runs the failed call
+   eagerly and sends the replays it had queued again (a replay does not run Python, so they can be resent). Waiting
+   on each guarded replay (one round trip per step over a network) and raising the failure to the user were the
+   alternatives.
+6. **A guard may sit anywhere before the program's first write of a stored tensor, first random op and first op
+   run on the client.** GradScaler's `found_inf` is guarded; a failure wastes the work before it. Capping guards
+   to the first part of the program (GradScaler eager) was the alternative.
+7. **`.grad` is rebound on each replay**, so a step's kept tensors always show the plan that ran last. Documenting
+   the stale `.grad` was the alternative.
 
 Still open:
 
