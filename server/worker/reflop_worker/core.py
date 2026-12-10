@@ -5,7 +5,6 @@ in-process, by the client's test backend."""
 from __future__ import annotations
 
 import collections
-import hashlib
 import os
 import time
 
@@ -27,6 +26,7 @@ from .hostwait import HostWait
 from .meta import infer
 from .ops_generated import OPS
 from .safetensors import MAX_HEADER, RESERVED, SafetensorsError, flat, parse_header, resolved
+from .uploads import DeviceStream, Hasher, streams_to_device
 
 # Tier 2 capability keys and how to detect them on a device.
 CAPABILITY_KEYS = ("linalg", "complex", "fp8", "rnn_fused", "ctc", "cdist_backward", "fused_attention",
@@ -245,9 +245,11 @@ class Session:
             raise
         except ReflopError as e:
             if which == "upload_tensor":
-                self.uploads.pop(rid, None)
+                self._drop_upload(rid)
             send(cpb.Envelope(request_id=rid, end=True, error=e.to_pb()))
         except torch.OutOfMemoryError as e:
+            if which == "upload_tensor":
+                self._drop_upload(rid)
             if self.device.type == "cuda":
                 torch.cuda.empty_cache()
             send(cpb.Envelope(request_id=rid, end=True, error=ReflopError(
@@ -306,44 +308,63 @@ class Session:
                 n = dtypes.nbytes_checked(u.meta.shape, dt, self.limits.max_tensor_numel)
             except (ValueError, OverflowError) as e:
                 raise ReflopError(cpb.ERROR_RESOURCE_LIMIT, str(e), cpb.STAGE_E1_BINDINGS) from None
-            # Each stream allocates its whole buffer now, so count every upload
-            # in progress, not just this one (issue #16).
+            # A host-buffered stream allocates its whole buffer now, so count
+            # every upload in progress, not just this one (issue #16). "buf" is
+            # that buffer; a DeviceStream upload writes the device memory
+            # chunk by chunk and holds none (ADR-121).
+            streamed = streams_to_device(self.device, dt, n)
             budget = self.init.host_memory_budget_bytes
             reserved = sum(len(o["buf"]) for o in self.uploads.values())
-            if budget and reserved + n > budget:
+            if budget and not streamed and reserved + n > budget:
                 raise ReflopError(cpb.ERROR_SAFETY_RAIL, "upload would exceed the host memory safety rail "
                                   f"({n} bytes, {reserved} more in uploads in progress, budget {budget})",
                                   cpb.STAGE_V5_SAFETY)
-            st = {"handle": u.handle, "dt": dt, "shape": tuple(u.meta.shape), "buf": bytearray(n), "fill": 0,
-                  "sha": hashlib.sha256()}
+            st = {"handle": u.handle, "dt": dt, "shape": tuple(u.meta.shape), "n": n, "fill": 0}
+            if streamed:
+                st["dev"], st["buf"] = DeviceStream(self.device, n), b""
+            else:
+                st["buf"] = bytearray(n)
+            st["sha"] = Hasher(n)
             self.uploads[rid] = st
         elif u.handle != st["handle"]:
             raise ReflopError(cpb.ERROR_PROTOCOL, "upload handle changed mid-stream")
         data = u.data  # each read of a protobuf bytes field is a new copy
-        if u.offset != st["fill"] or st["fill"] + len(data) > len(st["buf"]):
+        if u.offset != st["fill"] or st["fill"] + len(data) > st["n"]:
             raise ReflopError(cpb.ERROR_PROTOCOL, "upload chunk out of order or past the end")
-        st["buf"][st["fill"]:st["fill"] + len(data)] = data
+        if "dev" in st:
+            st["dev"].write(st["fill"], data)
+        else:
+            st["buf"][st["fill"]:st["fill"] + len(data)] = data
         st["sha"].update(data)
         st["fill"] += len(data)
         if not u.final:
             return None
         del self.uploads[rid]
-        if st["fill"] != len(st["buf"]):
+        digest = st["sha"].digest()
+        if st["fill"] != st["n"]:
             raise ReflopError(cpb.ERROR_PROTOCOL, "upload ended before all bytes arrived")
-        if u.sha256 and u.sha256 != st["sha"].digest():
+        if u.sha256 and u.sha256 != digest:
             raise ReflopError(cpb.ERROR_PROTOCOL, "upload checksum mismatch")
-        # The buffer becomes the tensor's memory (CPU) or is copied to the device
-        # once: no further host copies (issue #16).
-        t = tensor_from_bytes(st.pop("buf"), st["dt"], st["shape"], self.device, owned=True)
+        if "dev" in st:
+            t = st.pop("dev").finish(st["dt"], st["shape"])
+        else:
+            # The buffer becomes the tensor's memory (CPU) or is copied to the
+            # device once: no further host copies (issue #16).
+            t = tensor_from_bytes(st.pop("buf"), st["dt"], st["shape"], self.device, owned=True)
         self.handles.put_new(st["handle"], t)
         return cpb.Uploaded(handle=st["handle"])
+
+    def _drop_upload(self, rid: int) -> None:
+        st = self.uploads.pop(rid, None)
+        if st is not None:
+            st["sha"].close()
 
     def abort_uploads(self, rids) -> None:
         """Drop unfinished uploads whose client connection has gone
         (reflopd sends UploadAbort); their buffers count against the host
         memory budget until then."""
         for rid in rids:
-            self.uploads.pop(rid, None)
+            self._drop_upload(rid)
 
     def fetch(self, rid: int, f: cpb.Fetch, send) -> None:
         tensors = [self.handles.get(h) for h in f.handles]

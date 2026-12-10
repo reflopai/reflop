@@ -148,3 +148,54 @@ def test_upload_frames_carry_the_bytes_and_their_hash(nbytes):
     assert [u.final for u in ups] == [False] * (len(ups) - 1) + [True]
     assert ups[-1].sha256 == hashlib.sha256(data).digest()
     assert all(not u.sha256 for u in ups[:-1]) and ups[0].HasField("meta")
+
+
+# ---------------------------------------------------------------- GH#182: no copy of an upload's chunks
+
+
+@pytest.mark.parametrize("t", CASES, ids=lambda t: f"{str(t.dtype)[6:]}{list(t.shape)}")
+def test_tensor_view_is_the_tensor_bytes(t):
+    view, keep = rsession.tensor_view(t)
+    assert view.format == "B" and view.ndim == 1
+    assert bytes(view) == _old_tensor_bytes(t)
+
+
+def test_tensor_view_of_a_contiguous_cpu_tensor_is_its_memory():
+    x = torch.arange(1000.0)
+    view, keep = rsession.tensor_view(x)
+    assert keep is x or keep.data_ptr() == x.data_ptr()
+    x[3] = -1.0  # the view reads the tensor's own memory
+    assert torch.frombuffer(bytearray(view), dtype=torch.float32)[3] == -1.0
+
+
+@pytest.mark.parametrize("nbytes", [0, 1, 100, 200, 3 << 20])
+@pytest.mark.parametrize("first,final", [(True, False), (False, False), (False, True), (True, True)])
+def test_an_upload_frame_is_the_envelope_it_stands_for(nbytes, first, final):
+    data = os.urandom(nbytes)
+    u = cpb.UploadTensor(handle=b"h" * 16, offset=0 if first else 12 << 20, final=final)
+    if first:
+        u.meta.CopyFrom(tensor_meta(torch.empty(nbytes, dtype=torch.uint8)))
+    if final:
+        u.sha256 = hashlib.sha256(data).digest()
+    want = cpb.Envelope(request_id=300 + nbytes)
+    want.upload_tensor.CopyFrom(u)
+    want.upload_tensor.data = data
+    out = io.BytesIO()
+    rclient.Framer(None, out, lambda: None).write_upload(rconn.upload_frame(want.request_id, u, memoryview(data)),
+                                                         memoryview(data))
+    wire = out.getvalue()
+    assert len(wire) == 4 + want.ByteSize()
+    for rfile in (io.BytesIO(wire), _Trickle(wire)):
+        got = rclient.Framer(rfile, None, lambda: None).read()
+        assert got == want
+        assert got.WhichOneof("body") == "upload_tensor"
+
+
+def test_upload_takes_a_view_and_sends_every_chunk_before_returning():
+    data = bytearray(os.urandom(3 * (4 << 20) + 5))
+    c = _Recorder(chunk_bytes=4 << 20)
+    c.upload(b"h" * 16, tensor_meta(torch.frombuffer(data, dtype=torch.uint8)), memoryview(data))
+    data[:] = bytes(len(data))  # changed after upload returned: the frames already hold the old bytes
+    ups = [e.upload_tensor for e in c.sent]
+    assert len(ups) == 4 and b"".join(u.data for u in ups) != bytes(data)
+    assert ups[-1].sha256 == hashlib.sha256(b"".join(u.data for u in ups)).digest()

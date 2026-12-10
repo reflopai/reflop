@@ -95,6 +95,8 @@ Share of native speed kept (native ms / reFLOP ms), 1 Gbit/s; 10 Gbit/s is withi
 - The link rate changes nothing per step (16 KiB of token ids). It sets how long the weights take to upload:
   at 1 Gbit/s they go at the line rate (0.99 GB in 8.0 s, 3.09 GB in 25.4 s), at 10 Gbit/s at 4.4–5.6 Gbit/s
   (1.8 s and 4.4 s), the rate of reFLOP's upload path on this machine; the proxy itself carries 9–10 Gbit/s.
+  Since ADR-121 (GH#182) they go at the line rate at 10 Gbit/s too: 0.99 GB in 0.82 s and 3.16 GB in 2.54 s at
+  0 ms (0.95 s and 2.64 s at 100 ms; `--upload-probe`, eager, 2026-12-10).
 - GPU memory, peak per process (nvidia-smi): reFLOP takes about 0.65 GB more than native for 0.5B LoRA and
   about 1.3 GB more for 1.5B. Full fine-tuning of Qwen2.5-0.5B did not fit on reFLOP at batch 4 or 2 (native
   batch 2: 7.0 GB; reFLOP ran out of memory at ~11 GB), because the worker keeps the old and new copies of every

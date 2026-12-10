@@ -435,7 +435,8 @@ crops, `flip`, arithmetic) runs on the server too.
 ### Uploading a batch every step
 
 A step that uploads its batch runs at the speed of your link. reFLOP already
-sends tensors as fast as plain ssh does, so the only ways to win are to send
+sends tensors as fast as plain ssh does, and keeps up with a 10 Gbit/s link
+(on one machine it uploads at 12–15 Gbit/s in tensors of 4 MiB or more), so the only ways to win are to send
 fewer bytes or to keep the server busy meanwhile. In the 0.6.0 live run (4 ms
 round trip), captured steps with data on the server kept a median 57% of
 native speed; uploading the batch every step, 2.8%. Push the dataset when you

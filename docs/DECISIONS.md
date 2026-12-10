@@ -5301,7 +5301,8 @@ step, which decides whether reFLOP needs to prefetch batches itself.
 
 **Alternatives.** Encoding upload frames by hand around the tensor bytes
 would avoid the per-chunk copy and the protobuf copy. But that is a second
-encoder for a protocol message. The protobuf runtime only accepts `bytes`
+encoder for a protocol message. (ADR-121 adopted it later, to fill a
+10 Gbit/s link.) The protobuf runtime only accepts `bytes`
 for the data field, so the per-chunk slice stays. Compression is a
 separate decision (GH#108): it needs a codec, decompression limits on the
 server and a threat-model review.
@@ -5649,3 +5650,98 @@ ADR-058's "server tensors never change in place" now means: never while
 anything else can see them. The V5 peak estimate still counts every output
 as new memory, an overestimate. Guarded capture (research R10) would need
 the old values until its last guard and must run without donation.
+
+## ADR-121: Large uploads without per-chunk copies or serial hashing (GH#182)
+
+**Context.** On a 10 Gbit/s link an upload of model weights reached only
+4.4–5.6 Gbit/s; on 1 Gbit/s it ran at the line rate (the 2026-12-10 LLM
+fine-tuning study). Measured on one machine (RTX 5070), with a
+throwaway reflopd and no proxy, 1 GiB uploaded in tensors of 4 MiB, 64 MiB or
+1 GiB took 1.7 s (5 Gbit/s) whatever the tensor size. CPU time per GiB on each
+hop:
+
+- The worker, one thread at 90 % busy, 1.57 s: per 4 MiB chunk, three copies
+  of the frame in `Channel._read_exact` (append, slice, `bytes`), the
+  protobuf field read, a copy into the upload buffer, and the SHA-256
+  (385 ms/GiB), all on the request thread; then, for a CUDA session, one
+  pageable copy of the whole tensor to the device after the last chunk
+  (250 ms/GiB, during which nothing is received).
+- reflopd, 2.1 s across its threads: per frame a buffer grown 1 → 2 → 4 MiB
+  (allocated, zeroed and copied), protobuf decode and encode (one copy each)
+  and another copy to put the header in front, so about 19 MiB allocated
+  per 4 MiB chunk and the garbage collector busy. The relay alone carried
+  13 Gbit/s.
+- The Guest, 1.2–1.7 s on its main thread: `tensor_bytes` (one copy of the
+  tensor), the chunk slice, the `UploadTensor` field, `Envelope(upload_tensor=u)`
+  (a deep copy), the serialization, and TLS.
+
+**Decision.**
+
+- Worker. A frame of 1 MiB or more is read straight into one buffer of its
+  size (`recv_into`), parsed from it. An upload of 8 MiB or more is hashed
+  on a helper thread fed its chunks in order (at most 8 queued), so hashing
+  overlaps receiving; the digest is still checked before the handle exists.
+  A floating-point or complex upload of 8 MiB or more to a CUDA session is
+  copied to its device memory chunk by chunk as it arrives
+  (`uploads.DeviceStream`), from the chunk's bytes while they are still in
+  the CPU's cache; no host buffer of the tensor's size is held, so such an
+  upload no longer counts against the worker's host memory budget. Integer
+  and bool uploads keep the host buffer: their value range is measured there
+  (`validators.measure`) and bools are canonicalized there. An upload that
+  fails or is aborted ends its helper thread.
+- reflopd (`pkg/wire`). A connection reads each client frame into one
+  reused buffer (`ReadFrameReused`): it is kept only once a frame has filled
+  it, so it holds what a peer actually sent, never a declared length, and
+  never more than 8 MiB; larger frames get their own buffer, grown as bytes
+  arrive as before (SEC_SWEEP M1). This is safe because decoding copies every
+  field. `Reader.Read` (frames from the worker) does the same. `Writer.Write`
+  encodes into a pooled buffer with the header in front, and `WriteFrame`
+  writes a payload of 64 KiB or more after its header instead of copying both
+  into a new buffer.
+- Guest. An upload reads its chunks from the tensor's own memory
+  (`session.tensor_view`, a ctypes view; no copy for a contiguous CPU tensor,
+  and the tensor's storage stays resizable), and every chunk is sent before
+  `conn.upload` returns. [DECISION PENDING: hand-encoded frame vs Envelope per chunk]
+
+**Alternatives.**
+
+- An `Envelope` per chunk, as before, without the deep copy and the copy of
+  the whole tensor: no second encoder, but the Guest spends 1.0 s of CPU per
+  GiB and the upload stops at 8.9 Gbit/s (6.3 Gbit/s in 4 MiB tensors), below
+  a 10 Gbit/s link.
+- Pinned staging buffers filled with `Tensor.copy_` and asynchronous copies
+  to the device: the host copy runs on PyTorch's intra-op thread pool, whose
+  threads then spin; measured 15 CPU seconds per GiB on the worker.
+- Dropping the worker's SHA-256 check (TLS already protects the bytes in
+  transit): it also catches a client or relay bug that reorders or drops a
+  chunk, and on a helper thread it costs no time on the critical path.
+- Allocating the whole declared frame once its first MiB has arrived in
+  reflopd: fewer copies on the first frame, but a peer could make reflopd
+  hold 64 times what it sent.
+- A cheaper TLS cipher: a security decision, and decryption is not the
+  limit (0.12 s/GiB in reflopd).
+
+**Consequences.** The same machine, no proxy, 1 GiB uploaded and waited
+for (`reflop.synchronize`), median of 3:
+
+| tensors | before | after | CPU per GiB after: Guest / reflopd / worker |
+|---|---|---|---|
+| 256 × 4 MiB | 5.1 Gbit/s | 12.1 Gbit/s | 0.61 / 0.63 / 0.68 s |
+| 16 × 64 MiB | 4.9 Gbit/s | 12.6 Gbit/s | 0.20 / 0.68 / 0.39 s |
+| 1 × 1 GiB | 5.0 Gbit/s | 14.6 Gbit/s | 0.19 / 0.67 / 0.40 s |
+
+Before, the three took 1.2–1.7, 2.1 and 1.5–1.6 s. The relay alone (TLS
+read, decode, encode, write to a Unix socket) went from 13 to about 20
+Gbit/s. Tensors under 8 MiB keep the hash on the request thread and the host
+buffer, so 4 MiB tensors gain less. Through `benchmark/per-latency/delay_proxy.py`
+capped at 10 Gbit/s (`benchmark/llm-lora --upload-probe`), the weights of
+Qwen2.5-0.5B (0.99 GB) upload in 0.82 s at 0 ms and 0.95 s at 100 ms (was
+1.8 s), and those of Qwen2.5-1.5B (3.16 GB) in 2.54 s and 2.64 s (was 4.4 s):
+the line rate. At 1 Gbit/s nothing changes (8.0 s and 25.4 s).
+
+The bytes a Guest sends parse to the same messages; the worker checks the
+same digest. A floating-point upload to a CUDA session now runs out of
+device memory at its first chunk instead of its last, and is no longer
+refused by the worker's host memory budget, which it does not use; the
+cgroup limits are unchanged. reflopd keeps up to 8 MiB per connection
+between frames, and its encoder keeps a pool of buffers of up to 8 MiB.

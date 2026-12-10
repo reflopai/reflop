@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Uploads keep up with a 10 Gbit/s link. They stopped at 4.4–5.6 Gbit/s,
+  limited by copies and hashing on the client, reflopd and the worker, not
+  by the link. On one machine 1 GiB now uploads at 12–15 Gbit/s (was 5);
+  through a 10 Gbit/s link the weights of Qwen2.5-1.5B (3.16 GB) take 2.5 s
+  instead of 4.4. The client sends each chunk straight from the tensor's
+  memory, reflopd reuses its frame buffers, and the worker hashes a large
+  upload on a helper thread and, in a GPU session, copies a floating-point
+  upload to the GPU as its chunks arrive. The bytes on the wire parse to the
+  same messages and the server checks the same SHA-256 (GH#182, ADR-121).
+
 - An update writes its tensor's own GPU memory when nothing else reads it
   (buffer donation). The server used to keep the old and the new copy of
   every tensor an execute updates until it finished, so an optimizer step

@@ -113,6 +113,40 @@ class _StreamCheck:
 _HASH_IN_THREAD = 8 << 20
 
 
+def _varint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def _len_key(field) -> bytes:
+    """The key of a length-delimited protobuf field (wire type 2)."""
+    return _varint(field.number << 3 | 2)
+
+
+_ENV_UPLOAD = _len_key(cpb.Envelope.DESCRIPTOR.fields_by_name["upload_tensor"])
+_UPLOAD_DATA = _len_key(cpb.UploadTensor.DESCRIPTOR.fields_by_name["data"])
+
+
+def upload_frame(rid: int, u: cpb.UploadTensor, part) -> bytes:
+    """The serialized Envelope(request_id=rid, upload_tensor=u) with its data
+    field set to part, less part itself: what goes on the wire is this prefix
+    and then part's bytes, so a chunk is never copied into a protobuf message
+    (GH#182). u has no data of its own. Protobuf allows fields in any order:
+    this parses to the same message as the one built and serialized."""
+    inner = u.SerializeToString(deterministic=True)
+    if len(part):
+        inner += _UPLOAD_DATA + _varint(len(part))
+    outer = cpb.Envelope(request_id=rid).SerializeToString(deterministic=True)
+    return outer + _ENV_UPLOAD + _varint(len(inner) + len(part)) + inner
+
+
 class _Sha256:
     """The SHA-256 of an upload's bytes. Of a large one, computed on another
     thread while the chunks are encoded and sent (hashlib releases the GIL),
@@ -163,6 +197,14 @@ class Connection:
 
     def _send(self, env: cpb.Envelope) -> None:  # pragma: no cover - abstract
         raise NotImplementedError
+
+    def _send_upload(self, rid: int, u: cpb.UploadTensor, part: memoryview) -> None:
+        """Send one upload chunk: u without its data, and the data. A byte
+        stream writes them as they are (RemoteConnection)."""
+        env = cpb.Envelope(request_id=rid)
+        env.upload_tensor.CopyFrom(u)
+        env.upload_tensor.data = bytes(part)
+        self._send(env)
 
     def _ensure_open(self) -> None:
         """Called before a request on a closed connection: reconnect, or
@@ -246,8 +288,11 @@ class Connection:
     def call(self, env: cpb.Envelope, timeout: float | None = None) -> cpb.Envelope:
         return _syncs.wait(self.request(env), timeout)
 
-    def upload(self, handle: bytes, meta, data: bytes) -> Future:
-        """Stream one tensor; the future resolves on the final frame's reply."""
+    def upload(self, handle: bytes, meta, data) -> Future:
+        """Stream one tensor; the future resolves on the final frame's reply.
+        data: the tensor's bytes, any contiguous buffer (a view of the
+        tensor's memory: it is read, never copied, and every chunk has been
+        sent when this returns)."""
         if self.closed:
             self._ensure_open()
         rid = next(self._ids)
@@ -256,20 +301,21 @@ class Connection:
             self._pending[rid] = (fut, None, None)
         if _syncs.on:
             _syncs.sent()
-        sha = _Sha256(data)
-        n = len(data)
+        view = memoryview(data).cast("B")
+        sha = _Sha256(view)
+        n = len(view)
         step = self.chunk_bytes
         off = 0
         while True:
-            chunk = data[off:off + step]
+            chunk = view[off:off + step]
             final = off + len(chunk) >= n
-            u = cpb.UploadTensor(handle=handle, offset=off, data=chunk, final=final)
+            u = cpb.UploadTensor(handle=handle, offset=off, final=final)
             if off == 0:
                 u.meta.CopyFrom(meta)
             if final:
                 u.sha256 = sha.digest()
             try:
-                self._send(cpb.Envelope(request_id=rid, upload_tensor=u))
+                self._send_upload(rid, u, chunk)
             except Exception as e:  # noqa: BLE001
                 with self._lock:
                     self._pending.pop(rid, None)
