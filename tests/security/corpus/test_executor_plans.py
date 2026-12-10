@@ -522,3 +522,185 @@ def test_arange_range_matches_the_values():
     assert arange_range([5], torch.arange(4)) is None
     assert arange_range([200], torch.zeros(200, dtype=torch.int8)) is None
     assert arange_range([100], torch.arange(100, dtype=torch.int8)) == (0, 99)
+
+
+# ------------------------------------------- sentinel-aware ranges (ADR-125)
+
+def _shifted_nll(sess, pad_value):
+    """transformers' ForCausalLMLoss: labels padded with ignore_index on the
+    right, shifted by one, flattened, and the target of nll_loss."""
+    return graph(sess, [(F32, (6, 5)), (I64, (2, 3))],
+                 [("aten.constant_pad_nd.default", [tin(1), ints(0, 1), pad_value]),
+                  ("aten.slice.Tensor", [tnode(0), I(1), I(1), I(4), I(1)]),
+                  ("aten.clone.default", [tnode(1), NONE]),
+                  ("aten.view.default", [tnode(2), ints(6)]),
+                  ("aten.nll_loss_forward.default", [tin(0), tnode(3), NONE, I(1), I(-100)])],
+                 [(F32, ())], outputs=[(4, 0)])
+
+
+@pytest.mark.parametrize("labels", [[[1, 2, 4], [0, 3, 3]], [[-100, 2, 4], [0, -100, 3]],
+                                    [[-100, -100, -100], [-100, -100, -100]]], ids=["none", "some", "all"])
+@pytest.mark.parametrize("pad", [F(-100.0), I(-100)], ids=["float", "int"])  # F.pad sends a float
+def test_padded_labels_need_no_measurement(sess, monkeypatch, labels, pad):
+    # The pad value joins the labels' range apart from them, so the target
+    # check, which allows ignore_index, is decided from the range alone.
+    from reflop_worker.cudagraphs import GraphCache
+    from reflop_worker.execute import tensor_from_bytes
+
+    calls = _counting_measure(monkeypatch)
+    x, y = torch.randn(6, 5).log_softmax(-1), torch.tensor(labels)
+    g = _shifted_nll(sess, pad)
+    r = run(sess, g, [x, y])
+    assert isinstance(r, cpb.ExecuteResult), r
+    assert calls == [(2, 3)]  # the host copy of the bound labels, nothing else
+    # Decided on data-free stand-ins: no device read (nor a CUDA graph cut).
+    prog = sess.programs[register(sess, g).graph_registered.graph_hash]
+    sess.executor.compile(prog)
+    bound = tensor_from_bytes(y.numpy().tobytes(), I64, (2, 3), "cpu")
+    assert GraphCache(sess.executor).check_pass(prog, [x, bound], [], measure=False) is not None
+    t = torch.nn.functional.pad(y, (0, 1), value=-100)[:, 1:].reshape(-1)
+    want = torch.nn.functional.nll_loss(x, t, ignore_index=-100)
+    assert torch.allclose(decode(r.returned[0]), want, equal_nan=True)
+
+
+@pytest.mark.parametrize("labels", [[[1, 2, 5], [0, 3, 3]], [[-100, 2, -1], [0, 3, 3]], [[0, -101, 3], [0, 1, 1]]])
+def test_padded_labels_out_of_range_are_refused(sess, labels):
+    err = run(sess, _shifted_nll(sess, I(-100)), [torch.randn(6, 5), torch.tensor(labels)])
+    expect(err, cpb.ERROR_INDEX_OUT_OF_BOUNDS, cpb.STAGE_E2_RUNTIME)
+    ok_after(sess)
+
+
+@pytest.mark.parametrize("value,ok", [(I(7), False), (F(7.0), False), (I(-1), False), (F(-100.0), True),
+                                      (F(-100.5), True), (F(4.5), True)])
+def test_a_pad_value_is_checked_like_the_labels(sess, value, ok):
+    # A pad value outside the classes is refused. F.pad sends a float; a
+    # fractional one gives no range, and the target is measured, then
+    # checked, as the kernel converted it.
+    r = run(sess, _shifted_nll(sess, value), [torch.randn(6, 5), torch.tensor([[1, 2, 4], [0, 3, 3]])])
+    if ok:
+        assert isinstance(r, cpb.ExecuteResult), r
+    else:
+        expect(r, cpb.ERROR_INDEX_OUT_OF_BOUNDS, cpb.STAGE_E2_RUNTIME)
+    ok_after(sess)
+
+
+def test_sentinel_ranges_hold_every_value():
+    import itertools
+    import random
+
+    from reflop_worker.execute import pad_range
+
+    rng = random.Random(0)
+
+    def holds(r, t):
+        vals = set(t.reshape(-1).tolist())
+        if len(r) == 2:
+            return all(r[0] <= v <= r[1] for v in vals)
+        return r[0] < r[2] <= r[1] and all(v == r[0] or r[2] <= v <= r[1] for v in vals)
+
+    for _ in range(300):
+        parts = [torch.tensor([rng.choice([-100, -3, -1, 0, 1, 5, 9]) for _ in range(rng.randint(1, 4))])
+                 for _ in range(rng.randint(1, 3))]
+        rs = [validators.measure_host(p) for p in parts]
+        assert all(holds(r, p) for r, p in zip(rs, parts))
+        assert holds(validators.range_union(rs), torch.cat(parts))
+        v = rng.choice([-100, -1, 0, 3, 20, -100.0, 3.0, -2.5, 7.25])
+        p = parts[0]
+        validators.set_range(p, rs[0])
+        out = torch.constant_pad_nd(p, [1, 1], v)
+        r = pad_range([p, [1, 1], v], out)
+        assert (r is None) == (type(v) is float and not v.is_integer())
+        assert r is None or holds(r, out)
+        for r, (lo, hi, s) in itertools.product([validators.range_union(rs)], [(0, 6, -100), (-3, 10, -100)]):
+            want = all(x == s or lo <= x < hi for x in torch.cat(parts).tolist())
+            assert not validators.fits(r, lo, hi, s) or want
+    # The second form: only below a negative minimum, and only with a gap.
+    assert validators.measure_host(torch.tensor([-100, 3, 7])) == (-100, 7, 3)
+    assert validators.measure_host(torch.tensor([-1, 0, 7])) == (-1, 7)
+    assert validators.measure_host(torch.tensor([0, 3, 7])) == (0, 7)
+    assert validators.measure_host(torch.tensor([-100, -100])) == (-100, -100)
+    assert validators.fits((-100, 7, 3), 0, 8, -100) and not validators.fits((-100, 8, 3), 0, 8, -100)
+    assert not validators.fits((-100, 7, 3), 0, 8, None) and not validators.fits((-100, 7, -5), 0, 8, -100)
+    # Not provable: a fractional, infinite or bool pad value, one past the
+    # dtype, a pad input of unknown range.
+    p = torch.tensor([1, 2], dtype=torch.int8)
+    validators.set_range(p, (1, 2))
+    assert pad_range([p, [0, 1], -100.0], p) == (-100, 2, 1)
+    for v in (-100.5, float("nan"), float("inf"), True, 300.0):
+        assert pad_range([p, [0, 1], v], p) is None
+    assert pad_range([p, [0, 1], 300], p) is None
+    assert pad_range([torch.tensor([1, 2]), [0, 1], 0], torch.tensor([1, 2])) is None
+    assert pad_range([p, [0, -1], 300], p) == (1, 2)  # crops only
+
+
+def _offset_embedding(sess, op, offset, alpha, n, rows):
+    """transformers' position ids: arange(n) + offset (add or sub), then an
+    embedding into a (rows, 2) table."""
+    return graph(sess, [(F32, (rows, 2))],
+                 [("aten.arange.default", [I(n), NONE, NONE, NONE, NONE]),
+                  (op, [tnode(0), I(offset), I(alpha)]),
+                  ("aten.embedding.default", [tin(0), tnode(1), I(-1), B(False), B(False)])],
+                 [(F32, (n, 2))])
+
+
+@pytest.mark.parametrize("op,offset,alpha,ok", [
+    ("aten.add.Tensor", 0, 1, True), ("aten.add.Tensor", 3, 2, True), ("aten.sub.Tensor", -4, 1, True),
+    ("aten.add.Tensor", 7, 1, False), ("aten.sub.Tensor", 1, 1, False), ("aten.add.Tensor", 1, -1, False)])
+def test_offset_positions_need_no_measurement(sess, monkeypatch, op, offset, alpha, ok):
+    # arange plus a Python int keeps an exact range: the embedding's check
+    # is decided without reading the device. A range past the table is
+    # measured (as any bound that does not fit), then refused.
+    calls = _counting_measure(monkeypatch)
+    table = torch.arange(20.0).reshape(10, 2)
+    r = run(sess, _offset_embedding(sess, op, offset, alpha, 4, 10), [table])
+    if ok:
+        assert calls == []
+        assert isinstance(r, cpb.ExecuteResult), r
+        sign = 1 if op == "aten.add.Tensor" else -1
+        assert torch.equal(decode(r.returned[0]), table[torch.arange(4) + sign * offset * alpha])
+    else:
+        expect(r, cpb.ERROR_INDEX_OUT_OF_BOUNDS, cpb.STAGE_E2_RUNTIME)
+        ok_after(sess)
+
+
+def test_shift_range_matches_the_values():
+    import itertools
+    import types
+
+    from reflop_worker.execute import shift_range
+
+    def node(name):
+        return types.SimpleNamespace(op=OPS[NAME[name]])
+
+    for name, (lo, hi), other, alpha, dt in itertools.product(
+            ("aten.add.Tensor", "aten.sub.Tensor"), [(-3, 4), (0, 0), (-100, 9)], (-7, 0, 2, 120),
+            (1, -2, 3), (torch.int8, torch.int32, torch.int64)):
+        x = torch.arange(lo, hi + 1, dtype=dt)
+        validators.set_range(x, (lo, hi))
+        fn = torch.add if name == "aten.add.Tensor" else torch.sub
+        try:
+            out = fn(x, other, alpha=alpha)
+        except RuntimeError:  # other or alpha past the dtype
+            out = torch.zeros_like(x)
+        got = shift_range(node(name), [x, other], {"alpha": alpha}, out)
+        v = (1 if name == "aten.add.Tensor" else -1) * other * alpha
+        info = torch.iinfo(dt)
+        if info.min <= lo + v and hi + v <= info.max and info.min <= other * alpha <= info.max:
+            assert got == (int(out.min()), int(out.max())), (name, lo, hi, other, alpha, dt)
+        else:
+            assert got is None  # it would wrap
+    # The sentinel form moves as a whole.
+    x = torch.tensor([-100, 3, 7])
+    validators.set_range(x, (-100, 7, 3))
+    assert shift_range(node("aten.add.Tensor"), [x, 1], {"alpha": 1}, x + 1) == (-99, 8, 4)
+    # Not provable: a float or tensor other, a float alpha, a bool or float
+    # output, a self of unknown range.
+    y = torch.tensor([1, 2])
+    validators.set_range(y, (1, 2))
+    add = node("aten.add.Tensor")
+    assert shift_range(add, [y, 1.0], {"alpha": 1}, y + 1.0) is None
+    assert shift_range(add, [y, torch.tensor(1)], {"alpha": 1}, y + 1) is None
+    assert shift_range(add, [y, 1], {"alpha": 1.0}, y + 1) is None
+    assert shift_range(add, [y, True], {"alpha": 1}, y + 1) is None
+    assert shift_range(add, [y, 1], {"alpha": 1}, (y + 1).float()) is None
+    assert shift_range(add, [torch.tensor([1, 2]), 1], {"alpha": 1}, y + 1) is None

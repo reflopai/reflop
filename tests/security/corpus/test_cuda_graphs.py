@@ -528,3 +528,99 @@ def test_a_written_intermediate_is_recorded(keep, monkeypatch):
     assert sess.graphs.e[h].graph is not None and n["replays"] >= 6
     ok_after(sess)
 
+
+
+# ------------------------------------------------ cuts (ADR-125)
+
+H2 = b"\x02" * 16
+
+
+def _frames(sess, h, inputs, outputs):
+    ex = cpb.Execute(graph_hash=h)
+    for t in inputs:
+        ex.bindings.append(tensor_binding(t))
+    for kind, handle in outputs:
+        ex.outputs.append(cpb.OutputSpec(kind=kind, handle=handle or b""))
+    return call(sess, cpb.Envelope(request_id=2, execute=ex))
+
+
+def _guarded_program(sess):
+    """x * 2, the guard, then * 3; the * 3 result is returned, the * 2 one
+    rebinds a handle the program never reads."""
+    nodes = [("aten.mul.Scalar", [tin(0), gpb.Arg(f=2.0)])]
+    nodes += [("aten.mul.Scalar", [tnode(k), gpb.Arg(f=1.0)]) for k in range(3)]
+    nodes += [("reflop.guard.default", [tin(1), tin(2)]), ("aten.mul.Scalar", [tnode(3), gpb.Arg(f=3.0)])]
+    g = graph(sess, [(F32, (4, 3)), (F32, (2,)), (F32, (2,))], nodes, [(F32, (4, 3)), (F32, (4, 3))],
+              outputs=[(5, 0), (3, 0)])
+    return register(sess, g).graph_registered.graph_hash
+
+
+def test_guarded_programs_are_recorded_around_their_guards(keep, monkeypatch):
+    from reflop_worker import execute as ex_mod
+
+    monkeypatch.setattr(ex_mod, "DONATE_MIN_BYTES", 0)
+    sess = gsess()
+    h = _guarded_program(sess)
+    n = _spy(monkeypatch)
+    sess.handles.put_new(H2, torch.zeros(4, 3, device="cuda"))
+    RET, REB = cpb.OutputSpec.KIND_RETURN, cpb.OutputSpec.KIND_REBIND
+    for k in range(12):
+        x = torch.full((4, 3), float(k))
+        f = _frames(sess, h, [x, torch.ones(2), torch.ones(2)], [(RET, None), (REB, H2)])
+        # GuardsPassed before the result, from the replay's cut too.
+        assert [fr.WhichOneof("body") for fr in f] == ["guards_passed", "execute_result"], f
+        assert torch.equal(decode(f[1].execute_result.returned[0]), x * 6)
+        assert torch.equal(sess.handles.t[H2].cpu(), x * 2)
+    e = sess.graphs.e[h]
+    assert e.state == cudagraphs.GRAPH and n["replays"] >= 6 and e.cuts == {4}
+    assert sum(1 for p in e.graph if len(p) == 1) == 2
+    before = n["replays"]
+    # A guard that fails on a replay: the same error, the session fenced,
+    # the handle neither replaced nor let go of.
+    f = _frames(sess, h, [torch.full((4, 3), 50.0), torch.ones(2), torch.zeros(2)], [(RET, None), (REB, H2)])
+    assert len(f) == 1
+    expect(f[0].error, cpb.ERROR_GUARD_FAILED, cpb.STAGE_E2_RUNTIME)
+    assert sess.fenced and not sess.handles.released
+    assert torch.equal(sess.handles.t[H2].cpu(), torch.full((4, 3), 22.0))
+    call(sess, cpb.Envelope(request_id=3, clear_guard_fence=cpb.ClearGuardFence()))
+    f = _frames(sess, h, [torch.full((4, 3), 7.0), torch.ones(2), torch.ones(2)], [(RET, None), (REB, H2)])
+    assert torch.equal(decode(f[-1].execute_result.returned[0]), torch.full((4, 3), 42.0))
+    assert n["replays"] == before + 1 and e.state == cudagraphs.GRAPH  # the failed one raised in its cut
+    ok_after(sess)
+
+
+def _computed_index_program(sess):
+    """An index computed on the device (a + b, no known range) indexes a table."""
+    g = graph(sess, [(F32, (10, 4)), (I64, (6,)), (I64, (6,))],
+              [("aten.mul.Scalar", [tin(0), gpb.Arg(f=1.0)]),
+               ("aten.add.Tensor", [tin(1), tin(2), I(1)]),
+               ("aten.embedding.default", [tnode(0), tnode(1), I(-1), B(False), B(False)]),
+               ("aten.mul.Scalar", [tnode(2), gpb.Arg(f=2.0)])],
+              [(F32, (6, 4))])
+    return register(sess, g).graph_registered.graph_hash
+
+
+def test_an_index_check_that_needs_the_device_is_a_cut(keep, monkeypatch):
+    # The check cannot be decided before a replay, so the embedding runs
+    # between two graphs with its real check. The range its index had at
+    # the capture (measured there) must not be trusted on a replay.
+    sess = gsess()
+    h = _computed_index_program(sess)
+    n = _spy(monkeypatch)
+    table = torch.randn(10, 4)
+    zero = torch.zeros(6, dtype=torch.int64)
+    for k in range(12):
+        idx = torch.tensor([k % 5, 1, 2, 3, 4, 0])
+        r = execute(sess, h, [table, idx, zero])
+        assert isinstance(r, cpb.ExecuteResult), r
+        assert torch.equal(decode(r.returned[0]), table[idx] * 2)
+    e = sess.graphs.e[h]
+    assert e.state == cudagraphs.GRAPH and n["replays"] >= 6 and e.cuts == {2}
+    before = n["replays"]
+    for bad in ([0, 1, 2, 3, 4, 10], [-1, 0, 0, 0, 0, 0]):
+        err = execute(sess, h, [table, torch.tensor(bad), zero])
+        expect(err, cpb.ERROR_INDEX_OUT_OF_BOUNDS, cpb.STAGE_E2_RUNTIME)
+    r = execute(sess, h, [table, torch.tensor([9, 9, 9, 9, 9, 9]), zero])
+    assert torch.equal(decode(r.returned[0]), table[[9] * 6] * 2)
+    assert n["replays"] == before + 1 and e.state == cudagraphs.GRAPH  # the refused ones raised in their cut
+    ok_after(sess)

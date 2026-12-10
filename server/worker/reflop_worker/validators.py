@@ -53,7 +53,16 @@ def _check_index_dtype(node, idx, what="index") -> None:
         raise _bad(node, f"{what} must be int32 or int64, got {idx.dtype}")
 
 
-RANGE_ATTR = "_rf_range"  # (min, max) of an immutable server tensor, verified
+RANGE_ATTR = "_rf_range"  # the value range of an immutable server tensor, verified
+
+# A value range is (lo, hi): every value is in [lo, hi]; or (lo, hi, nxt) with
+# lo < nxt <= hi: every value is lo or in [nxt, hi]. The second form keeps a
+# sentinel apart from the values it stands next to (labels padded with -100
+# for nll_loss's ignore_index), so a check that allows the sentinel is
+# decided without reading the device (ADR-125).
+
+# Host tensors up to this many elements get the second form at upload.
+NEXT_MAX_NUMEL = 1 << 24
 
 
 def known_range(t: torch.Tensor):
@@ -68,12 +77,60 @@ def set_range(t: torch.Tensor, r) -> None:
             pass
 
 
+def clear_range(t) -> None:
+    try:
+        del t._rf_range
+    except AttributeError:
+        pass
+
+
 def measure(t: torch.Tensor):
     """Exact (min, max) of an integer tensor (one sync if on the device)."""
     if t.numel() == 0:
         return None
     mn, mx = torch.aminmax(t.reshape(-1).to(torch.int64) if t.dtype == torch.bool else t.reshape(-1))
     return int(mn), int(mx)
+
+
+def measure_host(t: torch.Tensor):
+    """measure() for a tensor on the host, with the smallest value above a
+    negative minimum when there is one: (lo, hi, nxt)."""
+    r = measure(t)
+    if r is None or r[0] >= 0 or r[0] == r[1] or t.dtype == torch.bool or t.numel() > NEXT_MAX_NUMEL:
+        return r
+    flat = t.reshape(-1)
+    nxt = int(torch.where(flat == r[0], r[1], flat).min())
+    return (r[0], r[1], nxt) if nxt > r[0] + 1 else r
+
+
+def _parts(r):
+    """(lo, nxt, hi): every value is lo or in [nxt, hi]; nxt is None when
+    every value is lo."""
+    if len(r) == 3:
+        return r[0], r[2], r[1]
+    return r[0], (None if r[0] == r[1] else r[0]), r[1]
+
+
+def range_union(rs):
+    """The range of values drawn from tensors with ranges rs (all known)."""
+    ps = [_parts(r) for r in rs]
+    lo = min(p[0] for p in ps)
+    hi = max(p[2] for p in ps)
+    rest = [p[0] for p in ps if p[0] > lo] + [p[1] for p in ps if p[1] is not None]
+    if not rest:
+        return lo, hi
+    nxt = min(rest)
+    return (lo, hi, nxt) if nxt > lo + 1 else (lo, hi)
+
+
+def fits(r, lo: int, hi: int, sentinel: int | None = None) -> bool:
+    """Every value of a tensor with range r is in [lo, hi) or equals sentinel."""
+    if r[0] >= lo and r[1] < hi:
+        return True
+    if sentinel is None or r[0] != sentinel:
+        return False
+    _lo, nxt, top = _parts(r)
+    return nxt is None or (nxt >= lo and top < hi)
 
 
 def bounds(node, idx: torch.Tensor, lo: int, hi: int, sentinel: int | None = None, what: str = "index") -> None:
@@ -85,13 +142,15 @@ def bounds(node, idx: torch.Tensor, lo: int, hi: int, sentinel: int | None = Non
     inherited through gathers and views, or measured here), stays valid and
     is reused instead of synchronizing with the device again. A known range
     may be a bound rather than the exact span (argmax, pooling indices), so
-    one that does not fit is measured before the index is refused."""
+    one that does not fit is measured before the index is refused. A range
+    that keeps a sentinel apart (lo, hi, nxt) passes when lo is the sentinel
+    and [nxt, hi] fits."""
     if not _is_t(idx) or idx.numel() == 0:
         return
     if idx.dtype not in INDEX_DTYPES and idx.dtype not in INT_DTYPES:
         raise _oob(node, f"{what} has non-integer dtype {idx.dtype}")
     r = known_range(idx)
-    if r is not None and r[0] >= lo and r[1] < hi:
+    if r is not None and fits(r, lo, hi, sentinel):
         return
     if sentinel is None:
         r = measure(idx)

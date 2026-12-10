@@ -14,13 +14,25 @@ worker from a program that passed V1-V5. Guests cannot ask for capture
 (PLAN.md §8.7 keeps CUDA graph ops out of the opset).
 
 Every per-execute check still runs before every replay (R7, I4). A capture
-runs no kernel and cannot read device values, so only programs whose runtime
-checks are index-range checks (GRAPH_CHECKS) are recorded. Before each
-replay, check_pass runs those checks with the real check functions on
-data-free stand-ins (meta tensors) that carry the shapes and the known value
-ranges of the current inputs; a check that would need to read device values
-fails there, and that execute takes the normal path, which measures. A
-program with any other runtime check is never recorded.
+runs no kernel and cannot read device values, so a recorded segment holds
+only nodes whose runtime checks are index-range checks (GRAPH_CHECKS) that
+can be decided before the replay. Before each replay, check_pass runs those
+checks with the real check functions on data-free stand-ins (meta tensors)
+that carry the shapes and the known value ranges of the current inputs; a
+check that would need to read device values fails there, and that execute
+takes the normal path, which measures.
+
+A node whose check reads values (reflop.guard, ADR-124; bce, probability,
+...) or whose index check could not be decided at the capture is a cut
+(ADR-125): the program is recorded as several graphs, and each group of
+consecutive cuts runs between them, outside any graph, with its real checks
+on the real values, every execute. Before a cut group runs, the value range
+of every integer tensor it reads is set again from this execute's check
+pass, or cleared: a range left from the capture or an earlier replay
+describes values that are gone. Its new outputs are copied into buffers the
+later graphs read. A failed check raises as on the normal path, before
+anything is committed; the post hook of the last guard (release of the
+replaced handles, GuardsPassed) runs in its cut group as it would there.
 
 Inputs that change between executes are copied into the graph's own input
 buffers, outputs are copied out of the graph's memory pool, and inputs that
@@ -53,6 +65,7 @@ import torch
 from . import natives, validators
 from ._pb import compute_pb2 as cpb
 from .datasets import DatasetTensor
+from .errors import ReflopError
 from .execute import FULL, SIMPLE
 
 # Runtime validators that only compare index ranges against shapes and
@@ -67,7 +80,8 @@ MIN_NODES = 32    # smaller programs (eager steps) gain little and would each co
 WARM = 3          # identical executes (same scalars) before a capture
 TRIAL = 5         # timed executes of each kind after a capture
 MARGIN = 0.97     # the graph must be at least 3 % faster
-MAX_GRAPHS = 2    # graphs held per session
+MAX_GRAPHS = 2    # programs with graphs held per session
+MAX_CUTS = 8      # cut groups (ADR-125) per recorded program
 MAX_TRIES = 2     # captures per program
 MAX_MISSES = 8    # executes the check pass could not decide before a program is given up
 BUSY = 0.95       # min share of an execute's time the host spends queueing it, for a capture
@@ -90,8 +104,8 @@ def _log(msg: str) -> None:
 
 class Entry:
     __slots__ = ("state", "count", "scalars", "inputs", "same", "tries", "misses", "graph", "static", "stable",
-                 "outs", "moved", "times", "held", "ranges", "queued", "copy_in", "copy_dst", "uniq", "out_ref",
-                 "moved_ref")
+                 "outs", "moved", "times", "held", "queued", "copy_in", "copy_dst", "uniq", "out_ref",
+                 "moved_ref", "cuts")
 
     def __init__(self) -> None:
         self.state = COUNT
@@ -101,14 +115,14 @@ class Entry:
         self.same: list | None = None     # per tensor input: the same tensor every time so far
         self.tries = 0
         self.misses = 0
-        self.graph = None
+        self.graph = None                 # the pieces: (graph,) or (plans, reads, keep) for a cut group
+        self.cuts: frozenset = frozenset()  # node indexes run in cut groups
         self.static: dict = {}            # input index -> the graph's buffer
         self.stable: dict = {}            # input index -> the tensor the graph reads in place
         self.outs: list = []              # per program output: the graph's tensor
         self.moved: list = []             # (input index, graph tensor) for written copies (writes.py)
         self.times = {TRIAL_GRAPH: [], TRIAL_PLAN: []}
         self.held = 0
-        self.ranges: dict = {}
         self.queued: list = []            # per timed normal execute: host time to queue it / its time
         # The copies around a replay, worked out at the capture (replay):
         self.copy_in: list = []           # input indexes copied into the graph's buffers
@@ -118,7 +132,7 @@ class Entry:
         self.moved_ref: list = []         # per written copy: (input index, an index into uniq or (input,))
 
     def release(self) -> None:
-        self.graph = None
+        self.graph, self.cuts = None, frozenset()
         self.static, self.stable, self.outs, self.moved = {}, {}, [], []
         self.copy_in, self.copy_dst, self.uniq, self.out_ref, self.moved_ref = [], [], [], [], []
 
@@ -174,27 +188,57 @@ class GraphCache:
                 self.drop(k, "an input it reads in place was released")
 
     @staticmethod
+    def cut_nodes(prog) -> frozenset:
+        """Nodes whose runtime check reads device values: always cuts."""
+        cuts = getattr(prog, "_cg_cuts", None)
+        if cuts is None:
+            cuts = frozenset(p[1].index for p in prog._compiled[0]
+                             if p[0] == FULL and p[8] and p[1].op.validator not in GRAPH_CHECKS)
+            prog._cg_cuts = cuts
+        return cuts
+
+    @staticmethod
+    def groups(plans: list, cuts: frozenset) -> list | None:
+        """The plans as pieces: [False, plans] to record, [True, plans] for a
+        cut group; None if the program cannot be recorded around these cuts."""
+        pieces: list = []
+        for p in plans:
+            cut = p[1].index in cuts
+            if cut and p[0] == FULL and (p[13] is not None or p[16] is not None):
+                return None  # a written-argument copy or attention state would have to cross the graph
+            if pieces and pieces[-1][0] == cut:
+                pieces[-1][1].append(p)
+            else:
+                pieces.append([cut, [p]])
+        recorded = [p for cut, ps in pieces if not cut for p in ps]
+        # A reflop.lstm/gru node launches a few kernels per timestep
+        # (ADR-077), so its program is launch-bound however few nodes it has.
+        big = len(recorded) >= MIN_NODES or any(p[1].op.name in natives.SEQUENCE_OPS for p in recorded)
+        if not big or sum(1 for cut, _ in pieces if cut) > MAX_CUTS:
+            return None
+        return pieces
+
+    @staticmethod
     def eligible(prog) -> bool:
         ok = getattr(prog, "_cg_ok", None)
         if ok is None:
-            plans = prog._compiled[0]
-            # A reflop.lstm/gru node launches a few kernels per timestep
-            # (ADR-077), so its program is launch-bound however few nodes it has.
-            big = len(plans) >= MIN_NODES or any(p[1].op.name in natives.SEQUENCE_OPS for p in plans)
-            ok = big and all(not (p[0] == FULL and p[8]) or p[1].op.validator in GRAPH_CHECKS for p in plans)
+            ok = GraphCache.groups(prog._compiled[0], GraphCache.cut_nodes(prog)) is not None
             prog._cg_ok = ok
         return ok
 
     # ------------------------------------------------------------ the check pass
 
-    def check_pass(self, prog, env: list, scalars: list, measure: bool):
-        """Every runtime check of the program, run before a replay on meta
-        tensors with the current inputs' shapes, strides and known value
-        ranges, propagating ranges as the plan does. Returns {slot: range}
-        for the program's integer outputs, or None if some check cannot be
+    def check_pass(self, prog, env: list, scalars: list, measure: bool, skip: frozenset = frozenset(),
+                   undecided: set | None = None):
+        """Every runtime check of the program but those of the nodes in skip
+        (cuts, checked where they run), run before a replay on meta tensors
+        with the current inputs' shapes, strides and known value ranges,
+        propagating ranges as the plan does. Returns {slot: range} for the
+        integer values it knows a range of, or None if some check cannot be
         decided without reading device values (the normal path then runs
         and measures). measure: measure integer inputs whose range is not
-        known yet (a device sync, outside any capture)."""
+        known yet (a device sync, outside any capture). undecided: collect
+        the nodes whose check could not be decided instead of giving up."""
         cp = getattr(prog, "_cg_checks", None)
         if cp is None:
             plans = prog._compiled[0]
@@ -257,13 +301,18 @@ class GraphCache:
                         kw[key] = v
                     else:
                         pos[key] = v
-                if check:
-                    validators.check_runtime(node, pos, kw)
+                if check and node.index not in skip:
+                    try:
+                        validators.check_runtime(node, pos, kw)
+                    except Exception:  # noqa: BLE001 - undecidable here: the node's own check reads the data
+                        if undecided is None:
+                            raise
+                        undecided.add(node.index)
                 if ranged:
-                    propagate_range(node, pos, [get(o[0]) for o in outs])
+                    propagate_range(node, pos, [get(o[0]) for o in outs], kw)
         except Exception:  # noqa: BLE001 - undecidable here: the normal path checks with the data
             return None
-        return {s: r for s, m in shadow.items() if s >= n_in and (r := validators.known_range(m)) is not None}
+        return {s: r for s, m in shadow.items() if (r := validators.known_range(m)) is not None}
 
     # ------------------------------------------------------------ execute
 
@@ -386,11 +435,20 @@ class GraphCache:
             return False
         stable = {i: env[i] for i in tensors + sets if e.same[i]}
         changing = [i for i in tensors if not e.same[i]]
-        # Every check must be decidable on the host before this graph can be
-        # used; measure the integer inputs now, outside the capture.
-        if self.check_pass(prog, env, scalars, measure=True) is None:
+        # Every check outside a cut must be decidable on the host before this
+        # graph can be used; measure the integer inputs now, outside the
+        # capture. A check that cannot be decided becomes a cut.
+        undecided: set = set()
+        if self.check_pass(prog, env, scalars, measure=True, skip=self.cut_nodes(prog), undecided=undecided) is None:
             e.tries = MAX_TRIES
             self.drop(prog.graph_hash, "its checks need device values", retry=False)
+            return False
+        cuts = self.cut_nodes(prog) | undecided
+        pieces = self.groups(plans, cuts)
+        if pieces is None:
+            e.tries = MAX_TRIES
+            self.drop(prog.graph_hash, retry=False)
+            _log(f"{prog.graph_hash[:4].hex()}: not recorded, {len(undecided)} index checks need device values")
             return False
         # Room for the graph: its input buffers, its pool (about the
         # program's peak) and the copies of its outputs.
@@ -412,6 +470,11 @@ class GraphCache:
         torch.cuda.empty_cache()
         before = torch.cuda.memory_reserved(dev)
         cpu_rng, cuda_rng = torch.get_rng_state(), torch.cuda.get_rng_state(dev)
+        # The warm-up and the capture run the last guard's post hook
+        # (Executor._guards_held): it must not release handles or tell the
+        # client the guards held before the execute itself gets there.
+        on_guards, rebound = x.on_guards, x._rebound
+        x.on_guards, x._rebound = None, set()
         try:
             with torch.inference_mode():
                 static = {}
@@ -441,10 +504,34 @@ class GraphCache:
                         x.nodes(plans, list(base), scalars, {})
                 torch.cuda.current_stream(dev).wait_stream(side)
                 torch.cuda.synchronize(dev)
-                graph = torch.cuda.CUDAGraph()
-                genv, moved = list(base), {}
-                with torch.cuda.graph(graph, stream=side, capture_error_mode="thread_local"):
-                    x.nodes(plans, genv, scalars, moved)
+                genv, moved, held, done, pool = list(base), {}, {}, [], None
+                out_set = set(out_slots)
+                for cut, ps in pieces:
+                    if not cut:
+                        graph = torch.cuda.CUDAGraph()
+                        with torch.cuda.graph(graph, pool=pool, stream=side, capture_error_mode="thread_local"):
+                            x.nodes(ps, genv, scalars, moved, held=held)
+                        if pool is None:
+                            pool = graph.pool()
+                        done.append((graph,))
+                        if len(pieces) > 1:
+                            graph.replay()  # the values a cut group reads
+                        continue
+                    # A cut group runs as it will on every replay, here with
+                    # this execute's values: what it reads, and the buffers
+                    # the later graphs read its outputs from.
+                    # (Every node in one is FULL: it has a runtime check.)
+                    made = {o[0] for p in ps for o in p[7]}
+                    reads = {}
+                    for p in ps:
+                        for _is_kw, _key, kind, val in p[6]:
+                            for sl in (val,) if kind == 0 else val if kind == 2 else ():
+                                if sl is not None and sl not in made and genv[sl] is not None:
+                                    reads.setdefault(sl, genv[sl])
+                    x.nodes(ps, genv, scalars, moved, held=held)
+                    keep = [(o[0], genv[o[0]]) for p in ps for o in p[7]
+                            if (o[3] or o[0] in out_set) and isinstance(genv[o[0]], torch.Tensor)]
+                    done.append((ps, tuple(reads.items()), tuple(keep)))
                 torch.cuda.synchronize(dev)
                 # Which input each written copy stands for (writes.py). A
                 # kernel that wrote a node output, not an input (atan2.out
@@ -453,19 +540,23 @@ class GraphCache:
                 where = {id(t): i for i, t in list(static.items()) + list(stable.items())}
                 written = [(where[id(root)], c) for root, c in moved.values() if id(root) in where]
         except Exception as err:  # noqa: BLE001 - any failure: this program keeps the normal path
-            e.release()
-            e.tries = MAX_TRIES
-            e.state = OFF
             torch.cuda.synchronize(dev)
+            # A check that failed on this execute's values (a guard): the
+            # normal path raises it; the program may be recorded later.
+            self.drop(prog.graph_hash, retry=isinstance(err, ReflopError))
+            if not isinstance(err, ReflopError):
+                e.tries = MAX_TRIES
+                e.state = OFF
             torch.cuda.empty_cache()
             _log(f"{prog.graph_hash[:4].hex()}: not recorded ({type(err).__name__}: {str(err)[:200]})")
             return False
         finally:
+            x.on_guards, x._rebound = on_guards, rebound
             natives.OVERLAP = False
             # Warm-up and capture must not advance the Guest's random streams.
             torch.set_rng_state(cpu_rng)
             torch.cuda.set_rng_state(cuda_rng, dev)
-        e.graph, e.static, e.stable = graph, static, stable
+        e.graph, e.cuts, e.static, e.stable = done, frozenset(undecided | self.cut_nodes(prog)), static, stable
         e.outs = [genv[s] for s in out_slots]
         e.moved = written
         e.copy_in = list(static)
@@ -490,13 +581,16 @@ class GraphCache:
         e.uniq = uniq
         torch.cuda.empty_cache()
         e.held = torch.cuda.memory_reserved(dev) - before
-        _log(f"{prog.graph_hash[:4].hex()}: recorded {len(plans)} nodes, {len(changing)} inputs copied, "
-             f"{len(stable)} read in place, holds {e.held / (1 << 20):.1f} MiB")
+        ncut = sum(len(ps) for cut, ps in pieces if cut)
+        ngroups = sum(1 for cut, _ in pieces if cut)
+        _log(f"{prog.graph_hash[:4].hex()}: recorded {len(plans) - ncut} nodes in {len(pieces) - ngroups} graphs "
+             f"around {ngroups} cut groups of {ncut} nodes, {len(changing)} inputs copied, {len(stable)} read in "
+             f"place, holds {e.held / (1 << 20):.1f} MiB")
         return True
 
     def replay(self, x, prog, ex, env: list, scalars: list, e: Entry):
         # Measuring an input here is the sync the normal path's check would make.
-        ranges = self.check_pass(prog, env, scalars, measure=True)
+        ranges = self.check_pass(prog, env, scalars, measure=True, skip=e.cuts)
         if ranges is None:
             return None
         t0 = time.perf_counter()
@@ -507,7 +601,12 @@ class GraphCache:
             # are new tensors, as clone()'s were.
             if e.copy_in:
                 torch._foreach_copy_(e.copy_dst, [env[i] for i in e.copy_in])
-            e.graph.replay()
+            held: dict = {}
+            for piece in e.graph:
+                if len(piece) == 1:
+                    piece[0].replay()
+                else:
+                    self.run_cut(x, prog, piece, scalars, ranges, e.stable, held)
             news = [torch.empty_like(t) for t in e.uniq]
             if news:
                 torch._foreach_copy_(news, e.uniq)
@@ -522,6 +621,33 @@ class GraphCache:
             if r is not None:
                 validators.set_range(outs[k], r)
         return x.finish(prog, ex, outs, moved, t0)
+
+
+    @staticmethod
+    def run_cut(x, prog, piece, scalars: list, ranges: dict, stable: dict, held: dict) -> None:
+        """One cut group of a replay, eagerly, with its real checks."""
+        plans, reads, keep = piece
+        genv = [None] * prog._compiled[1]
+        # The integer tensors it reads hold this execute's values: their
+        # ranges come from this execute's check pass, or are unknown.
+        stable_ids = {id(t) for t in stable.values()}
+        fresh: dict = {}
+        for sl, t in reads:
+            genv[sl] = t
+            if isinstance(t, torch.Tensor) and t.dtype in validators.INT_DTYPES and id(t) not in stable_ids:
+                r = ranges.get(sl)
+                if fresh.get(id(t), (t, None))[1] is None:
+                    fresh[id(t)] = (t, r)
+        for t, r in fresh.values():
+            if r is None:
+                validators.clear_range(t)
+            else:
+                validators.set_range(t, r)
+        x.nodes(plans, genv, scalars, {}, held=held)
+        for sl, buf in keep:
+            new = genv[sl]
+            if new is not buf:
+                buf.copy_(new)
 
 
 def dtype_size(dt: torch.dtype, shape) -> int:

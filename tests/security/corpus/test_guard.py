@@ -207,7 +207,9 @@ def test_a_failed_guard_lets_go_of_no_handle(sess):
     assert torch.equal(sess.handles.t[H2].cpu(), torch.full((4, 3), 2.0))
 
 
-def test_guarded_programs_are_never_recorded_as_cuda_graphs(sess):
+def test_a_guard_is_a_cuda_graph_cut(sess):
+    # ADR-125: a guard reads the device, so it never runs inside a CUDA
+    # graph; the nodes around it may (tests/security/corpus/test_cuda_graphs.py).
     from reflop_worker.cudagraphs import GraphCache
 
     nodes = [("aten.mul.Scalar", [tin(0), F(2.0)])] + [("aten.mul.Scalar", [tnode(k), F(1.0)]) for k in range(40)]
@@ -217,7 +219,8 @@ def test_guarded_programs_are_never_recorded_as_cuda_graphs(sess):
     r = register(sess, g)
     prog = sess.programs[r.graph_registered.graph_hash]
     sess.executor.compile(prog)
-    assert not GraphCache.eligible(prog)
+    assert GraphCache.cut_nodes(prog) == {41}
+    assert GraphCache.eligible(prog)
 
 
 def test_a_guard_failure_names_its_node(sess):
