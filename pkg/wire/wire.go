@@ -29,6 +29,7 @@ type Reader struct {
 	r   *bufio.Reader
 	max atomic.Uint32
 	hdr [4]byte
+	buf []byte // ReadFrameReused's buffer: the largest frame read so far, up to reuseMax
 }
 
 // NewReader returns a frame reader that rejects frames larger than max bytes.
@@ -47,21 +48,64 @@ func (r *Reader) SetMax(max uint32) { r.max.Store(max) }
 // declares a large frame costs nothing (SEC_SWEEP M1).
 const eagerAlloc = 1 << 20
 
-// ReadFrame returns the next frame payload.
+// reuseMax is the largest buffer ReadFrameReused keeps between frames: an
+// upload chunk (4 MiB by default) with room to spare. Larger frames get a
+// buffer of their own, dropped after use.
+const reuseMax = 8 << 20
+
+// ReadFrame returns the next frame payload, in a buffer of its own.
 func (r *Reader) ReadFrame() ([]byte, error) {
-	if _, err := io.ReadFull(r.r, r.hdr[:]); err != nil {
+	n, err := r.header()
+	if err != nil {
 		return nil, err
+	}
+	return r.payload(n, nil)
+}
+
+// ReadFrameReused returns the next frame payload in the reader's own
+// buffer, which the next call overwrites: for a caller that decodes the
+// frame (protobuf copies every field) and drops it. The buffer is kept
+// only once a frame has filled it, so it holds what a peer actually sent,
+// never what it merely declared, and never more than reuseMax (GH#182).
+func (r *Reader) ReadFrameReused() ([]byte, error) {
+	n, err := r.header()
+	if err != nil {
+		return nil, err
+	}
+	b, err := r.payload(n, r.buf)
+	if err != nil {
+		return nil, err
+	}
+	if c := cap(b); c > cap(r.buf) && c <= reuseMax {
+		r.buf = b[:0]
+	}
+	return b, nil
+}
+
+func (r *Reader) header() (uint32, error) {
+	if _, err := io.ReadFull(r.r, r.hdr[:]); err != nil {
+		return 0, err
 	}
 	n := binary.BigEndian.Uint32(r.hdr[:])
 	if max := r.max.Load(); n > max {
-		return nil, fmt.Errorf("%w: %d > %d", ErrFrameTooLarge, n, max)
+		return 0, fmt.Errorf("%w: %d > %d", ErrFrameTooLarge, n, max)
 	}
+	return n, nil
+}
+
+// payload reads an n-byte frame into reuse when it fits, else into a new
+// buffer (allocated up front up to eagerAlloc, grown as bytes arrive above).
+func (r *Reader) payload(n uint32, reuse []byte) ([]byte, error) {
 	var buf []byte
 	var err error
-	if n <= eagerAlloc {
+	switch {
+	case int(n) <= cap(reuse):
+		buf = reuse[:n]
+		_, err = io.ReadFull(r.r, buf)
+	case n <= eagerAlloc:
 		buf = make([]byte, n)
 		_, err = io.ReadFull(r.r, buf)
-	} else {
+	default:
 		buf, err = readGrowing(r.r, int(n))
 	}
 	if err != nil {
@@ -102,9 +146,10 @@ func readGrowing(r io.Reader, n int) ([]byte, error) {
 	return buf, nil
 }
 
-// Read decodes the next frame into m strictly.
+// Read decodes the next frame into m strictly. Decoding copies every field,
+// so the frame is read into the reader's reused buffer.
 func (r *Reader) Read(m proto.Message) error {
-	b, err := r.ReadFrame()
+	b, err := r.ReadFrameReused()
 	if err != nil {
 		return err
 	}
@@ -121,27 +166,64 @@ type Writer struct {
 // NewWriter returns a frame writer.
 func NewWriter(w io.Writer, max uint32) *Writer { return &Writer{w: w, max: max} }
 
+// joinBelow: a payload smaller than this is copied behind its header and
+// written once; a larger one is written after the header as it is.
+const joinBelow = 64 << 10
+
 // WriteFrame writes one payload as a frame.
 func (w *Writer) WriteFrame(b []byte) error {
 	if uint64(len(b)) > uint64(w.max) {
 		return fmt.Errorf("%w: %d > %d", ErrFrameTooLarge, len(b), w.max)
 	}
-	buf := make([]byte, 4+len(b))
-	binary.BigEndian.PutUint32(buf, uint32(len(b)))
-	copy(buf[4:], b)
+	var hdr [4]byte
+	binary.BigEndian.PutUint32(hdr[:], uint32(len(b)))
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if len(b) >= joinBelow {
+		if _, err := w.w.Write(hdr[:]); err != nil {
+			return err
+		}
+		_, err := w.w.Write(b)
+		return err
+	}
+	buf := make([]byte, 4+len(b))
+	copy(buf, hdr[:])
+	copy(buf[4:], b)
 	_, err := w.w.Write(buf)
 	return err
 }
 
+// framePool holds Write's buffers (header and encoded message) for reuse,
+// those of at most reuseMax bytes: encoding a frame neither allocates nor
+// zeroes a new buffer, and the message is not copied again behind its
+// header (GH#182).
+var framePool = sync.Pool{New: func() any { b := make([]byte, 0, 4<<10); return &b }}
+
 // Write encodes m deterministically and writes it as one frame.
 func (w *Writer) Write(m proto.Message) error {
-	b, err := Marshal(m)
-	if err != nil {
-		return err
+	bp := framePool.Get().(*[]byte)
+	b, err := proto.MarshalOptions{Deterministic: true}.MarshalAppend(append((*bp)[:0], 0, 0, 0, 0), m)
+	if err == nil {
+		err = w.writeEncoded(b)
 	}
-	return w.WriteFrame(b)
+	if cap(b) <= reuseMax {
+		*bp = b[:0]
+		framePool.Put(bp)
+	}
+	return err
+}
+
+// writeEncoded writes b, a 4-byte gap then the payload, as one frame.
+func (w *Writer) writeEncoded(b []byte) error {
+	n := len(b) - 4
+	if uint64(n) > uint64(w.max) {
+		return fmt.Errorf("%w: %d > %d", ErrFrameTooLarge, n, w.max)
+	}
+	binary.BigEndian.PutUint32(b, uint32(n))
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_, err := w.w.Write(b) // io.Writer: Write does not keep b
+	return err
 }
 
 // Marshal encodes deterministically.

@@ -194,6 +194,18 @@ def tensor_bytes(t: torch.Tensor) -> bytes:
     return ctypes.string_at(t.data_ptr(), t.numel() * t.element_size())
 
 
+def tensor_view(t: torch.Tensor) -> tuple[memoryview, torch.Tensor]:
+    """t's elements, contiguous, as a view of host memory, and the tensor
+    that owns that memory (keep it alive while the view is used). No copy
+    when t is already a contiguous CPU tensor (GH#182): an upload reads its
+    chunks from here while it sends them."""
+    t = t.detach().contiguous().cpu()
+    n = t.numel() * t.element_size()
+    if n == 0:
+        return memoryview(b""), t
+    return memoryview((ctypes.c_char * n).from_address(t.data_ptr())).cast("B"), t
+
+
 class Session:
     unread_error: BaseException | None = None  # raised once but swallowed by repr (see keep_unread)
     backward_error: BaseException | None = None  # an op failed on the autograd thread (_backward.keep)
@@ -330,9 +342,12 @@ class Session:
         return RemoteTensor(v.meta, st)
 
     def _upload(self, h: bytes, t: torch.Tensor) -> None:
-        data = tensor_bytes(t)
+        # Every chunk is sent before conn.upload returns, so the view (and
+        # `keep`, which owns its memory) is not used after this.
+        data, keep = tensor_view(t)
         self.stats["bytes_up"] += len(data)
         fut = self.conn.upload(h, tensor_meta(t), data)
+        del data, keep
         self._track(fut, "upload")
 
     def release(self, h: bytes) -> None:

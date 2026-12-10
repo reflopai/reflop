@@ -32,7 +32,7 @@ from ._pb import auth_pb2 as apb
 from ._pb import compute_pb2 as cpb
 from ._pb import graph_pb2 as gpb
 from .config import GPU_UUID, ClientConfig, ServerEntry, config_lock, validate_pairing_name
-from .connection import Connection
+from .connection import Connection, upload_frame
 from .errors import NotPairedError, ReflopError, ReflopRemoteError, ServerKeyMismatch, SessionLostError, sanitize
 
 PROTOCOL_VERSION = 1
@@ -113,6 +113,15 @@ class Framer:
             else:  # a large frame: no copy to put the header in front
                 self.wfile.write(_HDR.pack(len(data)))
                 self.wfile.write(data)
+            self.wfile.flush()
+
+    def write_upload(self, prefix: bytes, part) -> None:
+        """One upload frame: the serialized envelope before the chunk
+        (connection.upload_frame), then the chunk, without joining them."""
+        with self.wlock:
+            self.wfile.write(_HDR.pack(len(prefix) + len(part)) + prefix)
+            if len(part):
+                self.wfile.write(part)
             self.wfile.flush()
 
     def close(self) -> None:
@@ -702,6 +711,11 @@ class RemoteConnection(Connection):
         if self.closed:
             self._ensure_open()
         self.fr.write(env)
+
+    def _send_upload(self, rid: int, u: cpb.UploadTensor, part: memoryview) -> None:
+        if self.closed:
+            self._ensure_open()
+        self.fr.write_upload(upload_frame(rid, u, part), part)
 
     def _ensure_open(self) -> None:
         """A request on a dropped connection: re-attach to the same server

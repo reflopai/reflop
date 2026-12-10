@@ -13,6 +13,9 @@ from . import wire_generated
 from ._pb import worker_pb2
 
 _HDR = struct.Struct(">I")
+# Frames of at least this size (upload chunks) are read straight into their
+# own buffer (Channel._read_frame); smaller ones go through the shared one.
+_DIRECT = 1 << 20
 
 
 # One class for every frame error: the generated checks raise it.
@@ -68,12 +71,31 @@ class Channel:
         del self._buf[:n]
         return out
 
+    def _read_frame(self, n: int) -> bytearray:
+        """A large frame read straight into one buffer of its size: the
+        bytes already buffered, then recv_into the rest (no growing buffer,
+        no slice and no bytes copy; GH#182)."""
+        buf = bytearray(n)
+        view = memoryview(buf)
+        try:
+            got = min(len(self._buf), n)
+            view[:got] = self._buf[:got]
+            del self._buf[:got]
+            while got < n:
+                k = self.sock.recv_into(view[got:])
+                if not k:
+                    raise EOFError("control socket closed")
+                got += k
+        finally:
+            view.release()
+        return buf
+
     def recv(self) -> worker_pb2.WorkerEnvelope:
         (n,) = _HDR.unpack(self._read_exact(4))
         if n > self.max_frame:
             raise ProtocolError(f"frame of {n} bytes exceeds limit {self.max_frame}")
         msg = worker_pb2.WorkerEnvelope()
-        msg.ParseFromString(self._read_exact(n))
+        msg.ParseFromString(self._read_frame(n) if n >= _DIRECT else self._read_exact(n))
         check_frame(msg)
         return msg
 

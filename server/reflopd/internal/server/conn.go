@@ -164,7 +164,9 @@ func (c *clientConn) read(timeout time.Duration) (*pb.Envelope, error) {
 			d.SetReadDeadline(time.Time{})
 		}
 	}
-	b, err := c.r.ReadFrame()
+	// The frame is decoded (every field copied) and dropped: read it into
+	// the connection's reused buffer (GH#182).
+	b, err := c.r.ReadFrameReused()
 	if err != nil {
 		return nil, err
 	}
