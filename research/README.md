@@ -19,6 +19,7 @@ belongs here when its answer could change reFLOP's shape: if it succeeds, the de
 | [detached-jobs/](detached-jobs/PLAN.md) | Can work continue with no client connected, and be observed, probed, rewound and branched later? | Plan written; needs bounded programs |
 | [content-addressing/](content-addressing/PLAN.md) | What changes if every result and every hosted file gets an identity computed from how it was made? | Plan written; nothing built |
 | [multi-owner/](multi-owner/PLAN.md) | Can jobs move from Owner to Owner directly, and can several Owners train one model? | Plan written; scope decision (PLAN N3) first |
+| [multi-gpu/](multi-gpu/PLAN.md) | Can a Guest spread a model that does not fit one GPU over all their paired GPUs with one call, and move tensors between GPUs of one machine without the network? | Plan written (X6 spike planned); direction chosen by the user (fitting, not speed) |
 | [wasm-tier/](wasm-tier/PLAN.md) | Should a sandboxed WebAssembly tier run the non-tensor parts of a bounded program? | Placeholder; changes I1, the user's decision alone |
 
 ## How a topic is organized
@@ -98,7 +99,7 @@ Where remote compute is stuck today (written against 0.6.1; the numbers are reFL
 | Eager recording is slow | 20-30 µs per op on the client (ADR-002, GH#109) | retorch, native-library |
 | Capture is fragile | Two eager runs to verify, no host reads, no drifting Python scalars, fixed shapes (`capture.py`) | native-library |
 | Data-dependent control flow lives on the client | PLAN §7.2 forbids control flow in the IR. Generation, early stopping and sampling loops pay a round trip per decision | network-latency R2 |
-| One Guest process, one Owner, one GPU | PLAN N3. No migration: a paused or killed Owner stops the job | multi-owner |
+| One Guest process, one Owner, one GPU | PLAN N3. No migration: a paused or killed Owner stops the job. A model must fit one GPU: Qwen2.5-3B LoRA at batch 4 does not fit 12 GB | multi-owner, multi-gpu |
 | The laptop must stay awake and online | A session waits `session.ttl` (30 min) for its client, but makes no progress alone | detached-jobs |
 | Uploads run at link speed | reFLOP matches plain ssh; the link is the limit (GH#108) | content-addressing |
 | The Guest must trust the Owner's results and with its data | Results are trusted by design (PLAN §12; `reflop verify` is a diagnostic). N1: the server sees plaintext | Audited results (GH#166); confidentiality rejected below |
@@ -117,10 +118,11 @@ hide.
 | X1 | [network-latency](network-latency/PLAN.md) section 5 | Yes | Medium | — | Bounded programs (GH#106's floor was located without it, 2026-12-09) |
 | X3 | [server-autodiff](server-autodiff/PLAN.md) section 3 | For timing; the inventory runs on CPU | Medium to large | X2's forward-only graphs help | Server-side autodiff |
 | X5 | [native-library](native-library/PLAN.md) section 13.4 | Yes | Small to medium | — | Kernels beyond PyTorch's for RNNs (K1 or K2) |
+| X6 | [multi-gpu](multi-gpu/PLAN.md) section 6 | Yes (one GPU for X6a; two for X6b's device-to-device part) | Medium to large | — | `reflop.spread` (X6a); transfers between linked sessions (X6b) |
 
 Suggested order: X2 and X4 first. They need no GPU for most of their work, change nothing on a server, and X2
 answers questions in two topics. Then X1, the largest bet. X3 after X2. X5 is independent of the others and
-small, but needs the GPU.
+small, but needs the GPU. X6 is independent too; X6a needs no server change.
 
 What the two main results mean together:
 
