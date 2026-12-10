@@ -104,8 +104,9 @@ Details:
 - **Allocator.** Call `record_stream` for the copy stream, or synchronize it,
   before dropping references, so the caching allocator does not reuse memory
   that a copy is still reading.
-- **Donation.** If buffer donation is implemented later, a tensor referenced by
-  a running checkpoint counts as another use and must not be donated.
+- **Donation.** Buffer donation (ADR-120) and the early release of tensors an
+  execute replaces without reading (ADR-123) never run while a snapshot or
+  checkpoint is being written: the cut holds those tensors.
 
 ### Fully replicated state: reject as stated
 

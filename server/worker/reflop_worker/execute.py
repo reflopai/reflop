@@ -44,6 +44,12 @@ def tensor_from_bytes(data, dt: torch.dtype, shape, device, owned: bool = False)
     t = dtypes.canonical_bool_(torch.frombuffer(buf, dtype=torch.uint8).view(dt).reshape(shape))
     r = validators.measure(t) if dt in validators.INT_DTYPES else None  # on the host: no device sync later
     out = t.to(device)
+    if out is t:
+        # On the CPU the buffer stays the tensor's memory. t is a view (the
+        # reshape) and would keep its base alive: a second tensor on the
+        # storage, so buffer donation (ADR-120) would never write it.
+        # detach() is the same memory without that base.
+        out = t.detach()
     validators.set_range(out, r)
     return out
 
@@ -841,12 +847,56 @@ class Executor:
         env, scalars = self.bind(prog, ex, nslots)
         if prog.rechecks:
             meta.recheck_scalars(prog, scalars)
-        # A timed execute (ADR-072) measures the plan itself, never a graph.
-        if self.graphs is not None and not ex.timed:
-            res = self.graphs.run(self, prog, ex, env, scalars)
-            if res is not None:
-                return res
-        return self.run_plan(prog, ex, env, scalars)
+        released = self.release_overwritten() if self._rebound else 0
+        try:
+            # A timed execute (ADR-072) measures the plan itself, never a graph.
+            if self.graphs is not None and not ex.timed:
+                res = self.graphs.run(self, prog, ex, env, scalars)
+                if res is not None:
+                    return res
+            return self.run_plan(prog, ex, env, scalars)
+        except ReflopError as e:
+            if released and self.handles.released:
+                n = len(self.handles.lose_released())
+                e.message = (f"{e.message}; {n} stored tensor(s) it was replacing are lost: load them from a "
+                             "saved state (reflop.load) or create them again")
+                e.args = (e.message,)
+            raise
+        finally:
+            if released:
+                self.handles.lose_released()  # anything a commit did not give back (none after a commit)
+
+    def release_overwritten(self) -> int:
+        """Let go, before the program runs, of the tensors of handles this
+        execute rebinds without reading them (ADR-123): a captured step's
+        replay replaces its gradients this way, and they stayed on the
+        device next to the new ones until the commit. Only a tensor of at
+        least DONATE_MIN_BYTES that is alone on its storage and held by no
+        other handle, and none while a snapshot or checkpoint is being
+        written. If the execute fails, those handles are lost, as the
+        handles a donated node wrote are (ADR-120). Returns how many."""
+        if self.cut_active is not None and self.cut_active():
+            return 0
+        read = set(self._bound.values())
+        cand = {}
+        for h in self._rebound:
+            if h in read:
+                continue
+            t = self.handles.t.get(h)
+            if (isinstance(t, torch.Tensor) and t.untyped_storage().nbytes() >= DONATE_MIN_BYTES
+                    and _use_count(t) == 2):
+                cand[id(t)] = h
+        if not cand:
+            return 0
+        held = dict.fromkeys(cand, 0)
+        for t in self.handles.t.values():
+            k = id(t)
+            if k in held:
+                held[k] += 1
+        old = [self.handles.release(h) for k, h in cand.items() if held[k] == 1]
+        if old and self.graphs is not None:
+            self.graphs.released(old)
+        return len(old)
 
     def donatable(self, prog: Program, ex: cpb.Execute, env: list) -> frozenset:
         """The graph inputs whose buffers this execute may write (ADR-120): bound
@@ -923,10 +973,11 @@ class Executor:
                     if kind_ != FULL:
                         _, node, fn, ptmpl, ktmpl, dyn, pairs, outs, free, don = plan
                         if don is not None:
+                            # Earlier nodes' locals must not hold tensors here:
+                            # _elided and _donate count who shares the storage
+                            # (pos can hold the base of the view this node reads).
+                            pos = kw = out = flat = t = v = r = wr = None
                             if isinstance(don, _Elide):
-                                # Earlier nodes' locals must not hold tensors
-                                # here: _elided counts who shares the storage.
-                                pos = kw = out = flat = t = v = r = wr = None
                                 if id(env[don.slot]) not in moved and _elided(env[don.slot], outs, env, don.peers):
                                     env[outs[0]] = env[don.slot]
                                     for f in free:
@@ -1016,6 +1067,8 @@ class Executor:
                     if pre is not None:
                         pre(node, pos, kw, cuda)
                     wr = writes.copy_written(wplan, pos, kw) if wplan is not None else None
+                    if don is not None and donate is not None:
+                        out = flat = t = r = None  # the previous node's (see the simple path)
                     if don is not None and donate is not None and _donate(don, env, donate, moved):
                         twin, lst = don[0], don[1]
                         r = twin(*pos, **kw)
@@ -1090,7 +1143,7 @@ class Executor:
                 self.handles.put_new(spec.handle, t)
             elif kind == _OUT_REBIND:
                 prev = self.handles.replace(spec.handle, t)
-                if prev is not t:  # a donated buffer stays where it is
+                if prev is not None and prev is not t:  # a donated buffer stays where it is; a released one is gone
                     old.append(prev)
             elif kind == _OUT_RETURN:
                 from .safetensors import tensor_bytes

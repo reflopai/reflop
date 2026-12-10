@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Full fine-tuning needs no more GPU memory than native PyTorch. For
+  Qwen2.5-0.5B (bf16, batch 2 × 512, AdamW) the peak was one copy of the
+  weights' size above native; it is now 4.8 GB, as natively, eager or with
+  `reflop.capture`, and 6.5 GB at batch 4, also as natively. Three things kept that copy:
+  the client freed the tensors a step dropped (the gradients
+  `zero_grad(set_to_none=True)` lets go of) only after the next step's
+  request, so the old and new gradients met on the server; every uploaded
+  weight of 8 MiB or more could not be updated in its own memory, so the
+  first optimizer step copied them all; and a captured step's replay kept
+  the old gradients until it finished. Now frees go out before the request
+  that no longer needs them, uploads are plain tensors, and a request lets
+  go of a tensor it replaces without reading before it runs. Results are bit
+  for bit the same and steps are as fast. As with buffer donation, a
+  request that fails can now also lose the tensors it was replacing, such
+  as a captured step's gradients; the error says how many (ADR-123).
+
 - A misaligned attention input no longer ends the session. Query, key or
   value given as a view that starts part-way into a 16-byte block (for
   example one element into a tensor) reached PyTorch's flash attention
@@ -42,8 +58,8 @@
   (buffer donation). The server used to keep the old and the new copy of
   every tensor an execute updates until it finished, so an optimizer step
   held the weights and both AdamW moments twice. Full fine-tuning of
-  Qwen2.5-0.5B (bf16, batch 2 × 512) peaks at 5.7 GB of GPU memory instead of
-  9.5 GB (native PyTorch: 4.8 GB), and batch 4 now fits a 12 GB GPU. Results
+  Qwen2.5-0.5B (bf16, batch 2 × 512) peaked at 5.7 GB of GPU memory instead of
+  9.5 GB (native PyTorch: 4.8 GB; 4.8 GB with ADR-123 above), and batch 4 now fits a 12 GB GPU. Results
   are bit for bit the same. One thing changes: a request that fails after
   writing such a tensor (for example out of memory in `opt.step()`) drops
   it, and the error says how many tensors were lost, where before they kept

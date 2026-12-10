@@ -108,6 +108,24 @@ def test_an_upload_holds_exactly_its_bytes(device, dt, nbytes):
     assert sess.uploads == {} and _helpers_alive() == 0
 
 
+@pytest.mark.parametrize("dt", DTYPES, ids=lambda d: str(d)[6:])
+@pytest.mark.parametrize("nbytes", [uploads.LARGE - 4, uploads.LARGE + 3 * CHUNK + 6], ids=["small", "large"])
+def test_an_uploaded_tensor_is_alone_on_its_storage(device, dt, nbytes):
+    # Regression (G2, 2026-12-10): the device stream returned a reshaped view
+    # of its byte buffer, and the host path a reshaped view of the received
+    # bytes. A view keeps its base alive, so every uploaded weight had two
+    # tensors on its storage and buffer donation (ADR-120) never wrote it:
+    # the first optimizer step of a full fine-tuning held a second copy of
+    # the weights.
+    sess = make_session(device)
+    numel = nbytes // torch.empty((), dtype=dt).element_size()
+    out = _upload(sess, 1, _handle(1), dt, (numel // 2, 2), _bytes(_source(dt, numel // 2 * 2)))
+    assert out.WhichOneof("body") == "uploaded", out
+    t = sess.handles.get(_handle(1))
+    assert t._base is None
+    assert torch._C._storage_Use_Count(t.untyped_storage()._cdata) == 2  # t, and the storage object made here
+
+
 @pytest.mark.parametrize("step", [3 * MiB + 1, 9 * MiB], ids=["odd", "wider-than-the-session-chunk"])
 def test_chunks_of_any_size_land_in_place(device, step):
     # A chunk need not match the session's upload_chunk_bytes.

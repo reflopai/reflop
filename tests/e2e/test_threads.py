@@ -155,10 +155,10 @@ def test_many_dropped_tensors_from_several_threads(dev):
     sent = []
     send = sess._send_frees
 
-    def counting_send():
+    def counting_send(keep=None):
         if len(sess.pending_free) >= 4096 and any(f.f_code.co_name == "release" for f in _frames()):
             sent.append(len(sess.pending_free))
-        send()
+        return send(keep)
 
     out = run_threads(churn)
     for i, (keep, acc) in enumerate(out):

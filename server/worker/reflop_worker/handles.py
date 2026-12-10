@@ -30,6 +30,10 @@ class HandleTable:
         # Handles dropped because an execute failed while it was updating
         # their buffers in place (ADR-120): a later use says why.
         self.lost: dict[bytes, None] = {}
+        # Handles whose old tensor the running execute let go of because it
+        # replaces them without reading them (Executor.release_overwritten):
+        # the commit puts them back with their new tensor.
+        self.released: set[bytes] = set()
 
     def __len__(self) -> int:
         return len(self.t)
@@ -40,7 +44,7 @@ class HandleTable:
         except KeyError:
             if h in self.lost:
                 raise ReflopError(cpb.ERROR_UNKNOWN_HANDLE, f"handle {h.hex()[:8]}… is lost: an execute that was "
-                                  "updating it in place failed", cpb.STAGE_E1_BINDINGS) from None
+                                  "updating or replacing it failed", cpb.STAGE_E1_BINDINGS) from None
             raise ReflopError(cpb.ERROR_UNKNOWN_HANDLE, f"unknown handle {h.hex()[:8]}…",
                               cpb.STAGE_E1_BINDINGS) from None
 
@@ -53,15 +57,35 @@ class HandleTable:
         self.t[h] = t
         self.lost.pop(h, None)
 
-    def replace(self, h: bytes, t: torch.Tensor) -> torch.Tensor:
-        """Point h at t; returns the tensor it held."""
+    def replace(self, h: bytes, t: torch.Tensor) -> torch.Tensor | None:
+        """Point h at t; returns the tensor it held (None if it was released)."""
         old = self.t.get(h)
+        if old is None and h in self.released:
+            self.released.discard(h)
+            self.t[h] = t
+            return None
         if old is None:
             raise ReflopError(cpb.ERROR_UNKNOWN_HANDLE, f"unknown handle {h.hex()[:8]}…", cpb.STAGE_E1_BINDINGS)
         self.t[h] = t
         return old
 
+    def release(self, h: bytes) -> torch.Tensor:
+        """Let go of h's tensor until replace() gives h its new one."""
+        self.released.add(h)
+        return self.t.pop(h)
+
+    def lose_released(self) -> list[bytes]:
+        """The execute failed: every handle still released is lost."""
+        hs = list(self.released)
+        self.released.clear()
+        for h in hs:
+            if len(self.lost) >= self.max:
+                self.lost.clear()
+            self.lost[h] = None
+        return hs
+
     def free(self, h: bytes) -> bool:
+        self.released.discard(h)
         self.lost.pop(h, None)
         return self.t.pop(h, None) is not None
 

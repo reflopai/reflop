@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import pytest
 import torch
-from helpers import NAME, F, I, call, graph, make_session, meta, register, tensor_binding, tin, tnode
+from helpers import INTS, NAME, F, I, call, graph, make_session, meta, register, tensor_binding, tin, tnode
 from reflop_worker import execute, validators
 from reflop_worker._pb import compute_pb2 as cpb
 from reflop_worker._pb import graph_pb2 as gpb
@@ -191,6 +191,53 @@ def test_foreach_updates_every_tensor_of_the_list(sess):
     assert e.WhichOneof("body") == "execute_result", e
     assert sess.handles.t[H1] is a and sess.handles.t[H2] is b
     assert torch.equal(a.cpu(), torch.full((3,), 3.0)) and torch.equal(b.cpu(), torch.full((2, 2), 3.0))
+
+
+def test_an_intermediate_view_is_written_in_place(sess, monkeypatch):
+    # Regression (G2, 2026-12-10): the executor loop's locals still held the
+    # previous node's arguments, so after v = view(y) the base y was a second
+    # tensor on v's storage and v + 1 was never written into it (an LLM
+    # step refused ~168 such updates).
+    done = []
+    real = execute._donate
+
+    def spy(don, env, donate, moved):
+        r = real(don, env, donate, moved)
+        done.append(r)
+        return r
+
+    monkeypatch.setattr(execute, "_donate", spy)
+    g = graph(sess, [(F32, (4, 3))],
+              [("aten.mul.Scalar", [tin(0), F(2.0)]), ("aten.view.default", [tnode(0), INTS(12)]),
+               ("aten.add.Scalar", [tnode(1), F(1.0), I(1)])], [(F32, (12,))])
+    e = _execute(sess, g, [torch.ones(4, 3)], [(RETURN, None)])
+    assert e.WhichOneof("body") == "execute_result", e
+    assert torch.equal(_decode(e.execute_result.returned[0]), torch.full((12,), 3.0))
+    assert done[-1] is True  # the add, written into the view's buffer
+
+
+@pytest.mark.parametrize("big", [False, True], ids=["host-path", "device-stream"])
+def test_an_uploaded_tensor_is_written_in_place_by_its_first_update(sess, big):
+    # Regression (G2, 2026-12-10): an upload left a view whose base kept a
+    # second tensor on the storage, so the first update of every uploaded
+    # weight made a new copy.
+    import hashlib
+
+    from reflop_worker import uploads
+
+    n = (uploads.LARGE // 4 + 256) if big else 1024
+    src = torch.arange(n, dtype=F32)
+    data = src.numpy().tobytes()
+    up = cpb.UploadTensor(handle=H1, meta=meta(F32, (n // 4, 4)), data=data, final=True,
+                          sha256=hashlib.sha256(data).digest())
+    assert call(sess, cpb.Envelope(request_id=1, upload_tensor=up))[0].WhichOneof("body") == "uploaded"
+    old = sess.handles.t[H1]
+    ptr = old.data_ptr()
+    g = graph(sess, [(F32, (n // 4, 4))], [("aten.add.Scalar", [tin(0), F(1.0), I(1)])], [(F32, (n // 4, 4))])
+    e = _execute(sess, g, [H1], [(REBIND, H1)])
+    assert e.WhichOneof("body") == "execute_result", e
+    assert sess.handles.t[H1] is old and old.data_ptr() == ptr
+    assert torch.equal(old.cpu().reshape(-1), src + 1)
 
 
 # ---------------------------------------------------------------- when it must not

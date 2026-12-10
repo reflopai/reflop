@@ -350,7 +350,11 @@ request still running, so nothing is in flight once it returns or raises.
   request that fails after that write leaves the tensor neither old nor
   new. The server then drops it and the error says how many tensors were
   lost; using one raises an error that says it is lost. Native PyTorch
-  leaves such a tensor half-updated without telling you. Load the tensors
+  leaves such a tensor half-updated without telling you. The same goes for
+  a large tensor the request replaces without reading it, such as the
+  gradients a `reflop.capture` replay writes: the server lets go of the old
+  value before the request runs, so a failure loses it (an eager step with
+  `zero_grad(set_to_none=True)` would have dropped those gradients too). Load the tensors
   from a saved state (`reflop.load`, see [Saving state](#saving-state)) or
   create them again. After any other failed request (for
   example an out-of-memory error in the forward pass, which you recover from
@@ -703,10 +707,11 @@ LoRA on Qwen2.5 (batch 4 × 512 tokens, loss read every step, transformers'
 packed-sequence check replaced as in [Round trips](#round-trips)). Captured,
 Qwen2.5-1.5B kept 82% of native speed at a 5 ms round trip and 73% at 100 ms;
 eager, about 40–45%. Larger models fit a 12 GB GPU only at smaller batches.
-Full fine-tuning of Qwen2.5-0.5B needs 7.8 GB at batch 2 on reFLOP and 7.0 GB
-natively: an update writes its tensor's own memory when nothing else reads it
-(buffer donation, ADR-120), so an optimizer step no longer holds the weights
-and their AdamW state twice.
+Full fine-tuning of Qwen2.5-0.5B needs 6.9 GB at batch 2 on reFLOP and 7.0 GB
+natively, 8.1 GB and 7.8 GB at batch 4 (GPU memory as `nvidia-smi` shows it,
+eager or captured): an update writes its tensor's own memory when nothing else
+reads it (buffer donation, ADR-120), and memory a step no longer needs, such as
+the previous step's gradients, is let go of before the step runs (ADR-123).
 
 ### Round trip and where the time goes
 

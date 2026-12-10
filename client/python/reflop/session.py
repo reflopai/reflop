@@ -362,18 +362,37 @@ class Session:
             finally:
                 self.lock.release()
 
-    def _send_frees(self) -> None:
-        """Send pending frees. The caller holds the lock."""
+    def _send_frees(self, keep: set | None = None) -> list[bytes]:
+        """Send pending frees, except the handles in `keep`, which stay
+        pending. Returns the handles sent. The caller holds the lock."""
         if self._sending_frees or not self.pending_free:
-            return  # a GC inside this call released more: the next call sends them
+            return []  # a GC inside this call released more: the next call sends them
         self._sending_frees = True
         try:
             n = len(self.pending_free)
             hs = self.pending_free[:n]
-            del self.pending_free[:n]  # keeps what other threads appended meanwhile
-            self._track(self.conn.request(cpb.Envelope(free=cpb.Free(handles=hs))), "free")
+            kept = [h for h in hs if h in keep] if keep else []
+            if kept:
+                hs = [h for h in hs if h not in keep]
+            self.pending_free[:n] = kept  # keeps what other threads appended meanwhile
+            if hs:
+                self._track(self.conn.request(cpb.Envelope(free=cpb.Free(handles=hs))), "free")
+            return hs
         finally:
             self._sending_frees = False
+
+    def send_frees_before(self, ex: cpb.Execute) -> list[bytes]:
+        """Send, before ex, the pending frees of handles ex does not use. The
+        server runs requests in order, so the memory of tensors dropped while
+        a step was recorded (the gradients zero_grad(set_to_none=True) let
+        go, say) is free while the step runs, not only after it. A handle ex
+        binds or writes stays pending until ex has been sent. The caller
+        holds the lock."""
+        if not self.pending_free:
+            return []
+        used = {b.handle for b in ex.bindings if b.WhichOneof("value") == "handle"}
+        used.update(o.handle for o in ex.outputs if o.handle)
+        return self._send_frees(keep=used)
 
     # -------------------------------------------------------------- async errors
 
@@ -550,7 +569,7 @@ class Session:
                 self.trace = Trace()
                 self.epoch += 1
                 if plan is not None:
-                    plan["freed"] = set(self.pending_free)
+                    plan["freed"] = set(self.pending_free) | plan.get("freed_early", set())
                     plan.setdefault("specs", specs)
                     plan.setdefault("owners", owners)
                 self._send_frees()
@@ -640,6 +659,9 @@ class Session:
         ex = cpb.Execute(graph_hash=built.graph_hash)
         temp = self.bind_inputs(ex, built.input_values)
         ex.outputs.extend(specs)
+        early = self.send_frees_before(ex)
+        if plan is not None:
+            plan["freed_early"] = set(early)
         fut = self.conn.request(cpb.Envelope(execute=ex))
         self.stats["executes"] += 1
         for st, h in owners:
