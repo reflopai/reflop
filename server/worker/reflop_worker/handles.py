@@ -27,6 +27,9 @@ class HandleTable:
     def __init__(self, max_handles: int) -> None:
         self.max = max_handles
         self.t: dict[bytes, torch.Tensor] = {}
+        # Handles dropped because an execute failed while it was updating
+        # their buffers in place (ADR-120): a later use says why.
+        self.lost: dict[bytes, None] = {}
 
     def __len__(self) -> int:
         return len(self.t)
@@ -35,6 +38,9 @@ class HandleTable:
         try:
             return self.t[h]
         except KeyError:
+            if h in self.lost:
+                raise ReflopError(cpb.ERROR_UNKNOWN_HANDLE, f"handle {h.hex()[:8]}… is lost: an execute that was "
+                                  "updating it in place failed", cpb.STAGE_E1_BINDINGS) from None
             raise ReflopError(cpb.ERROR_UNKNOWN_HANDLE, f"unknown handle {h.hex()[:8]}…",
                               cpb.STAGE_E1_BINDINGS) from None
 
@@ -45,6 +51,7 @@ class HandleTable:
         if len(self.t) >= self.max:
             raise ReflopError(cpb.ERROR_RESOURCE_LIMIT, f"more than {self.max} live handles", cpb.STAGE_E1_BINDINGS)
         self.t[h] = t
+        self.lost.pop(h, None)
 
     def replace(self, h: bytes, t: torch.Tensor) -> torch.Tensor:
         """Point h at t; returns the tensor it held."""
@@ -55,7 +62,16 @@ class HandleTable:
         return old
 
     def free(self, h: bytes) -> bool:
+        self.lost.pop(h, None)
         return self.t.pop(h, None) is not None
+
+    def lose(self, h: bytes) -> None:
+        """Drop h and remember why, until the client frees or reuses it. The
+        record is bounded by the handle limit."""
+        if self.t.pop(h, None) is not None:
+            if len(self.lost) >= self.max:
+                self.lost.clear()
+            self.lost[h] = None
 
     def bytes(self) -> int:
         seen, n = set(), 0

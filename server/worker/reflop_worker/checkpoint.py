@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Snapshot and checkpoint files, written in the background (ADR-029).
 
-Server tensors are never modified in place (a rebind replaces the table
-entry, and kernels that write to arguments write copies, writes.py), so
+Server tensors are not modified in place while a write runs (a rebind
+replaces the table entry, kernels that write to arguments write copies,
+writes.py, and no buffer is donated while Writer.busy(), ADR-120), so
 holding references to the current tensors gives a consistent
 point-in-time view. The cut is taken on the request thread between two
 requests: requests before it are in the file, later ones are not. A

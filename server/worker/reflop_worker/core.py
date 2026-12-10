@@ -183,6 +183,7 @@ class Session:
         self.graphs = self.executor.graphs  # cudagraphs.GraphCache, or None (ADR-076)
         if self.graphs is not None:
             self.graphs.busy = self.writer.busy  # no capture while a checkpoint is copied out
+        self.executor.cut_active = self.writer.busy  # no handle buffer is donated meanwhile (ADR-120)
 
     def _apply_numerics(self, n: kpb.Numerics) -> None:
         if self.device.type == "cuda":

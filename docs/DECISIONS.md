@@ -5541,3 +5541,111 @@ small part of the round trip. Other waits in the worker (data-dependent
 checks, snapshot writers) still spin. Tests: `tests/client/test_host_wait.py`
 (the decisions, with a fake event; on CUDA, a fetched value and a returned
 value after a busy GPU, each through its own path, exact).
+
+## ADR-120: An update writes its tensor's own memory when nothing else reads it (buffer donation)
+
+**Context.** The wire form is functional (PLAN.md §4): `p.add_(u)` reaches
+the server as `add`, its output rebinding `p`'s handle, and every result was
+a new tensor. The handle kept the old one until the execute committed, so an
+update held both. An AdamW step held the old and new weights and both
+moments at once, plus a new tensor for each foreach operation in its chain.
+Qwen2.5-0.5B full fine-tuning (bf16, batch 2 × 512 tokens, the worker
+alone): peak allocated 9.51 GB against 4.76 GB natively; at batch 4 it ran
+out of memory on a 12 GB GPU, where native PyTorch peaks at 6.50 GB (the
+2026-12-10 LLM fine-tuning study, `benchmark/llm-lora`). PLAN.md §9.3
+planned buffer donation; it was never built. Three things rely on server
+tensors not changing in place: checkpoint cuts copy the tensors they hold
+in the background (ADR-029, ADR-058), the bounds checks reuse value ranges
+stored on integer tensors (`validators.set_range`), and the CUDA graph
+cache reads in place the inputs that are the same tensor every time
+(ADR-076).
+
+**Decision.** A node may write its result into the memory of its `self`
+argument, with the op's in-place twin, when nothing else can see that
+memory.
+
+- `opset.yaml` marks 132 elementwise ops `inplace: true`: unary and binary
+  math, activations, `lerp`, `addcmul`, `addcdiv`, `clamp`, `copy` and the
+  optimizers' foreach ops. `codegen/gen.py` writes `INPLACE` (op id →
+  `aten.<name>_.<overload>`, a literal reference, I2) and refuses the mark
+  on an op flagged IDX, RNG, DDS, ALLOC, ENUM, UNINIT, CLIENT or BANNED, or
+  whose first argument is not `self`. Guests still send only functional ops.
+- When the program is compiled, per node: `self` (or each tensor of a `self`
+  list) is read for the last time there, is not a program output or another
+  argument of the node, has the output's dtype, shape and inferred strides,
+  and is floating point or complex, and the tensors it would write hold at
+  least 1 MiB in all. Integer tensors are never written, so their stored
+  ranges stay true (I4).
+- On every execute, before the node runs: the tensor's storage has no other
+  tensor (`torch._C._storage_Use_Count`; this rules out views), it starts at
+  offset 0 with the expected strides, and no other live value of its alias
+  class is the same Python object. An alias class joins the values around
+  each node that may hand back an argument itself (`contiguous`, `to`: an
+  aliasing schema), a native op, or an op that writes its arguments; a value
+  in a class of more than 64 is never donated. For a graph input also: its
+  handle is rebound by this execute, binds no other input, is the only
+  handle holding its tensor, and no snapshot or checkpoint is being
+  written.
+- A recorded CUDA graph runs without donation. An input whose handle the
+  execute rebinds is never taken for "the same tensor every time", although
+  donation keeps its tensor object: the graph copies it in. A graph that
+  reads a tensor in place and sees it updated by donation elsewhere reads
+  the new values, as it would read a new tensor.
+- When an execute fails after a donated node wrote a handle's memory, the
+  worker drops those handles: they hold neither the old value nor the new
+  one. The error ends "N stored tensor(s) it was updating in place are
+  lost"; binding one later fails with ERROR_UNKNOWN_HANDLE "is lost: an
+  execute that was updating it in place failed". The user chose this on
+  2026-12-10.
+
+**Alternatives.**
+
+- Donating only a program's intermediate values, never a handle's memory:
+  failures stay atomic, but the 0.5B step peaks at 8.57 GB instead of 5.73.
+- That by default, and full donation as a Guest's session option: a second
+  path and a setting for the same result.
+- Counting Python references (`sys.getrefcount`) to find other holders of a
+  tensor: the count depends on the interpreter; a later CPython that counts
+  fewer references would let a shared tensor through.
+- Donating integer tensors and clearing their stored range: optimizer
+  state is floating point, and the ranges spare index checks a device
+  read.
+- No size floor: the checks cost about 0.3 µs per node and execute, which
+  on small tensors saves no memory worth it. Without it the plan path of
+  the recorded sessions (CUDA graphs off) ran 6–10 % slower; MLP +9 %.
+- A static rule refusing any value an aliasing op reads: it refused views,
+  which the storage count already handles, and left 0.94 GB of the 0.5B
+  step undonated.
+
+**Consequences.** Qwen2.5-0.5B full fine-tuning, bf16, 512 tokens, the
+worker alone (`benchmark/overhead-breakdown/direct.py`), peak allocated /
+reserved:
+
+| batch | native | before | after |
+|---|---|---|---|
+| 2 | 4.76 / 6.63 GB | 9.51 / 10.79 GB | 5.73 / 7.56 GB |
+| 4 | 6.50 / 7.77 GB | out of memory | 7.47 / 9.13 GB |
+
+Captured (`reflop.capture`) the same; LoRA is unchanged (its allocated peak
+already matched native). Through a throwaway reflopd, nvidia-smi's peak
+(CUDA context included), eager and captured: 7.8 GB at batch 2 and 9.3 GB
+at batch 4 (native 7.0 and 7.8 GB), where both ran out of memory before.
+
+The worker's own time per step, `benchmark/overhead-breakdown/replay.py` on
+the 22 recorded sessions of 2026-12-07 (11 models, eager and captured, loss
+read every step and every 20), `main` against this change alternating, 3
+rounds, idle RTX 5070: from −2.2 % to +3.9 %, most within +0–2 % (MLP and
+autoencoder ±0.5 %, ResNet-18 −2.2 to +0.7 %, GPT +0.5 to +1.2 %). With CUDA
+graphs turned off, the plan path costs 0–3 % more, MLP 6 % (about 14 µs a
+step: the per-execute and per-node checks).
+
+The losses are bit for bit those of before, and `test_donation.py` checks
+every twin against its op on CPU and CUDA in float32, bfloat16 and float16.
+A failed execute is no longer atomic for the tensors it was updating in
+place: the Guest guide says so. `reflop.recover()` does not bring them back
+while the session runs (reflopd recovers only a lost session); the Guest
+reloads them from a saved state or creates them again. Native PyTorch leaves those tensors half-updated with no error.
+ADR-058's "server tensors never change in place" now means: never while
+anything else can see them. The V5 peak estimate still counts every output
+as new memory, an overestimate. Guarded capture (research R10) would need
+the old values until its last guard and must run without donation.

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- An update writes its tensor's own GPU memory when nothing else reads it
+  (buffer donation). The server used to keep the old and the new copy of
+  every tensor an execute updates until it finished, so an optimizer step
+  held the weights and both AdamW moments twice. Full fine-tuning of
+  Qwen2.5-0.5B (bf16, batch 2 × 512) peaks at 5.7 GB of GPU memory instead of
+  9.5 GB (native PyTorch: 4.8 GB), and batch 4 now fits a 12 GB GPU. Results
+  are bit for bit the same. One thing changes: a request that fails after
+  writing such a tensor (for example out of memory in `opt.step()`) drops
+  it, and the error says how many tensors were lost, where before they kept
+  their old values. Integer tensors are never written in place (ADR-120).
+
 ## 0.7.4 (2026-12-10)
 
 - The README's benchmark charts and notes moved out of "Fast steady-state

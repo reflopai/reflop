@@ -21,7 +21,7 @@ from ._pb import graph_pb2 as gpb
 from .errors import FatalError, ReflopError
 from .graph import Program, Ref, ScalarRef
 from .handles import check_new
-from .ops_generated import FLAG_UNINIT
+from .ops_generated import FLAG_UNINIT, INPLACE
 
 E1 = cpb.STAGE_E1_BINDINGS
 E3 = cpb.STAGE_E3_EXECUTE
@@ -389,6 +389,134 @@ _OUT_STORE, _OUT_REBIND, _OUT_RETURN, _OUT_DISCARD = (cpb.OutputSpec.KIND_STORE,
 SIMPLE, SIMPLE_MULTI, FULL = 0, 1, 2
 
 
+# ------------------------------------------------------------ buffer donation
+#
+# ADR-120 (PLAN.md §9.3): a node whose op has an in-place twin (INPLACE,
+# generated from `inplace: true` in opset.yaml) may write its result into the
+# buffer of its `self` argument instead of a new tensor, when nothing can see
+# that buffer afterwards. Static conditions, per program (_donation): `self` is
+# read for the last time by this node, is not a program output and no other
+# argument of it, has the output's dtype, shape and layout, is floating point
+# or complex (integer tensors carry verified value ranges, validators.set_range,
+# which an in-place write would make stale) and holds at least
+# DONATE_MIN_BYTES. Conditions per execute (_donate): its storage is used by
+# this tensor alone (no view of it exists), it starts at offset 0 with the
+# strides expected, and no other live value of its alias class
+# (_alias_classes) is the same tensor object; a graph input also needs its
+# handle rebound by this execute, bound to no other input, held by no other
+# handle, and no snapshot or checkpoint being written (Executor.donatable).
+# Values come out the same as without donation (test_donation.py checks every
+# twin); only memory and, when an execute fails after writing a handle's
+# buffer, the failure differ: those handles are lost.
+
+
+_storage_use_count = torch._C._storage_Use_Count
+
+# A node donates only when the tensors it would write hold at least this many
+# bytes in all: the check costs about 0.3 us per node and execute, and
+# smaller buffers save no memory worth it.
+DONATE_MIN_BYTES = 1 << 20
+
+
+def _use_count(t: torch.Tensor) -> int:
+    """Tensors sharing t's storage, plus one for the storage object made here."""
+    return _storage_use_count(t.untyped_storage()._cdata)
+
+
+def _refs(a):
+    if isinstance(a, Ref):
+        yield a
+    elif isinstance(a, list):
+        for x in a:
+            if isinstance(x, Ref):
+                yield x
+
+
+def _fresh(op) -> bool:
+    """The op returns new tensors only: an OpOverload with no alias in its returns."""
+    fn = op.fn
+    return isinstance(fn, torch._ops.OpOverload) and not any(r.alias_info is not None for r in fn._schema.returns)
+
+
+# A value whose alias class is larger is never donated: each donation compares
+# the tensor with every member, and a class's tuple is shared by its members.
+MAX_ALIAS_CLASS = 64
+
+
+def _alias_classes(prog: Program, slot) -> dict:
+    """slot -> the slots of its alias class (itself included), or None for a
+    class above MAX_ALIAS_CLASS: values joined by a node that
+    may return an argument as the same tensor object (an aliasing schema, such
+    as contiguous or to; a native op; an op that writes its arguments). Views
+    are new tensor objects and share storage, which _use_count sees; a value
+    passed through as itself is seen only by comparing objects."""
+    parent: dict = {}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for node in prog.nodes:
+        if _fresh(node.op) and not natives.is_native(node.op) and writes.plan(node.op) is None:
+            continue
+        group = [slot(r) for a in node.args for r in _refs(a)]
+        group += [slot(Ref(node.index, k)) for k in range(node.outputs)]
+        for x in group:
+            parent.setdefault(x, x)
+        for x in group[1:]:
+            a, b = find(group[0]), find(x)
+            if a != b:
+                parent[b] = a
+    classes: dict = {}
+    for x in parent:
+        classes.setdefault(find(x), []).append(x)
+    out = {}
+    for members in classes.values():
+        shared = tuple(members) if len(members) <= MAX_ALIAS_CLASS else None
+        for x in members:
+            out[x] = shared
+    return out
+
+
+def _donation(node, prog: Program, outputs: set, peers: dict, outs, slot):
+    """(twin, self is a list, ((slot, graph input index or -1, strides, alias
+    class), ...), graph inputs written) when node may run in place on its
+    `self` argument, else None."""
+    twin = INPLACE.get(node.op.id)
+    if twin is None or not node.args or not node.op.args or node.op.args[0].name != "self":
+        return None
+    a0 = node.args[0]
+    lst = isinstance(a0, list)
+    refs = a0 if lst else [a0]
+    if not refs or len(refs) != len(outs) or not all(isinstance(r, Ref) for r in refs) or len(set(refs)) != len(refs):
+        return None
+    if sum(prog.metas[r].numel() * prog.metas[r].element_size() for r in refs
+           if isinstance(prog.metas.get(r), torch.Tensor)) < DONATE_MIN_BYTES:
+        return None
+    others = set()
+    for a in node.args[1:]:
+        others.update(_refs(a))
+    cands = []
+    for r, (_s, dt, shape, _used, lay) in zip(refs, outs):
+        m = prog.metas.get(r)
+        if (not isinstance(m, torch.Tensor) or r in outputs or r in others or prog.last_use.get(r) != node.index
+                or not (m.dtype.is_floating_point or m.dtype.is_complex) or m.dtype != dt or tuple(m.shape) != shape):
+            return None
+        if r.node < 0 and prog.inputs[r.index].kind != _IN_TENSOR:
+            return None
+        stride = tuple(m.stride())
+        if lay is not None and tuple(lay[0]) != stride:
+            return None
+        s = slot(r)
+        cls = peers.get(s, ())
+        if cls is None:
+            return None
+        cands.append((s, r.index if r.node < 0 else -1, stride, cls))
+    return twin._op, lst, tuple(cands), tuple(c[1] for c in cands if c[1] >= 0)
+
+
 def is_cuda_fatal(e: BaseException) -> bool:
     s = str(e)
     return any(k in s for k in ("device-side assert", "CUDA error: an illegal", "CUDA error: unspecified launch",
@@ -408,6 +536,9 @@ class Executor:
         self.flops_quota = flops_quota
         self.device_memory_quota = device_memory_quota
         self.graphs = None  # cudagraphs.GraphCache (ADR-076)
+        self.cut_active = None  # callable: True while a snapshot or checkpoint holds the handles' tensors
+        self._bound: dict = {}  # the last bind(): graph input -> handle, and the handles it rebinds
+        self._rebound: set = set()
         if cuda_graphs and device.type == "cuda":
             from .cudagraphs import GraphCache
 
@@ -426,14 +557,17 @@ class Executor:
         env: list = [None] * nslots
         scalars: list = [None] * len(prog.inputs)
         table = self.handles.t
+        hs: dict = {}  # graph input -> the handle bound to it (Executor.donatable)
         for i, (spec, b) in enumerate(zip(prog.inputs, ex.bindings)):
             which = b.WhichOneof("value")
             kind = spec.kind
             if kind == _IN_TENSOR:
                 if which == "handle":
-                    t = table.get(b.handle)
+                    h = b.handle
+                    hs[i] = h
+                    t = table.get(h)
                     if t is None:
-                        t = self.handles.get(b.handle)  # raises ERROR_UNKNOWN_HANDLE
+                        t = self.handles.get(h)  # raises ERROR_UNKNOWN_HANDLE
                 elif which == "inline":
                     if len(b.inline.data) > self.limits.max_inline_tensor_bytes:
                         raise ReflopError(cpb.ERROR_RESOURCE_LIMIT, "inline tensor exceeds the limit", E1)
@@ -475,6 +609,7 @@ class Executor:
                     raise binding_error(f"input {i}: dataset tensor does not match the graph")
                 env[i] = t
         seen = set()
+        rebound = set()
         returned = 0
         new = 0
         for o, spec in enumerate(ex.outputs):
@@ -497,6 +632,7 @@ class Executor:
                 if h in seen:
                     raise binding_error(f"output {o}: handle used twice")
                 seen.add(h)
+                rebound.add(h)
             elif kind == _OUT_RETURN:
                 dt, shape = prog.output_meta[o]
                 n = dtypes.nbytes_checked(shape, dt, self.limits.max_tensor_numel)
@@ -516,6 +652,7 @@ class Executor:
         if new and len(self.handles) + new > self.handles.max:
             raise ReflopError(cpb.ERROR_RESOURCE_LIMIT, f"storing {new} outputs would exceed "
                               f"{self.handles.max} live handles", E1)
+        self._bound, self._rebound = hs, rebound
         return env, scalars
 
     # -------------------------------------------------------------- E2 + E3
@@ -529,14 +666,15 @@ class Executor:
         and fills in only the arguments that come from slots. Only
         bookkeeping moves here: every check still runs on every execute.
 
-        A plan is (SIMPLE, node, fn, ptmpl, ktmpl, dyn, pairs, out, free)
-        for a simple node (one output, and no runtime check, pre or post
-        fix-up, written-argument copy, UNINIT zeroing, range propagation or
-        native implementation), run by a shorter path in run();
-        (SIMPLE_MULTI, node, fn, ptmpl, ktmpl, dyn, pairs, outs, free) for a
-        node that is simple but for having several outputs; and (FULL, node,
-        fn, native, ptmpl, ktmpl, dyn, outs, check, uninit, free, pre, post,
-        wplan, ranged) for every other node. Each entry of out/outs is
+        A plan is (SIMPLE, node, fn, ptmpl, ktmpl, dyn, pairs, out, free,
+        don) for a simple node (one output, and no runtime check, pre or
+        post fix-up, written-argument copy, UNINIT zeroing, range
+        propagation or native implementation), run by a shorter path in
+        run(); (SIMPLE_MULTI, node, fn, ptmpl, ktmpl, dyn, pairs, outs,
+        free, None) for a node that is simple but for having several
+        outputs (and no possible donation); and (FULL, node, fn, native, ptmpl, ktmpl,
+        dyn, outs, check, uninit, free, pre, post, wplan, ranged, don) for
+        every other node. don is _donation's answer, or None. Each entry of out/outs is
         (slot, dtype, shape, used, lay): lay is None, or the strides V4
         inferred and whether a kernel's other layout may be copied into
         them (_relayout).
@@ -557,6 +695,8 @@ class Executor:
             return r.index if r.node < 0 else base[r.node] + r.index
 
         outputs = set(prog.outputs)
+        peers = None  # _alias_classes, made when a node may donate
+        donors: set = set()  # graph inputs some node may write in place
         expiring: dict[int, list] = {}
         for r, last in prog.last_use.items():
             if r.node >= 0 and r not in outputs:
@@ -616,8 +756,15 @@ class Executor:
             # propagate_range sets ranges on integer outputs only (set_range),
             # so a float view or reshape has nothing to propagate.
             ranged = node.op.name in RANGE_SOURCES and any(o[1] in validators.INT_DTYPES for o in outs)
+            don = None
+            if not (native or uninit or ranged) and wplan is None and pre is None and post is None:
+                if node.op.id in INPLACE and peers is None:
+                    peers = _alias_classes(prog, slot)
+                don = _donation(node, prog, outputs, peers, outs, slot) if peers is not None else None
+                if don is not None:
+                    donors.update(don[3])
             if (outs and not (native or check or uninit or ranged)
-                    and wplan is None and pre is None and post is None):
+                    and wplan is None and pre is None and post is None and (don is None or len(outs) == 1)):
                 # A simple node: nothing to do around the kernel but the
                 # output check. `pairs` is set when every argument that comes
                 # from a slot is positional and a tensor.
@@ -630,12 +777,13 @@ class Executor:
                 if all(not is_kw and kind == 0 for is_kw, _, kind, _ in dyn):
                     pairs = tuple((key, val) for _, key, _, val in dyn)
                 if len(outs) == 1:
-                    plans.append((SIMPLE, node, fn, ptmpl, ktmpl, tuple(dyn), pairs, outs[0], free))
+                    plans.append((SIMPLE, node, fn, ptmpl, ktmpl, tuple(dyn), pairs, outs[0], free, don))
                 else:
-                    plans.append((SIMPLE_MULTI, node, fn, ptmpl, ktmpl, tuple(dyn), pairs, tuple(outs), free))
+                    plans.append((SIMPLE_MULTI, node, fn, ptmpl, ktmpl, tuple(dyn), pairs, tuple(outs), free, None))
             else:
                 plans.append((FULL, node, fn, native, ptmpl, ktmpl, tuple(dyn), tuple(outs), check,
-                              uninit, free, pre, post, wplan, ranged))
+                              uninit, free, pre, post, wplan, ranged, don))
+        prog._donors = tuple(sorted(donors))
         prog._compiled = (plans, nslots, [slot(r) for r in prog.outputs])
         return prog._compiled
 
@@ -654,6 +802,30 @@ class Executor:
                 return res
         return self.run_plan(prog, ex, env, scalars)
 
+    def donatable(self, prog: Program, ex: cpb.Execute, env: list) -> frozenset:
+        """The graph inputs whose buffers this execute may write (ADR-120): bound
+        by a handle that this execute rebinds, that binds no other input, and
+        whose tensor no other handle holds; none while a snapshot or checkpoint
+        is being written, which holds the handles' tensors as they are."""
+        donors = prog._donors
+        if not donors or (self.cut_active is not None and self.cut_active()):
+            return frozenset()
+        rebound, hs = self._rebound, self._bound  # from this execute's bind()
+        if not rebound:
+            return frozenset()
+        cand = [i for i in donors if hs.get(i) in rebound]
+        if not cand:
+            return frozenset()
+        bound: dict = {}
+        for h in hs.values():
+            bound[h] = bound.get(h, 0) + 1
+        held = dict.fromkeys([id(env[i]) for i in cand], 0)
+        for t in self.handles.t.values():
+            k = id(t)
+            if k in held:
+                held[k] += 1
+        return frozenset(i for i in cand if bound[hs[i]] == 1 and held[id(env[i])] == 1)
+
     def run_plan(self, prog: Program, ex: cpb.Execute, env: list, scalars: list) -> cpb.ExecuteResult:
         """E2 + E3 on bound inputs, then the commit."""
         plans, _nslots, out_slots = prog._compiled
@@ -663,13 +835,36 @@ class Executor:
             torch.cuda.synchronize(self.device)
         t0 = time.perf_counter()
         moved: dict = {}  # tensors written by a kernel: their copies (writes.py)
-        self.nodes(plans, env, scalars, moved)
+        written: list = []  # graph inputs whose buffers a donated node wrote
+        try:
+            self.nodes(plans, env, scalars, moved, self.donatable(prog, ex, env), written)
+        except ReflopError as e:
+            if written:
+                self.lose(ex, written, e)
+            raise
         return self.finish(prog, ex, [env[s] for s in out_slots], moved, t0)
 
-    def nodes(self, plans: list, env: list, scalars: list, moved: dict) -> None:
+    def lose(self, ex: cpb.Execute, written: list, e: ReflopError) -> None:
+        """The execute failed after writing these inputs' buffers in place: their
+        handles hold neither the old value nor the new one, so they are dropped
+        (a later binding of one says why) and the error says so (ADR-120)."""
+        hs = {ex.bindings[i].handle for i in written}
+        gone = [self.handles.t.get(h) for h in hs]
+        for h in hs:
+            self.handles.lose(h)
+        if self.graphs is not None:
+            self.graphs.released(gone)
+        e.message = (f"{e.message}; {len(hs)} stored tensor(s) it was updating in place are lost: "
+                     "load them from a saved state (reflop.load) or create them again")
+        e.args = (e.message,)
+
+    def nodes(self, plans: list, env: list, scalars: list, moved: dict, donate: frozenset | None = None,
+              written: list | None = None) -> None:
         """Run every node of a compiled plan on env (in place). Kernel errors
         become structured errors; the CUDA graph path (cudagraphs.py) records
-        this same loop."""
+        this same loop, without donation (donate None). donate: the graph
+        inputs whose buffers a node may write (Executor.donatable); written
+        collects those it wrote."""
         dev = self.device
         cuda = dev.type == "cuda"
         node = None
@@ -679,7 +874,11 @@ class Executor:
                 for plan in plans:
                     kind_ = plan[0]
                     if kind_ != FULL:
-                        _, node, fn, ptmpl, ktmpl, dyn, pairs, outs, free = plan
+                        _, node, fn, ptmpl, ktmpl, dyn, pairs, outs, free, don = plan
+                        if don is not None and donate is not None and _donate(don, env, donate, moved):
+                            fn = don[0]
+                            if don[3]:
+                                written.extend(don[3])
                         pos = ptmpl.copy()
                         if pairs is not None:
                             for key, val in pairs:
@@ -737,7 +936,7 @@ class Executor:
                             env[f] = None
                         continue
                     (_, node, fn, native, ptmpl, ktmpl, dyn, outs, check, uninit, free, pre, post, wplan,
-                     ranged) = plan
+                     ranged, don) = plan
                     pos = ptmpl.copy()
                     kw = ktmpl.copy() if ktmpl else {}
                     for is_kw, key, kind, val in dyn:
@@ -759,8 +958,15 @@ class Executor:
                         validators.check_runtime(node, pos, kw)
                     if pre is not None:
                         pre(node, pos, kw, cuda)
-                    written = writes.copy_written(wplan, pos, kw) if wplan is not None else None
-                    out = natives.call(node.op.name, pos, kw, dev) if native else fn(*pos, **kw)
+                    wr = writes.copy_written(wplan, pos, kw) if wplan is not None else None
+                    if don is not None and donate is not None and _donate(don, env, donate, moved):
+                        twin, lst = don[0], don[1]
+                        r = twin(*pos, **kw)
+                        out = pos[0] if lst else r
+                        if don[3]:
+                            written.extend(don[3])
+                    else:
+                        out = natives.call(node.op.name, pos, kw, dev) if native else fn(*pos, **kw)
                     flat = _tensors(out)
                     if len(flat) != len(outs):
                         raise ReflopError(cpb.ERROR_INTERNAL, f"{node.op.name}: produced {len(flat)} outputs, "
@@ -782,8 +988,8 @@ class Executor:
                         if uninit:
                             t.zero_()  # never return stale memory (I13)
                         env[s] = t
-                    if written:
-                        writes.adopt(node, written, env, moved, E3)
+                    if wr:
+                        writes.adopt(node, wr, env, moved, E3)
                     for s in free:
                         env[s] = None
                 # No device sync here: the next execute's Python dispatch overlaps
@@ -821,7 +1027,9 @@ class Executor:
             if kind == _OUT_STORE:
                 self.handles.put_new(spec.handle, t)
             elif kind == _OUT_REBIND:
-                old.append(self.handles.replace(spec.handle, t))
+                prev = self.handles.replace(spec.handle, t)
+                if prev is not t:  # a donated buffer stays where it is
+                    old.append(prev)
             elif kind == _OUT_RETURN:
                 from .safetensors import tensor_bytes
 
@@ -844,6 +1052,22 @@ class Executor:
         res.flops = prog.flops
         res.peak_memory_bytes = prog.peak_bytes
         return res
+
+
+def _donate(don, env: list, donate: frozenset, moved: dict) -> bool:
+    """Whether a node may run in place now (the conditions per execute, ADR-120)."""
+    for s, i, stride, peers in don[2]:
+        if i >= 0 and i not in donate:
+            return False
+        t = env[s]
+        if (not isinstance(t, torch.Tensor) or t.storage_offset() or t.stride() != stride
+                or _storage_use_count(t.untyped_storage()._cdata) != 2 or (moved and id(t) in moved)):
+            return False
+        if len(peers) > 1:
+            for q in peers:
+                if q != s and env[q] is t:
+                    return False
+    return True
 
 
 def graph_hash(g: gpb.Graph) -> bytes:

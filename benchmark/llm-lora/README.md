@@ -29,7 +29,8 @@ on every linear layer of the blocks. The loss is read every step, as a progress 
 Guest guide requires; native and `eager` use the default AdamW.
 
 Full fine-tuning of Qwen2.5-0.5B runs at batch 2 on both sides (`models.py`). On a 12 GB GPU it fits natively at
-batch 4 and 2 but runs out of memory on reFLOP at both, which peaks at about 11 GB (see Results).
+batch 4 and 2. In the 2026-12-10 run it ran out of memory on reFLOP at both, at about 11 GB; since buffer
+donation (ADR-120) it fits at both (see Results).
 
 ### transformers' packed-sequence check
 
@@ -99,6 +100,9 @@ Share of native speed kept (native ms / reFLOP ms), 1 Gbit/s; 10 Gbit/s is withi
   batch 2: 7.0 GB; reFLOP ran out of memory at ~11 GB), because the worker keeps the old and new copies of every
   updated tensor (weights and AdamW state) until the step ends. Qwen2.5-3B LoRA at batch 4 did not fit natively
   either; the 3B models and Qwen3-4B were not run.
+- Since then (ADR-120, buffer donation) an update writes its tensor's own memory. Through a throwaway reflopd on
+  the same machine, 0 ms, 5 steps: full fine-tuning of Qwen2.5-0.5B peaks at 7.8 GB at batch 2 and 9.3 GB at
+  batch 4, eager and captured alike (native: 7.0 and 7.8 GB). The tables above are from before the change.
 
 ## Projection to larger models
 

@@ -48,11 +48,12 @@ buffers. Issue #2 suggests asynchronous checkpoints or fully replicated state.
 - **Handle ids are chosen by the client** (PLAN.md §6.1). If a new session
   restores the old ids, every `RemoteTensor` the Guest holds stays valid, so
   recovery can be invisible to the Guest's code.
-- **Server tensors are never modified in place.** `KIND_REBIND` replaces the
-  table entry with a new tensor (`execute.py`), and ADR-014 already relies on
-  this. Holding references to the current tensors therefore gives a consistent
-  point-in-time view without blocking execution. Buffer donation (PLAN.md §9.3)
-  is not implemented.
+- **Server tensors are not modified in place while a cut holds them.**
+  `KIND_REBIND` replaces the table entry with a new tensor (`execute.py`), and
+  ADR-014 already relies on this. Buffer donation (PLAN.md §9.3, ADR-120)
+  writes a rebound tensor's own buffer, but never while a snapshot or
+  checkpoint is being written. Holding references to the current tensors
+  therefore gives a consistent point-in-time view without blocking execution.
 
 ### Where state is lost today
 
