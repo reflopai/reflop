@@ -11,7 +11,7 @@ REFLOP_LOCAL=cuda (the worker runs in the client's process: no network, no sandb
 for both capture variants (REFLOP_CAPTURE_ATTENTION=op: no ADR-072 trial in the timed window).
 
     PYTHONPATH=server/worker systemd-run --user --scope -p MemoryMax=24G --quiet --collect -- \\
-      benchmark/.venv/bin/python research/guarded-capture/x7/bench.py --out research/guarded-capture/x7/results/bench
+      benchmark/.venv/bin/python research/completed/guarded-capture/x7/bench.py --out research/completed/guarded-capture/x7/results/bench
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+ROOT = os.path.abspath(os.path.join(HERE, "..", "..", "..", ".."))
 TRAIN = os.path.join(ROOT, "benchmark", "llm-lora", "train.py")
 TRAIN_G = os.path.join(HERE, "train_g.py")
 

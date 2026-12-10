@@ -20,8 +20,16 @@ belongs here when its answer could change reFLOP's shape: if it succeeds, the de
 | [content-addressing/](content-addressing/PLAN.md) | What changes if every result and every hosted file gets an identity computed from how it was made? | Plan written; nothing built |
 | [multi-owner/](multi-owner/PLAN.md) | Can jobs move from Owner to Owner directly, and can several Owners train one model? | Plan written; scope decision (PLAN N3) first |
 | [multi-gpu/](multi-gpu/PLAN.md) | Can a Guest spread a model that does not fit one GPU over all their paired GPUs with one call, and move tensors between GPUs of one machine without the network? | Plan written (X6 spike planned); direction chosen by the user (fitting, not speed) |
-| [guarded-capture/](guarded-capture/PLAN.md) | Can `reflop.capture` replay steps whose Python reads a value or whose shapes change, with guards checked next to the GPU and a plan per shape? | Spike X7 done: all four gates pass (bit-identical, every Hugging Face step replays, same speed as patched capture); built as `reflop.gcapture` (ADR-124); C3 and guarded CUDA graphs open |
 | [wasm-tier/](wasm-tier/PLAN.md) | Should a sandboxed WebAssembly tier run the non-tensor parts of a bounded program? | Placeholder; changes I1, the user's decision alone |
+
+### Completed
+
+A topic whose plan has been built, or answered for good, moves to `research/completed/<topic>/` with its plan,
+prototypes and findings as they were. Its open questions stay in its `PLAN.md`.
+
+| Directory | Question | Outcome |
+|---|---|---|
+| [completed/guarded-capture/](completed/guarded-capture/PLAN.md) | Can `reflop.capture` replay steps whose Python reads a value or whose shapes change, with guards checked next to the GPU and a plan per shape? | Spike X7 passed all four gates. Built as `reflop.gcapture` (ADR-124) and CUDA graphs split at guards (ADR-125), 0.8.0. C3 not built |
 
 ## How a topic is organized
 
@@ -31,6 +39,9 @@ research/<topic>/
   <idea>/          one directory per idea that gets prototyped: NOTES.md, prototype code, results
   FINDINGS.md      what was learned, once there is something to report
 ```
+
+When a topic is done, `git mv research/<topic> research/completed/<topic>`, fix the relative links and paths in
+its files, and move its row to "Completed" above.
 
 - **Start from measurements.** A plan states the problem with numbers from this repository (the live suite in
   `benchmark/`, the studies in `benchmark/per-latency` and `benchmark/overhead-breakdown`), and each idea

@@ -6,7 +6,7 @@ ADR-120; releasing an overwritten handle at the start, ADR-123), so a guard's po
 a guarded program has to give up. Prints, per workload, the nodes in each segment (split at the step's reads), the
 handles each segment rebinds, and the share of the step's nodes before the last read.
 
-    PYTHONPATH=server/worker benchmark/.venv/bin/python research/guarded-capture/baseline/positions.py
+    PYTHONPATH=server/worker benchmark/.venv/bin/python research/completed/guarded-capture/baseline/positions.py
 """
 
 from __future__ import annotations

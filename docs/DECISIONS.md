@@ -3158,7 +3158,8 @@ switch that is on by default.
   capture (the sync the normal path's check would make). A check it cannot
   decide sends that execute to the normal path, which reads the values and
   refuses or runs as before. A program with any other runtime check is
-  never recorded.
+  never recorded. (Since ADR-125 such checks, and index checks the
+  capture cannot decide, are cuts: the program is recorded around them.)
 - Server tensors are never changed in place (ADR-058). An input bound to a
   different tensor on each execute is copied into the graph's own buffer;
   an input bound to the same tensor every time (frozen weights, datasets)
@@ -5967,7 +5968,7 @@ mask checks) and branches on it. It also records again on every switch
 between shapes (dynamic padding, multi-scale images), so A–B–A never
 replays. Measured on `benchmark/llm-lora` (RTX 5070), a captured step is
 1.8–2.9 times as fast as an eager one, so those steps lose most of what
-capture gives. The study and spike X7 are in `research/guarded-capture/`
+capture gives. The study and spike X7 are in `research/completed/guarded-capture/`
 (PLAN.md, FINDINGS.md); the user took decisions 1–9 there on 2026-12-10 and
 2026-12-11.
 
@@ -6002,6 +6003,7 @@ capture gives. The study and spike X7 are in `research/guarded-capture/`
   step as under `reflop.capture`.
 - A guarded program is never recorded as a CUDA graph: the guard is a
   runtime check outside `GRAPH_CHECKS`, and it reads a device value.
+  (Superseded by ADR-125: the guards are cuts between graphs.)
 - Client. Replays go out without waiting for their guards and are
   journaled. Any other device work (recording an op, a read, a checkpoint,
   a seed, another step's replay) first waits until every journaled replay
@@ -6032,7 +6034,7 @@ capture gives. The study and spike X7 are in `research/guarded-capture/`
 - Choosing between recorded variants on the server (a nested graph): the
   measured workloads do not need it yet.
 - CUDA graphs for the part after the last guard, or for segments: planned
-  as a follow-up from `main`.
+  as a follow-up from `main`; built as segments in ADR-125.
 
 **Consequences.** On the X7 harness, with transformers unpatched, every
 workload's losses and final parameters under `reflop.gcapture` match eager
@@ -6050,3 +6052,93 @@ eager call. A read of a replay's result waits for its guards, which it did
 anyway. New server surface: one op that compares data with data, the fence
 state, two error codes and three messages; `tests/security/corpus/test_guard.py`
 covers each, `test_meta_parity.py` the op.
+
+## ADR-125: CUDA graphs around the checks that need device values (cuts)
+
+**Context.** ADR-076 records a captured program as one CUDA graph only if
+every runtime check is an index check (`GRAPH_CHECKS`) that the worker can
+decide before each replay from shapes and known value ranges. A guarded
+program (ADR-124) has `reflop.guard`, which reads a device value, so no
+gcapture'd step ever ran as a graph. Neither did the Hugging Face steps
+under `reflop.capture` with the packed-sequence check patched out:
+transformers pads the labels with `F.pad(labels, (0, 1), value=-100)`,
+`constant_pad_nd` gave its output no range, and even a measured range
+(-100, hi) does not prove `nll_loss`'s target check, which allows
+`ignore_index` = -100 but nothing else below 0. Their position ids,
+`arange(n) + 0`, lost their range at the add for the same reason. The
+user chose on 2026-12-11 to do both: keep sentinels apart in the ranges,
+and record the program in pieces around the checks that still need the
+device ("guards are cuts").
+
+**Decision.**
+
+- A value range is (lo, hi) or (lo, hi, nxt): every value is lo or in
+  [nxt, hi]. An upload whose minimum is negative is measured on the host
+  in that form when there is a gap above the minimum (at most 2**24
+  elements). `bounds()` accepts the range when lo is the allowed sentinel
+  and [nxt, hi] is in bounds. A cat or a pad joins ranges in this form.
+- `constant_pad_nd` gives an integer output its input's range joined with
+  the pad value, when the value is an int, or a finite float with an
+  integer value (as `F.pad` sends), that the dtype holds. `add.Tensor` and
+  `sub.Tensor` of an integer tensor and Python ints (other, alpha) move
+  every bound by +-other * alpha when no bound, other, alpha or their
+  product passes the dtype (integer kernels wrap). Anything else gives no
+  range, and the check measures as before.
+- Cuts. A node whose runtime check is outside `GRAPH_CHECKS` (a guard,
+  `binary_cross_entropy`'s input check, ...) is a cut, and so is an index
+  check that the check pass at the capture cannot decide. Consecutive cuts
+  form a group. The program is recorded as the graphs between the groups,
+  all in one memory pool; a program with more than 8 groups, with a cut
+  that copies a written argument or carries attention state, or with fewer
+  than 32 nodes outside the cuts is not recorded.
+- On each replay the check pass runs every other check before anything
+  runs, as in ADR-076. The graphs replay in order, and each cut group runs
+  between them eagerly, its own checks on the real values. Before a group
+  runs, the value range of each integer tensor it reads is set from this
+  execute's check pass or cleared: a tensor in the graph's pool still
+  carries the range of the values recorded at the capture or of an earlier
+  replay, and a check that trusted it would let an out-of-bounds index
+  through. A group's new outputs are copied into the buffers the later
+  graphs read. A failed check raises as on the normal path: up to the last
+  guard nothing the session can see has been written (ADR-124), so a
+  failed guard commits nothing and fences the session. The last guard's
+  post hook (release of the replaced handles, `GuardsPassed`) runs in its
+  group, and is held off during the warm-up and the capture.
+- A capture that fails on a `ReflopError` (a guard that failed on that
+  execute's values) leaves the program free to be recorded later; any
+  other failure keeps the normal path, as before.
+
+**Alternatives.**
+
+- Recording only the part after the last guard: simpler, but the prefix
+  before the guards (embeddings, masks) runs eagerly every step, and an
+  undecidable index check later in the program would still block it.
+- Measuring the labels on every replay instead of keeping the sentinel
+  apart: one device read per step, which is what graphs remove.
+- Keeping the ranges a capture saw on pool tensors: wrong once the values
+  change; shown by a test in which the stale range lets the embedding
+  kernel read out of bounds (a CUDA device-side assert).
+- A conditional node (CUDA graph `if`) for guards: PyTorch does not expose
+  it, and the failure path still has to stop before any commit.
+
+**Consequences.** On the X7 harness with the in-process CUDA worker (RTX
+5070, 100 steps per workload, transformers unpatched), every workload's
+losses and final parameters under `reflop.capture` and `reflop.gcapture`
+with graphs on are the same bits as eager and as with graphs off. Every
+Hugging Face program under gcapture is recorded with only its guards as
+cuts (1 or 2 cut groups). Per step, tiny Qwen-style decoder (4 x 128
+tokens, 300 steps, graphs off -> on): `llm_nomask` 4.67 -> 1.91 ms,
+`llm_mask_full` 4.75 -> 2.03, `llm_pad_max` 4.91 -> 2.19,
+`llm_pad_bucket32` 5.36 -> 3.18 (4 plans share 2 graphs), and under
+`reflop.capture` with the check patched out 5.01 -> 2.24 (0 cuts). Per
+execute on the worker, about 1.3 ms instead of 3.7. A step whose shapes
+change with its data (`bool_mask`: a loss over `logits[mask]`) has a new
+program for most counts; each is now recorded around its `index_put` and
+dropped again by the 2-graph LRU, so it took 6.24 ms per step instead of
+5.68 over 300 steps (`multiscale` already did this with three sizes). The
+Qwen2.5-0.5B LoRA step is not recorded (it would need about 6.9 GB, more
+than half the free memory; it is GPU-bound) and stays at 357 ms. More
+programs keep graphs, each holding its pool (34-42 MiB for these). New
+tests: `test_cuda_graphs.py` (cuts, a failed guard in a graph replay,
+an undecidable index check refused on replay), `test_executor_plans.py`
+(sentinel, pad and shift ranges, with property tests), `test_guard.py`.

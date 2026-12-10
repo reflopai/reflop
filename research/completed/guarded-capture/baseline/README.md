@@ -1,6 +1,6 @@
 # Baseline: what capture covers today, and what guards and a shape cache would add
 
-Research code ([../../README.md](../../README.md)): nothing here is imported by `client/` or `server/`, and nothing
+Research code ([../../../README.md](../../../README.md)): nothing here is imported by `client/` or `server/`, and nothing
 here changes what the client sends. What was learned is in [../FINDINGS.md](../FINDINGS.md).
 
 | File | What |
@@ -15,11 +15,11 @@ here changes what the client sends. What was learned is in [../FINDINGS.md](../F
 ```sh
 PY=benchmark/.venv/bin/python      # has transformers and peft (benchmark/llm-lora/requirements.txt)
 PYTHONPATH=server/worker systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 --quiet --collect -- \
-  $PY research/guarded-capture/baseline/run.py --steps 1000 --capture-steps 300 --out research/guarded-capture/baseline/results/<run>
-python3 research/guarded-capture/baseline/simulate.py research/guarded-capture/baseline/results/<run>
-PYTHONPATH=server/worker $PY research/guarded-capture/baseline/positions.py
+  $PY research/completed/guarded-capture/baseline/run.py --steps 1000 --capture-steps 300 --out research/completed/guarded-capture/baseline/results/<run>
+python3 research/completed/guarded-capture/baseline/simulate.py research/completed/guarded-capture/baseline/results/<run>
+PYTHONPATH=server/worker $PY research/completed/guarded-capture/baseline/positions.py
 systemd-run --user --scope -p MemoryMax=24G --quiet --collect -- \
-  $PY research/guarded-capture/baseline/guardcost.py --out research/guarded-capture/baseline/results/x2b
+  $PY research/completed/guarded-capture/baseline/guardcost.py --out research/completed/guarded-capture/baseline/results/x2b
 ```
 
 `results/` is raw output and stays out of git; FINDINGS.md quotes the numbers.

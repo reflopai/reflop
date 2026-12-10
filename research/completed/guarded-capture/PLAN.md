@@ -6,8 +6,8 @@ from batch to batch, without giving up the guarantee that a replay gives the eag
 Status: baseline measured and spike X7 done (2026-12-10), see [FINDINGS.md](FINDINGS.md): gates X7-1 to X7-4 pass.
 Decisions 1, 2 and 5-9 taken (section 6). Built in the product as `reflop.gcapture` (2026-12-11, ADR-124): C1 and
 C2 with guards anywhere before the first write, random op and client op (decision 6), the pipelined protocol with a
-server fence (decisions 5 and 8), and no CUDA graphs for guarded programs (decision 9). C3 and guarded CUDA graphs
-are not built.
+server fence (decisions 5 and 8). Guarded programs run as CUDA graphs split at their guards since 2026-12-11
+(decision 9, ADR-125). C3 is not built (open question 3). Topic closed and moved to `research/completed/`.
 
 This topic merges two items that were planned apart: R10 (guarded capture, `research/network-latency/PLAN.md`)
 and E8 (a capture cache keyed by shape, `PERFORMANCE.md`, roadmap). They share the client code (`capture.py`), the
@@ -81,7 +81,7 @@ What has to be built (from R10, updated for what shipped since):
   baseline found every read of the LLM steps in their first 0.8-2.1 % of nodes, with no stored tensor written
   before it, so the fence costs those steps nothing (FINDINGS);
 - CUDA graphs: a host read cannot be inside a graph. A guarded program is recorded as segments, or only its part
-  after the last guard (the LLM case: the guards come first).
+  after the last guard (the LLM case: the guards come first). Built as segments (ADR-125).
 
 ### C3. Variants per signature, chosen next to the GPU
 
@@ -117,7 +117,7 @@ B). Gates, fixed in `research/network-latency/PLAN.md` X2 before this run:
 - G1: outside GradScaler's calibration, each guard fails at most once in 1,000 steps after the first 10;
 - G2: the inserted local reads cost under 3 % of the step for the `benchmark/llm-lora` models.
 
-Next: spike X7, a prototype of C1 and prefix guards (section 6) in `research/guarded-capture/x7/` that drives the
+Next: spike X7, a prototype of C1 and prefix guards (section 6) in `research/completed/guarded-capture/x7/` that drives the
 worker from outside (research/README.md "Rules for spikes"), timed on `benchmark/llm-lora` unpatched against the
 patched capture (the upper bound) and eager.
 
@@ -173,10 +173,15 @@ Taken by the user on 2026-12-11, while building the product:
    that the eager rerun of N then changes.
 9. **CUDA graphs: a guarded program is never recorded in v1.** A guard reads a device value, so it cannot sit
    inside a graph. Recording segments, or only the part after the last guard, comes next, on a branch from `main`
-   once gcapture has merged.
+   once gcapture has merged. Done 2026-12-11 (ADR-125): the guards, and any other check that needs device values,
+   are cuts; the program is recorded as the graphs between them. Value ranges keep a sentinel such as
+   `ignore_index` apart, so padded labels and offset position ids need no device read. A tiny decoder step went
+   from 4.7 to 1.9 ms on the in-process CUDA worker, bit-identical.
 
 Still open:
 
 3. Whether C3 (server-side choice between variants, a nested-graph change) is worth it for the workloads measured.
    The baseline says not yet.
-4. The CUDA graph cache size for programs that alternate shapes (C1 on launch-bound programs).
+4. The CUDA graph cache size for programs that alternate shapes (C1 on launch-bound programs). With guarded graphs
+   a step whose shapes follow its data (`bool_mask`) records and drops a graph most steps: 6.24 ms per step instead
+   of 5.68 (ADR-125).

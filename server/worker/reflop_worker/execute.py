@@ -42,7 +42,7 @@ def tensor_from_bytes(data, dt: torch.dtype, shape, device, owned: bool = False)
         return torch.empty(shape, dtype=dt, device=device)
     buf = data if owned and isinstance(data, bytearray) else bytearray(data)
     t = dtypes.canonical_bool_(torch.frombuffer(buf, dtype=torch.uint8).view(dt).reshape(shape))
-    r = validators.measure(t) if dt in validators.INT_DTYPES else None  # on the host: no device sync later
+    r = validators.measure_host(t) if dt in validators.INT_DTYPES else None  # on the host: no device sync later
     out = t.to(device)
     if out is t:
         # On the CPU the buffer stays the tensor's memory. t is a view (the
@@ -75,10 +75,13 @@ ADAPTIVE_MAX_POOL = {"aten.adaptive_max_pool2d.default": 2, "aten.adaptive_max_p
 # arange with integer arguments: its values follow from the arguments alone.
 ARANGE = {"aten.arange.default", "aten.arange.start", "aten.arange.start_step"}
 
+# An integer tensor plus or minus a Python int: its range shifts.
+SHIFT = {"aten.add.Tensor": 1, "aten.sub.Tensor": -1}
+
 # Every op propagate_range can give a range to; it is not called for others.
 RANGE_SOURCES = RANGE_PRESERVING | {"aten._to_copy.default", "aten.randperm.default", "reflop.randperm_seeded.default",
-                                    "aten.argmax.default", "aten.argmin.default"} | set(MAX_POOL) | set(ADAPTIVE_MAX_POOL) \
-    | ARANGE
+                                    "aten.argmax.default", "aten.argmin.default", "aten.constant_pad_nd.default"} \
+    | set(MAX_POOL) | set(ADAPTIVE_MAX_POOL) | ARANGE | set(SHIFT)
 
 
 def _spatial(v, n: int, default=None) -> list | None:
@@ -164,7 +167,52 @@ def arange_range(pos: list, out: torch.Tensor):
     return lo, hi
 
 
-def propagate_range(node, pos: list, outs: list) -> None:
+def pad_range(pos: list, out: torch.Tensor):
+    """The range of constant_pad_nd(self, pad, value): self's values and,
+    where it pads, value. None unless self's range is known and value is a
+    whole number that the output's integer dtype holds: an int, or a float
+    with an integer value (F.pad's value is a float; the kernel fills an
+    integer tensor with it converted, exactly, to that integer)."""
+    r = validators.known_range(pos[0])
+    if r is None or out.dtype != pos[0].dtype or out.dtype == torch.bool:
+        return None
+    pad = pos[1] if len(pos) > 1 else []
+    v = pos[2] if len(pos) > 2 else 0
+    if not isinstance(pad, (list, tuple)) or not all(type(p) is int for p in pad):
+        return None
+    if not any(p > 0 for p in pad):
+        return r  # crops only
+    if type(v) is float and math.isfinite(v) and v.is_integer():
+        v = int(v)
+    info = torch.iinfo(out.dtype)
+    if type(v) is not int or not info.min <= v <= info.max:
+        return None
+    return validators.range_union([r, (v, v)])
+
+
+def shift_range(node, pos: list, kw: dict, out: torch.Tensor):
+    """The range of add/sub(self, other, alpha=alpha) for an integer self and
+    Python ints other and alpha: self's range moved by +-other * alpha. None
+    unless self's range is known, the output keeps self's dtype and nothing
+    can wrap (integer kernels wrap on overflow)."""
+    try:
+        a = validators._named(node, pos, kw)
+    except (KeyError, StopIteration):
+        return None
+    x, other, alpha = a.get("self"), a.get("other"), a.get("alpha", 1)
+    if not isinstance(x, torch.Tensor) or type(other) is not int or type(alpha) is not int:
+        return None
+    r = validators.known_range(x)
+    if r is None or out.dtype != x.dtype or out.dtype == torch.bool:
+        return None
+    v = SHIFT[node.op.name] * other * alpha
+    info = torch.iinfo(out.dtype)
+    if not all(info.min <= u <= info.max for u in (other, alpha, other * alpha, r[0] + v, r[1] + v)):
+        return None
+    return tuple(u + v for u in r)  # (lo, hi) or (lo, hi, nxt): every bound moves
+
+
+def propagate_range(node, pos: list, outs: list, kw: dict | None = None) -> None:
     name = node.op.name
     src = None
     if name in RANGE_PRESERVING and pos:
@@ -172,7 +220,7 @@ def propagate_range(node, pos: list, outs: list) -> None:
         if isinstance(a, list):  # cat
             rs = [validators.known_range(x) for x in a if isinstance(x, torch.Tensor)]
             if rs and all(r is not None for r in rs):
-                src = (min(r[0] for r in rs), max(r[1] for r in rs))
+                src = validators.range_union(rs)
         elif isinstance(a, torch.Tensor) or hasattr(a, "value_range"):
             src = a.value_range if hasattr(a, "value_range") else validators.known_range(a)
             if isinstance(a, torch.Tensor) and outs and outs[0].dtype != a.dtype:
@@ -184,6 +232,10 @@ def propagate_range(node, pos: list, outs: list) -> None:
             info = torch.iinfo(o.dtype)
             if info.min <= r[0] and r[1] <= info.max:
                 src = r
+    elif name == "aten.constant_pad_nd.default" and pos and isinstance(pos[0], torch.Tensor) and outs:
+        src = pad_range(pos, outs[0])
+    elif name in SHIFT and outs:
+        src = shift_range(node, pos, kw or {}, outs[0])
     elif name in ("aten.randperm.default", "reflop.randperm_seeded.default") and pos:
         src = (0, max(int(pos[0]) - 1, 0))
     elif name in ("aten.argmax.default", "aten.argmin.default") and pos:
@@ -978,17 +1030,20 @@ class Executor:
         e.args = (e.message,)
 
     def nodes(self, plans: list, env: list, scalars: list, moved: dict, donate: frozenset | None = None,
-              written: list | None = None) -> None:
+              written: list | None = None, held: dict | None = None) -> None:
         """Run every node of a compiled plan on env (in place). Kernel errors
         become structured errors; the CUDA graph path (cudagraphs.py) records
         this same loop, without donation (donate None). donate: the graph
         inputs whose buffers a node may write (Executor.donatable); written
-        collects those it wrote."""
+        collects those it wrote. held: attention state from a forward node
+        for its backward (rewrites.py), shared when a program's plans run in
+        several calls."""
         dev = self.device
         cuda = dev.type == "cuda"
         node = None
         Tensor = torch.Tensor
-        held: dict = {}  # attention state from a forward node for its backward (rewrites.py)
+        if held is None:
+            held = {}
         try:
             with torch.inference_mode():
                 for plan in plans:
@@ -1110,7 +1165,7 @@ class Executor:
                         raise ReflopError(cpb.ERROR_INTERNAL, f"{node.op.name}: produced {len(flat)} outputs, "
                                           f"validated {len(outs)}", E3, node.index, node.op.id)
                     if ranged:
-                        propagate_range(node, pos, flat)
+                        propagate_range(node, pos, flat, kw)
                     if post is not None:
                         post(node, pos, kw, flat)
                     for t, (s, dt, shape, used, lay) in zip(flat, outs):
