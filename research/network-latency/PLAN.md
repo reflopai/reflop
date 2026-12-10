@@ -355,6 +355,9 @@ semantics; I6 parsing rules for every streamed buffer.
 
 ### R10. Guarded capture: library guards checked next to the GPU
 
+**Moved (2026-12-10)** to its own topic with E8 (a plan per shape): [guarded-capture](../guarded-capture/PLAN.md),
+whose baseline ran X2 below ([FINDINGS](../guarded-capture/FINDINGS.md)). This section is kept as written.
+
 **Problem.** Measured on 2026-12-10 (`benchmark/llm-lora`, RTX 5070, throwaway reflopd behind the delay proxy):
 every forward of a Hugging Face decoder model reads one value from the device. Without an attention mask it is
 `masking_utils.find_packed_sequence_indices` (`if (mask[:, -1] == 0).all():`, on position ids the model built
@@ -545,7 +548,8 @@ time in the control poll; cost of one observation write; steps per second agains
 
 ### X2: how often guards fail, and what they would buy
 
-The test of R10's bet before any protocol change. Not run yet.
+The test of R10's bet before any protocol change. Run on 2026-12-10 as the baseline of
+[guarded-capture](../guarded-capture/FINDINGS.md).
 
 **Question.** Do the guards in real loops hold often enough, and what does checking one next to the GPU cost?
 
