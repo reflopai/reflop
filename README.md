@@ -285,6 +285,11 @@ for x, y in data:
 > Adam's bias correction or a Python learning-rate schedule, are detected and
 > refused. Use `capturable=True` or tensor learning rates.
 
+A step whose Python reads a value to pick a branch (Hugging Face models'
+mask checks) or whose shapes change between batches takes `reflop.gcapture`
+instead: the reads become guards that the server checks on every replay, and
+each shape gets its own plan ([Guest guide](docs/GUEST_GUIDE.md#reflopgcapture-reads-and-changing-shapes)).
+
 ## Benchmark
 
 Each bar is the share of native CUDA speed kept at that round-trip time;

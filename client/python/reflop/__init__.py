@@ -31,7 +31,7 @@ from .api import (
     trace_syncs,
     usage,
 )
-from .capture import CaptureError, capture
+from .capture import CaptureError, capture, gcapture
 from .errors import OutOfMemoryError, ReflopError, ReflopRemoteError, SessionLostError
 from .trace import UnsupportedOperatorError
 
@@ -51,7 +51,7 @@ from ._syncs import start_from_env as _trace_syncs_from_env  # noqa: E402
 _trace_syncs_from_env()
 
 __all__ = [
-    "device", "numerics", "capture", "CaptureError", "fetch", "placement", "seed", "step_boundary", "synchronize", "fetch_async", "close", "stats", "usage",
+    "device", "numerics", "capture", "gcapture", "CaptureError", "fetch", "placement", "seed", "step_boundary", "synchronize", "fetch_async", "close", "stats", "usage",
     "trace_syncs", "save", "load", "snapshots", "delete_snapshot", "checkpoint_tag", "checkpoint_state", "recover", "resume",
     "ReflopError", "ReflopRemoteError", "OutOfMemoryError", "SessionLostError", "UnsupportedOperatorError",
     "dataset", "__version__",

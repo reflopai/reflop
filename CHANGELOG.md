@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- New: `reflop.gcapture`, a `reflop.capture` for steps that read a value to
+  choose a branch or whose shapes change between batches. Hugging Face
+  models train under it with transformers unmodified: their mask checks
+  become guards, which the server checks next to the GPU on every replay.
+  A failed guard changes nothing, and that call runs eagerly. It keeps a
+  plan for each argument signature (8 by default), so batches padded to a
+  few lengths replay too. Results are the same bits as eager.
+  Qwen2.5-0.5B LoRA took 359 ms per step instead of 1034
+  eagerly (RTX 5070, in-process worker). `reflop.capture` is unchanged
+  (ADR-124, GUEST_GUIDE "reflop.gcapture").
+
 - Full fine-tuning needs no more GPU memory than native PyTorch. For
   Qwen2.5-0.5B (bf16, batch 2 × 512, AdamW) the peak was one copy of the
   weights' size above native; it is now 4.8 GB, as natively, eager or with

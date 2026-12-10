@@ -40,8 +40,9 @@ def torch_device(d: gpb.Device) -> torch.device:
 
 
 def detect_capabilities(device: torch.device, allowed: set[str] | None) -> list[str]:
-    # timed_execute is not a Tier 2 group: Execute.timed is always understood.
-    caps = {"linalg", "complex", "ctc", "cdist_backward", "timed_execute", "rnn_sequence"}
+    # timed_execute and guarded_capture (reflop.guard, the fence and
+    # GuardsPassed, ADR-124) are not Tier 2 groups: always understood.
+    caps = {"linalg", "complex", "ctc", "cdist_backward", "timed_execute", "rnn_sequence", "guarded_capture"}
     if device.type == "cuda":
         caps.add("rnn_fused")  # the _thnn_fused_* cells have CUDA kernels only
         major, minor = torch.cuda.get_device_capability(device)
@@ -145,6 +146,17 @@ def _chunk_bytes(flat: torch.Tensor, off: int, n: int) -> bytes:
     torch.frombuffer(buf, dtype=torch.uint8).copy_(flat[off:off + n])
     return bytes(buf)
 
+# Requests a session serves while fenced after a failed reflop.guard
+# (ADR-124): none of them runs the Guest's program or saves or replaces the
+# session's state.
+UNFENCED = frozenset({"clear_guard_fence", "free", "upload_tensor", "register_graph", "ping"})
+
+
+def fenced_error() -> ReflopError:
+    return ReflopError(cpb.ERROR_GUARD_FENCED, "a reflop.guard failed; the session refuses device work until the "
+                       "client acknowledges it")
+
+
 class Session:
     """All state of one (identity, session)."""
 
@@ -184,6 +196,7 @@ class Session:
         if self.graphs is not None:
             self.graphs.busy = self.writer.busy  # no capture while a checkpoint is copied out
         self.executor.cut_active = self.writer.busy  # no handle buffer is donated meanwhile (ADR-120)
+        self.fenced = False  # a reflop.guard failed (ADR-124)
 
     def _apply_numerics(self, n: kpb.Numerics) -> None:
         if self.device.type == "cuda":
@@ -213,10 +226,12 @@ class Session:
         rid = env.request_id
         which = env.WhichOneof("body")
         try:
+            if self.fenced and which not in UNFENCED:
+                raise fenced_error()
             if which == "register_graph":
                 send(cpb.Envelope(request_id=rid, end=True, graph_registered=self.register(env.register_graph.graph)))
             elif which == "execute":
-                send(cpb.Envelope(request_id=rid, end=True, execute_result=self.execute(env.execute)))
+                send(cpb.Envelope(request_id=rid, end=True, execute_result=self.execute(env.execute, rid, send)))
             elif which == "upload_tensor":
                 done = self.upload(rid, env.upload_tensor)
                 if done is not None:
@@ -232,6 +247,9 @@ class Session:
             elif which == "reseed":
                 torch.manual_seed(env.reseed.seed)
                 send(cpb.Envelope(request_id=rid, end=True, reseeded=cpb.Reseeded()))
+            elif which == "clear_guard_fence":
+                self.fenced = False
+                send(cpb.Envelope(request_id=rid, end=True, guard_fence_cleared=cpb.GuardFenceCleared()))
             elif which == "ping":
                 send(cpb.Envelope(request_id=rid, end=True, pong=cpb.Pong(nonce=env.ping.nonce)))
             elif which == "native_baseline":
@@ -289,12 +307,25 @@ class Session:
             r.output_meta.append(gpb.TensorMeta(dtype=dtypes.TORCH_TO_PB[dt], shape=list(shape)))
         return r
 
-    def execute(self, ex: cpb.Execute) -> cpb.ExecuteResult:
+    def execute(self, ex: cpb.Execute, rid: int = 0, send=None) -> cpb.ExecuteResult:
         prog = self.programs.get(ex.graph_hash)
         if prog is None:
             raise ReflopError(cpb.ERROR_UNKNOWN_GRAPH, "graph is not registered in this session", cpb.STAGE_E1_BINDINGS)
         self.executes += 1
-        return self.executor.run(prog, ex)
+        if prog.last_guard < 0:
+            return self.executor.run(prog, ex)
+        if send is not None:
+            # A frame before the result: the client may go on (ADR-124).
+            self.executor.on_guards = lambda: send(cpb.Envelope(request_id=rid, end=False,
+                                                                guards_passed=cpb.GuardsPassed()))
+        try:
+            return self.executor.run(prog, ex)
+        except ReflopError as e:
+            if e.code == cpb.ERROR_GUARD_FAILED:
+                self.fenced = True
+            raise
+        finally:
+            self.executor.on_guards = None
 
     def upload(self, rid: int, u: cpb.UploadTensor):
         st = self.uploads.get(rid)
@@ -427,6 +458,10 @@ class Session:
 
     def snapshot_write(self, msg: wpb.SnapshotWrite, fds, cut, done, wait_go=None) -> None:
         """Start a background write, or a stalled one (see checkpoint.Writer)."""
+        if self.fenced:
+            for fd in fds if isinstance(fds, (list, tuple)) else (fds,):
+                os.close(fd)
+            raise fenced_error()
         self.writer.start(msg, fds, cut, done, wait_go)
 
     def snapshot_read(self, msg: wpb.SnapshotRead, fd: int) -> None:
@@ -435,6 +470,8 @@ class Session:
         Everything is validated before any device memory is allocated; the
         handles are added only once every tensor has been read."""
         try:
+            if self.fenced:
+                raise fenced_error()
             self._snapshot_read(msg, fd)
         finally:
             os.close(fd)

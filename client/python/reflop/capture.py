@@ -45,6 +45,7 @@ import functools
 import os
 import statistics
 import warnings
+import weakref
 
 import torch
 from torch.utils._pytree import tree_flatten, tree_unflatten
@@ -129,7 +130,18 @@ def _sig(args):
                          else ("py", repr(a)) for a in leaves))
 
 
+def _bits(t: torch.Tensor) -> torch.Tensor:
+    return t.detach().reshape(-1).contiguous().view(torch.uint8)
+
+
+def bits_equal(a: torch.Tensor, b: torch.Tensor) -> bool:
+    """Equal bit for bit (NaN equals itself, -0.0 differs from 0.0), as a guard compares."""
+    return a.dtype == b.dtype and a.shape == b.shape and torch.equal(_bits(a), _bits(b))
+
+
 class Captured:
+    guards = False  # reflop.gcapture records host reads as guards (ADR-124)
+
     def __init__(self, fn, sess=None, attention=None) -> None:
         self.fn = fn
         self.sess = sess
@@ -335,6 +347,7 @@ class Captured:
         logs = {}
         epochs = {}
         seen = {}
+        recs: dict = {}
         for c in cands:
             c.upload_log = []
             c.capture_split = ""
@@ -342,6 +355,10 @@ class Captured:
             c.attention_mode = self.mode
             c.attention_force = None if self.attention == "auto" else self.attention
             epochs[id(c)] = c.epoch
+            if self.guards:
+                rec = recs[id(c)] = c.gcap_rec = _session.GuardRec()
+                # An older server has no reflop.guard: a read splits the step, as in reflop.capture.
+                rec.dead = "guarded_capture" not in c.caps.capabilities
         try:
             out = self.fn(*args)
         finally:
@@ -349,12 +366,14 @@ class Captured:
                 logs[id(c)], c.upload_log = c.upload_log, None
                 seen[id(c)], c.attention_seen, c.attention_mode = c.attention_seen, None, None
                 c.attention_force = None
+                c.gcap_rec = None
         split = [c for c in cands if c.epoch != epochs[id(c)]]
         if split:
             # A session flushed inside the step: a host read, or a trace past
             # the server's graph limit. The final flush below would hold only
             # the work after it, and replaying that alone skips the rest.
-            why = "long" if all(c.capture_split for c in split) else "sync"
+            why = "long" if all(c.capture_split for c in split) else (
+                next((recs[id(c)].why for c in split if id(c) in recs and recs[id(c)].why), "") or "sync")
             for c in cands:
                 c.capture_split = ""
                 c.flush()
@@ -366,16 +385,25 @@ class Captured:
                 c.flush()
             return out, None
         sess = used[0]
+        rec = recs.get(id(sess))
+        guards = rec.guards if rec is not None else []
         uploads = {h: (t, st, dt) for h, t, st, dt in logs[id(sess)]}
-        plan: dict = {}
+        plan: dict = {"guards": [g for g, _ in guards]} if guards else {}
         sess.flush(plan=plan)
         built = plan.get("built")
         if built is None:
             return out, None
+        if guards and rec.untracked:
+            return out, {"split": "client"}
+        expected = {id(x) for _, x in guards}
+        if guards:
+            built = plan["built_guarded"]
         sources = []
         for v in built.input_values:
             src = None
-            if v.kind == HANDLE:
+            if id(v) in expected:
+                src = ("guard", v)  # the value a guard compares with: never one of the arguments
+            elif v.kind == HANDLE:
                 for i, (k, h) in enumerate(arg_h):
                     if k == "handle" and h == v.handle:
                         src = ("arg", i)
@@ -421,11 +449,34 @@ class Captured:
                 specs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_REBIND, handle=sp.handle))
             else:
                 specs.append(sp)
+        specs += [cpb.OutputSpec(kind=cpb.OutputSpec.KIND_DISCARD) for _ in guards]
         owners = [st for st, _ in plan["owners"]]
         written, returned, metas = self._arg_outputs(ts, owners, out)
-        return out, {"sess": sess, "hash": built.graph_hash, "graph": built.graph, "sources": sources, "specs": specs,
-                     "owners": owners, "attn": dict(seen[id(sess)]), "pins": self._pins(ts, copies, built, owners),
-                     "alias": self._aliases(ts), "written": written, "returned": returned, "metas": metas}
+        p = {"sess": sess, "hash": built.graph_hash, "graph": built.graph, "sources": sources, "specs": specs,
+             "owners": owners, "attn": dict(seen[id(sess)]), "pins": self._pins(ts, copies, built, owners),
+             "alias": self._aliases(ts), "written": written, "returned": returned, "metas": metas}
+        if rec is not None:
+            p.update(self._kept(rec, ts, owners, out))
+        return out, p
+
+    @staticmethod
+    def _kept(rec, ts, owners, out) -> dict:
+        """What reflop.gcapture keeps besides the graph: the .grad each
+        parameter the step used shows after it, when the step wrote it
+        (rebound on each replay, decision 7), and whether the step returns
+        Python values (a replay of it waits for its guards)."""
+        from .tensor import RemoteTensor
+
+        args = {id(t) for t in ts}
+        written = {id(st) for st in owners}
+        grads = []
+        for prm in rec.params.values():
+            g = prm.grad
+            # A view too (a bias's grad is often one): it reads its storage, rebound by each replay.
+            if id(prm) not in args and isinstance(g, RemoteTensor) and id(g._rf_storage) in written:
+                grads.append((weakref.ref(prm), g))
+        py = any(not isinstance(x, torch.Tensor) and x is not None for x in tree_flatten(out)[0])
+        return {"grads": grads, "py_out": py, "guarded": bool(rec.guards)}
 
     @staticmethod
     def _same(a, b) -> bool:
@@ -460,6 +511,8 @@ class Captured:
                 return "scalar"
             if x[0] == "const" and not torch.equal(x[1].payload, y[1].payload):
                 return "const"
+            if x[0] == "guard" and not bits_equal(x[1].payload, y[1].payload):
+                return "guard"
             if x[0] in ("arg", "grad", "upload", "handle") and x[1:] != y[1:]:
                 return "handle"
         return None
@@ -548,7 +601,7 @@ class Captured:
                 values.append(sess.cpu_value(ts[src[1]].to(src[2])))
             elif kind == "handle":
                 values.append(Value(HANDLE, None, handle=src[1]))
-            elif kind == "const":
+            elif kind in ("const", "guard"):
                 values.append(src[1])
             elif kind == "scalar":
                 values.append(Value(SCALAR, None, payload=src[1]))
@@ -567,7 +620,7 @@ class Captured:
                           cpb.OutputSpec(kind=cpb.OutputSpec.KIND_REBIND, handle=self._ref(ts, ref)._rf_storage.handle)
                           for sp, ref in zip(self.plan["specs"], written))
         sess.send_frees_before(ex)
-        fut = sess.conn.request(cpb.Envelope(execute=ex))
+        fut = self._request(sess, ex)
         self._last_fut = fut
         sess._track(fut, "execute")
         sess.stats["executes"] += 1
@@ -581,6 +634,8 @@ class Captured:
         self.replays += 1
         return self._out(ts)
 
+    def _request(self, sess, ex):
+        return sess.conn.request(cpb.Envelope(execute=ex))
 
     # ------------------------------------------------------------ attention trial (ADR-072)
 
@@ -714,3 +769,261 @@ def capture(fn=None, *, attention: str | None = None):
     if fn is None:
         return lambda f: Captured(f, attention=policy)
     return Captured(fn, attention=policy)
+
+
+# ------------------------------------------------------------------ reflop.gcapture (ADR-124)
+
+MAX_PLANS = 8
+# A plan whose guards fail on more than half of at least BACKOFF_CHECKS replays
+# is dropped, and its signature runs eagerly for a cooldown that doubles each
+# time (from BACKOFF_CHECKS calls): a failed guard costs a wasted replay and a
+# round trip on top of the eager call.
+BACKOFF_CHECKS = 8
+
+_GWHY = dict(_WHY)
+_GWHY.update({
+    "guard": "a value the step reads on the host changes between calls (a loss, a data-dependent count): it is "
+             "data, not a branch, and cannot be guarded",
+    "write": "the step reads a value on the host after it writes a stored tensor; only reads before any write "
+             "are guarded",
+    "rng": "the step reads a value on the host after a random op; only reads before any random op are guarded",
+    "large": f"the step reads more than {_session.GUARD_MAX_BYTES} bytes on the host at once; only small reads "
+             "are guarded",
+    "client": "an op inside the step runs on the client (its inputs are read and its outputs uploaded)",
+    "sync": "the step reads a value on the host where it cannot be guarded",
+})
+
+_UNSET = object()
+
+
+class _Pending:
+    """A reflop.gcapture replay sent, whose guards are not confirmed yet
+    (Session.guarded): what it takes to run the call again."""
+
+    __slots__ = ("obj", "sess", "args", "out", "fut", "cpu", "grads", "result", "tls")
+
+    def __init__(self, obj, sess, args, out, fut, cpu, grads) -> None:
+        self.obj, self.sess, self.args, self.out, self.fut = obj, sess, args, out, fut
+        self.cpu = cpu        # (tensor, _version, data_ptr) of each CPU argument at the call
+        self.grads = grads    # (weakref to a parameter, its .grad before the call)
+        self.result = _UNSET  # what the call returns, once run again
+        # The call's dispatch state: a failed guard can be noticed inside
+        # __torch_dispatch__ (an upload, a factory op), below autograd, where
+        # the rerun would otherwise record no backward graph.
+        self.tls = (torch._C._dispatch_tls_local_include_set(), torch._C._dispatch_tls_local_exclude_set(),
+                    torch.is_grad_enabled())
+
+    def redo(self, eager: bool) -> None:
+        inc, exc, grad = self.tls
+        with torch._C._ForceDispatchKeyGuard(inc, exc), torch.set_grad_enabled(grad):
+            self.obj._redo(self, eager)
+
+    def lose(self, err: BaseException) -> None:
+        """The call will not run again: the tensors it returned raise err."""
+        from .tensor import RemoteTensor
+
+        args = {id(t._rf_storage) for t in _arg_tensors(self.args) if isinstance(t, RemoteTensor)}
+        for x in tree_flatten(self.out)[0]:
+            if isinstance(x, RemoteTensor) and id(x._rf_storage) not in args:
+                x._rf_storage.poison = err
+        self.obj._forget(self.out)
+
+
+class GCaptured(Captured):
+    """reflop.gcapture: reflop.capture with a plan per signature and host reads as guards (ADR-124)."""
+
+    guards = True
+
+    def __init__(self, fn, sess=None, attention="op", max_plans: int = MAX_PLANS) -> None:
+        super().__init__(fn, sess, attention)
+        self.max_plans = max_plans
+        self.plans: collections.OrderedDict = collections.OrderedDict()
+        self.evicted = 0
+        self.churn_warned = False
+        self.guard_checks = 0
+        self.guard_failures = 0
+        self.last = ""  # what the last call did: "replay", "guard_failed" (then ran eagerly), "record:<why>", ...
+        self.counts: collections.Counter = collections.Counter()
+        self._pending = None
+
+    def _accepted(self) -> None:
+        return  # no attention trial (ADR-072): its timed replays would each wait for the result
+
+    def _entry(self, sig) -> dict:
+        e = self.plans.get(sig)
+        if e is not None:
+            self.plans.move_to_end(sig)
+            return e
+        e = self.plans[sig] = {"plan": None, "out": None, "prev": None, "misses": 0, "checks": 0, "fails": 0,
+                               "cool": 0, "cooldown": 0}
+        if len(self.plans) > self.max_plans:
+            self.plans.popitem(last=False)
+            self.evicted += 1
+            if self.evicted >= self.max_plans and not self.churn_warned:
+                self.churn_warned = True
+                warnings.warn(
+                    f"reflop.gcapture: the step's argument shapes change so often that its {self.max_plans} plans "
+                    "keep being replaced (for example batches padded to their own longest sequence), and each new "
+                    "shape runs eagerly twice. Pad to a few fixed lengths (pad_to_multiple_of in the tokenizer or "
+                    "collator, with the padding masked out of the loss) so that shapes repeat.",
+                    RuntimeWarning, stacklevel=4)
+        return e
+
+    def _call(self, args, eager: bool = False):
+        saved = self.plan, self.out, self.sig
+        sig = self.sig = _sig(args)
+        e = self._entry(sig)
+        try:
+            if eager:
+                self._failed(e)
+            elif e["cool"] > 0:
+                e["cool"] -= 1
+                self.last = "cooldown"
+                self.counts[self.last] += 1
+                return self.fn(*args)
+            self.plan, self.out = e["plan"], e["out"]
+            if not eager and self.plan is not None and self._binds(args):
+                e["checks"] += self.plan.get("guarded", False)
+                r = self._replay(self.plan["sess"], args)
+                # A plan is replaced only by two recordings on consecutive calls: a rare guard flip that
+                # recurs later must not swap the plan to the rare variant.
+                e["prev"] = None
+                self.last = "replay"
+                self.counts[self.last] += 1
+                return r
+            out, plan = self._record(args)
+            why = self._differs(e["prev"], plan)
+            if why is None and e["cool"] == 0:
+                e["plan"], e["out"] = plan, out
+            self.last = "guard_failed" if eager else f"record:{why or 'accepted'}"
+            self.counts[self.last] += 1
+            e["misses"] = e["misses"] + 1 if e["plan"] is None else 0
+            if e["misses"] >= 3 and not self.warned and why in _GWHY:
+                self.warned = True
+                name = getattr(self.fn, "__qualname__", "the step")
+                warnings.warn(f"reflop.gcapture: {name} runs eagerly (no replay): {_GWHY[why]}.", RuntimeWarning,
+                              stacklevel=4)
+            e["prev"] = None if plan is None else {k: v for k, v in plan.items() if k not in ("owners", "grads")}
+            return out
+        finally:
+            self.plan, self.out, self.sig = saved
+
+    def _failed(self, e) -> None:
+        """A replay of e's plan failed a guard; back off if that is usual."""
+        self.guard_failures += 1
+        e["fails"] += 1
+        if e["checks"] >= BACKOFF_CHECKS and e["fails"] * 2 > e["checks"]:
+            e["cooldown"] = max(BACKOFF_CHECKS, 2 * e["cooldown"])
+            e["cool"] = e["cooldown"]
+            e["plan"] = e["out"] = e["prev"] = None
+            e["checks"] = e["fails"] = 0
+
+    def _replay_locked(self, sess, args, timed: bool = False):
+        from .tensor import RemoteTensor
+
+        out = super()._replay_locked(sess, args, timed)
+        ts = _arg_tensors(args)
+        cpu = [(t, t._version, t.data_ptr()) for t in ts if not isinstance(t, RemoteTensor)]
+        grads = []
+        for ref, g in self.plan.get("grads", ()):
+            prm = ref()
+            if prm is not None:
+                grads.append((ref, prm.grad))
+                if prm.grad is not g:
+                    prm.grad = g
+        self._pending = e = _Pending(self, sess, args, out, self._last_fut, cpu, grads)
+        sess.guarded.append(e)
+        if self.plan.get("guarded"):
+            self.guard_checks += 1
+        return out
+
+    def _replay(self, sess, args, timed: bool = False):
+        out = super()._replay(sess, args, timed)
+        e, self._pending = self._pending, None
+        if self.plan.get("py_out"):
+            # Python values in what the step returns cannot be corrected once
+            # handed out. Not under sess.lock: a rerun's backward takes it on
+            # PyTorch's autograd thread.
+            sess.confirm_guards()
+            if e.result is not _UNSET:
+                return e.result
+        return out
+
+    def _request(self, sess, ex):
+        # Sent without waiting for earlier guarded replays (ADR-124).
+        return sess.conn.request(cpb.Envelope(execute=ex), guarded=True)
+
+    def _forget(self, out) -> None:
+        """Drop the plans that return out: a replay returns the same tensor
+        objects every call, and these now raise on use."""
+        for sig in [k for k, e in self.plans.items() if e["out"] is out]:
+            del self.plans[sig]
+
+    def _redo(self, e: _Pending, eager: bool) -> None:
+        """Run a journaled call again: eagerly if its guard failed, else as a
+        new call (a replay or a recording). The tensors it returned first get
+        the new values."""
+        for t, ver, ptr in e.cpu:
+            if t._version != ver or t.data_ptr() != ptr:
+                raise CaptureError(
+                    "reflop.gcapture: a replayed step failed a guard and must run again, but one of its CPU "
+                    "arguments was modified after the call returned. Pass a fresh CPU tensor to each call (or "
+                    "move it to the device before the call) instead of refilling one in place.")
+        if eager:
+            for ref, g in e.grads:
+                prm = ref()
+                if prm is not None:
+                    prm.grad = g
+        out = self._call(e.args, eager=eager)
+        e.sess.confirm_guards()
+        e.result = out
+        if not _patch(e.out, out):
+            self._forget(e.out)
+
+
+def _patch(handed, new) -> bool:
+    """Give the tensors a call returned the values of its rerun. One that
+    cannot take them (another shape, or no longer a tensor) raises on use.
+    Whether all could."""
+    from .tensor import RemoteTensor
+
+    a, sa = tree_flatten(handed)
+    b, sb = tree_flatten(new)
+    same = ok = str(sa) == str(sb)
+    for i, x in enumerate(a):
+        if not isinstance(x, RemoteTensor):
+            continue
+        y = b[i] if same else None
+        if y is x:
+            continue
+        if isinstance(y, torch.Tensor) and y.shape == x.shape and y.dtype == x.dtype:
+            with torch.no_grad():
+                x.detach().copy_(y)
+        else:
+            ok = False
+            x._rf_storage.poison = CaptureError(
+                "reflop.gcapture: this tensor came from a replayed step whose guard failed, and the step's eager "
+                "rerun returned something else in its place")
+    return ok
+
+
+def gcapture(fn=None, *, max_plans: int = MAX_PLANS, attention: str = "op"):
+    """Decorator/wrapper: reflop.capture with a plan per argument signature
+    and host reads as guards (ADR-124).
+
+    Like reflop.capture, but a step may read small values on the host
+    (`if mask.all():`, `.item()` of a flag) before it writes any stored
+    tensor, draws random numbers or runs an op on the client: each read
+    becomes a guard that the worker checks on every replay. A replay whose
+    guard fails changes nothing; the call then runs eagerly, which takes the
+    branch the new value asks for. Replays are sent without waiting for their
+    guards; other device work waits until they are confirmed.
+
+    max_plans: plans kept (one per signature: shapes, dtypes and Python
+    values of the arguments), least recently used dropped first.
+    attention: "op" (reflop.sdpa) or "decomp"; there is no timed trial."""
+    if attention not in ("op", "decomp"):
+        raise ValueError(f"reflop.gcapture: attention={attention!r} is not one of 'op', 'decomp'")
+    if fn is None:
+        return lambda f: GCaptured(f, attention=attention, max_plans=max_plans)
+    return GCaptured(fn, attention=attention, max_plans=max_plans)

@@ -15068,3 +15068,24 @@ ops:
   impl: reflop
   cost: rnn
   since: 1
+- id: 597
+  name: reflop.guard.default
+  tier: 1
+  category: native
+  flags: []
+  validator: guard
+  devices:
+  - cuda
+  - cpu
+  schema:
+    args:
+    - name: self
+      type: Tensor
+    - name: expected
+      type: Tensor
+    returns:
+    - type: Tensor
+    text: reflop::guard(Tensor self, Tensor expected) -> Tensor
+  impl: reflop
+  cost: elementwise
+  since: 1

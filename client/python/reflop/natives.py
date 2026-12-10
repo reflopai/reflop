@@ -20,6 +20,7 @@ _TEXT = {
     "dataset_gather": "dataset_gather(Tensor dataset, Tensor indices) -> Tensor",
     "bounds_check": "bounds_check(Tensor index, int size, int? sentinel=None) -> Tensor",
     "nonzero_count": "nonzero_count(Tensor self) -> Tensor",
+    "guard": "guard(Tensor self, Tensor expected) -> Tensor",
     "mask_count": "mask_count(Tensor mask) -> Tensor",
     "randperm_seeded": "randperm_seeded(int n, int seed, ScalarType dtype=long) -> Tensor",
     "fused_adam": "fused_adam(Tensor[] params, Tensor[] grads, Tensor[] exp_avgs, Tensor[] exp_avg_sqs, "
@@ -87,7 +88,7 @@ def _meta_impl(name):
         if name == "dataset_gather":
             ds, idx = a
             return ds.new_empty((idx.shape[0], *ds.shape[1:]))
-        if name == "bounds_check":
+        if name in ("bounds_check", "guard"):
             return torch.empty_like(a[0])
         if name in ("nonzero_count", "mask_count"):
             return a[0].new_empty((), dtype=torch.int64)
@@ -131,6 +132,12 @@ def _cpu_impl(name):
             if not bool(ok.all()):
                 raise IndexError("index out of bounds")
             return idx.clone()
+        if name == "guard":
+            v, e = a[0], a[1]
+            if not torch.equal(v.reshape(-1).contiguous().view(torch.uint8),
+                               e.reshape(-1).contiguous().view(torch.uint8)):
+                raise RuntimeError("reflop.guard: the value differs from the recorded one")
+            return v.clone()
         if name == "nonzero_count":
             return torch.count_nonzero(a[0]).to(torch.int64)
         if name == "mask_count":

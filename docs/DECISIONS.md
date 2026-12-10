@@ -5957,3 +5957,96 @@ A failed execute can now lose tensors it was replacing without reading, not
 only those it was updating in place; in a captured training step those are
 the gradients, which an eager step with `zero_grad(set_to_none=True)` would
 have dropped too.
+
+## ADR-124: reflop.gcapture, capture with a plan per signature and guarded reads
+
+**Context.** `reflop.capture` replays a step only when two calls in a row
+record the same graph with the same constants. It refuses every Hugging
+Face decoder step, because transformers reads a value from the device (its
+mask checks) and branches on it. It also records again on every switch
+between shapes (dynamic padding, multi-scale images), so A–B–A never
+replays. Measured on `benchmark/llm-lora` (RTX 5070), a captured step is
+1.8–2.9 times as fast as an eager one, so those steps lose most of what
+capture gives. The study and spike X7 are in `research/guarded-capture/`
+(PLAN.md, FINDINGS.md); the user took decisions 1–9 there on 2026-12-10 and
+2026-12-11.
+
+**Decision.**
+
+- A separate, opt-in `reflop.gcapture`. `reflop.capture` keeps its
+  behavior, so a bug in the new path reaches only steps that chose it.
+- A plan per signature (shapes, dtypes and Python values of the
+  arguments), kept in an LRU of `max_plans` (8). A signature gets a plan
+  after two recordings on consecutive calls with it agree. When evictions
+  reach `max_plans`, gcapture warns once and suggests padding to a few
+  lengths.
+- Guards. While a step records, each host read of at most 4096 bytes made
+  before the program's first write of a stored tensor, first random op and
+  first op run on the client is logged with the value Python got. A plan
+  needs two recordings that agree on the graph and on every value read.
+  Each read then becomes a node `reflop.guard(t, expected)` (op 597) in the
+  replay program. A read that changes every call (a loss, a count) is data,
+  not a branch: that step stays eager and gcapture says why.
+- Worker. A guard compares the bytes of its input with the expected value,
+  so NaN equals the same NaN and -0.0 differs from 0.0. Validation requires
+  the same dtype and shape and at most 4096 bytes; a random op before the
+  program's last guard is refused. Up to the last guard nothing writes a
+  buffer the session can see: no buffer donation (ADR-120) and no early
+  release (ADR-123). A failed guard answers `ERROR_GUARD_FAILED`, commits
+  nothing and fences the session: every request except `ClearGuardFence`,
+  frees, uploads, graph registrations and pings fails with
+  `ERROR_GUARD_FENCED` until the client sends `ClearGuardFence`. Once the
+  last guard holds, the worker sends a non-final `GuardsPassed` frame on
+  the execute's stream. Workers list the `guarded_capture` capability;
+  against one without it, gcapture records no guards and a read splits the
+  step as under `reflop.capture`.
+- A guarded program is never recorded as a CUDA graph: the guard is a
+  runtime check outside `GRAPH_CHECKS`, and it reads a device value.
+- Client. Replays go out without waiting for their guards and are
+  journaled. Any other device work (recording an op, a read, a checkpoint,
+  a seed, another step's replay) first waits until every journaled replay
+  has passed its guards, through `GuardsPassed` or the result. If one has
+  failed, the client takes the journal, acknowledges the fence, runs that
+  call eagerly, and runs every later journaled call again from the
+  client's state (a replay or a recording). The tensors those calls
+  returned get the new values. A replay rebinds the plan's `.grad` tensors,
+  so a step's kept tensors show the plan that ran last. A step that returns
+  Python values waits for its guards before returning. A plan whose guards
+  fail on more than half of at least 8 replays is dropped, and its
+  signature runs eagerly for a cooldown that doubles each time. A CPU
+  argument changed in place after the call cannot be run again; that raises
+  `CaptureError`.
+
+**Alternatives.**
+
+- Folding guards into `reflop.capture`: every Hugging Face step faster
+  without a code change, but every capture user takes the new failure path.
+- Waiting for each guarded replay's result before the next request: no
+  fence, but one round trip per step over a network.
+- Journaling and resending every request after a failed guard: not correct
+  in general, because device work recorded after call N reads state that
+  N's eager rerun then changes.
+- Guards anywhere, with RNG state restored and writes undone after a
+  failure: more coverage (GradScaler's `found_inf` after the backward),
+  much more to verify. Left for later.
+- Choosing between recorded variants on the server (a nested graph): the
+  measured workloads do not need it yet.
+- CUDA graphs for the part after the last guard, or for segments: planned
+  as a follow-up from `main`.
+
+**Consequences.** On the X7 harness, with transformers unpatched, every
+workload's losses and final parameters under `reflop.gcapture` match eager
+bit for bit (CUDA, 200 steps each). The fixed-shape Hugging Face workloads
+replay 100 % of steps after warm-up. Buckets of 32 replay 99.5 %. Padding
+flipped at random (`llm_pad_flip`) replays 96.3 %: 8 failed guards, each
+run eagerly. Padding to each batch's longest sequence replays 11 % and
+warns. Speed, `benchmark/llm-lora` Qwen2.5-0.5B LoRA on the in-process CUDA
+worker (RTX 5070, bf16, batch 4 × 512, transformers unpatched, 3 shuffled
+rounds of 5 repeats, median ms per step): eager 1033.9, `reflop.gcapture`
+359.4, `reflop.capture` with the check patched out 358.6 (+0.2 %, 2.88
+times as fast as eager); every replay's guard held.
+A failed guard costs the replay up to its guard, a round trip and the
+eager call. A read of a replay's result waits for its guards, which it did
+anyway. New server surface: one op that compares data with data, the fence
+state, two error codes and three messages; `tests/security/corpus/test_guard.py`
+covers each, `test_meta_parity.py` the op.

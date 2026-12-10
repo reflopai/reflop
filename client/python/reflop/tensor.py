@@ -221,12 +221,20 @@ class RemoteTensor(torch.Tensor):
         kwargs = kwargs or {}
         if func in _BACKWARD_CALLS:
             root = next(x for x in _leaves((args, kwargs)) if isinstance(x, RemoteTensor))
+            root._rf_storage.session.confirm_guards()  # here, not on the autograd thread
             return _backward.run(func, types, args, kwargs, root._rf_storage.session)
         if func in _HOOK_REGISTRATIONS and len(args) == 2 and isinstance(args[0], RemoteTensor):
             args = (args[0], _safe_hook(args[1], args[0], func is torch.Tensor.register_post_accumulate_grad_hook))
         # C++ composites (scaled_dot_product_attention's causal mask, ...)
         # create tensors with the inputs' C++ device, reflop:0: put them in
         # the inputs' session instead.
+        for x in itertools.chain(args, kwargs.values()):
+            for y in (x if isinstance(x, (list, tuple)) else (x,)):
+                if isinstance(y, RemoteTensor) and y._rf_storage.session.guarded:
+                    # Here, above autograd: a failed guard reruns the step
+                    # eagerly, and from __torch_dispatch__ its ops would
+                    # record no graph (ADR-124).
+                    y._rf_storage.session.confirm_guards()
         sess = _call_session(func, args, kwargs)
         if sess is None:
             return torch._C._disabled_torch_function_impl(func, types, args, kwargs)
@@ -281,6 +289,13 @@ def _torch_dispatch(func, args, kwargs):
             local = True
     if sess is None:  # pragma: no cover - torch only calls us with a RemoteTensor
         return func(*args, **kwargs)
+    if sess.guarded and _current_node() is None:
+        # An op reads state a failed guarded replay would change (ADR-124).
+        # Ops normally confirm in __torch_function__; this catches the rest
+        # (uploads, factory ops). A backward was confirmed before it started.
+        sess.confirm_guards()
+    if sess.gcap_rec is not None:
+        sess.gcap_rec.saw(itertools.chain(_leaves(args), _leaves(kwargs)))
     if func is aten._to_copy.default:
         target = _copy_target(sess, kwargs.get("device"))
         if target is not None:

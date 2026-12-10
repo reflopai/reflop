@@ -574,6 +574,11 @@ class Executor:
         self.device_memory_quota = device_memory_quota
         self.graphs = None  # cudagraphs.GraphCache (ADR-076)
         self.cut_active = None  # callable: True while a snapshot or checkpoint holds the handles' tensors
+        # Guarded programs (ADR-124): on_guards() is called once a program's
+        # last reflop.guard has held; _released counts the handles let go of
+        # by this execute (release_overwritten).
+        self.on_guards = None
+        self._released = 0
         self._bound: dict = {}  # the last bind(): graph input -> handle, and the handles it rebinds
         self._rebound: set = set()
         if cuda_graphs and device.type == "cuda":
@@ -791,13 +796,18 @@ class Executor:
             uninit, wplan = bool(node.op.flags & FLAG_UNINIT), writes.plan(node.op)
             pre, post = PRE.get(node.op.name), POST.get(node.op.name)
             free = tuple(expiring.get(node.index, ()))
+            if node.index == prog.last_guard:
+                post = self._guards_held
             fn = node.op.fn._op if isinstance(node.op.fn, torch._ops.OpOverload) else node.op.fn
             fn = KERNELS.get(node.op.name, fn)
             # propagate_range sets ranges on integer outputs only (set_range),
             # so a float view or reshape has nothing to propagate.
             ranged = node.op.name in RANGE_SOURCES and any(o[1] in validators.INT_DTYPES for o in outs)
             don = None
-            if not (native or uninit or ranged) and wplan is None and pre is None and post is None:
+            # Up to the last guard, nothing may write a buffer the session
+            # can still see: if a guard fails, the session stays as it was.
+            if (not (native or uninit or ranged) and wplan is None and pre is None and post is None
+                    and node.index > prog.last_guard):
                 if node.op.id in INPLACE and peers is None:
                     peers = _alias_classes(prog, slot)
                 don = _donation(node, prog, outputs, peers, outs, slot) if peers is not None else None
@@ -847,7 +857,11 @@ class Executor:
         env, scalars = self.bind(prog, ex, nslots)
         if prog.rechecks:
             meta.recheck_scalars(prog, scalars)
-        released = self.release_overwritten() if self._rebound else 0
+        # A guarded program lets go of them once its last guard has held
+        # (_guards_held), so a failed guard loses nothing.
+        self._released = 0
+        if self._rebound and prog.last_guard < 0:
+            self._released = self.release_overwritten()
         try:
             # A timed execute (ADR-072) measures the plan itself, never a graph.
             if self.graphs is not None and not ex.timed:
@@ -856,6 +870,7 @@ class Executor:
                     return res
             return self.run_plan(prog, ex, env, scalars)
         except ReflopError as e:
+            released = self._released
             if released and self.handles.released:
                 n = len(self.handles.lose_released())
                 e.message = (f"{e.message}; {n} stored tensor(s) it was replacing are lost: load them from a "
@@ -863,8 +878,16 @@ class Executor:
                 e.args = (e.message,)
             raise
         finally:
-            if released:
+            if self._released:
                 self.handles.lose_released()  # anything a commit did not give back (none after a commit)
+            self._released = 0
+
+    def _guards_held(self, node, pos, kw, flat) -> None:
+        """The post hook of a program's last reflop.guard (ADR-124)."""
+        if self._rebound:
+            self._released = self.release_overwritten()
+        if self.on_guards is not None:
+            self.on_guards()
 
     def release_overwritten(self) -> int:
         """Let go, before the program runs, of the tensors of handles this

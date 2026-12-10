@@ -4,8 +4,10 @@ Can `reflop.capture` cover the steps it refuses today, those whose Python reads 
 from batch to batch, without giving up the guarantee that a replay gives the eager result?
 
 Status: baseline measured and spike X7 done (2026-12-10), see [FINDINGS.md](FINDINGS.md): gates X7-1 to X7-4 pass.
-Decisions 1, 2 and 5-7 taken (section 6). Nothing in the product is built. Working name of the API under study:
-`reflop.gcapture`.
+Decisions 1, 2 and 5-9 taken (section 6). Built in the product as `reflop.gcapture` (2026-12-11, ADR-124): C1 and
+C2 with guards anywhere before the first write, random op and client op (decision 6), the pipelined protocol with a
+server fence (decisions 5 and 8), and no CUDA graphs for guarded programs (decision 9). C3 and guarded CUDA graphs
+are not built.
 
 This topic merges two items that were planned apart: R10 (guarded capture, `research/network-latency/PLAN.md`)
 and E8 (a capture cache keyed by shape, `PERFORMANCE.md`, roadmap). They share the client code (`capture.py`), the
@@ -158,6 +160,20 @@ Taken by the user on 2026-12-10, after spike X7:
    to the first part of the program (GradScaler eager) was the alternative.
 7. **`.grad` is rebound on each replay**, so a step's kept tensors always show the plan that ran last. Documenting
    the stale `.grad` was the alternative.
+
+Taken by the user on 2026-12-11, while building the product:
+
+8. **What may run behind an unconfirmed guarded replay: only gcapture replays and fresh uploads, and the worker
+   says early that the guards held.** Any other device work (recording an op, a read, another step's replay, a
+   checkpoint, a seed) first waits until every guarded replay in flight has passed its guards. If one has failed,
+   the client acknowledges the fence, runs that call eagerly, and issues the calls queued behind it again, each
+   rebuilt from the client's state. Once the last guard holds, the worker sends a `GuardsPassed` frame on the
+   execute's stream, so a wait costs the round trip plus the program up to its last guard. Journaling and resending
+   every request was the alternative. It is not correct in general: device work recorded after call N reads state
+   that the eager rerun of N then changes.
+9. **CUDA graphs: a guarded program is never recorded in v1.** A guard reads a device value, so it cannot sit
+   inside a graph. Recording segments, or only the part after the last guard, comes next, on a branch from `main`
+   once gcapture has merged.
 
 Still open:
 
