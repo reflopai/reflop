@@ -560,7 +560,7 @@ Every stage fails closed with a structured error code. No device allocation happ
 - Executes under `torch.no_grad()`. Autograd happened on the client side: backward ops arrive as ordinary nodes.
 - RNG: one `torch.Generator` per session and device. The seed is client-settable for reproducibility; otherwise it is server-random. `RNG` ops consume it in graph order.
 - Numerics: server defaults (e.g. TF32 on/off, deterministic algorithms) are reported in capabilities. The client may request changes within an allowlist.
-- **Buffer donation:** when an output spec says "rebind handle H" and the graph input bound to H has no other use after the producing node, the server may execute the `FUNC` op in place on H's buffer. This is a server-internal optimization and never changes semantics.
+- **Buffer donation (ADR-120):** when a node reads a value for the last time and nothing else can see its memory (for a graph input: its handle is rebound by this execute, held by no other handle and bound to no other input, and no checkpoint is being written), the server may run the op's in-place twin (`inplace: true` in `opset.yaml`) on that value's buffer. Floating-point and complex tensors only. Results are those of the functional op; an execute that fails after such a write drops the handles it wrote and says so.
 - Data-dependent shape (`DDS`) ops: the graph is split at the `DDS` node. The prefix executes, the server returns the result shape (and only the shape, unless the client asks for values), and the client continues tracing with the now-static shape.
 
 ### 9.4 Worker sandbox (I5)

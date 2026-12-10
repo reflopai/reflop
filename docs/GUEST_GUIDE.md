@@ -342,10 +342,19 @@ request still running, so nothing is in flight once it returns or raises.
   not depend on the failed request. The server answers in order, so by the
   time a value arrives every earlier failure is known; a value is never
   handed back while one is pending.
-- The failed request changed nothing on the server: tensors it would have
-  written keep their values from before it. After you catch the error (for
-  example an out-of-memory error you recover from by shrinking the batch),
-  the session works as usual.
+- The failed request committed nothing: tensors it would have stored or
+  replaced keep their values from before it. The exception is a tensor it
+  was updating in place, such as a weight or an optimizer state in
+  `opt.step()`: to save GPU memory the server writes the new value into the
+  old one's memory when nothing else reads it (buffer donation), so a
+  request that fails after that write leaves the tensor neither old nor
+  new. The server then drops it and the error says how many tensors were
+  lost; using one raises an error that says it is lost. Native PyTorch
+  leaves such a tensor half-updated without telling you. Load the tensors
+  from a saved state (`reflop.load`, see [Saving state](#saving-state)) or
+  create them again. After any other failed request (for
+  example an out-of-memory error in the forward pass, which you recover from
+  by shrinking the batch), the session works as usual.
 - Each error is raised once. `print(t)` and `repr(t)` never raise (debuggers
   and tracebacks call them); they show `<unavailable: ...>` with the error,
   and the next read still raises it.
@@ -692,8 +701,11 @@ The [LLM fine-tuning study](../benchmark/llm-lora/README.md) does the same for
 LoRA on Qwen2.5 (batch 4 × 512 tokens, loss read every step, transformers'
 packed-sequence check replaced as in [Round trips](#round-trips)). Captured,
 Qwen2.5-1.5B kept 82% of native speed at a 5 ms round trip and 73% at 100 ms;
-eager, about 40–45%. Larger models fit a 12 GB GPU only at smaller batches,
-and reFLOP needs more GPU memory than native PyTorch for full fine-tuning.
+eager, about 40–45%. Larger models fit a 12 GB GPU only at smaller batches.
+Full fine-tuning of Qwen2.5-0.5B needs 7.8 GB at batch 2 on reFLOP and 7.0 GB
+natively: an update writes its tensor's own memory when nothing else reads it
+(buffer donation, ADR-120), so an optimizer step no longer holds the weights
+and their AdamW state twice.
 
 ### Round trip and where the time goes
 

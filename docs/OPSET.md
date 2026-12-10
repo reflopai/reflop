@@ -2,615 +2,615 @@
 
 # reFLOP opset v1
 
-Pinned PyTorch: 2.15.0. 596 operators. Flags are explained in [PLAN.md §8.3](PLAN.md#83-security-flags).
+Pinned PyTorch: 2.15.0. 596 operators. Flags are explained in [PLAN.md §8.3](PLAN.md#83-security-flags). "In place" marks the ops the worker may run in place on a buffer it owns (buffer donation, ADR-120); Guests always send the functional op.
 
 ## Tier 0: Core ATen (193)
 
-| id | operator | flags | validator | capability |
-|---:|---|---|---|---|
-| 1 | `aten.abs.default` |  |  |  |
-| 2 | `aten.acos.default` |  |  |  |
-| 3 | `aten.acosh.default` |  |  |  |
-| 4 | `aten.asin.default` |  |  |  |
-| 5 | `aten.asinh.default` |  |  |  |
-| 6 | `aten.atan.default` |  |  |  |
-| 7 | `aten.atanh.default` |  |  |  |
-| 8 | `aten.ceil.default` |  |  |  |
-| 9 | `aten.cos.default` |  |  |  |
-| 10 | `aten.cosh.default` |  |  |  |
-| 11 | `aten.erf.default` |  |  |  |
-| 12 | `aten.exp.default` |  |  |  |
-| 13 | `aten.expm1.default` |  |  |  |
-| 14 | `aten.floor.default` |  |  |  |
-| 15 | `aten.log.default` |  |  |  |
-| 16 | `aten.log10.default` |  |  |  |
-| 17 | `aten.log1p.default` |  |  |  |
-| 18 | `aten.log2.default` |  |  |  |
-| 19 | `aten.neg.default` |  |  |  |
-| 20 | `aten.reciprocal.default` |  |  |  |
-| 21 | `aten.round.default` |  |  |  |
-| 22 | `aten.rsqrt.default` |  |  |  |
-| 23 | `aten.sign.default` |  |  |  |
-| 24 | `aten.sin.default` |  |  |  |
-| 25 | `aten.sinh.default` |  |  |  |
-| 26 | `aten.sqrt.default` |  |  |  |
-| 27 | `aten.tan.default` |  |  |  |
-| 28 | `aten.tanh.default` |  |  |  |
-| 29 | `aten.trunc.default` |  |  |  |
-| 30 | `aten.sigmoid.default` |  |  |  |
-| 31 | `aten.add.Scalar` |  |  |  |
-| 32 | `aten.add.Tensor` |  |  |  |
-| 33 | `aten.sub.Scalar` |  |  |  |
-| 34 | `aten.sub.Tensor` |  |  |  |
-| 35 | `aten.mul.Scalar` |  |  |  |
-| 36 | `aten.mul.Tensor` |  |  |  |
-| 37 | `aten.div.Scalar` |  |  |  |
-| 38 | `aten.div.Tensor` |  |  |  |
-| 39 | `aten.pow.Scalar` |  |  |  |
-| 40 | `aten.pow.Tensor_Scalar` |  |  |  |
-| 41 | `aten.pow.Tensor_Tensor` |  |  |  |
-| 42 | `aten.atan2.default` |  |  |  |
-| 43 | `aten.maximum.default` |  |  |  |
-| 44 | `aten.minimum.default` |  |  |  |
-| 45 | `aten.fmod.Scalar` | RESTRICTED | int_divisor_nonzero |  |
-| 46 | `aten.fmod.Tensor` | RESTRICTED | int_divisor_nonzero |  |
-| 47 | `aten.remainder.Scalar` | RESTRICTED | int_divisor_nonzero |  |
-| 48 | `aten.remainder.Tensor` | RESTRICTED | int_divisor_nonzero |  |
-| 49 | `aten.div.Scalar_mode` | ENUM RESTRICTED | int_divisor_nonzero |  |
-| 50 | `aten.div.Tensor_mode` | ENUM RESTRICTED | int_divisor_nonzero |  |
-| 51 | `aten.atan2.out` | FUNC |  |  |
-| 52 | `aten.eq.Scalar` | FP8 |  |  |
-| 53 | `aten.eq.Tensor` | FP8 |  |  |
-| 54 | `aten.ne.Scalar` | FP8 |  |  |
-| 55 | `aten.ne.Tensor` | FP8 |  |  |
-| 56 | `aten.lt.Scalar` |  |  |  |
-| 57 | `aten.lt.Tensor` |  |  |  |
-| 58 | `aten.le.Scalar` |  |  |  |
-| 59 | `aten.le.Tensor` |  |  |  |
-| 60 | `aten.gt.Scalar` |  |  |  |
-| 61 | `aten.gt.Tensor` |  |  |  |
-| 62 | `aten.ge.Scalar` |  |  |  |
-| 63 | `aten.ge.Tensor` |  |  |  |
-| 64 | `aten.isinf.default` | FP8 |  |  |
-| 65 | `aten.isnan.default` | FP8 |  |  |
-| 66 | `aten.logical_and.default` |  |  |  |
-| 67 | `aten.logical_or.default` |  |  |  |
-| 68 | `aten.logical_xor.default` |  |  |  |
-| 69 | `aten.logical_not.default` |  |  |  |
-| 70 | `aten.bitwise_and.Scalar` |  |  |  |
-| 71 | `aten.bitwise_and.Tensor` |  |  |  |
-| 72 | `aten.bitwise_or.Scalar` |  |  |  |
-| 73 | `aten.bitwise_or.Tensor` |  |  |  |
-| 74 | `aten.bitwise_xor.Scalar` |  |  |  |
-| 75 | `aten.bitwise_xor.Tensor` |  |  |  |
-| 76 | `aten.bitwise_not.default` |  |  |  |
-| 77 | `aten.where.self` | FP8 |  |  |
-| 78 | `aten.clamp.default` |  |  |  |
-| 79 | `aten.clamp.Tensor` |  |  |  |
-| 80 | `aten.relu.default` |  |  |  |
-| 81 | `aten.leaky_relu.default` |  |  |  |
-| 82 | `aten.hardtanh.default` |  |  |  |
-| 83 | `aten.elu.default` |  |  |  |
-| 84 | `aten.gelu.default` | ENUM |  |  |
-| 85 | `aten.sum.dim_IntList` |  |  |  |
-| 86 | `aten.mean.default` |  |  |  |
-| 87 | `aten.mean.dim` |  |  |  |
-| 88 | `aten.prod.default` |  |  |  |
-| 89 | `aten.prod.dim_int` |  |  |  |
-| 90 | `aten.amax.default` |  |  |  |
-| 91 | `aten.amin.default` |  |  |  |
-| 92 | `aten.any.default` |  |  |  |
-| 93 | `aten.any.dim` |  |  |  |
-| 94 | `aten.any.dims` |  |  |  |
-| 95 | `aten.argmax.default` |  |  |  |
-| 96 | `aten.argmin.default` |  |  |  |
-| 97 | `aten.max.dim` |  |  |  |
-| 98 | `aten.min.dim` |  |  |  |
-| 99 | `aten.var.correction` |  |  |  |
-| 100 | `aten.var.dim` |  |  |  |
-| 101 | `aten.cumsum.default` |  |  |  |
-| 102 | `aten.sort.default` |  |  |  |
-| 103 | `aten.topk.default` |  |  |  |
-| 104 | `aten.mm.default` |  |  |  |
-| 105 | `aten.addmm.default` |  |  |  |
-| 106 | `aten.bmm.default` |  |  |  |
-| 107 | `aten.convolution.default` |  |  |  |
-| 108 | `aten.convolution_backward.default` |  |  |  |
-| 109 | `aten.native_layer_norm.default` |  |  |  |
-| 110 | `aten.native_layer_norm_backward.default` |  |  |  |
-| 111 | `aten.native_group_norm.default` |  |  |  |
-| 112 | `aten.native_group_norm_backward.default` |  |  |  |
-| 113 | `aten._native_batch_norm_legit.no_stats` |  |  |  |
-| 114 | `aten._native_batch_norm_legit_no_training.default` |  |  |  |
-| 115 | `aten._native_batch_norm_legit.default` | FUNC |  |  |
-| 116 | `aten._softmax.default` |  |  |  |
-| 117 | `aten._log_softmax.default` |  |  |  |
-| 118 | `aten.native_dropout.default` | RNG |  |  |
-| 119 | `aten.rand.default` | RNG ALLOC | alloc |  |
-| 120 | `aten.randn.default` | RNG ALLOC | alloc |  |
-| 121 | `aten.randperm.default` | RNG ALLOC | alloc |  |
-| 122 | `aten.avg_pool1d.default` |  |  |  |
-| 123 | `aten.avg_pool2d.default` |  |  |  |
-| 124 | `aten.avg_pool2d_backward.default` |  |  |  |
-| 125 | `aten.avg_pool3d.default` |  |  |  |
-| 126 | `aten.adaptive_avg_pool1d.default` |  |  |  |
-| 127 | `aten._adaptive_avg_pool2d.default` |  |  |  |
-| 128 | `aten._adaptive_avg_pool2d_backward.default` |  |  |  |
-| 129 | `aten._adaptive_avg_pool3d.default` |  |  |  |
-| 130 | `aten.max_pool2d_with_indices.default` |  |  |  |
-| 131 | `aten.max_pool3d_with_indices.default` |  |  |  |
-| 132 | `aten.max_pool2d_with_indices_backward.default` | IDX | pool_indices |  |
-| 133 | `aten.constant_pad_nd.default` | ALLOC FP8 | alloc |  |
-| 134 | `aten.reflection_pad1d.default` | ALLOC | alloc |  |
-| 135 | `aten.reflection_pad2d.default` | ALLOC | alloc |  |
-| 136 | `aten.reflection_pad3d.default` | ALLOC | alloc |  |
-| 137 | `aten.replication_pad2d.default` | ALLOC | alloc |  |
-| 138 | `aten.replication_pad3d.default` | ALLOC | alloc |  |
-| 139 | `aten.upsample_bilinear2d.vec` | ALLOC | alloc |  |
-| 140 | `aten.upsample_nearest2d.vec` | ALLOC | alloc |  |
-| 141 | `aten.col2im.default` | ALLOC | alloc |  |
-| 142 | `aten.grid_sampler_2d.default` | ALLOC | alloc |  |
-| 143 | `aten.index.Tensor` | IDX FP8 | advanced_index |  |
-| 144 | `aten.index_put.default` | IDX FP8 | advanced_index |  |
-| 145 | `aten.index_select.default` | IDX FP8 | dim_index |  |
-| 146 | `aten.gather.default` | IDX FP8 | dim_index |  |
-| 147 | `aten.scatter.src` | IDX FP8 | dim_index |  |
-| 148 | `aten.scatter.value` | IDX FP8 | dim_index |  |
-| 149 | `aten.scatter_add.default` | IDX | dim_index |  |
-| 150 | `aten.scatter_reduce.two` | IDX ENUM | dim_index |  |
-| 151 | `aten.embedding.default` | IDX FP8 | embedding |  |
-| 152 | `aten.embedding_dense_backward.default` | IDX | embedding_backward |  |
-| 153 | `aten._embedding_bag.default` | IDX RESTRICTED | embedding_bag |  |
-| 154 | `aten.masked_scatter.default` | RESTRICTED | masked_scatter |  |
-| 155 | `aten.select.int` | FP8 |  |  |
-| 156 | `aten.select_scatter.default` | FP8 |  |  |
-| 157 | `aten.slice.Tensor` | FP8 |  |  |
-| 158 | `aten.slice_scatter.default` | FP8 |  |  |
-| 159 | `aten.nonzero.default` | DDS CLIENT |  |  |
-| 160 | `aten.view.default` | FP8 |  |  |
-| 161 | `aten.expand.default` | FP8 |  |  |
-| 162 | `aten.permute.default` | FP8 |  |  |
-| 163 | `aten.squeeze.dim` | FP8 |  |  |
-| 164 | `aten.squeeze.dims` | FP8 |  |  |
-| 165 | `aten.unsqueeze.default` | FP8 |  |  |
-| 166 | `aten.diagonal.default` | FP8 |  |  |
-| 167 | `aten.alias.default` | FP8 |  |  |
-| 168 | `aten.split_with_sizes.default` | FP8 |  |  |
-| 169 | `aten.cat.default` | FP8 |  |  |
-| 170 | `aten.flip.default` | FP8 |  |  |
-| 171 | `aten.clone.default` | FP8 |  |  |
-| 172 | `aten.repeat.default` | ALLOC FP8 | alloc |  |
-| 173 | `aten.as_strided.default` | RESTRICTED FP8 | as_strided |  |
-| 174 | `aten.full.default` | ALLOC FP8 | alloc |  |
-| 175 | `aten.full_like.default` | ALLOC FP8 | alloc |  |
-| 176 | `aten.scalar_tensor.default` | ALLOC FP8 | alloc |  |
-| 177 | `aten.arange.start_step` | ALLOC | alloc |  |
-| 178 | `aten.fill.Scalar` | ALLOC FP8 | alloc |  |
-| 179 | `aten.empty.memory_format` | UNINIT ALLOC FP8 | alloc |  |
-| 180 | `aten.empty_strided.default` | UNINIT ALLOC RESTRICTED FP8 | empty_strided |  |
-| 181 | `aten._to_copy.default` | RESTRICTED FP8 | to_copy |  |
-| 182 | `aten.copy.default` | RESTRICTED FP8 | to_copy |  |
-| 183 | `aten._cdist_forward.default` | RESTRICTED | cdist |  |
-| 184 | `aten._pdist_forward.default` | RESTRICTED | cdist |  |
-| 185 | `aten._fft_r2c.default` |  |  | complex |
-| 186 | `aten._fft_c2r.default` |  |  | complex |
-| 187 | `aten.sym_size.int` | CLIENT |  |  |
-| 188 | `aten.sym_stride.int` | CLIENT |  |  |
-| 189 | `aten.sym_numel.default` | CLIENT |  |  |
-| 190 | `aten.sym_storage_offset.default` | CLIENT |  |  |
-| 191 | `aten.sym_is_contiguous.default` | CLIENT |  |  |
-| 192 | `aten._local_scalar_dense.default` | CLIENT |  |  |
-| 193 | `aten.resize_.default` | BANNED |  |  |
+| id | operator | flags | validator | capability | in place |
+|---:|---|---|---|---|---|
+| 1 | `aten.abs.default` |  |  |  | yes |
+| 2 | `aten.acos.default` |  |  |  | yes |
+| 3 | `aten.acosh.default` |  |  |  | yes |
+| 4 | `aten.asin.default` |  |  |  | yes |
+| 5 | `aten.asinh.default` |  |  |  | yes |
+| 6 | `aten.atan.default` |  |  |  | yes |
+| 7 | `aten.atanh.default` |  |  |  | yes |
+| 8 | `aten.ceil.default` |  |  |  | yes |
+| 9 | `aten.cos.default` |  |  |  | yes |
+| 10 | `aten.cosh.default` |  |  |  | yes |
+| 11 | `aten.erf.default` |  |  |  | yes |
+| 12 | `aten.exp.default` |  |  |  | yes |
+| 13 | `aten.expm1.default` |  |  |  | yes |
+| 14 | `aten.floor.default` |  |  |  | yes |
+| 15 | `aten.log.default` |  |  |  | yes |
+| 16 | `aten.log10.default` |  |  |  | yes |
+| 17 | `aten.log1p.default` |  |  |  | yes |
+| 18 | `aten.log2.default` |  |  |  | yes |
+| 19 | `aten.neg.default` |  |  |  | yes |
+| 20 | `aten.reciprocal.default` |  |  |  | yes |
+| 21 | `aten.round.default` |  |  |  | yes |
+| 22 | `aten.rsqrt.default` |  |  |  | yes |
+| 23 | `aten.sign.default` |  |  |  | yes |
+| 24 | `aten.sin.default` |  |  |  | yes |
+| 25 | `aten.sinh.default` |  |  |  | yes |
+| 26 | `aten.sqrt.default` |  |  |  | yes |
+| 27 | `aten.tan.default` |  |  |  | yes |
+| 28 | `aten.tanh.default` |  |  |  | yes |
+| 29 | `aten.trunc.default` |  |  |  | yes |
+| 30 | `aten.sigmoid.default` |  |  |  | yes |
+| 31 | `aten.add.Scalar` |  |  |  | yes |
+| 32 | `aten.add.Tensor` |  |  |  | yes |
+| 33 | `aten.sub.Scalar` |  |  |  | yes |
+| 34 | `aten.sub.Tensor` |  |  |  | yes |
+| 35 | `aten.mul.Scalar` |  |  |  | yes |
+| 36 | `aten.mul.Tensor` |  |  |  | yes |
+| 37 | `aten.div.Scalar` |  |  |  | yes |
+| 38 | `aten.div.Tensor` |  |  |  | yes |
+| 39 | `aten.pow.Scalar` |  |  |  |  |
+| 40 | `aten.pow.Tensor_Scalar` |  |  |  |  |
+| 41 | `aten.pow.Tensor_Tensor` |  |  |  |  |
+| 42 | `aten.atan2.default` |  |  |  | yes |
+| 43 | `aten.maximum.default` |  |  |  |  |
+| 44 | `aten.minimum.default` |  |  |  |  |
+| 45 | `aten.fmod.Scalar` | RESTRICTED | int_divisor_nonzero |  | yes |
+| 46 | `aten.fmod.Tensor` | RESTRICTED | int_divisor_nonzero |  | yes |
+| 47 | `aten.remainder.Scalar` | RESTRICTED | int_divisor_nonzero |  | yes |
+| 48 | `aten.remainder.Tensor` | RESTRICTED | int_divisor_nonzero |  | yes |
+| 49 | `aten.div.Scalar_mode` | ENUM RESTRICTED | int_divisor_nonzero |  |  |
+| 50 | `aten.div.Tensor_mode` | ENUM RESTRICTED | int_divisor_nonzero |  |  |
+| 51 | `aten.atan2.out` | FUNC |  |  |  |
+| 52 | `aten.eq.Scalar` | FP8 |  |  |  |
+| 53 | `aten.eq.Tensor` | FP8 |  |  |  |
+| 54 | `aten.ne.Scalar` | FP8 |  |  |  |
+| 55 | `aten.ne.Tensor` | FP8 |  |  |  |
+| 56 | `aten.lt.Scalar` |  |  |  |  |
+| 57 | `aten.lt.Tensor` |  |  |  |  |
+| 58 | `aten.le.Scalar` |  |  |  |  |
+| 59 | `aten.le.Tensor` |  |  |  |  |
+| 60 | `aten.gt.Scalar` |  |  |  |  |
+| 61 | `aten.gt.Tensor` |  |  |  |  |
+| 62 | `aten.ge.Scalar` |  |  |  |  |
+| 63 | `aten.ge.Tensor` |  |  |  |  |
+| 64 | `aten.isinf.default` | FP8 |  |  |  |
+| 65 | `aten.isnan.default` | FP8 |  |  |  |
+| 66 | `aten.logical_and.default` |  |  |  |  |
+| 67 | `aten.logical_or.default` |  |  |  |  |
+| 68 | `aten.logical_xor.default` |  |  |  |  |
+| 69 | `aten.logical_not.default` |  |  |  |  |
+| 70 | `aten.bitwise_and.Scalar` |  |  |  |  |
+| 71 | `aten.bitwise_and.Tensor` |  |  |  |  |
+| 72 | `aten.bitwise_or.Scalar` |  |  |  |  |
+| 73 | `aten.bitwise_or.Tensor` |  |  |  |  |
+| 74 | `aten.bitwise_xor.Scalar` |  |  |  |  |
+| 75 | `aten.bitwise_xor.Tensor` |  |  |  |  |
+| 76 | `aten.bitwise_not.default` |  |  |  |  |
+| 77 | `aten.where.self` | FP8 |  |  |  |
+| 78 | `aten.clamp.default` |  |  |  | yes |
+| 79 | `aten.clamp.Tensor` |  |  |  | yes |
+| 80 | `aten.relu.default` |  |  |  | yes |
+| 81 | `aten.leaky_relu.default` |  |  |  | yes |
+| 82 | `aten.hardtanh.default` |  |  |  | yes |
+| 83 | `aten.elu.default` |  |  |  | yes |
+| 84 | `aten.gelu.default` | ENUM |  |  |  |
+| 85 | `aten.sum.dim_IntList` |  |  |  |  |
+| 86 | `aten.mean.default` |  |  |  |  |
+| 87 | `aten.mean.dim` |  |  |  |  |
+| 88 | `aten.prod.default` |  |  |  |  |
+| 89 | `aten.prod.dim_int` |  |  |  |  |
+| 90 | `aten.amax.default` |  |  |  |  |
+| 91 | `aten.amin.default` |  |  |  |  |
+| 92 | `aten.any.default` |  |  |  |  |
+| 93 | `aten.any.dim` |  |  |  |  |
+| 94 | `aten.any.dims` |  |  |  |  |
+| 95 | `aten.argmax.default` |  |  |  |  |
+| 96 | `aten.argmin.default` |  |  |  |  |
+| 97 | `aten.max.dim` |  |  |  |  |
+| 98 | `aten.min.dim` |  |  |  |  |
+| 99 | `aten.var.correction` |  |  |  |  |
+| 100 | `aten.var.dim` |  |  |  |  |
+| 101 | `aten.cumsum.default` |  |  |  |  |
+| 102 | `aten.sort.default` |  |  |  |  |
+| 103 | `aten.topk.default` |  |  |  |  |
+| 104 | `aten.mm.default` |  |  |  |  |
+| 105 | `aten.addmm.default` |  |  |  |  |
+| 106 | `aten.bmm.default` |  |  |  |  |
+| 107 | `aten.convolution.default` |  |  |  |  |
+| 108 | `aten.convolution_backward.default` |  |  |  |  |
+| 109 | `aten.native_layer_norm.default` |  |  |  |  |
+| 110 | `aten.native_layer_norm_backward.default` |  |  |  |  |
+| 111 | `aten.native_group_norm.default` |  |  |  |  |
+| 112 | `aten.native_group_norm_backward.default` |  |  |  |  |
+| 113 | `aten._native_batch_norm_legit.no_stats` |  |  |  |  |
+| 114 | `aten._native_batch_norm_legit_no_training.default` |  |  |  |  |
+| 115 | `aten._native_batch_norm_legit.default` | FUNC |  |  |  |
+| 116 | `aten._softmax.default` |  |  |  |  |
+| 117 | `aten._log_softmax.default` |  |  |  |  |
+| 118 | `aten.native_dropout.default` | RNG |  |  |  |
+| 119 | `aten.rand.default` | RNG ALLOC | alloc |  |  |
+| 120 | `aten.randn.default` | RNG ALLOC | alloc |  |  |
+| 121 | `aten.randperm.default` | RNG ALLOC | alloc |  |  |
+| 122 | `aten.avg_pool1d.default` |  |  |  |  |
+| 123 | `aten.avg_pool2d.default` |  |  |  |  |
+| 124 | `aten.avg_pool2d_backward.default` |  |  |  |  |
+| 125 | `aten.avg_pool3d.default` |  |  |  |  |
+| 126 | `aten.adaptive_avg_pool1d.default` |  |  |  |  |
+| 127 | `aten._adaptive_avg_pool2d.default` |  |  |  |  |
+| 128 | `aten._adaptive_avg_pool2d_backward.default` |  |  |  |  |
+| 129 | `aten._adaptive_avg_pool3d.default` |  |  |  |  |
+| 130 | `aten.max_pool2d_with_indices.default` |  |  |  |  |
+| 131 | `aten.max_pool3d_with_indices.default` |  |  |  |  |
+| 132 | `aten.max_pool2d_with_indices_backward.default` | IDX | pool_indices |  |  |
+| 133 | `aten.constant_pad_nd.default` | ALLOC FP8 | alloc |  |  |
+| 134 | `aten.reflection_pad1d.default` | ALLOC | alloc |  |  |
+| 135 | `aten.reflection_pad2d.default` | ALLOC | alloc |  |  |
+| 136 | `aten.reflection_pad3d.default` | ALLOC | alloc |  |  |
+| 137 | `aten.replication_pad2d.default` | ALLOC | alloc |  |  |
+| 138 | `aten.replication_pad3d.default` | ALLOC | alloc |  |  |
+| 139 | `aten.upsample_bilinear2d.vec` | ALLOC | alloc |  |  |
+| 140 | `aten.upsample_nearest2d.vec` | ALLOC | alloc |  |  |
+| 141 | `aten.col2im.default` | ALLOC | alloc |  |  |
+| 142 | `aten.grid_sampler_2d.default` | ALLOC | alloc |  |  |
+| 143 | `aten.index.Tensor` | IDX FP8 | advanced_index |  |  |
+| 144 | `aten.index_put.default` | IDX FP8 | advanced_index |  |  |
+| 145 | `aten.index_select.default` | IDX FP8 | dim_index |  |  |
+| 146 | `aten.gather.default` | IDX FP8 | dim_index |  |  |
+| 147 | `aten.scatter.src` | IDX FP8 | dim_index |  |  |
+| 148 | `aten.scatter.value` | IDX FP8 | dim_index |  |  |
+| 149 | `aten.scatter_add.default` | IDX | dim_index |  |  |
+| 150 | `aten.scatter_reduce.two` | IDX ENUM | dim_index |  |  |
+| 151 | `aten.embedding.default` | IDX FP8 | embedding |  |  |
+| 152 | `aten.embedding_dense_backward.default` | IDX | embedding_backward |  |  |
+| 153 | `aten._embedding_bag.default` | IDX RESTRICTED | embedding_bag |  |  |
+| 154 | `aten.masked_scatter.default` | RESTRICTED | masked_scatter |  |  |
+| 155 | `aten.select.int` | FP8 |  |  |  |
+| 156 | `aten.select_scatter.default` | FP8 |  |  |  |
+| 157 | `aten.slice.Tensor` | FP8 |  |  |  |
+| 158 | `aten.slice_scatter.default` | FP8 |  |  |  |
+| 159 | `aten.nonzero.default` | DDS CLIENT |  |  |  |
+| 160 | `aten.view.default` | FP8 |  |  |  |
+| 161 | `aten.expand.default` | FP8 |  |  |  |
+| 162 | `aten.permute.default` | FP8 |  |  |  |
+| 163 | `aten.squeeze.dim` | FP8 |  |  |  |
+| 164 | `aten.squeeze.dims` | FP8 |  |  |  |
+| 165 | `aten.unsqueeze.default` | FP8 |  |  |  |
+| 166 | `aten.diagonal.default` | FP8 |  |  |  |
+| 167 | `aten.alias.default` | FP8 |  |  |  |
+| 168 | `aten.split_with_sizes.default` | FP8 |  |  |  |
+| 169 | `aten.cat.default` | FP8 |  |  |  |
+| 170 | `aten.flip.default` | FP8 |  |  |  |
+| 171 | `aten.clone.default` | FP8 |  |  |  |
+| 172 | `aten.repeat.default` | ALLOC FP8 | alloc |  |  |
+| 173 | `aten.as_strided.default` | RESTRICTED FP8 | as_strided |  |  |
+| 174 | `aten.full.default` | ALLOC FP8 | alloc |  |  |
+| 175 | `aten.full_like.default` | ALLOC FP8 | alloc |  |  |
+| 176 | `aten.scalar_tensor.default` | ALLOC FP8 | alloc |  |  |
+| 177 | `aten.arange.start_step` | ALLOC | alloc |  |  |
+| 178 | `aten.fill.Scalar` | ALLOC FP8 | alloc |  |  |
+| 179 | `aten.empty.memory_format` | UNINIT ALLOC FP8 | alloc |  |  |
+| 180 | `aten.empty_strided.default` | UNINIT ALLOC RESTRICTED FP8 | empty_strided |  |  |
+| 181 | `aten._to_copy.default` | RESTRICTED FP8 | to_copy |  |  |
+| 182 | `aten.copy.default` | RESTRICTED FP8 | to_copy |  | yes |
+| 183 | `aten._cdist_forward.default` | RESTRICTED | cdist |  |  |
+| 184 | `aten._pdist_forward.default` | RESTRICTED | cdist |  |  |
+| 185 | `aten._fft_r2c.default` |  |  | complex |  |
+| 186 | `aten._fft_c2r.default` |  |  | complex |  |
+| 187 | `aten.sym_size.int` | CLIENT |  |  |  |
+| 188 | `aten.sym_stride.int` | CLIENT |  |  |  |
+| 189 | `aten.sym_numel.default` | CLIENT |  |  |  |
+| 190 | `aten.sym_storage_offset.default` | CLIENT |  |  |  |
+| 191 | `aten.sym_is_contiguous.default` | CLIENT |  |  |  |
+| 192 | `aten._local_scalar_dense.default` | CLIENT |  |  |  |
+| 193 | `aten.resize_.default` | BANNED |  |  |  |
 
 ## Tier 1: performance and training extensions (362)
 
-| id | operator | flags | validator | capability |
-|---:|---|---|---|---|
-| 194 | `aten.threshold_backward.default` |  |  |  |
-| 195 | `aten.sigmoid_backward.default` |  |  |  |
-| 196 | `aten.tanh_backward.default` |  |  |  |
-| 197 | `aten.elu_backward.default` |  |  |  |
-| 198 | `aten.leaky_relu_backward.default` |  |  |  |
-| 199 | `aten.hardtanh_backward.default` |  |  |  |
-| 200 | `aten.silu.default` |  |  |  |
-| 201 | `aten.silu_backward.default` |  |  |  |
-| 202 | `aten.hardswish.default` |  |  |  |
-| 203 | `aten.hardswish_backward.default` |  |  |  |
-| 204 | `aten.hardsigmoid.default` |  |  |  |
-| 205 | `aten.hardsigmoid_backward.default` |  |  |  |
-| 206 | `aten.softplus.default` |  |  |  |
-| 207 | `aten.softplus_backward.default` |  |  |  |
-| 208 | `aten.mish.default` |  |  |  |
-| 209 | `aten.mish_backward.default` |  |  |  |
-| 210 | `aten.log_sigmoid_forward.default` |  |  |  |
-| 211 | `aten.log_sigmoid_backward.default` |  |  |  |
-| 212 | `aten._prelu_kernel.default` |  |  |  |
-| 213 | `aten._prelu_kernel_backward.default` |  |  |  |
-| 214 | `aten.glu.default` |  |  |  |
-| 215 | `aten.glu_backward.default` |  |  |  |
-| 216 | `aten.threshold.default` |  |  |  |
-| 217 | `aten.gelu_backward.default` | ENUM |  |  |
-| 218 | `aten._softmax_backward_data.default` |  |  |  |
-| 219 | `aten._log_softmax_backward_data.default` |  |  |  |
-| 220 | `aten.logsumexp.default` |  |  |  |
-| 221 | `aten.native_batch_norm_backward.default` |  |  |  |
-| 222 | `aten._native_batch_norm_legit_functional.default` |  |  |  |
-| 223 | `aten._fused_rms_norm.default` |  |  |  |
-| 224 | `aten._fused_rms_norm_backward.default` |  |  |  |
-| 225 | `aten._weight_norm_interface.default` |  |  |  |
-| 226 | `aten._weight_norm_interface_backward.default` |  |  |  |
-| 227 | `aten.native_batch_norm.default` |  |  |  |
-| 228 | `aten._scaled_dot_product_flash_attention.default` | BANNED |  |  |
-| 229 | `aten._scaled_dot_product_flash_attention_backward.default` | BANNED |  |  |
-| 230 | `aten._scaled_dot_product_efficient_attention.default` | BANNED |  |  |
-| 231 | `aten._scaled_dot_product_efficient_attention_backward.default` | BANNED |  |  |
-| 232 | `aten._scaled_dot_product_cudnn_attention.default` | BANNED |  |  |
-| 233 | `aten._scaled_dot_product_cudnn_attention_backward.default` | BANNED |  |  |
-| 234 | `aten._scaled_dot_product_attention_math.default` | RNG RESTRICTED | attention |  |
-| 235 | `aten._scaled_dot_product_flash_attention_for_cpu.default` | RNG RESTRICTED | attention |  |
-| 236 | `aten._scaled_dot_product_flash_attention_for_cpu_backward.default` | RNG RESTRICTED | attention |  |
-| 237 | `aten.nll_loss_forward.default` | IDX | nll_loss |  |
-| 238 | `aten.nll_loss_backward.default` | IDX | nll_loss |  |
-| 239 | `aten.nll_loss2d_forward.default` | IDX | nll_loss |  |
-| 240 | `aten.nll_loss2d_backward.default` | IDX | nll_loss |  |
-| 241 | `aten.mse_loss.default` | RESTRICTED | reduction |  |
-| 242 | `aten.mse_loss_backward.default` | RESTRICTED | reduction |  |
-| 243 | `aten.smooth_l1_loss.default` | RESTRICTED | reduction |  |
-| 244 | `aten.smooth_l1_loss_backward.default` | RESTRICTED | reduction |  |
-| 245 | `aten.huber_loss.default` | RESTRICTED | reduction |  |
-| 246 | `aten.huber_loss_backward.default` | RESTRICTED | reduction |  |
-| 247 | `aten.binary_cross_entropy.default` | RESTRICTED | bce |  |
-| 248 | `aten.binary_cross_entropy_backward.default` | RESTRICTED | reduction |  |
-| 249 | `aten.binary_cross_entropy_with_logits.default` | RESTRICTED | reduction |  |
-| 250 | `aten.soft_margin_loss.default` | RESTRICTED | reduction |  |
-| 251 | `aten.soft_margin_loss_backward.default` | RESTRICTED | reduction |  |
-| 252 | `aten.baddbmm.default` |  |  |  |
-| 253 | `aten.addbmm.default` |  |  |  |
-| 254 | `aten.addmv.default` |  |  |  |
-| 255 | `aten._addmm_activation.default` |  |  |  |
-| 256 | `aten.dot.default` |  |  |  |
-| 257 | `aten.vdot.default` |  |  |  |
-| 258 | `aten.mv.default` |  |  |  |
-| 259 | `aten.outer.default` |  |  |  |
-| 260 | `aten._int_mm.default` | RESTRICTED | int_mm |  |
-| 261 | `aten.avg_pool3d_backward.default` |  |  |  |
-| 262 | `aten._adaptive_avg_pool3d_backward.default` |  |  |  |
-| 263 | `aten.adaptive_max_pool2d.default` |  |  |  |
-| 264 | `aten.adaptive_max_pool3d.default` |  |  |  |
-| 265 | `aten.max_pool3d_with_indices_backward.default` | IDX | pool_indices |  |
-| 266 | `aten.adaptive_max_pool2d_backward.default` | IDX | pool_indices |  |
-| 267 | `aten.adaptive_max_pool3d_backward.default` | IDX | pool_indices |  |
-| 268 | `aten.max_unpool2d.default` | IDX ALLOC | max_unpool |  |
-| 269 | `aten.max_unpool3d.default` | IDX ALLOC | max_unpool |  |
-| 270 | `aten.upsample_nearest1d.vec` | ALLOC | alloc |  |
-| 271 | `aten.upsample_nearest3d.vec` | ALLOC | alloc |  |
-| 272 | `aten._upsample_nearest_exact1d.vec` | ALLOC | alloc |  |
-| 273 | `aten._upsample_nearest_exact2d.vec` | ALLOC | alloc |  |
-| 274 | `aten._upsample_nearest_exact3d.vec` | ALLOC | alloc |  |
-| 275 | `aten.upsample_linear1d.vec` | ALLOC | alloc |  |
-| 276 | `aten.upsample_bicubic2d.vec` | ALLOC | alloc |  |
-| 277 | `aten.upsample_trilinear3d.vec` | ALLOC | alloc |  |
-| 278 | `aten._upsample_bilinear2d_aa.vec` | ALLOC | alloc |  |
-| 279 | `aten.upsample_nearest1d.default` | ALLOC | alloc |  |
-| 280 | `aten.upsample_nearest2d.default` | ALLOC | alloc |  |
-| 281 | `aten.upsample_nearest3d.default` | ALLOC | alloc |  |
-| 282 | `aten._upsample_nearest_exact1d.default` | ALLOC | alloc |  |
-| 283 | `aten._upsample_nearest_exact2d.default` | ALLOC | alloc |  |
-| 284 | `aten._upsample_nearest_exact3d.default` | ALLOC | alloc |  |
-| 285 | `aten.upsample_linear1d.default` | ALLOC | alloc |  |
-| 286 | `aten.upsample_bilinear2d.default` | ALLOC | alloc |  |
-| 287 | `aten.upsample_bicubic2d.default` | ALLOC | alloc |  |
-| 288 | `aten.upsample_trilinear3d.default` | ALLOC | alloc |  |
-| 289 | `aten._upsample_bilinear2d_aa.default` | ALLOC | alloc |  |
-| 290 | `aten.upsample_nearest1d_backward.default` | ALLOC | alloc |  |
-| 291 | `aten.upsample_nearest2d_backward.default` | ALLOC | alloc |  |
-| 292 | `aten.upsample_nearest3d_backward.default` | ALLOC | alloc |  |
-| 293 | `aten._upsample_nearest_exact1d_backward.default` | ALLOC | alloc |  |
-| 294 | `aten._upsample_nearest_exact2d_backward.default` | ALLOC | alloc |  |
-| 295 | `aten._upsample_nearest_exact3d_backward.default` | ALLOC | alloc |  |
-| 296 | `aten.upsample_linear1d_backward.default` | ALLOC | alloc |  |
-| 297 | `aten.upsample_bilinear2d_backward.default` | ALLOC | alloc |  |
-| 298 | `aten.upsample_bicubic2d_backward.default` | ALLOC | alloc |  |
-| 299 | `aten.upsample_trilinear3d_backward.default` | ALLOC | alloc |  |
-| 300 | `aten._upsample_bilinear2d_aa_backward.default` | ALLOC | alloc |  |
-| 301 | `aten.grid_sampler_2d_backward.default` | ALLOC | alloc |  |
-| 302 | `aten.grid_sampler_3d.default` | ALLOC | alloc |  |
-| 303 | `aten.grid_sampler_3d_backward.default` | ALLOC | alloc |  |
-| 304 | `aten.affine_grid_generator.default` | ALLOC | alloc |  |
-| 305 | `aten.im2col.default` | ALLOC | alloc |  |
-| 306 | `aten.pixel_shuffle.default` | ALLOC FP8 | alloc |  |
-| 307 | `aten.pixel_unshuffle.default` | ALLOC FP8 | alloc |  |
-| 308 | `aten.channel_shuffle.default` | ALLOC FP8 | alloc |  |
-| 309 | `aten.roll.default` | ALLOC | alloc |  |
-| 310 | `aten.rot90.default` | ALLOC FP8 | alloc |  |
-| 311 | `aten.index_add.default` | IDX | dim_index |  |
-| 312 | `aten.index_copy.default` | IDX | dim_index |  |
-| 313 | `aten.index_fill.int_Scalar` | IDX | dim_index |  |
-| 314 | `aten.index_fill.int_Tensor` | IDX | dim_index |  |
-| 315 | `aten.masked_fill.Scalar` |  |  |  |
-| 316 | `aten.masked_fill.Tensor` |  |  |  |
-| 317 | `aten.searchsorted.Tensor` | ENUM |  |  |
-| 318 | `aten.bucketize.Tensor` |  |  |  |
-| 319 | `aten.nonzero_static.default` |  |  |  |
-| 320 | `aten.take.default` | IDX | take |  |
-| 321 | `aten._unsafe_index.Tensor` | IDX FP8 | advanced_index |  |
-| 322 | `aten._unsafe_index_put.default` | IDX FP8 | advanced_index |  |
-| 323 | `aten._embedding_bag_backward.default` | IDX RESTRICTED | embedding_bag_backward |  |
-| 324 | `aten._embedding_bag_dense_backward.default` | IDX RESTRICTED | embedding_bag_backward |  |
-| 325 | `aten.embedding_renorm.default` | IDX FUNC | embedding_renorm |  |
-| 326 | `aten.sum.default` |  |  |  |
-| 327 | `aten.nansum.default` |  |  |  |
-| 328 | `aten.std.correction` |  |  |  |
-| 329 | `aten.var_mean.correction` |  |  |  |
-| 330 | `aten.std_mean.correction` |  |  |  |
-| 331 | `aten.cumprod.default` |  |  |  |
-| 332 | `aten.cummax.default` |  |  |  |
-| 333 | `aten.cummin.default` |  |  |  |
-| 334 | `aten.logcumsumexp.default` |  |  |  |
-| 335 | `aten.linalg_vector_norm.default` |  |  |  |
-| 336 | `aten.norm.ScalarOpt_dim` |  |  |  |
-| 337 | `aten.all.default` |  |  |  |
-| 338 | `aten.all.dim` |  |  |  |
-| 339 | `aten.all.dims` |  |  |  |
-| 340 | `aten.aminmax.default` |  |  |  |
-| 341 | `aten.median.dim` |  |  |  |
-| 342 | `aten.nanmedian.dim` |  |  |  |
-| 343 | `aten.mode.default` |  |  |  |
-| 344 | `aten.kthvalue.default` |  |  |  |
-| 345 | `aten.max.default` |  |  |  |
-| 346 | `aten.min.default` |  |  |  |
-| 347 | `aten.median.default` |  |  |  |
-| 348 | `aten.nanmedian.default` |  |  |  |
-| 349 | `aten.clamp_min.default` |  |  |  |
-| 350 | `aten.clamp_max.default` |  |  |  |
-| 351 | `aten.exp2.default` |  |  |  |
-| 352 | `aten.erfc.default` |  |  |  |
-| 353 | `aten.erfinv.default` |  |  |  |
-| 354 | `aten.lgamma.default` |  |  |  |
-| 355 | `aten.digamma.default` |  |  |  |
-| 356 | `aten.polygamma.default` |  |  |  |
-| 357 | `aten.i0.default` |  |  |  |
-| 358 | `aten.special_i0e.default` |  |  |  |
-| 359 | `aten.special_i1.default` |  |  |  |
-| 360 | `aten.special_i1e.default` |  |  |  |
-| 361 | `aten.lerp.Scalar` |  |  |  |
-| 362 | `aten.lerp.Tensor` |  |  |  |
-| 363 | `aten.addcmul.default` |  |  |  |
-| 364 | `aten.addcdiv.default` |  |  |  |
-| 365 | `aten.nan_to_num.default` |  |  |  |
-| 366 | `aten.copysign.Tensor` |  |  |  |
-| 367 | `aten.copysign.Scalar` |  |  |  |
-| 368 | `aten.hypot.default` |  |  |  |
-| 369 | `aten.isfinite.default` | FP8 |  |  |
-| 370 | `aten.signbit.default` |  |  |  |
-| 371 | `aten.fmax.default` |  |  |  |
-| 372 | `aten.fmin.default` |  |  |  |
-| 373 | `aten.xlogy.Tensor` |  |  |  |
-| 374 | `aten.logit.default` |  |  |  |
-| 375 | `aten.frac.default` |  |  |  |
-| 376 | `aten.heaviside.default` |  |  |  |
-| 377 | `aten.sgn.default` |  |  |  |
-| 378 | `aten.deg2rad.default` |  |  |  |
-| 379 | `aten.rad2deg.default` |  |  |  |
-| 380 | `aten.logaddexp.default` |  |  |  |
-| 381 | `aten.logaddexp2.default` |  |  |  |
-| 382 | `aten.isneginf.default` |  |  |  |
-| 383 | `aten.isposinf.default` |  |  |  |
-| 384 | `aten.special_xlog1py.default` |  |  |  |
-| 385 | `aten.special_entr.default` |  |  |  |
-| 386 | `aten.sinc.default` |  |  |  |
-| 387 | `aten.nextafter.default` |  |  |  |
-| 388 | `aten.float_power.Tensor_Scalar` |  |  |  |
-| 389 | `aten.float_power.Tensor_Tensor` |  |  |  |
-| 390 | `aten.float_power.Scalar` |  |  |  |
-| 391 | `aten.square.default` |  |  |  |
-| 392 | `aten.relu6.default` |  |  |  |
-| 393 | `aten.clamp_min.Tensor` |  |  |  |
-| 394 | `aten.clamp_max.Tensor` |  |  |  |
-| 395 | `aten.true_divide.Tensor` |  |  |  |
-| 396 | `aten.positive.default` | FP8 |  |  |
-| 397 | `aten.rsub.Scalar` |  |  |  |
-| 398 | `aten.rsub.Tensor` |  |  |  |
-| 399 | `aten.floor_divide.default` | RESTRICTED | int_divisor_nonzero |  |
-| 400 | `aten.floor_divide.Scalar` | RESTRICTED | int_divisor_nonzero |  |
-| 401 | `aten.bitwise_left_shift.Tensor` | RESTRICTED | shift_amount |  |
-| 402 | `aten.bitwise_right_shift.Tensor` | RESTRICTED | shift_amount |  |
-| 403 | `aten.bitwise_left_shift.Tensor_Scalar` | RESTRICTED | shift_amount |  |
-| 404 | `aten.bitwise_right_shift.Tensor_Scalar` | RESTRICTED | shift_amount |  |
-| 405 | `aten.__lshift__.Scalar` | RESTRICTED | shift_amount |  |
-| 406 | `aten.__rshift__.Scalar` | RESTRICTED | shift_amount |  |
-| 407 | `aten.__lshift__.Tensor` | RESTRICTED | shift_amount |  |
-| 408 | `aten.__rshift__.Tensor` | RESTRICTED | shift_amount |  |
-| 409 | `aten.zeros.default` | ALLOC FP8 | alloc |  |
-| 410 | `aten.ones.default` | ALLOC FP8 | alloc |  |
-| 411 | `aten.zeros_like.default` | ALLOC FP8 | alloc |  |
-| 412 | `aten.ones_like.default` | ALLOC FP8 | alloc |  |
-| 413 | `aten.eye.default` | ALLOC FP8 | alloc |  |
-| 414 | `aten.eye.m` | ALLOC FP8 | alloc |  |
-| 415 | `aten.linspace.default` | ALLOC | alloc |  |
-| 416 | `aten.logspace.default` | ALLOC | alloc |  |
-| 417 | `aten.new_zeros.default` | ALLOC FP8 | alloc |  |
-| 418 | `aten.new_ones.default` | ALLOC FP8 | alloc |  |
-| 419 | `aten.new_full.default` | ALLOC FP8 | alloc |  |
-| 420 | `aten.arange.default` | ALLOC | alloc |  |
-| 421 | `aten.arange.start` | ALLOC | alloc |  |
-| 422 | `aten.empty_like.default` | UNINIT ALLOC FP8 | alloc |  |
-| 423 | `aten.new_empty.default` | UNINIT ALLOC FP8 | alloc |  |
-| 424 | `aten.new_empty_strided.default` | UNINIT ALLOC FP8 | empty_strided |  |
-| 425 | `aten.tril.default` |  |  |  |
-| 426 | `aten.triu.default` |  |  |  |
-| 427 | `aten.diag_embed.default` | FP8 |  |  |
-| 428 | `aten.narrow.default` | FP8 |  |  |
-| 429 | `aten.unbind.int` | FP8 |  |  |
-| 430 | `aten.stack.default` | FP8 |  |  |
-| 431 | `aten.transpose.int` | FP8 |  |  |
-| 432 | `aten.t.default` | FP8 |  |  |
-| 433 | `aten.reshape.default` | FP8 |  |  |
-| 434 | `aten._unsafe_view.default` | FP8 |  |  |
-| 435 | `aten.unfold.default` | FP8 |  |  |
-| 436 | `aten.contiguous.default` | FP8 |  |  |
-| 437 | `aten.lift_fresh_copy.default` | FP8 |  |  |
-| 438 | `aten.detach.default` | FP8 |  |  |
-| 439 | `aten.tile.default` | FP8 |  |  |
-| 440 | `aten.movedim.int` | FP8 |  |  |
-| 441 | `aten.expand_as.default` | FP8 |  |  |
-| 442 | `aten.flatten.using_ints` | FP8 |  |  |
-| 443 | `aten.split.Tensor` | FP8 |  |  |
-| 444 | `aten.chunk.default` | FP8 |  |  |
-| 445 | `aten.squeeze.default` | FP8 |  |  |
-| 446 | `aten.view_as.default` | FP8 |  |  |
-| 447 | `aten.select_backward.default` | FP8 |  |  |
-| 448 | `aten.slice_backward.default` | FP8 |  |  |
-| 449 | `aten.diagonal_backward.default` | FP8 |  |  |
-| 450 | `aten.diagonal_scatter.default` | FP8 |  |  |
-| 451 | `aten.as_strided_scatter.default` | FP8 |  |  |
-| 452 | `aten.unsqueeze_copy.default` | FP8 |  |  |
-| 453 | `aten.view_copy.default` | FP8 |  |  |
-| 454 | `aten.permute_copy.default` | FP8 |  |  |
-| 455 | `aten.expand_copy.default` | FP8 |  |  |
-| 456 | `aten.t_copy.default` | FP8 |  |  |
-| 457 | `aten.transpose_copy.int` | FP8 |  |  |
-| 458 | `aten.squeeze_copy.dims` | FP8 |  |  |
-| 459 | `aten.alias_copy.default` | FP8 |  |  |
-| 460 | `aten.slice_copy.Tensor` | FP8 |  |  |
-| 461 | `aten.select_copy.int` | FP8 |  |  |
-| 462 | `aten.detach_copy.default` | FP8 |  |  |
-| 463 | `aten.split_with_sizes_copy.default` | FP8 |  |  |
-| 464 | `aten.unbind_copy.int` | FP8 |  |  |
-| 465 | `aten.diagonal_copy.default` | FP8 |  |  |
-| 466 | `aten.unfold_copy.default` | FP8 |  |  |
-| 467 | `aten.repeat_interleave.self_int` | ALLOC FP8 | alloc |  |
-| 468 | `aten.view_as_real.default` |  |  | complex |
-| 469 | `aten.view_as_complex.default` |  |  | complex |
-| 470 | `aten.polar.default` |  |  | complex |
-| 471 | `aten.complex.default` |  |  | complex |
-| 472 | `aten.real.default` | FP8 |  | complex |
-| 473 | `aten.imag.default` |  |  | complex |
-| 474 | `aten.conj_physical.default` | FP8 |  | complex |
-| 475 | `aten._conj.default` |  |  | complex |
-| 476 | `aten.angle.default` |  |  | complex |
-| 477 | `aten.bernoulli.p` | RNG ALLOC | alloc |  |
-| 478 | `aten.bernoulli.default` | RNG ALLOC | probability |  |
-| 479 | `aten.uniform.default` | RNG ALLOC | alloc |  |
-| 480 | `aten.normal_functional.default` | RNG ALLOC | alloc |  |
-| 481 | `aten.normal.Tensor_float` | RNG ALLOC | alloc |  |
-| 482 | `aten.normal.float_Tensor` | RNG ALLOC | normal_std |  |
-| 483 | `aten.normal.Tensor_Tensor` | RNG ALLOC | normal_std |  |
-| 484 | `aten.exponential.default` | RNG ALLOC | alloc |  |
-| 485 | `aten.randint.default` | RNG ALLOC | alloc |  |
-| 486 | `aten.randint.low` | RNG ALLOC | alloc |  |
-| 487 | `aten.rand_like.default` | RNG ALLOC | alloc |  |
-| 488 | `aten.randn_like.default` | RNG ALLOC | alloc |  |
-| 489 | `aten.randint_like.default` | RNG ALLOC | alloc |  |
-| 490 | `aten.randint_like.low_dtype` | RNG ALLOC | alloc |  |
-| 491 | `aten.native_dropout_backward.default` | RNG ALLOC | alloc |  |
-| 492 | `aten.normal.float_float` | RNG ALLOC | alloc |  |
-| 493 | `aten.bernoulli.Tensor` | RNG ALLOC | probability |  |
-| 494 | `aten.multinomial.default` | RNG RESTRICTED | multinomial |  |
-| 495 | `aten._foreach_add.Scalar` | RESTRICTED | foreach_lengths |  |
-| 496 | `aten._foreach_add.List` | RESTRICTED | foreach_lengths |  |
-| 497 | `aten._foreach_add.ScalarList` | RESTRICTED | foreach_lengths |  |
-| 498 | `aten._foreach_add.Tensor` | RESTRICTED | foreach_lengths |  |
-| 499 | `aten._foreach_sub.Scalar` | RESTRICTED | foreach_lengths |  |
-| 500 | `aten._foreach_sub.List` | RESTRICTED | foreach_lengths |  |
-| 501 | `aten._foreach_sub.ScalarList` | RESTRICTED | foreach_lengths |  |
-| 502 | `aten._foreach_mul.Scalar` | RESTRICTED | foreach_lengths |  |
-| 503 | `aten._foreach_mul.List` | RESTRICTED | foreach_lengths |  |
-| 504 | `aten._foreach_mul.ScalarList` | RESTRICTED | foreach_lengths |  |
-| 505 | `aten._foreach_mul.Tensor` | RESTRICTED | foreach_lengths |  |
-| 506 | `aten._foreach_div.Scalar` | RESTRICTED | foreach_lengths |  |
-| 507 | `aten._foreach_div.List` | RESTRICTED | foreach_lengths |  |
-| 508 | `aten._foreach_div.ScalarList` | RESTRICTED | foreach_lengths |  |
-| 509 | `aten._foreach_div.Tensor` | RESTRICTED | foreach_lengths |  |
-| 510 | `aten._foreach_addcmul.Scalar` | RESTRICTED | foreach_lengths |  |
-| 511 | `aten._foreach_addcmul.ScalarList` | RESTRICTED | foreach_lengths |  |
-| 512 | `aten._foreach_addcmul.Tensor` | RESTRICTED | foreach_lengths |  |
-| 513 | `aten._foreach_addcdiv.Scalar` | RESTRICTED | foreach_lengths |  |
-| 514 | `aten._foreach_addcdiv.ScalarList` | RESTRICTED | foreach_lengths |  |
-| 515 | `aten._foreach_addcdiv.Tensor` | RESTRICTED | foreach_lengths |  |
-| 516 | `aten._foreach_lerp.List` | RESTRICTED | foreach_lengths |  |
-| 517 | `aten._foreach_lerp.Scalar` | RESTRICTED | foreach_lengths |  |
-| 518 | `aten._foreach_lerp.ScalarList` | RESTRICTED | foreach_lengths |  |
-| 519 | `aten._foreach_sqrt.default` | RESTRICTED | foreach_lengths |  |
-| 520 | `aten._foreach_neg.default` | RESTRICTED | foreach_lengths |  |
-| 521 | `aten._foreach_maximum.Scalar` | RESTRICTED | foreach_lengths |  |
-| 522 | `aten._foreach_maximum.List` | RESTRICTED | foreach_lengths |  |
-| 523 | `aten._foreach_maximum.ScalarList` | RESTRICTED | foreach_lengths |  |
-| 524 | `aten._foreach_minimum.Scalar` | RESTRICTED | foreach_lengths |  |
-| 525 | `aten._foreach_minimum.List` | RESTRICTED | foreach_lengths |  |
-| 526 | `aten._foreach_minimum.ScalarList` | RESTRICTED | foreach_lengths |  |
-| 527 | `aten._foreach_norm.Scalar` | RESTRICTED | foreach_lengths |  |
-| 528 | `aten._foreach_sign.default` | RESTRICTED | foreach_lengths |  |
-| 529 | `aten._foreach_abs.default` | RESTRICTED | foreach_lengths |  |
-| 530 | `aten._foreach_clamp_min.Scalar` | RESTRICTED | foreach_lengths |  |
-| 531 | `aten._foreach_clamp_min.List` | RESTRICTED | foreach_lengths |  |
-| 532 | `aten._foreach_clamp_min.ScalarList` | RESTRICTED | foreach_lengths |  |
-| 533 | `aten._foreach_clamp_max.Scalar` | RESTRICTED | foreach_lengths |  |
-| 534 | `aten._foreach_clamp_max.List` | RESTRICTED | foreach_lengths |  |
-| 535 | `aten._foreach_clamp_max.ScalarList` | RESTRICTED | foreach_lengths |  |
-| 536 | `aten._foreach_pow.List` | RESTRICTED | foreach_lengths |  |
-| 537 | `aten._foreach_pow.Scalar` | RESTRICTED | foreach_lengths |  |
-| 538 | `aten._foreach_pow.ScalarList` | RESTRICTED | foreach_lengths |  |
-| 539 | `aten._foreach_pow.ScalarAndTensor` | RESTRICTED | foreach_lengths |  |
-| 540 | `aten._foreach_reciprocal.default` | RESTRICTED | foreach_lengths |  |
-| 541 | `aten._foreach_exp.default` | RESTRICTED | foreach_lengths |  |
-| 542 | `aten._foreach_zero.default` | RESTRICTED | foreach_lengths |  |
-| 572 | `reflop.dataset_gather.default` | IDX FP8 | dataset_gather |  |
-| 573 | `reflop.bounds_check.default` | IDX | bounds_check |  |
-| 574 | `reflop.nonzero_count.default` | FP8 |  |  |
-| 575 | `reflop.mask_count.default` | FP8 |  |  |
-| 576 | `reflop.randperm_seeded.default` | ALLOC | alloc |  |
-| 577 | `reflop.fused_adam.default` | FUNC RESTRICTED | fused_optim |  |
-| 578 | `reflop.fused_adamw.default` | FUNC RESTRICTED | fused_optim |  |
-| 579 | `reflop.fused_sgd.default` | FUNC RESTRICTED | fused_optim |  |
-| 580 | `reflop.fused_adagrad.default` | FUNC RESTRICTED | fused_optim |  |
-| 581 | `reflop.amp_unscale_and_check.default` | FUNC RESTRICTED | foreach_lengths |  |
-| 582 | `reflop.amp_update_scale.default` | FUNC |  |  |
-| 583 | `reflop.sdpa.default` | FUNC RESTRICTED | sdpa |  |
-| 584 | `reflop.sdpa_backward.default` | FUNC RESTRICTED | sdpa |  |
+| id | operator | flags | validator | capability | in place |
+|---:|---|---|---|---|---|
+| 194 | `aten.threshold_backward.default` |  |  |  |  |
+| 195 | `aten.sigmoid_backward.default` |  |  |  |  |
+| 196 | `aten.tanh_backward.default` |  |  |  |  |
+| 197 | `aten.elu_backward.default` |  |  |  |  |
+| 198 | `aten.leaky_relu_backward.default` |  |  |  |  |
+| 199 | `aten.hardtanh_backward.default` |  |  |  |  |
+| 200 | `aten.silu.default` |  |  |  | yes |
+| 201 | `aten.silu_backward.default` |  |  |  |  |
+| 202 | `aten.hardswish.default` |  |  |  | yes |
+| 203 | `aten.hardswish_backward.default` |  |  |  |  |
+| 204 | `aten.hardsigmoid.default` |  |  |  | yes |
+| 205 | `aten.hardsigmoid_backward.default` |  |  |  |  |
+| 206 | `aten.softplus.default` |  |  |  |  |
+| 207 | `aten.softplus_backward.default` |  |  |  |  |
+| 208 | `aten.mish.default` |  |  |  | yes |
+| 209 | `aten.mish_backward.default` |  |  |  |  |
+| 210 | `aten.log_sigmoid_forward.default` |  |  |  |  |
+| 211 | `aten.log_sigmoid_backward.default` |  |  |  |  |
+| 212 | `aten._prelu_kernel.default` |  |  |  |  |
+| 213 | `aten._prelu_kernel_backward.default` |  |  |  |  |
+| 214 | `aten.glu.default` |  |  |  |  |
+| 215 | `aten.glu_backward.default` |  |  |  |  |
+| 216 | `aten.threshold.default` |  |  |  | yes |
+| 217 | `aten.gelu_backward.default` | ENUM |  |  |  |
+| 218 | `aten._softmax_backward_data.default` |  |  |  |  |
+| 219 | `aten._log_softmax_backward_data.default` |  |  |  |  |
+| 220 | `aten.logsumexp.default` |  |  |  |  |
+| 221 | `aten.native_batch_norm_backward.default` |  |  |  |  |
+| 222 | `aten._native_batch_norm_legit_functional.default` |  |  |  |  |
+| 223 | `aten._fused_rms_norm.default` |  |  |  |  |
+| 224 | `aten._fused_rms_norm_backward.default` |  |  |  |  |
+| 225 | `aten._weight_norm_interface.default` |  |  |  |  |
+| 226 | `aten._weight_norm_interface_backward.default` |  |  |  |  |
+| 227 | `aten.native_batch_norm.default` |  |  |  |  |
+| 228 | `aten._scaled_dot_product_flash_attention.default` | BANNED |  |  |  |
+| 229 | `aten._scaled_dot_product_flash_attention_backward.default` | BANNED |  |  |  |
+| 230 | `aten._scaled_dot_product_efficient_attention.default` | BANNED |  |  |  |
+| 231 | `aten._scaled_dot_product_efficient_attention_backward.default` | BANNED |  |  |  |
+| 232 | `aten._scaled_dot_product_cudnn_attention.default` | BANNED |  |  |  |
+| 233 | `aten._scaled_dot_product_cudnn_attention_backward.default` | BANNED |  |  |  |
+| 234 | `aten._scaled_dot_product_attention_math.default` | RNG RESTRICTED | attention |  |  |
+| 235 | `aten._scaled_dot_product_flash_attention_for_cpu.default` | RNG RESTRICTED | attention |  |  |
+| 236 | `aten._scaled_dot_product_flash_attention_for_cpu_backward.default` | RNG RESTRICTED | attention |  |  |
+| 237 | `aten.nll_loss_forward.default` | IDX | nll_loss |  |  |
+| 238 | `aten.nll_loss_backward.default` | IDX | nll_loss |  |  |
+| 239 | `aten.nll_loss2d_forward.default` | IDX | nll_loss |  |  |
+| 240 | `aten.nll_loss2d_backward.default` | IDX | nll_loss |  |  |
+| 241 | `aten.mse_loss.default` | RESTRICTED | reduction |  |  |
+| 242 | `aten.mse_loss_backward.default` | RESTRICTED | reduction |  |  |
+| 243 | `aten.smooth_l1_loss.default` | RESTRICTED | reduction |  |  |
+| 244 | `aten.smooth_l1_loss_backward.default` | RESTRICTED | reduction |  |  |
+| 245 | `aten.huber_loss.default` | RESTRICTED | reduction |  |  |
+| 246 | `aten.huber_loss_backward.default` | RESTRICTED | reduction |  |  |
+| 247 | `aten.binary_cross_entropy.default` | RESTRICTED | bce |  |  |
+| 248 | `aten.binary_cross_entropy_backward.default` | RESTRICTED | reduction |  |  |
+| 249 | `aten.binary_cross_entropy_with_logits.default` | RESTRICTED | reduction |  |  |
+| 250 | `aten.soft_margin_loss.default` | RESTRICTED | reduction |  |  |
+| 251 | `aten.soft_margin_loss_backward.default` | RESTRICTED | reduction |  |  |
+| 252 | `aten.baddbmm.default` |  |  |  |  |
+| 253 | `aten.addbmm.default` |  |  |  |  |
+| 254 | `aten.addmv.default` |  |  |  |  |
+| 255 | `aten._addmm_activation.default` |  |  |  |  |
+| 256 | `aten.dot.default` |  |  |  |  |
+| 257 | `aten.vdot.default` |  |  |  |  |
+| 258 | `aten.mv.default` |  |  |  |  |
+| 259 | `aten.outer.default` |  |  |  |  |
+| 260 | `aten._int_mm.default` | RESTRICTED | int_mm |  |  |
+| 261 | `aten.avg_pool3d_backward.default` |  |  |  |  |
+| 262 | `aten._adaptive_avg_pool3d_backward.default` |  |  |  |  |
+| 263 | `aten.adaptive_max_pool2d.default` |  |  |  |  |
+| 264 | `aten.adaptive_max_pool3d.default` |  |  |  |  |
+| 265 | `aten.max_pool3d_with_indices_backward.default` | IDX | pool_indices |  |  |
+| 266 | `aten.adaptive_max_pool2d_backward.default` | IDX | pool_indices |  |  |
+| 267 | `aten.adaptive_max_pool3d_backward.default` | IDX | pool_indices |  |  |
+| 268 | `aten.max_unpool2d.default` | IDX ALLOC | max_unpool |  |  |
+| 269 | `aten.max_unpool3d.default` | IDX ALLOC | max_unpool |  |  |
+| 270 | `aten.upsample_nearest1d.vec` | ALLOC | alloc |  |  |
+| 271 | `aten.upsample_nearest3d.vec` | ALLOC | alloc |  |  |
+| 272 | `aten._upsample_nearest_exact1d.vec` | ALLOC | alloc |  |  |
+| 273 | `aten._upsample_nearest_exact2d.vec` | ALLOC | alloc |  |  |
+| 274 | `aten._upsample_nearest_exact3d.vec` | ALLOC | alloc |  |  |
+| 275 | `aten.upsample_linear1d.vec` | ALLOC | alloc |  |  |
+| 276 | `aten.upsample_bicubic2d.vec` | ALLOC | alloc |  |  |
+| 277 | `aten.upsample_trilinear3d.vec` | ALLOC | alloc |  |  |
+| 278 | `aten._upsample_bilinear2d_aa.vec` | ALLOC | alloc |  |  |
+| 279 | `aten.upsample_nearest1d.default` | ALLOC | alloc |  |  |
+| 280 | `aten.upsample_nearest2d.default` | ALLOC | alloc |  |  |
+| 281 | `aten.upsample_nearest3d.default` | ALLOC | alloc |  |  |
+| 282 | `aten._upsample_nearest_exact1d.default` | ALLOC | alloc |  |  |
+| 283 | `aten._upsample_nearest_exact2d.default` | ALLOC | alloc |  |  |
+| 284 | `aten._upsample_nearest_exact3d.default` | ALLOC | alloc |  |  |
+| 285 | `aten.upsample_linear1d.default` | ALLOC | alloc |  |  |
+| 286 | `aten.upsample_bilinear2d.default` | ALLOC | alloc |  |  |
+| 287 | `aten.upsample_bicubic2d.default` | ALLOC | alloc |  |  |
+| 288 | `aten.upsample_trilinear3d.default` | ALLOC | alloc |  |  |
+| 289 | `aten._upsample_bilinear2d_aa.default` | ALLOC | alloc |  |  |
+| 290 | `aten.upsample_nearest1d_backward.default` | ALLOC | alloc |  |  |
+| 291 | `aten.upsample_nearest2d_backward.default` | ALLOC | alloc |  |  |
+| 292 | `aten.upsample_nearest3d_backward.default` | ALLOC | alloc |  |  |
+| 293 | `aten._upsample_nearest_exact1d_backward.default` | ALLOC | alloc |  |  |
+| 294 | `aten._upsample_nearest_exact2d_backward.default` | ALLOC | alloc |  |  |
+| 295 | `aten._upsample_nearest_exact3d_backward.default` | ALLOC | alloc |  |  |
+| 296 | `aten.upsample_linear1d_backward.default` | ALLOC | alloc |  |  |
+| 297 | `aten.upsample_bilinear2d_backward.default` | ALLOC | alloc |  |  |
+| 298 | `aten.upsample_bicubic2d_backward.default` | ALLOC | alloc |  |  |
+| 299 | `aten.upsample_trilinear3d_backward.default` | ALLOC | alloc |  |  |
+| 300 | `aten._upsample_bilinear2d_aa_backward.default` | ALLOC | alloc |  |  |
+| 301 | `aten.grid_sampler_2d_backward.default` | ALLOC | alloc |  |  |
+| 302 | `aten.grid_sampler_3d.default` | ALLOC | alloc |  |  |
+| 303 | `aten.grid_sampler_3d_backward.default` | ALLOC | alloc |  |  |
+| 304 | `aten.affine_grid_generator.default` | ALLOC | alloc |  |  |
+| 305 | `aten.im2col.default` | ALLOC | alloc |  |  |
+| 306 | `aten.pixel_shuffle.default` | ALLOC FP8 | alloc |  |  |
+| 307 | `aten.pixel_unshuffle.default` | ALLOC FP8 | alloc |  |  |
+| 308 | `aten.channel_shuffle.default` | ALLOC FP8 | alloc |  |  |
+| 309 | `aten.roll.default` | ALLOC | alloc |  |  |
+| 310 | `aten.rot90.default` | ALLOC FP8 | alloc |  |  |
+| 311 | `aten.index_add.default` | IDX | dim_index |  |  |
+| 312 | `aten.index_copy.default` | IDX | dim_index |  |  |
+| 313 | `aten.index_fill.int_Scalar` | IDX | dim_index |  |  |
+| 314 | `aten.index_fill.int_Tensor` | IDX | dim_index |  |  |
+| 315 | `aten.masked_fill.Scalar` |  |  |  |  |
+| 316 | `aten.masked_fill.Tensor` |  |  |  |  |
+| 317 | `aten.searchsorted.Tensor` | ENUM |  |  |  |
+| 318 | `aten.bucketize.Tensor` |  |  |  |  |
+| 319 | `aten.nonzero_static.default` |  |  |  |  |
+| 320 | `aten.take.default` | IDX | take |  |  |
+| 321 | `aten._unsafe_index.Tensor` | IDX FP8 | advanced_index |  |  |
+| 322 | `aten._unsafe_index_put.default` | IDX FP8 | advanced_index |  |  |
+| 323 | `aten._embedding_bag_backward.default` | IDX RESTRICTED | embedding_bag_backward |  |  |
+| 324 | `aten._embedding_bag_dense_backward.default` | IDX RESTRICTED | embedding_bag_backward |  |  |
+| 325 | `aten.embedding_renorm.default` | IDX FUNC | embedding_renorm |  |  |
+| 326 | `aten.sum.default` |  |  |  |  |
+| 327 | `aten.nansum.default` |  |  |  |  |
+| 328 | `aten.std.correction` |  |  |  |  |
+| 329 | `aten.var_mean.correction` |  |  |  |  |
+| 330 | `aten.std_mean.correction` |  |  |  |  |
+| 331 | `aten.cumprod.default` |  |  |  |  |
+| 332 | `aten.cummax.default` |  |  |  |  |
+| 333 | `aten.cummin.default` |  |  |  |  |
+| 334 | `aten.logcumsumexp.default` |  |  |  |  |
+| 335 | `aten.linalg_vector_norm.default` |  |  |  |  |
+| 336 | `aten.norm.ScalarOpt_dim` |  |  |  |  |
+| 337 | `aten.all.default` |  |  |  |  |
+| 338 | `aten.all.dim` |  |  |  |  |
+| 339 | `aten.all.dims` |  |  |  |  |
+| 340 | `aten.aminmax.default` |  |  |  |  |
+| 341 | `aten.median.dim` |  |  |  |  |
+| 342 | `aten.nanmedian.dim` |  |  |  |  |
+| 343 | `aten.mode.default` |  |  |  |  |
+| 344 | `aten.kthvalue.default` |  |  |  |  |
+| 345 | `aten.max.default` |  |  |  |  |
+| 346 | `aten.min.default` |  |  |  |  |
+| 347 | `aten.median.default` |  |  |  |  |
+| 348 | `aten.nanmedian.default` |  |  |  |  |
+| 349 | `aten.clamp_min.default` |  |  |  | yes |
+| 350 | `aten.clamp_max.default` |  |  |  | yes |
+| 351 | `aten.exp2.default` |  |  |  | yes |
+| 352 | `aten.erfc.default` |  |  |  | yes |
+| 353 | `aten.erfinv.default` |  |  |  | yes |
+| 354 | `aten.lgamma.default` |  |  |  | yes |
+| 355 | `aten.digamma.default` |  |  |  | yes |
+| 356 | `aten.polygamma.default` |  |  |  |  |
+| 357 | `aten.i0.default` |  |  |  | yes |
+| 358 | `aten.special_i0e.default` |  |  |  |  |
+| 359 | `aten.special_i1.default` |  |  |  |  |
+| 360 | `aten.special_i1e.default` |  |  |  |  |
+| 361 | `aten.lerp.Scalar` |  |  |  | yes |
+| 362 | `aten.lerp.Tensor` |  |  |  | yes |
+| 363 | `aten.addcmul.default` |  |  |  | yes |
+| 364 | `aten.addcdiv.default` |  |  |  | yes |
+| 365 | `aten.nan_to_num.default` |  |  |  | yes |
+| 366 | `aten.copysign.Tensor` |  |  |  | yes |
+| 367 | `aten.copysign.Scalar` |  |  |  | yes |
+| 368 | `aten.hypot.default` |  |  |  | yes |
+| 369 | `aten.isfinite.default` | FP8 |  |  |  |
+| 370 | `aten.signbit.default` |  |  |  |  |
+| 371 | `aten.fmax.default` |  |  |  |  |
+| 372 | `aten.fmin.default` |  |  |  |  |
+| 373 | `aten.xlogy.Tensor` |  |  |  | yes |
+| 374 | `aten.logit.default` |  |  |  | yes |
+| 375 | `aten.frac.default` |  |  |  | yes |
+| 376 | `aten.heaviside.default` |  |  |  | yes |
+| 377 | `aten.sgn.default` |  |  |  | yes |
+| 378 | `aten.deg2rad.default` |  |  |  | yes |
+| 379 | `aten.rad2deg.default` |  |  |  | yes |
+| 380 | `aten.logaddexp.default` |  |  |  |  |
+| 381 | `aten.logaddexp2.default` |  |  |  |  |
+| 382 | `aten.isneginf.default` |  |  |  |  |
+| 383 | `aten.isposinf.default` |  |  |  |  |
+| 384 | `aten.special_xlog1py.default` |  |  |  |  |
+| 385 | `aten.special_entr.default` |  |  |  |  |
+| 386 | `aten.sinc.default` |  |  |  | yes |
+| 387 | `aten.nextafter.default` |  |  |  | yes |
+| 388 | `aten.float_power.Tensor_Scalar` |  |  |  |  |
+| 389 | `aten.float_power.Tensor_Tensor` |  |  |  |  |
+| 390 | `aten.float_power.Scalar` |  |  |  |  |
+| 391 | `aten.square.default` |  |  |  | yes |
+| 392 | `aten.relu6.default` |  |  |  | yes |
+| 393 | `aten.clamp_min.Tensor` |  |  |  | yes |
+| 394 | `aten.clamp_max.Tensor` |  |  |  | yes |
+| 395 | `aten.true_divide.Tensor` |  |  |  | yes |
+| 396 | `aten.positive.default` | FP8 |  |  |  |
+| 397 | `aten.rsub.Scalar` |  |  |  |  |
+| 398 | `aten.rsub.Tensor` |  |  |  |  |
+| 399 | `aten.floor_divide.default` | RESTRICTED | int_divisor_nonzero |  |  |
+| 400 | `aten.floor_divide.Scalar` | RESTRICTED | int_divisor_nonzero |  | yes |
+| 401 | `aten.bitwise_left_shift.Tensor` | RESTRICTED | shift_amount |  |  |
+| 402 | `aten.bitwise_right_shift.Tensor` | RESTRICTED | shift_amount |  |  |
+| 403 | `aten.bitwise_left_shift.Tensor_Scalar` | RESTRICTED | shift_amount |  |  |
+| 404 | `aten.bitwise_right_shift.Tensor_Scalar` | RESTRICTED | shift_amount |  |  |
+| 405 | `aten.__lshift__.Scalar` | RESTRICTED | shift_amount |  |  |
+| 406 | `aten.__rshift__.Scalar` | RESTRICTED | shift_amount |  |  |
+| 407 | `aten.__lshift__.Tensor` | RESTRICTED | shift_amount |  |  |
+| 408 | `aten.__rshift__.Tensor` | RESTRICTED | shift_amount |  |  |
+| 409 | `aten.zeros.default` | ALLOC FP8 | alloc |  |  |
+| 410 | `aten.ones.default` | ALLOC FP8 | alloc |  |  |
+| 411 | `aten.zeros_like.default` | ALLOC FP8 | alloc |  |  |
+| 412 | `aten.ones_like.default` | ALLOC FP8 | alloc |  |  |
+| 413 | `aten.eye.default` | ALLOC FP8 | alloc |  |  |
+| 414 | `aten.eye.m` | ALLOC FP8 | alloc |  |  |
+| 415 | `aten.linspace.default` | ALLOC | alloc |  |  |
+| 416 | `aten.logspace.default` | ALLOC | alloc |  |  |
+| 417 | `aten.new_zeros.default` | ALLOC FP8 | alloc |  |  |
+| 418 | `aten.new_ones.default` | ALLOC FP8 | alloc |  |  |
+| 419 | `aten.new_full.default` | ALLOC FP8 | alloc |  |  |
+| 420 | `aten.arange.default` | ALLOC | alloc |  |  |
+| 421 | `aten.arange.start` | ALLOC | alloc |  |  |
+| 422 | `aten.empty_like.default` | UNINIT ALLOC FP8 | alloc |  |  |
+| 423 | `aten.new_empty.default` | UNINIT ALLOC FP8 | alloc |  |  |
+| 424 | `aten.new_empty_strided.default` | UNINIT ALLOC FP8 | empty_strided |  |  |
+| 425 | `aten.tril.default` |  |  |  |  |
+| 426 | `aten.triu.default` |  |  |  |  |
+| 427 | `aten.diag_embed.default` | FP8 |  |  |  |
+| 428 | `aten.narrow.default` | FP8 |  |  |  |
+| 429 | `aten.unbind.int` | FP8 |  |  |  |
+| 430 | `aten.stack.default` | FP8 |  |  |  |
+| 431 | `aten.transpose.int` | FP8 |  |  |  |
+| 432 | `aten.t.default` | FP8 |  |  |  |
+| 433 | `aten.reshape.default` | FP8 |  |  |  |
+| 434 | `aten._unsafe_view.default` | FP8 |  |  |  |
+| 435 | `aten.unfold.default` | FP8 |  |  |  |
+| 436 | `aten.contiguous.default` | FP8 |  |  |  |
+| 437 | `aten.lift_fresh_copy.default` | FP8 |  |  |  |
+| 438 | `aten.detach.default` | FP8 |  |  |  |
+| 439 | `aten.tile.default` | FP8 |  |  |  |
+| 440 | `aten.movedim.int` | FP8 |  |  |  |
+| 441 | `aten.expand_as.default` | FP8 |  |  |  |
+| 442 | `aten.flatten.using_ints` | FP8 |  |  |  |
+| 443 | `aten.split.Tensor` | FP8 |  |  |  |
+| 444 | `aten.chunk.default` | FP8 |  |  |  |
+| 445 | `aten.squeeze.default` | FP8 |  |  |  |
+| 446 | `aten.view_as.default` | FP8 |  |  |  |
+| 447 | `aten.select_backward.default` | FP8 |  |  |  |
+| 448 | `aten.slice_backward.default` | FP8 |  |  |  |
+| 449 | `aten.diagonal_backward.default` | FP8 |  |  |  |
+| 450 | `aten.diagonal_scatter.default` | FP8 |  |  |  |
+| 451 | `aten.as_strided_scatter.default` | FP8 |  |  |  |
+| 452 | `aten.unsqueeze_copy.default` | FP8 |  |  |  |
+| 453 | `aten.view_copy.default` | FP8 |  |  |  |
+| 454 | `aten.permute_copy.default` | FP8 |  |  |  |
+| 455 | `aten.expand_copy.default` | FP8 |  |  |  |
+| 456 | `aten.t_copy.default` | FP8 |  |  |  |
+| 457 | `aten.transpose_copy.int` | FP8 |  |  |  |
+| 458 | `aten.squeeze_copy.dims` | FP8 |  |  |  |
+| 459 | `aten.alias_copy.default` | FP8 |  |  |  |
+| 460 | `aten.slice_copy.Tensor` | FP8 |  |  |  |
+| 461 | `aten.select_copy.int` | FP8 |  |  |  |
+| 462 | `aten.detach_copy.default` | FP8 |  |  |  |
+| 463 | `aten.split_with_sizes_copy.default` | FP8 |  |  |  |
+| 464 | `aten.unbind_copy.int` | FP8 |  |  |  |
+| 465 | `aten.diagonal_copy.default` | FP8 |  |  |  |
+| 466 | `aten.unfold_copy.default` | FP8 |  |  |  |
+| 467 | `aten.repeat_interleave.self_int` | ALLOC FP8 | alloc |  |  |
+| 468 | `aten.view_as_real.default` |  |  | complex |  |
+| 469 | `aten.view_as_complex.default` |  |  | complex |  |
+| 470 | `aten.polar.default` |  |  | complex |  |
+| 471 | `aten.complex.default` |  |  | complex |  |
+| 472 | `aten.real.default` | FP8 |  | complex |  |
+| 473 | `aten.imag.default` |  |  | complex |  |
+| 474 | `aten.conj_physical.default` | FP8 |  | complex |  |
+| 475 | `aten._conj.default` |  |  | complex |  |
+| 476 | `aten.angle.default` |  |  | complex |  |
+| 477 | `aten.bernoulli.p` | RNG ALLOC | alloc |  |  |
+| 478 | `aten.bernoulli.default` | RNG ALLOC | probability |  |  |
+| 479 | `aten.uniform.default` | RNG ALLOC | alloc |  |  |
+| 480 | `aten.normal_functional.default` | RNG ALLOC | alloc |  |  |
+| 481 | `aten.normal.Tensor_float` | RNG ALLOC | alloc |  |  |
+| 482 | `aten.normal.float_Tensor` | RNG ALLOC | normal_std |  |  |
+| 483 | `aten.normal.Tensor_Tensor` | RNG ALLOC | normal_std |  |  |
+| 484 | `aten.exponential.default` | RNG ALLOC | alloc |  |  |
+| 485 | `aten.randint.default` | RNG ALLOC | alloc |  |  |
+| 486 | `aten.randint.low` | RNG ALLOC | alloc |  |  |
+| 487 | `aten.rand_like.default` | RNG ALLOC | alloc |  |  |
+| 488 | `aten.randn_like.default` | RNG ALLOC | alloc |  |  |
+| 489 | `aten.randint_like.default` | RNG ALLOC | alloc |  |  |
+| 490 | `aten.randint_like.low_dtype` | RNG ALLOC | alloc |  |  |
+| 491 | `aten.native_dropout_backward.default` | RNG ALLOC | alloc |  |  |
+| 492 | `aten.normal.float_float` | RNG ALLOC | alloc |  |  |
+| 493 | `aten.bernoulli.Tensor` | RNG ALLOC | probability |  |  |
+| 494 | `aten.multinomial.default` | RNG RESTRICTED | multinomial |  |  |
+| 495 | `aten._foreach_add.Scalar` | RESTRICTED | foreach_lengths |  | yes |
+| 496 | `aten._foreach_add.List` | RESTRICTED | foreach_lengths |  | yes |
+| 497 | `aten._foreach_add.ScalarList` | RESTRICTED | foreach_lengths |  | yes |
+| 498 | `aten._foreach_add.Tensor` | RESTRICTED | foreach_lengths |  | yes |
+| 499 | `aten._foreach_sub.Scalar` | RESTRICTED | foreach_lengths |  | yes |
+| 500 | `aten._foreach_sub.List` | RESTRICTED | foreach_lengths |  | yes |
+| 501 | `aten._foreach_sub.ScalarList` | RESTRICTED | foreach_lengths |  | yes |
+| 502 | `aten._foreach_mul.Scalar` | RESTRICTED | foreach_lengths |  | yes |
+| 503 | `aten._foreach_mul.List` | RESTRICTED | foreach_lengths |  | yes |
+| 504 | `aten._foreach_mul.ScalarList` | RESTRICTED | foreach_lengths |  | yes |
+| 505 | `aten._foreach_mul.Tensor` | RESTRICTED | foreach_lengths |  | yes |
+| 506 | `aten._foreach_div.Scalar` | RESTRICTED | foreach_lengths |  | yes |
+| 507 | `aten._foreach_div.List` | RESTRICTED | foreach_lengths |  | yes |
+| 508 | `aten._foreach_div.ScalarList` | RESTRICTED | foreach_lengths |  | yes |
+| 509 | `aten._foreach_div.Tensor` | RESTRICTED | foreach_lengths |  | yes |
+| 510 | `aten._foreach_addcmul.Scalar` | RESTRICTED | foreach_lengths |  | yes |
+| 511 | `aten._foreach_addcmul.ScalarList` | RESTRICTED | foreach_lengths |  | yes |
+| 512 | `aten._foreach_addcmul.Tensor` | RESTRICTED | foreach_lengths |  | yes |
+| 513 | `aten._foreach_addcdiv.Scalar` | RESTRICTED | foreach_lengths |  | yes |
+| 514 | `aten._foreach_addcdiv.ScalarList` | RESTRICTED | foreach_lengths |  | yes |
+| 515 | `aten._foreach_addcdiv.Tensor` | RESTRICTED | foreach_lengths |  | yes |
+| 516 | `aten._foreach_lerp.List` | RESTRICTED | foreach_lengths |  | yes |
+| 517 | `aten._foreach_lerp.Scalar` | RESTRICTED | foreach_lengths |  | yes |
+| 518 | `aten._foreach_lerp.ScalarList` | RESTRICTED | foreach_lengths |  | yes |
+| 519 | `aten._foreach_sqrt.default` | RESTRICTED | foreach_lengths |  | yes |
+| 520 | `aten._foreach_neg.default` | RESTRICTED | foreach_lengths |  | yes |
+| 521 | `aten._foreach_maximum.Scalar` | RESTRICTED | foreach_lengths |  | yes |
+| 522 | `aten._foreach_maximum.List` | RESTRICTED | foreach_lengths |  | yes |
+| 523 | `aten._foreach_maximum.ScalarList` | RESTRICTED | foreach_lengths |  | yes |
+| 524 | `aten._foreach_minimum.Scalar` | RESTRICTED | foreach_lengths |  | yes |
+| 525 | `aten._foreach_minimum.List` | RESTRICTED | foreach_lengths |  | yes |
+| 526 | `aten._foreach_minimum.ScalarList` | RESTRICTED | foreach_lengths |  | yes |
+| 527 | `aten._foreach_norm.Scalar` | RESTRICTED | foreach_lengths |  |  |
+| 528 | `aten._foreach_sign.default` | RESTRICTED | foreach_lengths |  | yes |
+| 529 | `aten._foreach_abs.default` | RESTRICTED | foreach_lengths |  | yes |
+| 530 | `aten._foreach_clamp_min.Scalar` | RESTRICTED | foreach_lengths |  | yes |
+| 531 | `aten._foreach_clamp_min.List` | RESTRICTED | foreach_lengths |  | yes |
+| 532 | `aten._foreach_clamp_min.ScalarList` | RESTRICTED | foreach_lengths |  | yes |
+| 533 | `aten._foreach_clamp_max.Scalar` | RESTRICTED | foreach_lengths |  | yes |
+| 534 | `aten._foreach_clamp_max.List` | RESTRICTED | foreach_lengths |  | yes |
+| 535 | `aten._foreach_clamp_max.ScalarList` | RESTRICTED | foreach_lengths |  | yes |
+| 536 | `aten._foreach_pow.List` | RESTRICTED | foreach_lengths |  | yes |
+| 537 | `aten._foreach_pow.Scalar` | RESTRICTED | foreach_lengths |  | yes |
+| 538 | `aten._foreach_pow.ScalarList` | RESTRICTED | foreach_lengths |  | yes |
+| 539 | `aten._foreach_pow.ScalarAndTensor` | RESTRICTED | foreach_lengths |  |  |
+| 540 | `aten._foreach_reciprocal.default` | RESTRICTED | foreach_lengths |  | yes |
+| 541 | `aten._foreach_exp.default` | RESTRICTED | foreach_lengths |  | yes |
+| 542 | `aten._foreach_zero.default` | RESTRICTED | foreach_lengths |  | yes |
+| 572 | `reflop.dataset_gather.default` | IDX FP8 | dataset_gather |  |  |
+| 573 | `reflop.bounds_check.default` | IDX | bounds_check |  |  |
+| 574 | `reflop.nonzero_count.default` | FP8 |  |  |  |
+| 575 | `reflop.mask_count.default` | FP8 |  |  |  |
+| 576 | `reflop.randperm_seeded.default` | ALLOC | alloc |  |  |
+| 577 | `reflop.fused_adam.default` | FUNC RESTRICTED | fused_optim |  |  |
+| 578 | `reflop.fused_adamw.default` | FUNC RESTRICTED | fused_optim |  |  |
+| 579 | `reflop.fused_sgd.default` | FUNC RESTRICTED | fused_optim |  |  |
+| 580 | `reflop.fused_adagrad.default` | FUNC RESTRICTED | fused_optim |  |  |
+| 581 | `reflop.amp_unscale_and_check.default` | FUNC RESTRICTED | foreach_lengths |  |  |
+| 582 | `reflop.amp_update_scale.default` | FUNC |  |  |  |
+| 583 | `reflop.sdpa.default` | FUNC RESTRICTED | sdpa |  |  |
+| 584 | `reflop.sdpa_backward.default` | FUNC RESTRICTED | sdpa |  |  |
 
 ## Tier 2: capability-gated (41)
 
-| id | operator | flags | validator | capability |
-|---:|---|---|---|---|
-| 543 | `aten.linalg_cholesky_ex.default` | RESTRICTED | linalg | linalg |
-| 544 | `aten.linalg_qr.default` | RESTRICTED ENUM | linalg | linalg |
-| 545 | `aten._linalg_svd.default` | RESTRICTED ENUM | linalg | linalg |
-| 546 | `aten._linalg_eigh.default` | RESTRICTED ENUM | linalg | linalg |
-| 547 | `aten._linalg_solve_ex.default` | RESTRICTED | linalg | linalg |
-| 548 | `aten.linalg_solve_triangular.default` | RESTRICTED | linalg | linalg |
-| 549 | `aten.linalg_inv_ex.default` | RESTRICTED | linalg | linalg |
-| 550 | `aten._linalg_det.default` | RESTRICTED | linalg | linalg |
-| 551 | `aten._linalg_slogdet.default` | RESTRICTED | linalg | linalg |
-| 552 | `aten.linalg_lu_factor_ex.default` | RESTRICTED | linalg | linalg |
-| 553 | `aten.linalg_lu_solve.default` | RESTRICTED | linalg | linalg |
-| 554 | `aten.cholesky_solve.default` | RESTRICTED | linalg | linalg |
-| 555 | `aten.triangular_solve.default` | RESTRICTED | linalg | linalg |
-| 556 | `aten.linalg_pinv.atol_rtol_tensor` | RESTRICTED | linalg | linalg |
-| 557 | `aten.linalg_matrix_exp.default` | RESTRICTED | linalg | linalg |
-| 558 | `aten._fft_c2c.default` |  |  | complex |
-| 559 | `aten._scaled_mm.default` | RESTRICTED FP8 | scaled_mm | fp8 |
-| 560 | `aten._thnn_fused_lstm_cell.default` |  |  | rnn_fused |
-| 561 | `aten._thnn_fused_lstm_cell_backward_impl.default` |  |  | rnn_fused |
-| 562 | `aten._thnn_fused_gru_cell.default` |  |  | rnn_fused |
-| 563 | `aten._thnn_fused_gru_cell_backward.default` |  |  | rnn_fused |
-| 564 | `aten._cudnn_rnn.default` | BANNED |  |  |
-| 565 | `aten._cudnn_rnn_backward.default` | BANNED |  |  |
-| 566 | `aten._ctc_loss.default` | IDX RESTRICTED | ctc | ctc |
-| 567 | `aten._ctc_loss_backward.default` | IDX RESTRICTED | ctc | ctc |
-| 568 | `aten._ctc_loss.Tensor` | IDX RESTRICTED | ctc | ctc |
-| 569 | `aten._ctc_loss_backward.Tensor` | IDX RESTRICTED | ctc | ctc |
-| 570 | `aten._cdist_backward.default` |  |  | cdist_backward |
-| 571 | `aten._pdist_backward.default` |  |  | cdist_backward |
-| 585 | `reflop.lstm.default` | FUNC RESTRICTED | rnn_sequence | rnn_sequence |
-| 586 | `reflop.lstm_backward.default` | FUNC RESTRICTED | rnn_sequence | rnn_sequence |
-| 587 | `reflop.gru.default` | FUNC RESTRICTED | rnn_sequence | rnn_sequence |
-| 588 | `reflop.gru_backward.default` | FUNC RESTRICTED | rnn_sequence | rnn_sequence |
-| 589 | `reflop.lstm_stack.default` | FUNC RESTRICTED | rnn_stack | rnn_sequence |
-| 590 | `reflop.lstm_stack_backward.default` | FUNC RESTRICTED | rnn_stack | rnn_sequence |
-| 591 | `reflop.gru_stack.default` | FUNC RESTRICTED | rnn_stack | rnn_sequence |
-| 592 | `reflop.gru_stack_backward.default` | FUNC RESTRICTED | rnn_stack | rnn_sequence |
-| 593 | `reflop.lstm_bidir.default` | FUNC RESTRICTED | rnn_bidir | rnn_sequence |
-| 594 | `reflop.lstm_bidir_backward.default` | FUNC RESTRICTED | rnn_bidir | rnn_sequence |
-| 595 | `reflop.gru_bidir.default` | FUNC RESTRICTED | rnn_bidir | rnn_sequence |
-| 596 | `reflop.gru_bidir_backward.default` | FUNC RESTRICTED | rnn_bidir | rnn_sequence |
+| id | operator | flags | validator | capability | in place |
+|---:|---|---|---|---|---|
+| 543 | `aten.linalg_cholesky_ex.default` | RESTRICTED | linalg | linalg |  |
+| 544 | `aten.linalg_qr.default` | RESTRICTED ENUM | linalg | linalg |  |
+| 545 | `aten._linalg_svd.default` | RESTRICTED ENUM | linalg | linalg |  |
+| 546 | `aten._linalg_eigh.default` | RESTRICTED ENUM | linalg | linalg |  |
+| 547 | `aten._linalg_solve_ex.default` | RESTRICTED | linalg | linalg |  |
+| 548 | `aten.linalg_solve_triangular.default` | RESTRICTED | linalg | linalg |  |
+| 549 | `aten.linalg_inv_ex.default` | RESTRICTED | linalg | linalg |  |
+| 550 | `aten._linalg_det.default` | RESTRICTED | linalg | linalg |  |
+| 551 | `aten._linalg_slogdet.default` | RESTRICTED | linalg | linalg |  |
+| 552 | `aten.linalg_lu_factor_ex.default` | RESTRICTED | linalg | linalg |  |
+| 553 | `aten.linalg_lu_solve.default` | RESTRICTED | linalg | linalg |  |
+| 554 | `aten.cholesky_solve.default` | RESTRICTED | linalg | linalg |  |
+| 555 | `aten.triangular_solve.default` | RESTRICTED | linalg | linalg |  |
+| 556 | `aten.linalg_pinv.atol_rtol_tensor` | RESTRICTED | linalg | linalg |  |
+| 557 | `aten.linalg_matrix_exp.default` | RESTRICTED | linalg | linalg |  |
+| 558 | `aten._fft_c2c.default` |  |  | complex |  |
+| 559 | `aten._scaled_mm.default` | RESTRICTED FP8 | scaled_mm | fp8 |  |
+| 560 | `aten._thnn_fused_lstm_cell.default` |  |  | rnn_fused |  |
+| 561 | `aten._thnn_fused_lstm_cell_backward_impl.default` |  |  | rnn_fused |  |
+| 562 | `aten._thnn_fused_gru_cell.default` |  |  | rnn_fused |  |
+| 563 | `aten._thnn_fused_gru_cell_backward.default` |  |  | rnn_fused |  |
+| 564 | `aten._cudnn_rnn.default` | BANNED |  |  |  |
+| 565 | `aten._cudnn_rnn_backward.default` | BANNED |  |  |  |
+| 566 | `aten._ctc_loss.default` | IDX RESTRICTED | ctc | ctc |  |
+| 567 | `aten._ctc_loss_backward.default` | IDX RESTRICTED | ctc | ctc |  |
+| 568 | `aten._ctc_loss.Tensor` | IDX RESTRICTED | ctc | ctc |  |
+| 569 | `aten._ctc_loss_backward.Tensor` | IDX RESTRICTED | ctc | ctc |  |
+| 570 | `aten._cdist_backward.default` |  |  | cdist_backward |  |
+| 571 | `aten._pdist_backward.default` |  |  | cdist_backward |  |
+| 585 | `reflop.lstm.default` | FUNC RESTRICTED | rnn_sequence | rnn_sequence |  |
+| 586 | `reflop.lstm_backward.default` | FUNC RESTRICTED | rnn_sequence | rnn_sequence |  |
+| 587 | `reflop.gru.default` | FUNC RESTRICTED | rnn_sequence | rnn_sequence |  |
+| 588 | `reflop.gru_backward.default` | FUNC RESTRICTED | rnn_sequence | rnn_sequence |  |
+| 589 | `reflop.lstm_stack.default` | FUNC RESTRICTED | rnn_stack | rnn_sequence |  |
+| 590 | `reflop.lstm_stack_backward.default` | FUNC RESTRICTED | rnn_stack | rnn_sequence |  |
+| 591 | `reflop.gru_stack.default` | FUNC RESTRICTED | rnn_stack | rnn_sequence |  |
+| 592 | `reflop.gru_stack_backward.default` | FUNC RESTRICTED | rnn_stack | rnn_sequence |  |
+| 593 | `reflop.lstm_bidir.default` | FUNC RESTRICTED | rnn_bidir | rnn_sequence |  |
+| 594 | `reflop.lstm_bidir_backward.default` | FUNC RESTRICTED | rnn_bidir | rnn_sequence |  |
+| 595 | `reflop.gru_bidir.default` | FUNC RESTRICTED | rnn_bidir | rnn_sequence |  |
+| 596 | `reflop.gru_bidir_backward.default` | FUNC RESTRICTED | rnn_bidir | rnn_sequence |  |

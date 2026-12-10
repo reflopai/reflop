@@ -32,6 +32,7 @@ ops:
     - type: Tensor
     text: aten::abs(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 2
   name: aten.acos.default
@@ -48,6 +49,7 @@ ops:
     - type: Tensor
     text: aten::acos(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 3
   name: aten.acosh.default
@@ -64,6 +66,7 @@ ops:
     - type: Tensor
     text: aten::acosh(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 4
   name: aten.asin.default
@@ -80,6 +83,7 @@ ops:
     - type: Tensor
     text: aten::asin(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 5
   name: aten.asinh.default
@@ -96,6 +100,7 @@ ops:
     - type: Tensor
     text: aten::asinh(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 6
   name: aten.atan.default
@@ -112,6 +117,7 @@ ops:
     - type: Tensor
     text: aten::atan(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 7
   name: aten.atanh.default
@@ -128,6 +134,7 @@ ops:
     - type: Tensor
     text: aten::atanh(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 8
   name: aten.ceil.default
@@ -144,6 +151,7 @@ ops:
     - type: Tensor
     text: aten::ceil(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 9
   name: aten.cos.default
@@ -160,6 +168,7 @@ ops:
     - type: Tensor
     text: aten::cos(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 10
   name: aten.cosh.default
@@ -176,6 +185,7 @@ ops:
     - type: Tensor
     text: aten::cosh(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 11
   name: aten.erf.default
@@ -192,6 +202,7 @@ ops:
     - type: Tensor
     text: aten::erf(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 12
   name: aten.exp.default
@@ -208,6 +219,7 @@ ops:
     - type: Tensor
     text: aten::exp(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 13
   name: aten.expm1.default
@@ -224,6 +236,7 @@ ops:
     - type: Tensor
     text: aten::expm1(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 14
   name: aten.floor.default
@@ -240,6 +253,7 @@ ops:
     - type: Tensor
     text: aten::floor(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 15
   name: aten.log.default
@@ -256,6 +270,7 @@ ops:
     - type: Tensor
     text: aten::log(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 16
   name: aten.log10.default
@@ -272,6 +287,7 @@ ops:
     - type: Tensor
     text: aten::log10(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 17
   name: aten.log1p.default
@@ -288,6 +304,7 @@ ops:
     - type: Tensor
     text: aten::log1p(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 18
   name: aten.log2.default
@@ -304,6 +321,7 @@ ops:
     - type: Tensor
     text: aten::log2(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 19
   name: aten.neg.default
@@ -320,6 +338,7 @@ ops:
     - type: Tensor
     text: aten::neg(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 20
   name: aten.reciprocal.default
@@ -336,6 +355,7 @@ ops:
     - type: Tensor
     text: aten::reciprocal(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 21
   name: aten.round.default
@@ -352,6 +372,7 @@ ops:
     - type: Tensor
     text: aten::round(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 22
   name: aten.rsqrt.default
@@ -368,6 +389,7 @@ ops:
     - type: Tensor
     text: aten::rsqrt(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 23
   name: aten.sign.default
@@ -384,6 +406,7 @@ ops:
     - type: Tensor
     text: aten::sign(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 24
   name: aten.sin.default
@@ -400,6 +423,7 @@ ops:
     - type: Tensor
     text: aten::sin(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 25
   name: aten.sinh.default
@@ -416,6 +440,7 @@ ops:
     - type: Tensor
     text: aten::sinh(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 26
   name: aten.sqrt.default
@@ -432,6 +457,7 @@ ops:
     - type: Tensor
     text: aten::sqrt(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 27
   name: aten.tan.default
@@ -448,6 +474,7 @@ ops:
     - type: Tensor
     text: aten::tan(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 28
   name: aten.tanh.default
@@ -464,6 +491,7 @@ ops:
     - type: Tensor
     text: aten::tanh(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 29
   name: aten.trunc.default
@@ -480,6 +508,7 @@ ops:
     - type: Tensor
     text: aten::trunc(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 30
   name: aten.sigmoid.default
@@ -496,6 +525,7 @@ ops:
     - type: Tensor
     text: aten::sigmoid(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 31
   name: aten.add.Scalar
@@ -517,6 +547,7 @@ ops:
     - type: Tensor
     text: aten::add.Scalar(Tensor self, Scalar other, Scalar alpha=1) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 32
   name: aten.add.Tensor
@@ -539,6 +570,7 @@ ops:
     - type: Tensor
     text: aten::add.Tensor(Tensor self, Tensor other, *, Scalar alpha=1) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 33
   name: aten.sub.Scalar
@@ -560,6 +592,7 @@ ops:
     - type: Tensor
     text: aten::sub.Scalar(Tensor self, Scalar other, Scalar alpha=1) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 34
   name: aten.sub.Tensor
@@ -582,6 +615,7 @@ ops:
     - type: Tensor
     text: aten::sub.Tensor(Tensor self, Tensor other, *, Scalar alpha=1) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 35
   name: aten.mul.Scalar
@@ -600,6 +634,7 @@ ops:
     - type: Tensor
     text: aten::mul.Scalar(Tensor self, Scalar other) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 36
   name: aten.mul.Tensor
@@ -618,6 +653,7 @@ ops:
     - type: Tensor
     text: aten::mul.Tensor(Tensor self, Tensor other) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 37
   name: aten.div.Scalar
@@ -636,6 +672,7 @@ ops:
     - type: Tensor
     text: aten::div.Scalar(Tensor self, Scalar other) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 38
   name: aten.div.Tensor
@@ -654,6 +691,7 @@ ops:
     - type: Tensor
     text: aten::div.Tensor(Tensor self, Tensor other) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 39
   name: aten.pow.Scalar
@@ -726,6 +764,7 @@ ops:
     - type: Tensor
     text: aten::atan2(Tensor self, Tensor other) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 43
   name: aten.maximum.default
@@ -783,6 +822,7 @@ ops:
     - type: Tensor
     text: aten::fmod.Scalar(Tensor self, Scalar other) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 46
   name: aten.fmod.Tensor
@@ -804,6 +844,7 @@ ops:
     - type: Tensor
     text: aten::fmod.Tensor(Tensor self, Tensor other) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 47
   name: aten.remainder.Scalar
@@ -825,6 +866,7 @@ ops:
     - type: Tensor
     text: aten::remainder.Scalar(Tensor self, Scalar other) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 48
   name: aten.remainder.Tensor
@@ -846,6 +888,7 @@ ops:
     - type: Tensor
     text: aten::remainder.Tensor(Tensor self, Tensor other) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 49
   name: aten.div.Scalar_mode
@@ -1426,6 +1469,7 @@ ops:
     - type: Tensor
     text: aten::clamp(Tensor self, Scalar? min=None, Scalar? max=None) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 79
   name: aten.clamp.Tensor
@@ -1448,6 +1492,7 @@ ops:
     - type: Tensor
     text: aten::clamp.Tensor(Tensor self, Tensor? min=None, Tensor? max=None) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 80
   name: aten.relu.default
@@ -1464,6 +1509,7 @@ ops:
     - type: Tensor
     text: aten::relu(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 81
   name: aten.leaky_relu.default
@@ -1483,6 +1529,7 @@ ops:
     - type: Tensor
     text: aten::leaky_relu(Tensor self, Scalar negative_slope=0.01) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 82
   name: aten.hardtanh.default
@@ -1505,6 +1552,7 @@ ops:
     - type: Tensor
     text: aten::hardtanh(Tensor self, Scalar min_val=-1, Scalar max_val=1) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 83
   name: aten.elu.default
@@ -1530,6 +1578,7 @@ ops:
     - type: Tensor
     text: aten::elu(Tensor self, Scalar alpha=1, Scalar scale=1, Scalar input_scale=1) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 84
   name: aten.gelu.default
@@ -4229,6 +4278,7 @@ ops:
     - type: Tensor
     text: aten::copy(Tensor self, Tensor src, bool non_blocking=False) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 183
   name: aten._cdist_forward.default
@@ -4605,6 +4655,7 @@ ops:
     - type: Tensor
     text: aten::silu(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 201
   name: aten.silu_backward.default
@@ -4639,6 +4690,7 @@ ops:
     - type: Tensor
     text: aten::hardswish(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 203
   name: aten.hardswish_backward.default
@@ -4673,6 +4725,7 @@ ops:
     - type: Tensor
     text: aten::hardsigmoid(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 205
   name: aten.hardsigmoid_backward.default
@@ -4751,6 +4804,7 @@ ops:
     - type: Tensor
     text: aten::mish(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 209
   name: aten.mish_backward.default
@@ -4904,6 +4958,7 @@ ops:
     - type: Tensor
     text: aten::threshold(Tensor self, Scalar threshold, Scalar value) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 217
   name: aten.gelu_backward.default
@@ -8583,6 +8638,7 @@ ops:
     - type: Tensor
     text: aten::clamp_min(Tensor self, Scalar min) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 350
   name: aten.clamp_max.default
@@ -8601,6 +8657,7 @@ ops:
     - type: Tensor
     text: aten::clamp_max(Tensor self, Scalar max) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 351
   name: aten.exp2.default
@@ -8617,6 +8674,7 @@ ops:
     - type: Tensor
     text: aten::exp2(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 352
   name: aten.erfc.default
@@ -8633,6 +8691,7 @@ ops:
     - type: Tensor
     text: aten::erfc(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 353
   name: aten.erfinv.default
@@ -8649,6 +8708,7 @@ ops:
     - type: Tensor
     text: aten::erfinv(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 354
   name: aten.lgamma.default
@@ -8665,6 +8725,7 @@ ops:
     - type: Tensor
     text: aten::lgamma(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 355
   name: aten.digamma.default
@@ -8681,6 +8742,7 @@ ops:
     - type: Tensor
     text: aten::digamma(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 356
   name: aten.polygamma.default
@@ -8715,6 +8777,7 @@ ops:
     - type: Tensor
     text: aten::i0(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 358
   name: aten.special_i0e.default
@@ -8783,6 +8846,7 @@ ops:
     - type: Tensor
     text: aten::lerp.Scalar(Tensor self, Tensor end, Scalar weight) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 362
   name: aten.lerp.Tensor
@@ -8803,6 +8867,7 @@ ops:
     - type: Tensor
     text: aten::lerp.Tensor(Tensor self, Tensor end, Tensor weight) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 363
   name: aten.addcmul.default
@@ -8827,6 +8892,7 @@ ops:
     - type: Tensor
     text: aten::addcmul(Tensor self, Tensor tensor1, Tensor tensor2, *, Scalar value=1) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 364
   name: aten.addcdiv.default
@@ -8851,6 +8917,7 @@ ops:
     - type: Tensor
     text: aten::addcdiv(Tensor self, Tensor tensor1, Tensor tensor2, *, Scalar value=1) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 365
   name: aten.nan_to_num.default
@@ -8876,6 +8943,7 @@ ops:
     - type: Tensor
     text: aten::nan_to_num(Tensor self, float? nan=None, float? posinf=None, float? neginf=None) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 366
   name: aten.copysign.Tensor
@@ -8894,6 +8962,7 @@ ops:
     - type: Tensor
     text: aten::copysign.Tensor(Tensor self, Tensor other) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 367
   name: aten.copysign.Scalar
@@ -8912,6 +8981,7 @@ ops:
     - type: Tensor
     text: aten::copysign.Scalar(Tensor self, Scalar other) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 368
   name: aten.hypot.default
@@ -8930,6 +9000,7 @@ ops:
     - type: Tensor
     text: aten::hypot(Tensor self, Tensor other) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 369
   name: aten.isfinite.default
@@ -9018,6 +9089,7 @@ ops:
     - type: Tensor
     text: aten::xlogy.Tensor(Tensor self, Tensor other) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 374
   name: aten.logit.default
@@ -9037,6 +9109,7 @@ ops:
     - type: Tensor
     text: aten::logit(Tensor self, float? eps=None) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 375
   name: aten.frac.default
@@ -9053,6 +9126,7 @@ ops:
     - type: Tensor
     text: aten::frac(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 376
   name: aten.heaviside.default
@@ -9071,6 +9145,7 @@ ops:
     - type: Tensor
     text: aten::heaviside(Tensor self, Tensor values) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 377
   name: aten.sgn.default
@@ -9087,6 +9162,7 @@ ops:
     - type: Tensor
     text: aten::sgn(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 378
   name: aten.deg2rad.default
@@ -9103,6 +9179,7 @@ ops:
     - type: Tensor
     text: aten::deg2rad(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 379
   name: aten.rad2deg.default
@@ -9119,6 +9196,7 @@ ops:
     - type: Tensor
     text: aten::rad2deg(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 380
   name: aten.logaddexp.default
@@ -9237,6 +9315,7 @@ ops:
     - type: Tensor
     text: aten::sinc(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 387
   name: aten.nextafter.default
@@ -9255,6 +9334,7 @@ ops:
     - type: Tensor
     text: aten::nextafter(Tensor self, Tensor other) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 388
   name: aten.float_power.Tensor_Scalar
@@ -9325,6 +9405,7 @@ ops:
     - type: Tensor
     text: aten::square(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 392
   name: aten.relu6.default
@@ -9341,6 +9422,7 @@ ops:
     - type: Tensor
     text: aten::relu6(Tensor self) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 393
   name: aten.clamp_min.Tensor
@@ -9359,6 +9441,7 @@ ops:
     - type: Tensor
     text: aten::clamp_min.Tensor(Tensor self, Tensor min) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 394
   name: aten.clamp_max.Tensor
@@ -9377,6 +9460,7 @@ ops:
     - type: Tensor
     text: aten::clamp_max.Tensor(Tensor self, Tensor max) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 395
   name: aten.true_divide.Tensor
@@ -9395,6 +9479,7 @@ ops:
     - type: Tensor
     text: aten::true_divide.Tensor(Tensor self, Tensor other) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 396
   name: aten.positive.default
@@ -9498,6 +9583,7 @@ ops:
     - type: Tensor
     text: aten::floor_divide.Scalar(Tensor self, Scalar other) -> Tensor
   cost: elementwise
+  inplace: true
   since: 1
 - id: 401
   name: aten.bitwise_left_shift.Tensor
@@ -12025,6 +12111,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_add.Scalar(Tensor[] self, Scalar scalar) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 496
   name: aten._foreach_add.List
@@ -12050,6 +12137,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_add.List(Tensor[] self, Tensor[] other, *, Scalar alpha=1) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 497
   name: aten._foreach_add.ScalarList
@@ -12071,6 +12159,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_add.ScalarList(Tensor[] self, Scalar[] scalars) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 498
   name: aten._foreach_add.Tensor
@@ -12096,6 +12185,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_add.Tensor(Tensor[] self, Tensor other, *, Scalar alpha=1) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 499
   name: aten._foreach_sub.Scalar
@@ -12117,6 +12207,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_sub.Scalar(Tensor[] self, Scalar scalar) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 500
   name: aten._foreach_sub.List
@@ -12142,6 +12233,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_sub.List(Tensor[] self, Tensor[] other, *, Scalar alpha=1) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 501
   name: aten._foreach_sub.ScalarList
@@ -12163,6 +12255,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_sub.ScalarList(Tensor[] self, Scalar[] scalars) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 502
   name: aten._foreach_mul.Scalar
@@ -12184,6 +12277,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_mul.Scalar(Tensor[] self, Scalar scalar) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 503
   name: aten._foreach_mul.List
@@ -12205,6 +12299,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_mul.List(Tensor[] self, Tensor[] other) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 504
   name: aten._foreach_mul.ScalarList
@@ -12226,6 +12321,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_mul.ScalarList(Tensor[] self, Scalar[] scalars) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 505
   name: aten._foreach_mul.Tensor
@@ -12247,6 +12343,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_mul.Tensor(Tensor[] self, Tensor other) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 506
   name: aten._foreach_div.Scalar
@@ -12268,6 +12365,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_div.Scalar(Tensor[] self, Scalar scalar) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 507
   name: aten._foreach_div.List
@@ -12289,6 +12387,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_div.List(Tensor[] self, Tensor[] other) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 508
   name: aten._foreach_div.ScalarList
@@ -12310,6 +12409,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_div.ScalarList(Tensor[] self, Scalar[] scalars) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 509
   name: aten._foreach_div.Tensor
@@ -12331,6 +12431,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_div.Tensor(Tensor[] self, Tensor other) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 510
   name: aten._foreach_addcmul.Scalar
@@ -12357,6 +12458,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_addcmul.Scalar(Tensor[] self, Tensor[] tensor1, Tensor[] tensor2, Scalar value=1) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 511
   name: aten._foreach_addcmul.ScalarList
@@ -12382,6 +12484,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_addcmul.ScalarList(Tensor[] self, Tensor[] tensor1, Tensor[] tensor2, Scalar[] scalars) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 512
   name: aten._foreach_addcmul.Tensor
@@ -12407,6 +12510,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_addcmul.Tensor(Tensor[] self, Tensor[] tensor1, Tensor[] tensor2, Tensor scalars) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 513
   name: aten._foreach_addcdiv.Scalar
@@ -12433,6 +12537,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_addcdiv.Scalar(Tensor[] self, Tensor[] tensor1, Tensor[] tensor2, Scalar value=1) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 514
   name: aten._foreach_addcdiv.ScalarList
@@ -12458,6 +12563,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_addcdiv.ScalarList(Tensor[] self, Tensor[] tensor1, Tensor[] tensor2, Scalar[] scalars) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 515
   name: aten._foreach_addcdiv.Tensor
@@ -12483,6 +12589,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_addcdiv.Tensor(Tensor[] self, Tensor[] tensor1, Tensor[] tensor2, Tensor scalars) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 516
   name: aten._foreach_lerp.List
@@ -12506,6 +12613,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_lerp.List(Tensor[] self, Tensor[] tensors1, Tensor[] weights) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 517
   name: aten._foreach_lerp.Scalar
@@ -12529,6 +12637,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_lerp.Scalar(Tensor[] self, Tensor[] tensors1, Scalar weight) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 518
   name: aten._foreach_lerp.ScalarList
@@ -12552,6 +12661,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_lerp.ScalarList(Tensor[] self, Tensor[] tensors1, Scalar[] weight) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 519
   name: aten._foreach_sqrt.default
@@ -12571,6 +12681,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_sqrt(Tensor[] self) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 520
   name: aten._foreach_neg.default
@@ -12590,6 +12701,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_neg(Tensor[] self) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 521
   name: aten._foreach_maximum.Scalar
@@ -12611,6 +12723,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_maximum.Scalar(Tensor[] self, Scalar scalar) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 522
   name: aten._foreach_maximum.List
@@ -12632,6 +12745,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_maximum.List(Tensor[] self, Tensor[] other) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 523
   name: aten._foreach_maximum.ScalarList
@@ -12653,6 +12767,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_maximum.ScalarList(Tensor[] self, Scalar[] scalars) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 524
   name: aten._foreach_minimum.Scalar
@@ -12674,6 +12789,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_minimum.Scalar(Tensor[] self, Scalar scalar) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 525
   name: aten._foreach_minimum.List
@@ -12695,6 +12811,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_minimum.List(Tensor[] self, Tensor[] other) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 526
   name: aten._foreach_minimum.ScalarList
@@ -12716,6 +12833,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_minimum.ScalarList(Tensor[] self, Scalar[] scalars) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 527
   name: aten._foreach_norm.Scalar
@@ -12760,6 +12878,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_sign(Tensor[] self) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 529
   name: aten._foreach_abs.default
@@ -12779,6 +12898,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_abs(Tensor[] self) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 530
   name: aten._foreach_clamp_min.Scalar
@@ -12800,6 +12920,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_clamp_min.Scalar(Tensor[] self, Scalar scalar) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 531
   name: aten._foreach_clamp_min.List
@@ -12821,6 +12942,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_clamp_min.List(Tensor[] self, Tensor[] other) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 532
   name: aten._foreach_clamp_min.ScalarList
@@ -12842,6 +12964,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_clamp_min.ScalarList(Tensor[] self, Scalar[] scalars) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 533
   name: aten._foreach_clamp_max.Scalar
@@ -12863,6 +12986,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_clamp_max.Scalar(Tensor[] self, Scalar scalar) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 534
   name: aten._foreach_clamp_max.List
@@ -12884,6 +13008,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_clamp_max.List(Tensor[] self, Tensor[] other) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 535
   name: aten._foreach_clamp_max.ScalarList
@@ -12905,6 +13030,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_clamp_max.ScalarList(Tensor[] self, Scalar[] scalars) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 536
   name: aten._foreach_pow.List
@@ -12926,6 +13052,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_pow.List(Tensor[] self, Tensor[] exponent) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 537
   name: aten._foreach_pow.Scalar
@@ -12947,6 +13074,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_pow.Scalar(Tensor[] self, Scalar exponent) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 538
   name: aten._foreach_pow.ScalarList
@@ -12968,6 +13096,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_pow.ScalarList(Tensor[] self, Scalar[] exponent) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 539
   name: aten._foreach_pow.ScalarAndTensor
@@ -13008,6 +13137,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_reciprocal(Tensor[] self) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 541
   name: aten._foreach_exp.default
@@ -13027,6 +13157,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_exp(Tensor[] self) -> Tensor[]
   cost: elementwise
+  inplace: true
   since: 1
 - id: 542
   name: aten._foreach_zero.default
@@ -13046,6 +13177,7 @@ ops:
     - type: Tensor[]
     text: aten::_foreach_zero(Tensor[] self) -> Tensor[] self_out
   cost: elementwise
+  inplace: true
   since: 1
 - id: 543
   name: aten.linalg_cholesky_ex.default

@@ -2,7 +2,8 @@
 """The models run.py fine-tunes: key -> (Hugging Face id, {method: train.py arguments that differ from run.py's}).
 
 bf16 weights. Full fine-tuning of Qwen2.5-0.5B runs at batch 2. On a 12 GB GPU it fits natively (7.8 GB reserved at
-batch 4, 7.0 GB at batch 2) but runs out of memory on reFLOP at both (2026-12-10; see README.md, Results).
+batch 4, 7.0 GB at batch 2). It ran out of memory on reFLOP at both on 2026-12-10; since buffer donation (ADR-120)
+reFLOP peaks at 7.8 and 9.3 GB (see README.md, Results).
 """
 
 MODELS = {

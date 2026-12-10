@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Kernels that write to their arguments run on copies (ADR-058, GH#49).
 
-The worker never changes a server tensor in place. Checkpoint cuts
-(checkpoint.py) keep references to the current tensors as a consistent
+A kernel never changes a tensor something else can still see. Checkpoint
+cuts (checkpoint.py) keep references to the current tensors as a consistent
 view while a background thread copies them, and a handle changes only when
-an execute commits, by pointing it at another tensor.
+an execute commits, by pointing it at another tensor or, with buffer
+donation (ADR-120, execute.py), when nothing else holds its tensor.
 
 A few whitelisted kernels write to arguments anyway: native_batch_norm in
 training mode updates running_mean and running_var (its schema does not say

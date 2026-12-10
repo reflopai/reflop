@@ -22,10 +22,14 @@ ranges of the current inputs; a check that would need to read device values
 fails there, and that execute takes the normal path, which measures. A
 program with any other runtime check is never recorded.
 
-Server tensors are never changed in place (writes.py): inputs that change
-between executes are copied into the graph's own input buffers, outputs are
-copied out of the graph's memory pool, and inputs that are the same tensor
-every time (frozen weights, datasets) are read where they are. A dataset is
+Inputs that change between executes are copied into the graph's own input
+buffers, outputs are copied out of the graph's memory pool, and inputs that
+are the same tensor every time (frozen weights, datasets) are read where
+they are. A recorded graph never writes an input (writes.py) and runs
+without buffer donation (ADR-120). Donation in another program can update a
+tensor such a graph reads in place; the graph then reads the new values,
+as it would a new tensor. An input whose handle the execute rebinds is
+always copied in, even when donation keeps its tensor object. A dataset is
 read in place only from its device copy: a gather from a dataset kept on the
 host goes through a host buffer, which a replay would not refill, so such a
 program is never recorded.
@@ -47,6 +51,7 @@ import time
 import torch
 
 from . import natives, validators
+from ._pb import compute_pb2 as cpb
 from .datasets import DatasetTensor
 from .execute import FULL, SIMPLE
 
@@ -234,7 +239,7 @@ class GraphCache:
         dev = self.dev
         try:
             for p in cp:
-                (_, node, _fn, _native, ptmpl, ktmpl, dyn, outs, check, _u, _f, _pre, _post, _w, ranged) = p
+                (_, node, _fn, _native, ptmpl, ktmpl, dyn, outs, check, _u, _f, _pre, _post, _w, ranged, _d) = p
                 pos = ptmpl.copy()
                 kw = ktmpl.copy() if ktmpl else {}
                 for is_kw, key, kind, val in dyn:
@@ -286,6 +291,14 @@ class GraphCache:
             else:
                 e.same = [s and a == b for s, a, b in zip(e.same, e.inputs, ids)]
             e.inputs = ids
+            # An input whose handle this execute rebinds gets a new value each
+            # time, even when buffer donation (ADR-120) keeps the tensor
+            # object: it is copied in, never read in place.
+            rebound = {o.handle for o in ex.outputs if o.kind == cpb.OutputSpec.KIND_REBIND}
+            if rebound:
+                for i, b in enumerate(ex.bindings):
+                    if b.WhichOneof("value") == "handle" and b.handle in rebound:
+                        e.same[i] = False
         if e.state == COUNT:
             e.count += 1
             if e.count < WARM:

@@ -225,10 +225,12 @@ def test_rebinding_an_input_read_in_place_drops_the_graph(keep):
     e = sess.graphs.e[h]
     assert e.state == cudagraphs.GRAPH and 0 in e.stable
     old = sess.handles.t[b"\x01" * 16]
+    # From a value sent inline: a new tensor (one computed from the handle's
+    # own would be written in place, ADR-120, and keep the graph valid).
     g = graph(sess, [(F32, (10, 4))], [("aten.mul.Scalar", [tin(0), gpb.Arg(f=0.5)])], [(F32, (10, 4))])
     h2 = register(sess, g).graph_registered.graph_hash
     ex = cpb.Execute(graph_hash=h2)
-    ex.bindings.append(cpb.Binding(handle=b"\x01" * 16))
+    ex.bindings.append(tensor_binding(table))
     ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_REBIND, handle=b"\x01" * 16))
     r = call(sess, cpb.Envelope(request_id=5, execute=ex))[0]
     assert r.WhichOneof("body") == "execute_result", r
@@ -242,6 +244,73 @@ def test_rebinding_an_input_read_in_place_drops_the_graph(keep):
     r = call(sess, cpb.Envelope(request_id=6, execute=ex))[0].execute_result
     assert torch.equal(decode(r.returned[0]), table[[0, 1, 2, 3, 4, 5]] * 0.5 * 2)
     ok_after(sess)
+
+
+def test_an_input_updated_in_place_keeps_the_graph_that_reads_it(keep, monkeypatch):
+    from reflop_worker import execute
+
+    monkeypatch.setattr(execute, "DONATE_MIN_BYTES", 0)  # a small table
+    # Buffer donation (ADR-120): the rebind writes the table's own buffer, so
+    # the graph that reads it in place stays, and reads the new values.
+    sess = gsess()
+    h = _embedding_program(sess)
+    table = torch.randn(10, 4)
+    sess.handles.put_new(b"\x01" * 16, table.cuda())
+    for k in range(10):
+        ex = cpb.Execute(graph_hash=h)
+        ex.bindings.append(cpb.Binding(handle=b"\x01" * 16))
+        ex.bindings.append(tensor_binding(torch.tensor([k % 10, 1, 2, 3, 4, 5])))
+        ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_RETURN))
+        call(sess, cpb.Envelope(request_id=2, execute=ex))
+    e = sess.graphs.e[h]
+    assert e.state == cudagraphs.GRAPH and 0 in e.stable
+    old = sess.handles.t[b"\x01" * 16]
+    g = graph(sess, [(F32, (10, 4))], [("aten.mul.Scalar", [tin(0), gpb.Arg(f=0.5)])], [(F32, (10, 4))])
+    ex = cpb.Execute(graph_hash=register(sess, g).graph_registered.graph_hash)
+    ex.bindings.append(cpb.Binding(handle=b"\x01" * 16))
+    ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_REBIND, handle=b"\x01" * 16))
+    r = call(sess, cpb.Envelope(request_id=5, execute=ex))[0]
+    assert r.WhichOneof("body") == "execute_result", r
+    assert sess.handles.t[b"\x01" * 16] is old and e.graph is not None
+    ex = cpb.Execute(graph_hash=h)
+    ex.bindings.append(cpb.Binding(handle=b"\x01" * 16))
+    ex.bindings.append(tensor_binding(torch.tensor([0, 1, 2, 3, 4, 5])))
+    ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_RETURN))
+    r = call(sess, cpb.Envelope(request_id=6, execute=ex))[0].execute_result
+    assert torch.equal(decode(r.returned[0]), table[[0, 1, 2, 3, 4, 5]] * 0.5 * 2)
+    ok_after(sess)
+
+
+def test_an_input_the_program_rebinds_is_copied_in(keep, monkeypatch):
+    from reflop_worker import execute
+
+    monkeypatch.setattr(execute, "DONATE_MIN_BYTES", 0)
+    # w <- w * 0.5 + x every execute. Donation keeps w the same tensor object,
+    # but its value changes each time: the graph copies it in instead of
+    # reading it in place, and is recorded once, not dropped and recorded again.
+    sess = gsess()
+    n = _spy(monkeypatch)
+    g = graph(sess, [(F32, (8,)), (F32, (8,))],
+              [("aten.mul.Scalar", [tin(0), gpb.Arg(f=0.5)]), ("aten.add.Tensor", [tnode(0), tin(1), I(1)])],
+              [(F32, (8,))])
+    h = register(sess, g).graph_registered.graph_hash
+    w = torch.ones(8)
+    sess.handles.put_new(b"\x01" * 16, w.cuda())
+    captures = []
+    real = cudagraphs.GraphCache.capture
+    monkeypatch.setattr(cudagraphs.GraphCache, "capture", lambda self, *a: captures.append(1) or real(self, *a))
+    for k in range(12):
+        x = torch.full((8,), float(k))
+        ex = cpb.Execute(graph_hash=h)
+        ex.bindings.append(cpb.Binding(handle=b"\x01" * 16))
+        ex.bindings.append(tensor_binding(x))
+        ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_REBIND, handle=b"\x01" * 16))
+        r = call(sess, cpb.Envelope(request_id=2, execute=ex))[0]
+        assert r.WhichOneof("body") == "execute_result", r
+        w = w * 0.5 + x
+    e = sess.graphs.e[h]
+    assert e.state == cudagraphs.GRAPH and 0 not in e.stable and len(captures) == 1 and n["replays"] > 0
+    assert torch.equal(sess.handles.t[b"\x01" * 16].cpu(), w)
 
 
 class _Net(torch.nn.Module):

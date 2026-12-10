@@ -79,7 +79,8 @@ def measure(t: torch.Tensor):
 def bounds(node, idx: torch.Tensor, lo: int, hi: int, sentinel: int | None = None, what: str = "index") -> None:
     """Fail unless every element is in [lo, hi) (or equals sentinel).
 
-    Server tensors are never mutated in place, so a tensor's value range,
+    Integer server tensors are never mutated in place (buffer donation,
+    ADR-120, writes floating-point tensors only), so a tensor's value range,
     once known (measured on the host at upload, scanned for datasets,
     inherited through gathers and views, or measured here), stays valid and
     is reused instead of synchronizing with the device again. A known range
