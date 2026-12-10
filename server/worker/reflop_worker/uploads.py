@@ -105,15 +105,22 @@ class DeviceStream:
     Tensor.copy_: that host copy runs on PyTorch's intra-op thread pool,
     whose threads then spin (about 15 CPU seconds per GiB measured)."""
 
-    def __init__(self, device: torch.device, nbytes: int) -> None:
-        self.dev = torch.empty(nbytes, dtype=torch.uint8, device=device)
+    def __init__(self, device: torch.device, dt: torch.dtype, shape: tuple) -> None:
+        # The tensor is made with its own dtype and shape, and written
+        # through a byte view that dies with this object. A view returned
+        # as the tensor (of a byte buffer, say) would keep its base alive:
+        # two tensors on one storage, so buffer donation (ADR-120) would
+        # never write it.
+        self.t = torch.empty(shape, dtype=dt, device=device)
+        self.dev = self.t.view(-1).view(torch.uint8)
 
     def write(self, off: int, data: bytes) -> None:
         if data:
             self.dev[off:off + len(data)].copy_(_host_bytes(data))
 
-    def finish(self, dt: torch.dtype, shape: tuple) -> torch.Tensor:
-        return self.dev.view(dt).reshape(shape)
+    def finish(self) -> torch.Tensor:
+        t, self.t, self.dev = self.t, None, None
+        return t
 
 
 def streams_to_device(device: torch.device, dt: torch.dtype, nbytes: int) -> bool:

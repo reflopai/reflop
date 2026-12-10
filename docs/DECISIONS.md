@@ -5602,7 +5602,8 @@ memory.
   worker drops those handles: they hold neither the old value nor the new
   one. The error ends "N stored tensor(s) it was updating in place are
   lost"; binding one later fails with ERROR_UNKNOWN_HANDLE "is lost: an
-  execute that was updating it in place failed". The user chose this on
+  execute that was updating it in place failed" (ADR-123 widened it to
+  "updating or replacing it"). The user chose this on
   2026-12-10.
 
 **Alternatives.**
@@ -5870,3 +5871,89 @@ kept attention state raises V5's peak by at most its held bytes between the
 forward and the backward (about what native PyTorch's autograd keeps).
 `cudagraphs.check_pass` unpacks the executor's plans, so it reads the new
 plan field too.
+
+## ADR-123: Memory a step no longer needs is let go of before the step runs
+
+**Context.** After buffer donation (ADR-120), full fine-tuning of
+Qwen2.5-0.5B (bf16, batch 2 × 512 tokens, AdamW, gradient checkpointing,
+the worker alone) still peaked at 5.72 GB allocated against 4.76 GB
+natively: one copy of the weights' size too many. A census of the live
+device tensors at the peak (the optimizer's `_foreach_sqrt`) found it in a
+different place in each kind of step:
+
+- After the first step: the previous step's gradients. The client sent the
+  frees of tensors dropped while a step was recorded only after that step's
+  execute, so the gradients `zero_grad(set_to_none=True)` let go of stayed
+  on the server through the next step.
+- In the first step: the weights. Every upload of 8 MiB or more to a GPU
+  ended as a reshaped view of a byte buffer (ADR-121's device stream), and a
+  view made outside inference mode keeps its base tensor alive. With two
+  tensors on its storage no uploaded weight was ever donated, so weight
+  decay's `_foreach_mul` made a new copy of all of them. Uploads to a CPU
+  session had the same base.
+- In `reflop.capture` replays: the gradients again. A replay rebinds the
+  same gradient handles, which the step never reads, and the worker kept the
+  old tensors until the commit so that a failed execute would leave them as
+  they were. While the second call was recorded, the plan of the first,
+  kept only for comparison, also held the first call's gradients.
+- Smaller: about 168 updates of intermediate views per step were not
+  donated, because the executor loop's locals still held the previous
+  node's arguments (the view's base) when `_donate` counted the tensors on
+  the storage. ADR-122 cleared them before the copy elision check only.
+
+**Decision.**
+
+- Client: before it sends an execute, the session sends the pending frees
+  of every handle that execute does not bind or write
+  (`Session.send_frees_before`, in eager flushes and capture replays); the
+  others still go out after it. `reflop.capture` keeps the previous call's
+  plan without its outputs (`owners`), which only replays use.
+- Worker: an upload is made with its own dtype and shape and written through
+  a byte view that dies with the stream; the host path returns a `detach()`
+  of the received bytes, the same memory without the view's base. Every
+  uploaded tensor is alone on its storage.
+- Worker: the executor loop clears its locals before `_donate` as it does
+  before `_elided`.
+- Worker: before the program runs, an execute lets go of the tensor of each
+  handle it rebinds without binding it, when that tensor holds at least
+  1 MiB (`DONATE_MIN_BYTES`), is alone on its storage, is held by no other
+  handle, and no snapshot or checkpoint is being written
+  (`Executor.release_overwritten`). The commit gives the handle its new
+  tensor. If the execute fails, those handles are lost, as the handles a
+  donated node wrote are (ADR-120): the error ends "N stored tensor(s) it
+  was replacing are lost", and binding one later fails with
+  ERROR_UNKNOWN_HANDLE "is lost: an execute that was updating or replacing
+  it failed" (the wording ADR-120 gave, widened). The user chose this on
+  2026-12-10 over the alternatives below.
+
+**Alternatives.**
+
+- Replays storing such outputs under new handles and freeing the old ones
+  before the execute (client only): the same memory, but after a failed
+  replay the client's tensor names a handle that never existed, and the
+  error says only "unknown handle" (GH#180's confusion).
+- Leaving replays as they were: captured steps keep one gradient set more
+  than eager ones (942 MiB for Qwen2.5-0.5B, about 3 GB for 1.5B).
+- Counting the attention state a forward keeps (ADR-122) as a known holder,
+  so the clone of the forward's output is elided too (E7.3 in the local
+  performance notes): it elides 88 of 98 such clones in the attention
+  workload against 66, and 1280 of 1296 in GPT against 960, but no step got
+  measurably faster (the copies are one (B, L, H, E) tensor per layer). Not
+  built: it would loosen the use-count check for nothing measurable.
+
+**Consequences.** Full fine-tuning of Qwen2.5-0.5B through a direct worker,
+peak allocated (native PyTorch in brackets): eager batch 2 5.72 → 4.76 GB
+(4.76), batch 4 7.46 → 6.51 (6.50); captured batch 2 5.72 → 4.77, batch 4
+7.46 → 6.52. LoRA at batch 4, eager: 4.74 → 4.71 (4.71). Losses are the
+same bits as before in every run, and step times did not change (captured
+batch 2: 185–188 ms before, 182–186 after). Worker alone over the 22
+recorded workloads: within the spread of shuffled rounds, and GPU kernel
+time per step equal or lower (U-Net 4.58 → 4.53 ms, ResNet-18 3.51 → 3.49).
+Through a throwaway reflopd (`nvidia-smi`, the CUDA context included), main
+against this change: batch 2 8.20 → 6.89 GB eager and 8.20 → 6.90 captured
+(native 7.0), batch 4 10.13 → 8.12 and 9.54 → 8.13 (native 7.8); step times
+equal within 1 %.
+A failed execute can now lose tensors it was replacing without reading, not
+only those it was updating in place; in a captured training step those are
+the gradients, which an eager step with `zero_grad(set_to_none=True)` would
+have dropped too.

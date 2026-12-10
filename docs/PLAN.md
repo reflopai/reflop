@@ -328,7 +328,7 @@ They serve different trust relationships. `recom` is for "my own server"; reFLOP
 | `Execute(graph_hash, bindings, output_spec)` | C→S | Run a registered graph. Bindings map each graph input to {handle, inline small tensor, dataset reference, scalar}. Output spec per output: {store as new handle, rebind an existing handle, return to client}. Asynchronous and pipelinable. |
 | `Upload(stream)` | C→S | Upload a tensor (e.g. initial weights) into a handle. |
 | `Fetch(handles)` | C→S | Download tensors (subject to protocol sanity limits). |
-| `Free(handles)` | C→S | Release handles. |
+| `Free(handles)` | C→S | Release handles. The client sends the frees of tensors dropped while a step was recorded before that step's `Execute`, except the handles that `Execute` binds or rebinds, which follow it (ADR-123). |
 | `PushTensorPack(stream)` | C→S | Chunked, resumable dataset upload (§10). |
 | `ListDatasets` / `DeleteDataset` | C→S | Dataset management. |
 | `Snapshot(handles)` / `Restore` | C→S | Persist or restore session tensors to or from server storage as safetensors (optional). |
@@ -343,7 +343,7 @@ There is no RPC by which the server asks the client to do anything. All actions 
 3. At a sync point (§11.4) or `reflop.step_boundary()`, the trace is flushed.
 4. The trace is decomposed to opset v1, functionalized (no in-place, no aliasing on the wire), canonicalized and hashed.
 5. If the hash is new: `RegisterGraph`. Then (or directly): `Execute(hash, bindings)`.
-6. Parameters and optimizer state live in server handles. Updates use `rebind` output specs; the server may execute updates in place on donated buffers (§9.3).
+6. Parameters and optimizer state live in server handles. Updates use `rebind` output specs; the server may execute updates in place on donated buffers (§9.3), and lets go of the old tensor of a handle it rebinds without reading it (gradients replaced by a captured step) before the program runs (ADR-123).
 7. Only values the user explicitly materializes (e.g. `loss.item()`) are downloaded.
 
 **Traffic target after warm-up:** a few KB upload per step (graph hash, bindings, batch indices or seed), downloads only for requested values.
@@ -560,7 +560,7 @@ Every stage fails closed with a structured error code. No device allocation happ
 - Executes under `torch.no_grad()`. Autograd happened on the client side: backward ops arrive as ordinary nodes.
 - RNG: one `torch.Generator` per session and device. The seed is client-settable for reproducibility; otherwise it is server-random. `RNG` ops consume it in graph order.
 - Numerics: server defaults (e.g. TF32 on/off, deterministic algorithms) are reported in capabilities. The client may request changes within an allowlist.
-- **Buffer donation (ADR-120):** when a node reads a value for the last time and nothing else can see its memory (for a graph input: its handle is rebound by this execute, held by no other handle and bound to no other input, and no checkpoint is being written), the server may run the op's in-place twin (`inplace: true` in `opset.yaml`) on that value's buffer. Floating-point and complex tensors only. Results are those of the functional op; an execute that fails after such a write drops the handles it wrote and says so.
+- **Buffer donation (ADR-120):** when a node reads a value for the last time and nothing else can see its memory (for a graph input: its handle is rebound by this execute, held by no other handle and bound to no other input, and no checkpoint is being written), the server may run the op's in-place twin (`inplace: true` in `opset.yaml`) on that value's buffer. Floating-point and complex tensors only. Results are those of the functional op; an execute that fails after such a write drops the handles it wrote and says so. A handle an execute rebinds without binding it lets go of its old tensor before the program runs, under the same conditions, and is dropped the same way if the execute fails (ADR-123).
 - **Validated rewrites (ADR-122):** a plan made per registered graph, after V4 and before V5, changes how it runs, never what it computes. A clone whose argument dies there hands on that argument when it already has the clone's layout and nothing else can see its memory; an attention output that only a transpose-and-clone reads stays in the kernel's layout; a `reflop.sdpa_backward` takes the state of a matching `reflop.sdpa` in the same execute instead of running the forward again, and V5 counts that state while it is held.
 - Data-dependent shape (`DDS`) ops: the graph is split at the `DDS` node. The prefix executes, the server returns the result shape (and only the shape, unless the client asks for values), and the client continues tracing with the now-static shape.
 

@@ -322,7 +322,7 @@ class Session:
                                   cpb.STAGE_V5_SAFETY)
             st = {"handle": u.handle, "dt": dt, "shape": tuple(u.meta.shape), "n": n, "fill": 0}
             if streamed:
-                st["dev"], st["buf"] = DeviceStream(self.device, n), b""
+                st["dev"], st["buf"] = DeviceStream(self.device, dt, st["shape"]), b""
             else:
                 st["buf"] = bytearray(n)
             st["sha"] = Hasher(n)
@@ -347,7 +347,7 @@ class Session:
         if u.sha256 and u.sha256 != digest:
             raise ReflopError(cpb.ERROR_PROTOCOL, "upload checksum mismatch")
         if "dev" in st:
-            t = st.pop("dev").finish(st["dt"], st["shape"])
+            t = st.pop("dev").finish()
         else:
             # The buffer becomes the tensor's memory (CPU) or is copied to the
             # device once: no further host copies (issue #16).

@@ -105,6 +105,9 @@ Share of native speed kept (native ms / reFLOP ms), 1 Gbit/s; 10 Gbit/s is withi
 - Since then (ADR-120, buffer donation) an update writes its tensor's own memory. Through a throwaway reflopd on
   the same machine, 0 ms, 5 steps: full fine-tuning of Qwen2.5-0.5B peaks at 7.8 GB at batch 2 and 9.3 GB at
   batch 4, eager and captured alike (native: 7.0 and 7.8 GB). The tables above are from before the change.
+- Since ADR-123 memory a step no longer needs (the previous step's gradients, the first update's copy of the
+  uploaded weights) is let go of before the step runs. The same run peaks at 6.9 GB at batch 2 and 8.1 GB at
+  batch 4, eager and captured (main before the change, in the same session: 8.2 and 9.5–10.1 GB).
 
 ## Projection to larger models
 

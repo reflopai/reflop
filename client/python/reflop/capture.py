@@ -511,7 +511,13 @@ class Captured:
                 name = getattr(self.fn, "__qualname__", "the step")
                 warnings.warn(f"reflop.capture: {name} runs eagerly (no replay): {_WHY[why]}.",
                               RuntimeWarning, stacklevel=3)
-        self.prev, self.sig = plan, sig
+        # prev is only compared with the next call's plan (_same, _differs),
+        # which never reads its owners: keeping them would keep this call's
+        # outputs alive through the next call, gradients that call's
+        # zero_grad(set_to_none=True) dropped included (a second copy of
+        # them on the server while it runs).
+        self.prev = None if plan is None else {k: v for k, v in plan.items() if k != "owners"}
+        self.sig = sig
         return out
 
     def _replay(self, sess, args, timed: bool = False):
@@ -560,6 +566,7 @@ class Captured:
         ex.outputs.extend(sp if ref is None else
                           cpb.OutputSpec(kind=cpb.OutputSpec.KIND_REBIND, handle=self._ref(ts, ref)._rf_storage.handle)
                           for sp, ref in zip(self.plan["specs"], written))
+        sess.send_frees_before(ex)
         fut = sess.conn.request(cpb.Envelope(execute=ex))
         self._last_fut = fut
         sess._track(fut, "execute")
