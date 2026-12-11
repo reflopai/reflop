@@ -947,7 +947,16 @@ class Session:
             return self._fetch_handles(handles, expect)
 
     def _fetch_handles(self, handles: list[bytes], expect: list | None = None) -> list[torch.Tensor]:
-        frames = _syncs.wait(self.conn.request_stream(cpb.Envelope(fetch=cpb.Fetch(handles=handles))))
+        fut = self.conn.request_stream(cpb.Envelope(fetch=cpb.Fetch(handles=handles)))
+        try:
+            frames = _syncs.wait(fut)
+        except BaseException:
+            # The fetch can fail because of an earlier failed execute: a handle
+            # that execute would have stored does not exist (UNKNOWN_HANDLE).
+            # Raise the execute's error, the cause, as AsyncRead.result() does.
+            if fut.done():
+                self.raise_async()
+            raise
         # Executes are sent without waiting. One that failed left the handles it
         # would have rebound with their old contents, so this data may be
         # stale. The server answers in order and the failure's callback has
