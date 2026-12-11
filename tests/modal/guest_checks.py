@@ -135,7 +135,12 @@ def check_reopen(args) -> None:
 
 def check_connect(_args) -> None:
     t = time.time()
-    dev = reflop.device(allow_local_fallback=False)
+    try:
+        dev = reflop.device(allow_local_fallback=False)
+    except reflop.ReflopError as e:
+        # Refused (quota, revoked key): the driver decides whether a refusal was expected.
+        emit("connect", "fail", f"refused: {type(e).__name__}: {e}", seconds=round(time.time() - t, 2))
+        return
     bad = usable(dev)
     reflop.synchronize()
     u = reflop.usage()
@@ -187,9 +192,11 @@ def check_multi(_args) -> None:
         r0 = (a.to(d0) @ a.to(d0)).cpu()
         r1 = (a.to(d1) @ a.to(d1)).cpu()
         ok = torch.allclose(r0, want, rtol=1e-3, atol=1e-2) and torch.allclose(r1, want, rtol=1e-3, atol=1e-2)
-        by = reflop.usage().get("by_device") or {}
-        emit("two_gpus_one_process", "pass" if ok and len(by) >= 2 else "fail",
-             f"results match CPU: {ok}; by_device {by}")
+        # Each card has its own pairing and identity, so each server reports only its own card.
+        by = {name: reflop.usage(name).get("by_device") or {} for name in ("gpu0", "gpu1")}
+        cards = all(any(k.startswith(f"cuda:{i} ") for k in by[f"gpu{i}"]) for i in (0, 1))
+        emit("two_gpus_one_process", "pass" if ok and cards else "fail",
+             f"results match CPU: {ok}; by_device per server {by}")
     except Exception as e:  # noqa: BLE001
         emit("two_gpus_one_process", "fail", f"{type(e).__name__}: {e}")
         return

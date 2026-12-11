@@ -323,6 +323,7 @@ def guest_check(g, R: Results, stage: str, home: Path, check: str, *args: str, t
     if not cases:
         R.case(stage, check, "fail", f"rc={r['rc']} {r['err'][-1500:]}", category="harness")
     for c in cases:
+        c = dict(c)
         R.case(stage, c.pop("id"), c.pop("status"), c.pop("detail"), **c)
     return cases
 
@@ -691,12 +692,13 @@ def stage_multigpu(owner, g, R: Results, homes: dict, n_gpus: int) -> None:  # n
            (stt["out"] + stt["err"])[-800:])
     guest_check(g, R, st, hm, "multi", timeout=900)
     # Workloads on the second card, compared with the native reference of cuda:0 (same model of card).
-    r = g.run([str(g.py), str(HERE / "remote" / "workloads.py"), "guest", "--ref", str(R.dir / "reference.pt"),
+    ref = R.dir / "reference.pt"
+    r = g.run([str(g.py), str(HERE / "remote" / "workloads.py"), "guest", *(["--ref", str(ref)] if ref.exists() else []),
                "--out", str(R.dir / "workloads_gpu1.json"), "--kind", "cuda"],
               timeout=2400, REFLOP_CLIENT_HOME=hm, REFLOP_SERVER="gpu1")
     R.artifact("workloads_gpu1.txt", r["out"][-20000:] + r["err"][-20000:])
     try:
-        cases = json.loads((R.dir / "workloads_gpu1.json").read_text())
+        cases = json.loads((R.dir / "workloads_gpu1.json").read_text())["cases"]
         bad = [c["id"] for c in cases if c["status"] == "fail"]
         R.case(st, "workloads_on_gpu1", "pass" if not bad else "fail",
                f"{sum(c['status'] == 'pass' for c in cases)} pass, failed: {bad}")
