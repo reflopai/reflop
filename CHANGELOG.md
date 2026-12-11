@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `reflop test --padded` (also part of `--all`) trains a small GPT on
+  right-padded batches under `reflop.gcapture`. Its step reads on the host
+  whether the batch has padding, as transformers models do, so the test
+  covers guarded replays, which the other models never reach. An older
+  reflopd does not know the model; the test then prints the times without
+  a score and asks for an update (GH#194, ADR-132).
 - `reflop data push` is about twice as fast on a fast link. On one machine
   with no network in between, a 1 GiB dataset pushed in 0.99 s instead of
   1.93 s. reflopd now stores a chunk while it reads the next one, and the

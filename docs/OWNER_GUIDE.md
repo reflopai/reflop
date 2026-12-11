@@ -659,7 +659,7 @@ another process uses the GPU.
 `reflop test --<architecture>` on a Guest scores the Guest's connection
 against the same model trained natively on your GPU. reflopd measures that
 native time itself: the session's worker trains reflopd's own copy of one of
-ten small built-in models for about a second. No Guest code runs; a request
+eleven small built-in models for about a second. No Guest code runs; a request
 can only name a built-in model and a batch size from a fixed list.
 
 reflopd keeps every measurement in `<state>/native_baselines.json` (with the

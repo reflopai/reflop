@@ -29,7 +29,7 @@ import (
 const nativeZooVersion = 1
 
 var testWorkloads = map[string]bool{"mlp": true, "cnn": true, "resnet": true, "unet": true, "lstm": true,
-	"gru": true, "transformer": true, "gpt": true, "lora": true, "autoencoder": true}
+	"gru": true, "transformer": true, "gpt": true, "lora": true, "autoencoder": true, "padded": true}
 
 var testBatches = map[uint32]bool{8: true, 16: true, 32: true, 64: true, 128: true}
 

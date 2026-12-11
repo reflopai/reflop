@@ -3,7 +3,8 @@
 own device (ADR-064).
 
 For each workload it measures, on this connection, a training step with `reflop.capture` and the data on the
-server, the same step uploading its batch every time, and an eager step. reflopd then reports the same
+server, the same step uploading its batch every time, and an eager step. A workload whose step reads a device
+value on the host (`guarded` in testzoo.py) runs under `reflop.gcapture` instead. reflopd then reports the same
 workload trained natively on the same device by its own copy of the model (testzoo.py, from its cache when it
 has measured it before). Score = native ms / reFLOP ms: 100% is as fast as running on that GPU locally.
 Nothing runs on this machine's GPU, and no code from this machine runs on the server.
@@ -84,8 +85,9 @@ class Result:
     workload: str
     batch: int
     batch_bytes: int = 0
-    captured: dict | None = None     # data on the server, reflop.capture
-    upload: dict | None = None       # reflop.capture, the batch uploaded every step
+    api: str = "reflop.capture"      # or reflop.gcapture, for a guarded workload
+    captured: dict | None = None     # data on the server, under `api`
+    upload: dict | None = None       # under `api`, the batch uploaded every step
     eager: dict | None = None        # data on the server, no capture
     native: dict | None = None       # NativeBaselineResult as a dict
     native_note: str = ""            # why there is no native baseline
@@ -137,6 +139,8 @@ def _native(dev, name: str, batch: int) -> tuple[dict | None, str]:
     except ReflopRemoteError as e:
         if e.code == cpb.ERROR_BUSY:
             return None, e.message
+        if e.code == cpb.ERROR_PROTOCOL and e.message.startswith("unknown test workload"):
+            return None, f"this server's reflopd has no native baseline for {name}; ask the Owner to update it"
         raise
     b = r.native_baseline_result
     return {"ms_per_step": b.ms_per_step, "ms_reps": list(b.ms_reps), "steps": b.steps, "cached": b.cached,
@@ -147,7 +151,7 @@ def measure(dev, name: str, batch: int, progress: Progress, budget_s: float = 1.
     import reflop
 
     w = testzoo.WORKLOADS[name]
-    res = Result(workload=name, batch=batch)
+    res = Result(workload=name, batch=batch, api="reflop.gcapture" if w.guarded else "reflop.capture")
     try:
         progress.update(f"{name}: building the model")
         model = testzoo.build(name).to(dev)
@@ -160,10 +164,10 @@ def measure(dev, name: str, batch: int, progress: Progress, budget_s: float = 1.
         def sync(loss):
             return loss.item()
 
-        captured = reflop.capture(step)
-        progress.update(f"{name}: reflop.capture, data on the server")
+        captured = reflop.gcapture(step) if w.guarded else reflop.capture(step)
+        progress.update(f"{name}: {res.api}, data on the server")
         res.captured = testzoo.time_steps(lambda: captured(x, y), sync, budget_s)
-        progress.update(f"{name}: reflop.capture, uploading the batch every step")
+        progress.update(f"{name}: {res.api}, uploading the batch every step")
         res.upload = testzoo.time_steps(lambda: captured(x_cpu.to(dev), y_cpu.to(dev)), sync, budget_s,
                                         warmup=1, min_steps=1)
 
@@ -249,16 +253,16 @@ def render_one(res: Result, net: Network, where: str, color: bool = False) -> st
     cap = res.captured["ms_per_step"]
     if s is None:
         lines += [f"  No score: {res.native_note or 'no native baseline'}.", ""]
-        for mode, label in (("captured", "reflop.capture"), ("upload", "uploading each batch"),
+        for mode, label in (("captured", res.api), ("upload", "uploading each batch"),
                             ("eager", "eager, without capture")):
             lines.append(f"  {_ms(getattr(res, mode)):>8} ms/step  {label}")
         return "\n".join(lines) + "\n"
 
-    lines += [f"  {st.rated(s, st.bold('● ' + _word(s)))}  {st.bold(_pct(s))} of native speed with reflop.capture", ""]
+    lines += [f"  {st.rated(s, st.bold('● ' + _word(s)))}  {st.bold(_pct(s))} of native speed with {res.api}", ""]
     upload, eager = res.upload["ms_per_step"], res.eager["ms_per_step"]
     for mode, label, tip in (
             ("upload", "uploading each batch", "keep data on the server" if upload - cap > 0.5 * cap else ""),
-            ("eager", "eager, without capture", "wrap the step in reflop.capture" if eager > 1.5 * cap else "")):
+            ("eager", "eager, without capture", f"wrap the step in {res.api}" if eager > 1.5 * cap else "")):
         m = res.score(mode)
         row = f"  {st.rated(m, '●')} {_pct(m):>4}  {label:<24}"
         lines.append((row + st.dim("→ " + tip)) if tip else row.rstrip())

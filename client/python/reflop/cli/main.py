@@ -615,6 +615,7 @@ TEST_WORKLOADS = (
     ("gpt", "4-layer causal GPT, 128 tokens"),
     ("lora", "LoRA adapters on a frozen 4-layer MLP"),
     ("autoencoder", "convolutional autoencoder, 32x32 images"),
+    ("padded", "4-layer GPT on padded batches, reflop.gcapture"),
 )
 TEST_ALL_MINUTES = (2, 5)   # what `reflop test --all` usually takes, and on a slow connection
 

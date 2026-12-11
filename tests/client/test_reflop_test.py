@@ -78,6 +78,25 @@ def test_one_workload_end_to_end(local):
     assert "mlp: native baseline" in err.getvalue() and "\r" not in err.getvalue()
 
 
+def test_guarded_workload_replays_under_gcapture(local, monkeypatch):
+    """The padded GPT reads `mask.all()` on the host in its step: `reflop test` runs it under reflop.gcapture,
+    whose replays check that read as a guard (GH#194)."""
+    import reflop
+    from reflop import speedtest, testzoo
+
+    assert [w.name for w in testzoo.WORKLOADS.values() if w.guarded] == ["padded"]
+    x, _ = testzoo.WORKLOADS["padded"].batch(8)
+    assert not (x != testzoo.PAD).all()   # the masked path, the one real padded training takes
+    made, real = [], reflop.gcapture
+    monkeypatch.setattr(reflop, "capture", lambda *a, **kw: pytest.fail("a guarded workload under reflop.capture"))
+    monkeypatch.setattr(reflop, "gcapture", lambda fn, **kw: made.append(real(fn, **kw)) or made[-1])
+    out = io.StringIO()
+    assert speedtest.run(["padded"], batch=8, dev=local, server="local", out=out, err=io.StringIO()) == 0
+    assert "of native speed with reflop.gcapture" in out.getvalue(), out.getvalue()
+    (g,) = made
+    assert g.counts["replay"] > 0 and g.guard_checks == g.counts["replay"] and g.guard_failures == 0, g.counts
+
+
 def test_scores(local):
     from reflop import speedtest
 
@@ -120,6 +139,25 @@ def test_busy_server(local, monkeypatch):
     monkeypatch.setattr(conn, "call", call)
     r = speedtest.measure(local, "mlp", 8, speedtest.Progress(io.StringIO()), budget_s=0.2)
     assert r.native is None and "try again" in r.native_note
+
+
+def test_server_without_the_workload(local, monkeypatch):
+    """A reflopd older than the client refuses a workload it does not have: no score, not a failure."""
+    from reflop import session, speedtest
+    from reflop._pb import compute_pb2 as cpb
+    from reflop.errors import ReflopRemoteError
+
+    conn = session.by_index(local.index).conn
+    real = conn.call
+
+    def call(env, *a, **kw):
+        if env.WhichOneof("body") == "native_baseline":
+            raise ReflopRemoteError(cpb.ERROR_PROTOCOL, 'unknown test workload "mlp"')
+        return real(env, *a, **kw)
+
+    monkeypatch.setattr(conn, "call", call)
+    r = speedtest.measure(local, "mlp", 8, speedtest.Progress(io.StringIO()), budget_s=0.2)
+    assert not r.error and r.native is None and "update" in r.native_note
 
 
 def test_all_table():
