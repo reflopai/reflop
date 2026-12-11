@@ -18,9 +18,11 @@ F.logsigmoid's backward on CUDA.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
+import warnings
 
 import pytest
 import reflop
@@ -31,6 +33,11 @@ import torch.nn.functional as F
 DEVICE = "cuda" if torch.cuda.is_available() and os.environ.get("REFLOP_TEST_DEVICE", "cuda") == "cuda" else "cpu"
 A = torch.ops.aten
 f16, bf16, f32, f64 = torch.float16, torch.bfloat16, torch.float32, torch.float64
+# PyTorch's warning when a kernel resizes an output it allocated with another
+# shape. A case fails on it through reFLOP unless it expects it
+# (_resized_by_pytorch): in the worker it can mean the metas and the kernel
+# disagree.
+RESIZED = "An output with one or more elements was resized"
 
 
 @pytest.fixture(scope="module", params=["local", "server"])
@@ -153,11 +160,26 @@ def _prelu(d):
     return [out.detach(), *_grads(out, x, *m.parameters())]
 
 
+@contextlib.contextmanager
+def _resized_by_pytorch():
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=RESIZED, category=UserWarning)
+        yield
+
+
 def _prelu_wider_weight(d):
     # weight has more dims than self: both gradients have the broadcast shape.
+    # PyTorch's kernel allocates its output like self and then resizes it to
+    # that shape, with RESIZED, on CPU and CUDA alike (GH#216); the metas
+    # agree with the result. torch.prelu and nn.PReLU never pass such a
+    # weight. The outputs are fetched here so the worker runs inside the block.
     x, w = _t(d, 3, grad=True), _t(d, 1, 1, seed=1).abs().requires_grad_()
-    out = A._prelu_kernel(x, w)
-    return [out.detach(), *_grads(out, x, w)]
+    with _resized_by_pytorch():
+        out = A._prelu_kernel(x, w)
+        res = [out.detach(), *_grads(out, x, w)]
+        for t in res:
+            t.cpu()
+    return res
 
 
 def _bn_saved_stats(train, dtype=f32, params=f32):
@@ -246,6 +268,7 @@ def reference(tmp_path_factory):
     return torch.load(path, weights_only=True)
 
 
+@pytest.mark.filterwarnings(f"error:{RESIZED}:UserWarning")
 @pytest.mark.parametrize("case", list(CASES))
 def test_matches_pytorch(dev, reference, case):
     if case in CPU_ONLY and DEVICE != "cpu":
