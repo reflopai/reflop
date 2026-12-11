@@ -3168,7 +3168,8 @@ switch that is on by default.
   before they become handles. Scalar bindings are compared with the
   recorded ones on every execute; a change takes the normal path and drops
   the graph.
-- Per program of 32 nodes or more: 3 executes with the same scalars, then
+- Per program of 32 nodes or more (since ADR-128 a foreach node counts
+  once per tensor): 3 executes with the same scalars, then
   5 timed executes of the normal path (device sync around each). If the
   host queued those executes in under 95 % of their time, the device sets
   the pace and the program is never recorded. Otherwise the normal path's
@@ -6094,7 +6095,8 @@ device ("guards are cuts").
   form a group. The program is recorded as the graphs between the groups,
   all in one memory pool; a program with more than 8 groups, with a cut
   that copies a written argument or carries attention state, or with fewer
-  than 32 nodes outside the cuts is not recorded.
+  than 32 nodes outside the cuts (a foreach node counting once per tensor,
+  ADR-128) is not recorded.
 - On each replay the check pass runs every other check before anything
   runs, as in ADR-076. The graphs replay in order, and each cut group runs
   between them eagerly, its own checks on the real values. Before a group
@@ -6268,3 +6270,41 @@ back to the float path. New tests: the four `tensor_lr` parity seeds
 `test_fused_tensor_lr_refuses_a_scalar_input` in `test_corpus.py`, the
 `FUSED` grad_scale seeds in `test_in_place_writes.py`, and
 `test_fused_tensor_lr_*` in `tests/e2e/test_features.py`.
+
+## ADR-128: a foreach node counts once per tensor toward the graph size (GH#219)
+
+**Context.** ADR-076 records a captured program as a CUDA graph only if it
+has at least 32 nodes (`MIN_NODES`): under that, the replay saves too
+little launch work to pay for the copies around it. Since ADR-118 an
+optimizer step is a few foreach nodes over all the parameters instead of
+a few nodes per parameter, so small models fell under the limit. The live
+suite's captured autoencoder step (momentum SGD, 8 parameters) became
+programs of 26 and 20 nodes, which were not recorded, and the step got
+slower than with the 0.7.3 client. Each foreach node still launches about
+one kernel per tensor, so the node count no longer measured the launch
+work a graph saves.
+
+**Decision.** When the worker checks a program against `MIN_NODES`, a
+node whose op is an `aten._foreach_*` op counts as the length of its
+longest list of tensors (at least 1); every other node counts as 1. Only
+that comparison changes. The memory limits, the BUSY rule, the cut limits
+and the timed trial (a graph is kept only if it is at least 3 % faster)
+are the same, so a program the weighting lets through is still dropped
+when its graph is not faster.
+
+**Alternatives.**
+
+- Lowering `MIN_NODES`: also lets through small programs with no foreach
+  node, where the trial costs more than it gains. Rejected by the user.
+- Making every program with a foreach node eligible: a foreach node over
+  one or two tensors saves no more than any other node. Rejected by the
+  user.
+
+**Consequences.** The autoencoder step is recorded again. In
+`benchmark/per-latency` at RTT 0, captured, batch 32 (RTX 5070), it went
+from 0.374 to 0.276 ms per step when the loss is read every 20 steps and
+from 0.302 to 0.253 ms every 100 steps, the 0.7.3 client's 0.25-0.27 ms.
+MLP, CNN and ResNet-18 have 32 nodes or more anyway and are recorded or
+refused as before. New test:
+`test_foreach_optimizer_step_stays_eligible_for_a_cuda_graph` in
+`tests/e2e/test_features.py`.

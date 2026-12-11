@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A captured training step of a small model, such as the live suite's
+  autoencoder with momentum SGD, was no longer replayed as a CUDA graph
+  since 0.8.0 and took 15-25 % longer per step. The optimizer now updates
+  all parameters in one operation (ADR-118), so the step had fewer
+  operations than the 32 the server needs before it tries a graph. The
+  server now counts such an operation once per tensor it updates, and the
+  autoencoder step is back to 0.25-0.28 ms (GH#219, ADR-128).
 - `Adam`, `AdamW`, `SGD` and `Adagrad` with `fused=True` and a learning
   rate given as a reFLOP tensor ran their whole step on your machine's
   CPU, every step: PyTorch calls the `tensor_lr` form of the fused kernel
