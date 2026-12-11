@@ -67,6 +67,7 @@ from ._pb import compute_pb2 as cpb
 from .datasets import DatasetTensor
 from .errors import ReflopError
 from .execute import FULL, SIMPLE
+from .graph import Ref
 
 # Runtime validators that only compare index ranges against shapes and
 # arguments (validators.bounds): decidable without reading device values when
@@ -77,6 +78,7 @@ GRAPH_CHECKS = frozenset({
 })
 
 MIN_NODES = 32    # smaller programs (eager steps) gain little and would each cost a capture
+#                   (a foreach node counts once per tensor, _launches)
 WARM = 3          # identical executes (same scalars) before a capture
 TRIAL = 5         # timed executes of each kind after a capture
 MARGIN = 0.97     # the graph must be at least 3 % faster
@@ -198,6 +200,18 @@ class GraphCache:
         return cuts
 
     @staticmethod
+    def _launches(node) -> int:
+        """A node's weight toward MIN_NODES. A foreach node counts as many
+        nodes as its longest tensor list: it replaced an optimizer's loop of
+        one node per tensor (ADR-118), and a node count alone pushed small
+        models' steps under MIN_NODES (GH#219). The trial still drops a
+        graph that is not faster."""
+        if not node.op.name.startswith("aten._foreach_"):
+            return 1
+        return max((len(a) for a in node.args if isinstance(a, list) and any(isinstance(x, Ref) for x in a)),
+                   default=1)
+
+    @staticmethod
     def groups(plans: list, cuts: frozenset) -> list | None:
         """The plans as pieces: [False, plans] to record, [True, plans] for a
         cut group; None if the program cannot be recorded around these cuts."""
@@ -213,7 +227,8 @@ class GraphCache:
         recorded = [p for cut, ps in pieces if not cut for p in ps]
         # A reflop.lstm/gru node launches a few kernels per timestep
         # (ADR-077), so its program is launch-bound however few nodes it has.
-        big = len(recorded) >= MIN_NODES or any(p[1].op.name in natives.SEQUENCE_OPS for p in recorded)
+        big = (sum(GraphCache._launches(p[1]) for p in recorded) >= MIN_NODES
+               or any(p[1].op.name in natives.SEQUENCE_OPS for p in recorded))
         if not big or sum(1 for cut, _ in pieces if cut) > MAX_CUTS:
             return None
         return pieces

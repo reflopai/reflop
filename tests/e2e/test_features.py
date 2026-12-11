@@ -46,6 +46,41 @@ def test_fused_adamw(dev):
     assert abs(loss.item() - rl.item()) < tol()
 
 
+def test_foreach_optimizer_step_stays_eligible_for_a_cuda_graph(dev):
+    # Since ADR-118 one foreach node updates every parameter, so the live
+    # suite's captured autoencoder step (momentum SGD) fell to 26 and 20
+    # nodes, under MIN_NODES, and lost its CUDA graph: 15-25 % slower per
+    # step (GH#219). A foreach node now counts once per tensor.
+    from reflop import session as rsession
+    from reflop_worker import cudagraphs
+
+    torch.manual_seed(0)
+    m = nn.Sequential(nn.Conv2d(3, 32, 4, 2, 1), nn.ReLU(), nn.Conv2d(32, 64, 4, 2, 1), nn.ReLU(),
+                      nn.ConvTranspose2d(64, 32, 4, 2, 1), nn.ReLU(), nn.ConvTranspose2d(32, 3, 4, 2, 1)).to(dev)
+    o = torch.optim.SGD(m.parameters(), lr=0.01, momentum=0.9)
+
+    def step(x):
+        o.zero_grad(set_to_none=True)
+        loss = F.mse_loss(m(x), x)
+        loss.backward()
+        o.step()
+        return loss
+
+    s = reflop.capture(step)
+    x = torch.randn(4, 3, 32, 32, generator=torch.Generator().manual_seed(3)).to(dev)
+    for _ in range(4):
+        s(x)
+    reflop.synchronize()
+    sizes = []
+    for prog in rsession.by_index(5).conn.worker.programs.values():
+        plans = getattr(prog, "_compiled", (None,))[0]
+        if plans is None or not any(p[1].op.name.startswith("aten._foreach_") for p in plans):
+            continue
+        sizes.append(len(plans))
+        assert cudagraphs.GraphCache.groups(plans, cudagraphs.GraphCache.cut_nodes(prog)) is not None, len(plans)
+    assert sizes and min(sizes) < cudagraphs.MIN_NODES, sizes
+
+
 _FUSED_TENSOR_LR = {
     "adam": lambda p, lr, **k: torch.optim.Adam(p, lr, **k),
     "adamw-amsgrad": lambda p, lr, **k: torch.optim.AdamW(p, lr, amsgrad=True, **k),
