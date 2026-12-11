@@ -348,6 +348,11 @@ class GraphCache:
                 for i, b in enumerate(ex.bindings):
                     if b.WhichOneof("value") == "handle" and b.handle in rebound:
                         e.same[i] = False
+            # So is an input bound through a contiguous copy (GH#218).
+            if x._copies:
+                for i in range(n_in):
+                    if ids[i] in x._copies:
+                        e.same[i] = False
         if e.state == COUNT:
             e.count += 1
             if e.count < WARM:

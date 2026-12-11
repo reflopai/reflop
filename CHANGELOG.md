@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- A reFLOP tensor laid out with gaps, such as
+  `torch.empty_strided((2, 3), (1, 4), device=dev)`, failed with an
+  internal server error when `+`, `clone` or `neg` read it after a flush.
+  The server now gives an operation that reads a stored tensor which is
+  not contiguous a contiguous copy of it, the layout the server checked
+  the program against (GH#218, ADR-126). The same request built from the
+  protocol, which the nightly fuzzer sent, now runs too.
+
 ## 0.8.0 (2026-12-11)
 
 - Steps under `reflop.gcapture` now run as CUDA graphs on the server. A

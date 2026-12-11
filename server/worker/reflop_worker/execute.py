@@ -606,6 +606,23 @@ def _elided(x, out, env: list, peers: tuple) -> bool:
     return True
 
 
+_AS_STRIDED = "aten.as_strided.default"
+
+
+def _input_reads(prog: Program) -> tuple[frozenset, frozenset]:
+    """(direct, viewed): the graph inputs some node reads as a value, and
+    those read as the self argument of as_strided, which addresses the
+    storage in the layout the client gives it (GH#218, ADR-126)."""
+    direct, viewed = set(), set()
+    for node in prog.nodes:
+        strided = node.op.name == _AS_STRIDED
+        for k, a in enumerate(node.args):
+            for x in (a if isinstance(a, list) else (a,)):
+                if isinstance(x, Ref) and x.node < 0:
+                    (viewed if strided and k == 0 else direct).add(x.index)
+    return frozenset(direct), frozenset(viewed)
+
+
 def is_cuda_fatal(e: BaseException) -> bool:
     s = str(e)
     return any(k in s for k in ("device-side assert", "CUDA error: an illegal", "CUDA error: unspecified launch",
@@ -633,6 +650,7 @@ class Executor:
         self._released = 0
         self._bound: dict = {}  # the last bind(): graph input -> handle, and the handles it rebinds
         self._rebound: set = set()
+        self._copies: dict = {}  # the last bind(): id(contiguous copy) -> the tensor bound (_contiguous)
         if cuda_graphs and device.type == "cuda":
             from .cudagraphs import GraphCache
 
@@ -652,6 +670,7 @@ class Executor:
         scalars: list = [None] * len(prog.inputs)
         table = self.handles.t
         hs: dict = {}  # graph input -> the handle bound to it (Executor.donatable)
+        copies: dict = {}  # id(bound tensor) -> its contiguous copy (_contiguous)
         for i, (spec, b) in enumerate(zip(prog.inputs, ex.bindings)):
             which = b.WhichOneof("value")
             kind = spec.kind
@@ -674,6 +693,8 @@ class Executor:
                 if t.dtype != spec.dtype or t.shape != spec.shape:
                     raise binding_error(f"input {i}: bound tensor is {t.dtype}{list(t.shape)}, the graph expects "
                                         f"{spec.dtype}{list(spec.shape)}")
+                if not t.is_contiguous() and i in prog._direct:
+                    t = self._contiguous(prog, i, t, copies)
                 env[i] = t
             elif kind == _IN_SCALAR:
                 if which != "scalar":
@@ -747,7 +768,35 @@ class Executor:
             raise ReflopError(cpb.ERROR_RESOURCE_LIMIT, f"storing {new} outputs would exceed "
                               f"{self.handles.max} live handles", E1)
         self._bound, self._rebound = hs, rebound
+        self._copies = {id(c): t for t, c in copies.values()}
         return env, scalars
+
+    def _contiguous(self, prog: Program, i: int, t: torch.Tensor, copies: dict) -> torch.Tensor:
+        """Graph input i, bound to a tensor that is not contiguous, as V4
+        validated it: a contiguous copy (GH#218, ADR-126). Validation has
+        no strides for a graph input, so kernels given t itself could lay
+        out their outputs, or as_strided address their views, other than
+        V4 inferred. V5 counts every tensor input as live for the whole
+        execute and t is already allocated, so the copy is within the
+        execute's counted peak. A tensor bound to several inputs gets one
+        copy, which keeps the aliasing the kernels would have seen. An
+        input also read through as_strided, which addresses t's own
+        storage, cannot be both."""
+        if i in prog._viewed:
+            raise binding_error(f"input {i}: a tensor that is not contiguous is read both through as_strided "
+                                "and directly")
+        got = copies.get(id(t))
+        if got is not None:
+            return got[1]
+        try:
+            c = t.contiguous()
+        except torch.OutOfMemoryError as e:
+            if t.device.type == "cuda":
+                torch.cuda.empty_cache()
+            raise ReflopError(cpb.ERROR_OUT_OF_MEMORY, f"out of device memory: {oom_message(e)}", E1) from None
+        validators.set_range(c, validators.known_range(t))
+        copies[id(t)] = (t, c)
+        return c
 
     # -------------------------------------------------------------- E2 + E3
 
@@ -898,6 +947,7 @@ class Executor:
                 plans.append((FULL, node, fn, native, ptmpl, ktmpl, tuple(dyn), tuple(outs), check,
                               uninit, free, pre, post, wplan, ranged, don, att))
         prog._donors = tuple(sorted(donors))
+        prog._direct, prog._viewed = _input_reads(prog)
         prog._compiled = (plans, nslots, [slot(r) for r in prog.outputs])
         return prog._compiled
 
@@ -933,6 +983,7 @@ class Executor:
             if self._released:
                 self.handles.lose_released()  # anything a commit did not give back (none after a commit)
             self._released = 0
+            self._copies = {}
 
     def _guards_held(self, node, pos, kw, flat) -> None:
         """The post hook of a program's last reflop.guard (ADR-124)."""
@@ -1209,7 +1260,12 @@ class Executor:
         from .safetensors import resolved
 
         # Before the outputs, so that an output stored or rebound to the
-        # same handle replaces the written copy.
+        # same handle replaces the written copy. A kernel that wrote an
+        # input bound through a contiguous copy (_contiguous) wrote for the
+        # tensor the handles hold.
+        if moved and self._copies:
+            for entry in moved.values():
+                entry[0] = self._copies.get(id(entry[0]), entry[0])
         old = writes.commit(moved, self.handles)
         wait, t_wait = self.host_wait, 0.0
         for spec, v in zip(ex.outputs, outs):
