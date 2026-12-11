@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.1 (2026-12-11)
 
 - `reflop test --padded` (also part of `--all`) trains a small GPT on
   right-padded batches under `reflop.gcapture`. Its step reads on the host

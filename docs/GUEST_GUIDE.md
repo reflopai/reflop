@@ -697,7 +697,8 @@ machine. It shows three ways of training:
 [`reflop.gcapture`](#reflopgcapture-reads-and-changing-shapes) instead: a GPT on
 right-padded batches whose step reads on the host whether the batch has any
 padding, as transformers models do. Its score includes checking that read
-on every replay.
+on every replay. An Owner's reflopd older than 0.8.1 has no native time for
+it, so the test prints its times without a score.
 
 Each score is rated great (70% or more), okay (30 to 70%) or slow (under 30%),
 in green, yellow or red on a terminal. It also shows the round trip and upload
