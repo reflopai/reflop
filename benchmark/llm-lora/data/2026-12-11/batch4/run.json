@@ -1,0 +1,34 @@
+{
+  "args": {
+    "models": "qwen2.5-0.5b,qwen2.5-1.5b",
+    "modes": "eager,gcapture",
+    "rtts": "0,5,10,20,50,100",
+    "mbits": "1000,10000",
+    "batch": 4,
+    "seq": 512,
+    "grad_ckpt": true,
+    "lora_r": 16,
+    "warmup": 3,
+    "steps": 10,
+    "repeats": 3,
+    "read_every": 1,
+    "packed_check": true,
+    "no_native": false,
+    "no_upload_probe": false,
+    "force": false
+  },
+  "cpus": 32,
+  "gpu": "NVIDIA GeForce RTX 5070",
+  "driver": "595.71.05",
+  "gpu_memory": "12227 MiB",
+  "cpu": "AMD Ryzen 9 9950X 16-Core Processor",
+  "commit": "9e63445",
+  "dirty": false,
+  "reflopd": "0.8.0",
+  "runtime": "cu132-x86_64-81d54f9ee8f3",
+  "loadavg": [
+    0.6474609375,
+    0.8740234375,
+    0.783203125
+  ]
+}

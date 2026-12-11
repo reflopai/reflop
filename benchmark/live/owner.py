@@ -392,13 +392,15 @@ def usage_json(name: str | None = None) -> dict:
 
 
 def guest_usage(identity: str | None = None) -> dict:
-    """Usage of one identity: `identity` exactly, else the default Guest's (whichever GPU it is paired with).
-    Since ADR-101 `usage --json` keys identities by id and gives each one's stored name; before, it keyed them by name."""
-    ids = usage_json()["identities"]
-    named = {v.get("name") or k: v for k, v in ids.items()}
-    hits = [v for k, v in named.items() if (k == identity if identity else guest_of(k) == OURS[0])]
+    """Usage of one identity: `identity` as stored or as reflopd shows it (alice@gpu0), else the default Guest's
+    (whichever GPU it is paired with). Since ADR-101 `usage --json` keys identities by id and gives each one's stored
+    name; reflopd resolves the shown form, so a given identity is passed to it (GH#220)."""
+    if identity:
+        hits = list(usage_json(identity)["identities"].values())
+    else:
+        hits = [v for k, v in usage_json()["identities"].items() if guest_of(v.get("name") or k) == OURS[0]]
     if len(hits) != 1:
-        raise RuntimeError(f"{len(hits)} usage entries for {identity or OURS[0]}: {sorted(named)}")
+        raise RuntimeError(f"{len(hits)} usage entries for {identity or OURS[0]}: {sorted(v.get('name') for v in hits)}")
     return hits[0]
 
 
