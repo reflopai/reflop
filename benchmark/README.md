@@ -2,9 +2,9 @@
 
 End-to-end tests and benchmarks that run against a real `reflopd`. A Guest machine trains on the Owner's GPU
 through the daemon, and, when you allow it, the suite also drives the Owner's controls (pause, kill,
-checkpoints, invites, quotas). The README's performance numbers come from this suite, except its chart, which
-comes from the [per-latency study](per-latency/README.md); the [reports](report/README.md) keep each published
-run with its data.
+checkpoints, invites, quotas). The README's charts come from the [per-latency](per-latency/README.md) and
+[LLM fine-tuning](llm-lora/README.md) studies, not from this suite; the [reports](report/README.md) keep each
+published run of the suite with its data.
 
 It is not part of `make test` or CI: it needs a paired client and a running daemon, takes about 70 minutes, and
 changes the Owner's state while it runs. CI only lints it and runs its offline tests
@@ -174,10 +174,12 @@ everywhere else. Run it on the machine that ran the suite. `check` fails on any 
 file. It cannot know names a run never recorded, so read the report before you commit it.
 `tests/benchmark/test_live_suite.py` checks every committed report in CI.
 
-The README's live-suite numbers come from low-latency runs (Guest and Owner on one LAN, about 4 ms round
-trip); its chart shows round trips from 5 to 100 ms on purpose, from the per-latency study. A run over a slower network can still be published as a higher-latency report: name its directory
-`<date>-<version>-high-latency`, say so in its title, in a note at the top and in section 2, mark it in
-[report/README.md](report/README.md), and keep the README's numbers from the low-latency runs. Every run records
+Published runs are low-latency runs by default (Guest and Owner on one LAN, about 4 ms round trip); the
+README's charts show round trips from 5 to 100 ms on purpose, from the per-latency and LLM studies. A run over a
+slower network can still be published as a higher-latency report: name its directory
+`<date>-<version>-high-latency`, say so in its title, in a note at the top and in section 2, and mark it in
+[report/README.md](report/README.md). A run in local mode ("Everything on one machine") is published the same way
+as `<date>-<version>-local`, with no earlier run to compare: `python -m live.report <NEW> -o ...`. Every run records
 its round trip (b03 `rtt`) and network path, and the report's `overhead − RTT/20` column takes one round trip
 per 20 timed steps out of the comparison.
 
@@ -190,7 +192,7 @@ Studies outside the live suite run on the Owner alone, against a throwaway reflo
 | [per-latency/](per-latency/README.md) | training throughput kept against native PyTorch at 0-100 ms round trip (a delay proxy), per workload, mode and read pattern |
 | [overhead-breakdown/](overhead-breakdown/README.md) | where a step's extra time goes at a fixed round trip: network, reflopd, the Guest's client, the worker's validation and executor, and the model run itself |
 | [upload-overlap/](upload-overlap/README.md) | whether a batch uploaded every step overlaps the server's work, over a bandwidth-capped link, with and without a read every step |
-| [llm-lora/](llm-lora/README.md) | LoRA and full fine-tuning of Hugging Face LLMs (Qwen2.5 0.5B-3B, SmolLM3-3B, Qwen3-4B) against native PyTorch, eager and captured, over round trips of 0-100 ms at 1 and 10 Gbit/s; also the weights' upload time |
+| [llm-lora/](llm-lora/README.md) | LoRA and full fine-tuning of Hugging Face LLMs (Qwen2.5 0.5B-3B, SmolLM3-3B, Qwen3-4B) against native PyTorch, eager, captured and `gcapture`, over round trips of 0-100 ms at 1 and 10 Gbit/s; also the weights' upload time |
 
 ## Not covered
 
