@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The graph fuzzer no longer fails every case after one whose
+  `reflop.guard` fails. It now checks that the guard fences the session,
+  then clears the fence as the client does (#217). The nightly fuzz run
+  had failed since 0.8.0 because of this; the worker was not at fault.
 - The benchmarks were run again on 0.8.0 (RTX 5070): the README charts
   (training by model, Qwen2.5 LoRA with `reflop.gcapture` and 3B, the
   latency projection), `benchmark/per-latency`, `benchmark/llm-lora`,
