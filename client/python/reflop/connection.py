@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 from . import _syncs
 from ._pb import compute_pb2 as cpb
+from ._pb import data_pb2 as dpb
 from .errors import OutOfMemoryError, ReflopError, ReflopRemoteError, SessionLostError, sanitize
 
 if TYPE_CHECKING:
@@ -132,6 +133,16 @@ def _len_key(field) -> bytes:
 
 _ENV_UPLOAD = _len_key(cpb.Envelope.DESCRIPTOR.fields_by_name["upload_tensor"])
 _UPLOAD_DATA = _len_key(cpb.UploadTensor.DESCRIPTOR.fields_by_name["data"])
+_ENV_PACK_CHUNK = _len_key(cpb.Envelope.DESCRIPTOR.fields_by_name["pack_chunk"])
+_PACK_CHUNK_DATA = _len_key(dpb.PackChunk.DESCRIPTOR.fields_by_name["data"])
+
+
+def _data_frame(rid: int, body_key: bytes, data_key: bytes, msg, part) -> bytes:
+    inner = msg.SerializeToString(deterministic=True)
+    if len(part):
+        inner += data_key + _varint(len(part))
+    outer = cpb.Envelope(request_id=rid).SerializeToString(deterministic=True)
+    return outer + body_key + _varint(len(inner) + len(part)) + inner
 
 
 def upload_frame(rid: int, u: cpb.UploadTensor, part) -> bytes:
@@ -140,11 +151,13 @@ def upload_frame(rid: int, u: cpb.UploadTensor, part) -> bytes:
     and then part's bytes, so a chunk is never copied into a protobuf message
     (GH#182). u has no data of its own. Protobuf allows fields in any order:
     this parses to the same message as the one built and serialized."""
-    inner = u.SerializeToString(deterministic=True)
-    if len(part):
-        inner += _UPLOAD_DATA + _varint(len(part))
-    outer = cpb.Envelope(request_id=rid).SerializeToString(deterministic=True)
-    return outer + _ENV_UPLOAD + _varint(len(inner) + len(part)) + inner
+    return _data_frame(rid, _ENV_UPLOAD, _UPLOAD_DATA, u, part)
+
+
+def pack_chunk_frame(rid: int, c: dpb.PackChunk, data) -> bytes:
+    """upload_frame for a dataset chunk: Envelope(request_id=rid,
+    pack_chunk=c) with c.data set to data, less data itself (GH#206)."""
+    return _data_frame(rid, _ENV_PACK_CHUNK, _PACK_CHUNK_DATA, c, data)
 
 
 class _Sha256:
@@ -222,6 +235,14 @@ class Connection:
         env = cpb.Envelope(request_id=rid)
         env.upload_tensor.CopyFrom(u)
         env.upload_tensor.data = bytes(part)
+        self._send(env)
+
+    def _send_pack_chunk(self, rid: int, c: dpb.PackChunk, data) -> None:
+        """Send one dataset chunk: c without its data, and the data. A byte
+        stream writes them as they are (RemoteConnection)."""
+        env = cpb.Envelope(request_id=rid)
+        env.pack_chunk.CopyFrom(c)
+        env.pack_chunk.data = bytes(data)
         self._send(env)
 
     def _ensure_open(self) -> None:
@@ -359,6 +380,27 @@ class Connection:
             off += len(chunk)
             if final:
                 break
+        return fut
+
+    def pack_chunk(self, c: dpb.PackChunk, data) -> Future:
+        """request(Envelope(pack_chunk=c)) with c.data set to data, without
+        copying data into the message (GH#206)."""
+        if self.guard_hook is not None:
+            self.guard_hook()
+        if self.closed:
+            self._ensure_open()
+        rid = next(self._ids)
+        fut: Future = Future()
+        with self._lock:
+            self._pending[rid] = (fut, None, None)
+        if _syncs.on:
+            _syncs.sent()
+        try:
+            self._send_pack_chunk(rid, c, data)
+        except Exception as e:  # noqa: BLE001
+            with self._lock:
+                self._pending.pop(rid, None)
+            fut.set_exception(e)
         return fut
 
     def reseed(self, seed: int) -> None:

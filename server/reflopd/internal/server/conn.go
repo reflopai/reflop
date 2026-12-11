@@ -46,6 +46,7 @@ type clientConn struct {
 	events    eventQueue
 	account   atomic.Pointer[auth.Identity] // the authenticated identity, readable from other goroutines
 	lastFrame int                           // bytes of the last frame read, with its length prefix
+	data      chan *pb.Envelope             // dataset requests for dataLoop; made by the first one
 }
 
 // handleConn serves one connection. adm (from admit) is released by the
@@ -357,7 +358,7 @@ func (c *clientConn) route(env *pb.Envelope) error {
 		return c.send(&pb.Envelope{RequestId: rid, End: true, Body: &pb.Envelope_SessionClosed{SessionClosed: &pb.SessionClosed{}}})
 	case *pb.Envelope_PackBegin, *pb.Envelope_PackChunk, *pb.Envelope_PackCommit, *pb.Envelope_ListDatasets,
 		*pb.Envelope_DeleteDataset:
-		return c.dataRequest(env)
+		return c.queueData(env)
 	case *pb.Envelope_ListSnapshots, *pb.Envelope_DeleteSnapshot, *pb.Envelope_DescribeSnapshot:
 		return c.snapshotAdmin(env)
 	case *pb.Envelope_RegisterGraph, *pb.Envelope_Execute, *pb.Envelope_UploadTensor, *pb.Envelope_Fetch,
