@@ -214,6 +214,24 @@ def test_out_of_memory_keeps_its_type(dev):
     assert torch.ones(2, device=dev).sum().item() == 2
 
 
+@pytest.mark.parametrize("failure", ["runtime_check", "out_of_memory"])
+def test_reading_a_value_the_failed_step_would_have_stored(dev, failure):
+    # GH#180: the failed step never created the value's handle, so the fetch
+    # failed too (UNKNOWN_HANDLE) and hid the step's own error.
+    if failure == "runtime_check":
+        src = torch.ones(4).to(dev)
+        c = src[torch.tensor([7]).to(dev)] * 2
+        want, match = reflop.ReflopRemoteError, "running a graph failed"
+    else:
+        c = torch.empty(1 << 40, dtype=torch.uint8, device=dev)[:2] + 1
+        want, match = torch.OutOfMemoryError, None
+    reflop.step_boundary()  # sent without waiting; c is stored by this step
+    with pytest.raises(want, match=match) as e:
+        c.cpu()
+    assert "UNKNOWN_HANDLE" not in str(e.value)
+    assert torch.ones(2, device=dev).sum().item() == 2  # raised once
+
+
 def test_save_after_a_failed_step_raises(dev):
     if "snapshots" not in rsession.by_index(dev.index).caps.capabilities:
         pytest.skip("the server does not offer snapshots")

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Reading a value that a failed step would have produced, such as
+  `loss.item()` after a step that ran out of device memory, raised
+  `UNKNOWN_HANDLE` instead of the step's own error when the step was still
+  running as the read went out. The read now raises the step's error
+  (`torch.OutOfMemoryError` stays one), as `reflop.fetch_async` already
+  did (GH#180).
 - A reFLOP tensor laid out with gaps, such as
   `torch.empty_strided((2, 3), (1, 4), device=dev)`, failed with an
   internal server error when `+`, `clone` or `neg` read it after a flush.
