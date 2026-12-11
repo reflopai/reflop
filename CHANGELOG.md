@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `Adam`, `AdamW`, `SGD` and `Adagrad` with `fused=True` and a learning
+  rate given as a reFLOP tensor ran their whole step on your machine's
+  CPU, every step: PyTorch calls the `tensor_lr` form of the fused kernel
+  for a tensor `lr`, and reFLOP handled only the float one.
+  `reflop.capture` refused such a step. The server now runs it as one
+  operation that reads the learning rate on the device (four new ops,
+  `reflop.fused_{adam,adamw,sgd,adagrad}.tensor_lr`), so the step needs
+  no read and replays under `reflop.capture`, and setting a new rate in
+  place (`lr.fill_(...)`) needs no re-capture. The server requires `lr` to
+  be one float32 element. Against a reflopd without these ops, or with a
+  CPU or non-float32 `lr`, the client reads `lr` once per step and uses
+  the float op, as before but without the CPU fallback (GH#190, ADR-127).
 - Reading a value that a failed step would have produced, such as
   `loss.item()` after a step that ran out of device memory, raised
   `UNKNOWN_HANDLE` instead of the step's own error when the step was still

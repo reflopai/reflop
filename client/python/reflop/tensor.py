@@ -1343,7 +1343,7 @@ def _mutating(sess, func, args, kwargs):
     name = _op_name(func)
     schema = func._schema
     vals = normalize(func, args, kwargs)
-    if name.startswith("aten._fused_") and name.endswith("_.default"):
+    if name.startswith("aten._fused_") and name.endswith(("_.default", "_.tensor_lr")):
         from . import optim
 
         return optim.fused(sess, func, vals)

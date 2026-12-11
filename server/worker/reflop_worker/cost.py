@@ -526,7 +526,8 @@ def _fused_optim_workspace(node, ins, outs, device_type) -> int:
 # Bytes a kernel allocates for the call's duration besides its outputs,
 # where they are not bounded by the outputs' size.
 WORKSPACE = {"aten.affine_grid_generator.default": _affine_grid_workspace,
-             **{f"reflop.fused_{o}.default": _fused_optim_workspace for o in ("adam", "adamw", "sgd", "adagrad")},
+             **{f"reflop.fused_{o}.{ov}": _fused_optim_workspace for o in ("adam", "adamw", "sgd", "adagrad")
+                for ov in ("default", "tensor_lr")},
              "reflop.sdpa.default": _sdpa_workspace(False),
              "reflop.sdpa_backward.default": _sdpa_workspace(True),
              "reflop.lstm.default": _rnn_workspace, "reflop.lstm_backward.default": _rnn_workspace,

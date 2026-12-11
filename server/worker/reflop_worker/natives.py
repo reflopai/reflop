@@ -1021,17 +1021,20 @@ def meta(name: str, pos, kw):
         if not amsgrad and mx:
             raise ValueError("max_exp_avg_sqs must be empty without amsgrad")
         _steps(params, st)
+        _lr(name, a[6])
         _scales(a[13:15])
         return _meta_like(params), _meta_like(m), _meta_like(v), _meta_like(mx), _meta_like(st)
     if short == "fused_sgd":
         params, grads, mb = a[:3]
         _like_params(params, grads, *((mb,) if mb else ()))
+        _lr(name, a[5])
         _scales(a[10:12])
         return _meta_like(params), _meta_like(mb)
     if short == "fused_adagrad":
         params, grads, ss, st = a[:4]
         _like_params(params, grads, ss)
         _steps(params, st)
+        _lr(name, a[4])
         _scales(a[9:11])
         return _meta_like(params), _meta_like(ss), _meta_like(st)
     if short == "amp_unscale_and_check":
@@ -1153,6 +1156,16 @@ def _steps(params, steps):
     for t in steps:
         if t.numel() != 1:
             raise ValueError("each state step must have one element")
+
+
+def _lr(name, lr):
+    # The .tensor_lr overloads (GH#190): the CUDA kernels read lr as one
+    # float32 and do not check its size (an empty lr reads past it). A
+    # scalar input bound to lr is a Python number here and is refused too.
+    if name.endswith(".tensor_lr"):
+        if not isinstance(lr, torch.Tensor):
+            raise ValueError("lr must be a tensor")
+        _one_float(lr, "lr")
 
 
 def _scales(ts):

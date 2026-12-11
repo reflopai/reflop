@@ -518,7 +518,9 @@ your Python function is not run. Rules (checked, not assumed):
 - Anything that changes every step must be a tensor. With a plain Adam or AdamW,
   the bias correction is a Python number that changes each step: pass
   `capturable=True` (or `fused=True`). A Python learning-rate schedule has the
-  same problem: use a tensor learning rate. When this rule is broken,
+  same problem: use a tensor learning rate, a one-element float32 reFLOP
+  tensor (`torch.tensor(1e-3).to(dev)`), and set it in place
+  (`lr.fill_(new)`). When this rule is broken,
   `reflop.CaptureError` explains it instead of silently freezing the value.
 - The step must not read a tensor's value on your machine: no `.item()`,
   `.cpu()`, `print(t)` or `if t:` inside it. Your Python would depend on the

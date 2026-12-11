@@ -709,6 +709,20 @@ def test_pdist_p_from_scalar_input_is_checked(sess, p):
     assert torch.allclose(decode(r.returned[0]), torch.pdist(x, 3.0), atol=1e-5)
 
 
+def test_fused_tensor_lr_refuses_a_scalar_input(sess):
+    # GH#190: the .tensor_lr kernels read lr as one float32 tensor; a scalar
+    # input reaches them as a Python number, so V4 refuses it.
+    lst = [gpb.Arg(tensors=gpb.TensorList(items=[tin(i).tensor])) for i in (0, 1)]
+    g = _scalar_graph(sess, [(torch.float32, (4,)), (torch.float32, (4,)), "float"],
+                      [("reflop.fused_sgd.tensor_lr", [*lst, gpb.Arg(tensors=gpb.TensorList()), F(0.0), F(0.0),
+                                                       tin(2), F(0.0), B(False), B(False), B(False), NONE, NONE])],
+                      [(torch.float32, (4,))])
+    err = register(sess, g).error
+    expect(err, E.ERROR_SHAPE_MISMATCH, E.STAGE_V4_META)
+    assert "lr must be a tensor" in err.message
+    ok_after(sess)
+
+
 @pytest.mark.parametrize("p", [5.0, -3.0, float("nan")])
 def test_dropout_p_from_scalar_input_is_checked(sess, p):
     # The CPU kernel refused these only inside bernoulli_; the CUDA kernel

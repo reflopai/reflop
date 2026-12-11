@@ -390,6 +390,15 @@ def DIRECT():
     out += [Call("reflop.fused_sgd.default", [p, gr, m, 0.0, 0.9, 0.1, 0.0, False, False, False, None, None]),
             Call("reflop.fused_sgd.default", [p, gr, [], 0.0, 0.0, 0.1, 0.0, False, False, True, None, None]),
             Call("reflop.fused_adagrad.default", [p, gr, m, st, 1e-2, 0.0, 0.0, 1e-10, False, None, None]),
+            # GH#190: the learning rate as a one-element float32 tensor
+            Call("reflop.fused_adam.tensor_lr", [p, gr, m, v, [], st, T([1e-3]), 0.9, 0.999, 0.01, 1e-8, False,
+                                                 False, None, None]),
+            Call("reflop.fused_adamw.tensor_lr", [p, gr, m, v, mx, st, torch.tensor(1e-3), 0.9, 0.999, 0.01, 1e-8,
+                                                  True, False, None, None]),
+            Call("reflop.fused_sgd.tensor_lr", [p, gr, m, 0.0, 0.9, torch.tensor(0.1), 0.0, True, False, False, None,
+                                                None]),
+            Call("reflop.fused_adagrad.tensor_lr", [p, gr, m, st, torch.tensor(1e-2), 0.0, 0.0, 1e-10, False, None,
+                                                    None]),
             Call("reflop.amp_unscale_and_check.default", [gr, torch.zeros(1), T([0.5])]),
             Call("reflop.amp_update_scale.default", [T([1024.0]), T([0], dtype=torch.int32), T([0.0]), 2.0, 0.5,
                                                      2000])]

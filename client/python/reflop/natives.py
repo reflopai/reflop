@@ -37,6 +37,24 @@ _TEXT = {
     "fused_adagrad": "fused_adagrad(Tensor[] params, Tensor[] grads, Tensor[] state_sums, Tensor[] state_steps, "
                      "float lr, float lr_decay, float weight_decay, float eps, bool maximize, "
                      "Tensor? grad_scale=None, Tensor? found_inf=None) -> (Tensor[], Tensor[], Tensor[])",
+    "fused_adam.tensor_lr": "fused_adam.tensor_lr(Tensor[] params, Tensor[] grads, Tensor[] exp_avgs, "
+                            "Tensor[] exp_avg_sqs, Tensor[] max_exp_avg_sqs, Tensor[] state_steps, Tensor lr, "
+                            "float beta1, float beta2, float weight_decay, float eps, bool amsgrad, bool maximize, "
+                            "Tensor? grad_scale=None, Tensor? found_inf=None) "
+                            "-> (Tensor[], Tensor[], Tensor[], Tensor[], Tensor[])",
+    "fused_adamw.tensor_lr": "fused_adamw.tensor_lr(Tensor[] params, Tensor[] grads, Tensor[] exp_avgs, "
+                             "Tensor[] exp_avg_sqs, Tensor[] max_exp_avg_sqs, Tensor[] state_steps, Tensor lr, "
+                             "float beta1, float beta2, float weight_decay, float eps, bool amsgrad, bool maximize, "
+                             "Tensor? grad_scale=None, Tensor? found_inf=None) "
+                             "-> (Tensor[], Tensor[], Tensor[], Tensor[], Tensor[])",
+    "fused_sgd.tensor_lr": "fused_sgd.tensor_lr(Tensor[] params, Tensor[] grads, Tensor[] momentum_buffers, "
+                           "float weight_decay, float momentum, Tensor lr, float dampening, bool nesterov, "
+                           "bool maximize, bool is_first_step, Tensor? grad_scale=None, Tensor? found_inf=None) "
+                           "-> (Tensor[], Tensor[])",
+    "fused_adagrad.tensor_lr": "fused_adagrad.tensor_lr(Tensor[] params, Tensor[] grads, Tensor[] state_sums, "
+                               "Tensor[] state_steps, Tensor lr, float lr_decay, float weight_decay, float eps, "
+                               "bool maximize, Tensor? grad_scale=None, Tensor? found_inf=None) "
+                               "-> (Tensor[], Tensor[], Tensor[])",
     "amp_unscale_and_check": "amp_unscale_and_check(Tensor[] grads, Tensor found_inf, Tensor inv_scale) "
                              "-> (Tensor[], Tensor)",
     "amp_update_scale": "amp_update_scale(Tensor scale, Tensor growth_tracker, Tensor found_inf, "
@@ -84,6 +102,8 @@ def _likes(ts):
 
 
 def _meta_impl(name):
+    name = name.split(".")[0]  # an overload shares its base's meta
+
     def f(*a, **k):
         if name == "dataset_gather":
             ds, idx = a
@@ -120,6 +140,8 @@ def _meta_impl(name):
 
 
 def _cpu_impl(name):
+    name = name.split(".")[0]
+
     def f(*a, **k):
         if name == "dataset_gather":
             return a[0].index_select(0, a[1].long())
@@ -184,14 +206,14 @@ def register() -> None:
         return
     _lib = torch.library.Library("reflop", "DEF")
     for name, text in _TEXT.items():
-        if f"reflop.{name}.default" not in opset.OPS:
+        if f"reflop.{name}" not in opset.OPS and f"reflop.{name}.default" not in opset.OPS:
             continue
         _lib.define(text)
         _lib.impl(name, _meta_impl(name), "Meta")
         _lib.impl(name, _cpu_impl(name), "CPU")
 
 
-def op(name: str):
+def op(name: str, overload: str = "default"):
     register()
-    return getattr(torch.ops.reflop, name).default
+    return getattr(getattr(torch.ops.reflop, name), overload)
 
