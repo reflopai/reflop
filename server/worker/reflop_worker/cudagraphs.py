@@ -59,6 +59,7 @@ import collections
 import statistics
 import sys
 import time
+import weakref
 
 import torch
 
@@ -117,7 +118,7 @@ class Entry:
         self.state = COUNT
         self.count = 0
         self.scalars = None
-        self.inputs: list | None = None   # ids of the tensors bound last time
+        self.inputs: list | None = None   # weak references to the tensors bound last time
         self.same: list | None = None     # per tensor input: the same tensor every time so far
         self.tries = 0
         self.misses = 0
@@ -352,13 +353,16 @@ class GraphCache:
             return None
         if e.state in (COUNT, TRIAL_PLAN):
             # Which inputs are the same tensor (or dataset tensor) every time:
-            # those are read in place.
-            ids = [id(env[i]) if isinstance(env[i], (torch.Tensor, DatasetTensor)) else None for i in range(n_in)]
+            # those are read in place. Compared through weak references, not
+            # id(): a value sent inline is decoded into a new tensor each
+            # execute, which can get the id of the one freed after the last
+            # (GH#228). A dead reference matches nothing.
+            cur = [env[i] if isinstance(env[i], (torch.Tensor, DatasetTensor)) else None for i in range(n_in)]
             if e.state == COUNT and (e.scalars != sc or e.inputs is None):
                 e.scalars, e.count, e.same = sc, 0, [True] * n_in
             else:
-                e.same = [s and a == b for s, a, b in zip(e.same, e.inputs, ids)]
-            e.inputs = ids
+                e.same = [s and (r() if r is not None else None) is t for s, r, t in zip(e.same, e.inputs, cur)]
+            e.inputs = [weakref.ref(t) if t is not None else None for t in cur]
             # An input whose handle this execute rebinds gets a new value each
             # time, even when buffer donation (ADR-120) keeps the tensor
             # object: it is copied in, never read in place.
@@ -370,7 +374,7 @@ class GraphCache:
             # So is an input bound through a contiguous copy (GH#218).
             if x._copies:
                 for i in range(n_in):
-                    if ids[i] in x._copies:
+                    if id(env[i]) in x._copies:
                         e.same[i] = False
         if e.state == COUNT:
             e.count += 1

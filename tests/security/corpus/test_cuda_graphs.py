@@ -9,6 +9,8 @@ refused exactly as on the first.
 
 from __future__ import annotations
 
+import weakref
+
 import pytest
 import torch
 from helpers import NAME, B, I, call, graph, make_session, meta, register, tensor_binding, tin, tnode
@@ -128,6 +130,36 @@ def test_changed_scalars_take_the_normal_path(keep):
     assert sess.graphs.e[h].state == cudagraphs.GRAPH
     assert torch.equal(run(5.0), x * 5.0)
     assert sess.graphs.e[h].graph is None
+
+
+def test_an_inline_input_whose_id_comes_back_is_copied_in(keep, monkeypatch):
+    # GH#228, GH#215: a value sent inline is decoded into a new tensor each
+    # execute, and CPython can give it the id of the one freed after the
+    # last. Give every decoded inline input the same id, as that reuse would.
+    from reflop_worker import execute as xmod
+
+    decoded = {}
+    real = xmod.tensor_from_bytes
+
+    def tagged(*a):
+        t = real(*a)
+        decoded[id(t)] = weakref.ref(t)
+        return t
+
+    def same_id(o):
+        r = decoded.get(id(o))
+        return -1 if r is not None and r() is o else id(o)
+
+    monkeypatch.setattr(xmod, "tensor_from_bytes", tagged)
+    monkeypatch.setattr(cudagraphs, "id", same_id, raising=False)
+    sess = gsess()
+    h = _scaled(sess, 2.0)
+    for _ in range(10):
+        x = torch.randn(4, 4)
+        assert torch.equal(decode(execute(sess, h, [x]).returned[0]), x * 2.0)
+    e = sess.graphs.e[h]
+    assert e.state == cudagraphs.GRAPH and not e.stable
+    ok_after(sess)
 
 
 def test_scalar_lists_replay_and_change(keep):

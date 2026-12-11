@@ -3164,7 +3164,10 @@ switch that is on by default.
   different tensor on each execute is copied into the graph's own buffer;
   an input bound to the same tensor every time (frozen weights, datasets)
   is read in place, and the graph is dropped when that tensor is freed or
-  its dataset closes. Outputs are copied out of the graph's memory pool
+  its dataset closes. "The same tensor" is checked through weak references
+  since GH#228: comparing `id()` let a value sent inline, decoded into a
+  new tensor each execute, take the id of the one freed after the last
+  execute, so it looked like the same tensor. Outputs are copied out of the graph's memory pool
   before they become handles. Scalar bindings are compared with the
   recorded ones on every execute; a change takes the normal path and drops
   the graph.

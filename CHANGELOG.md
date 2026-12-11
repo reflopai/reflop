@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The worker could lose the CUDA graph of a step that sends a small CPU
+  tensor (sent inline, up to 1 MiB) on every call. It told inputs apart
+  by `id()`, and the tensor decoded on one execute could get the id of the
+  one freed after the previous execute. The input then looked like the
+  same tensor every time, was read in place, and the graph was dropped on
+  the next execute, recorded again, and finally turned off. Inputs are
+  now compared through weak references. Results were never wrong: before
+  every replay, the worker checks that such an input is the same object.
+  This also fixes the flaky CUDA test `test_changed_scalars_take_the_normal_path`
+  (GH#228, GH#215).
 - A captured step that cycles through a few shapes, such as multi-scale
   image training or sequences padded to length buckets, lost its CUDA
   graphs: a session kept two, so each new shape dropped one and recorded
