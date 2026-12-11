@@ -3183,7 +3183,8 @@ switch that is on by default.
   peak (the pool), the output copies and, for the worker's first capture,
   68 MiB for PyTorch's stream pool. It is refused if that is more than half
   the device's free memory or would pass the Guest's device memory quota.
-  At most 2 graphs per session (least recently used dropped). No capture
+  At most 2 graphs per session (least recently used dropped; 4 since
+  ADR-130). No capture
   while a checkpoint is being copied out.
 - reflopd's `[ops] capabilities` table gets `cuda_graphs` (default true;
   GPU slots only), sent to the worker as `WorkerInit.cuda_graphs` (field
@@ -6350,3 +6351,51 @@ which on CUDA picks +0.0. On a CPU server, native unique numbers NaN runs
 in an order of its own at large sizes, and the rewrite numbers them in
 input order. Below the threshold results are as before. New tests in
 `tests/client/test_sync_trace.py`.
+
+## ADR-130: four CUDA graphs per session, the extra two inside the quota (GH#203)
+
+**Context.** ADR-076 keeps at most 2 CUDA graphs per session and drops the
+least recently used. A captured step whose shapes cycle has one program
+per shape: a CNN trained at three image sizes, a decoder with sequences
+padded to four length buckets. With 2 slots, a new shape dropped a graph
+that was needed again a step later, and the program was recorded again,
+up to `MAX_TRIES` times, then left on the normal path for good. A graph's
+memory pool is reserved, not allocated, so the per-capture quota check
+(`memory_allocated + need <= quota`) does not see the pools of the graphs
+already held.
+
+**Decision.** `MAX_GRAPHS` is 4. Before recording, the worker drops least
+recently used graphs while 4 are held, or while 2 or more are held, the
+Guest has a device memory quota, and the allocated memory plus every held
+graph's pool (`Entry.held`, the reserved memory its capture added) plus
+the new graph's need exceeds that quota. With 0 or 1 graphs held, the
+rules are those of ADR-076, so nothing that was recorded before is
+refused now.
+
+**Alternatives.** Each was measured (in-process CUDA worker, RTX 5070,
+2000 steps unless noted) and dropped:
+
+- Admit a new graph only if its program recurs at least twice as often as
+  the least recently used graph's, or that one is stale: `bool_mask` (a
+  loss over `logits[mask]`, about 20 programs) went from 35 to 26 drops,
+  with no change in step time.
+- No new try after a drop by the LRU: half the drops, no change in step
+  time.
+- Record only programs that recur at least every 16 executes: the common
+  mask counts recur that often, so the drops stayed.
+- 8 graphs: no gain over 4 on these workloads.
+- 4 graphs without the quota rule: a session could hold 4 pools outside
+  its quota instead of 2. Rejected by the user.
+- Leave as is.
+
+**Consequences.** Per step, graphs off / 2 graphs / 4 graphs:
+`multiscale` (three sizes) under `reflop.gcapture` 0.85 / 0.61 / 0.44 ms
+and under `reflop.capture` 3.70 / 3.40 / 3.21 ms; `llm_pad_bucket32`
+(four length buckets, 1000 steps) under gcapture 5.90 / 4.07 / 3.18 ms.
+`mlp` and `llm_nomask` (one program) are unchanged. Steps with dozens of
+shapes are about the same as with 2 graphs and still 2-6 % slower than
+with graphs off (`bool_mask`, `llm_pad_longest`): each program is
+recorded at most twice, but recurs too rarely to pay back the recording.
+A session can hold twice as much graph memory as before when it has no
+quota, or when the quota has room (34-56 MiB per graph in these
+workloads). New tests in `tests/security/corpus/test_cuda_graphs.py`.

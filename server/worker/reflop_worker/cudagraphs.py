@@ -82,7 +82,11 @@ MIN_NODES = 32    # smaller programs (eager steps) gain little and would each co
 WARM = 3          # identical executes (same scalars) before a capture
 TRIAL = 5         # timed executes of each kind after a capture
 MARGIN = 0.97     # the graph must be at least 3 % faster
-MAX_GRAPHS = 2    # programs with graphs held per session
+MAX_GRAPHS = 4    # programs with graphs held per session
+# Graphs held beyond this many count every held pool toward the Guest's
+# device memory quota (GH#203): a pool is reserved, not allocated, so the
+# quota check would not see it.
+QUOTA_FREE_GRAPHS = 2
 MAX_CUTS = 8      # cut groups (ADR-125) per recorded program
 MAX_TRIES = 2     # captures per program
 MAX_MISSES = 8    # executes the check pass could not decide before a program is given up
@@ -483,9 +487,11 @@ class GraphCache:
             self.drop(prog.graph_hash, retry=False)
             _log(f"{prog.graph_hash[:4].hex()}: not recorded, needs ~{need >> 20} MiB")
             return False
-        while sum(1 for v in self.e.values() if v.graph is not None) >= MAX_GRAPHS:
-            lru = next(k for k, v in self.e.items() if v.graph is not None)
-            self.drop(lru, "least recently used")
+        held = [k for k, v in self.e.items() if v.graph is not None]  # least recently used first
+        while held and (len(held) >= MAX_GRAPHS or (
+                quota and len(held) >= QUOTA_FREE_GRAPHS
+                and torch.cuda.memory_allocated(dev) + sum(self.e[k].held for k in held) + need > quota)):
+            self.drop(held.pop(0), "least recently used")
         torch.cuda.synchronize(dev)
         torch.cuda.empty_cache()
         before = torch.cuda.memory_reserved(dev)

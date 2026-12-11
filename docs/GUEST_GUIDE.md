@@ -584,9 +584,12 @@ it; the worker decides for each step by measuring:
   as graphs, and the operations themselves run between them with their checks,
   on every replay.
 - A graph keeps its own memory on the GPU (4–114 MiB per graph in the
-  benchmark run, at most two per session), plus about 70 MiB for the worker's
-  first graph. The worker records one only when that fits in half the GPU's
-  free memory and in your device memory quota.
+  benchmark run), plus about 70 MiB for the worker's first graph. A session
+  keeps at most four graphs, so a step that cycles through up to four shapes
+  (a few image sizes, length buckets) keeps a graph for each. The worker
+  records one only when that fits in half the GPU's free memory and in your
+  device memory quota; past two graphs, the memory the others hold counts
+  toward that quota too.
 - If a Python number you pass changes, or a tensor the graph reads directly
   (such as a dataset) is freed, that call runs the usual way and the graph is
   dropped; it may be recorded again later.

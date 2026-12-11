@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A captured step that cycles through a few shapes, such as multi-scale
+  image training or sequences padded to length buckets, lost its CUDA
+  graphs: a session kept two, so each new shape dropped one and recorded
+  it again. A session now keeps four. Measured on an RTX 5070, a
+  three-size CNN under `reflop.gcapture` went from 0.61 to 0.44 ms per
+  step and a small decoder with four length buckets from 4.07 to 3.18 ms.
+  The third and fourth graphs count the memory every held graph keeps
+  toward the Guest's device memory quota; the first two are recorded as
+  before (GH#203, ADR-130).
 - `torch.unique` and `torch.unique_consecutive` on a reFLOP tensor of
   16384 elements or more now run on the server. They used to run on your
   CPU: the client downloaded the input and uploaded every output. On a

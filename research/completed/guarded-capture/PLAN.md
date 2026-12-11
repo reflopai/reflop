@@ -184,4 +184,6 @@ Still open:
    The baseline says not yet.
 4. The CUDA graph cache size for programs that alternate shapes (C1 on launch-bound programs). With guarded graphs
    a step whose shapes follow its data (`bool_mask`) records and drops a graph most steps: 6.24 ms per step instead
-   of 5.68 (ADR-125).
+   of 5.68 (ADR-125). Answered for a few shapes by GH#203 (ADR-130): a session keeps 4 graphs, and a three-size CNN
+   went from 0.61 to 0.44 ms per step. Steps with dozens of shapes still churn; the admission rules tried there did
+   not help.
