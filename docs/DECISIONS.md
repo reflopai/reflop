@@ -6474,3 +6474,57 @@ push holds two chunks read ahead. New tests: the Go test
 `tests/client/test_transfer_copies.py` the frame test and a push through a
 fake server.
 
+
+## ADR-132: `reflop test` has a workload for reflop.gcapture (GH#194)
+
+**Context.** None of the ten `reflop test` models (ADR-064) reads a device
+value in its step, so the test never covered `reflop.gcapture` (ADR-124):
+its guards, and the replays sent before their guards are confirmed. Most
+Hugging Face decoder models do read one. With an `attention_mask`,
+transformers checks on the host whether the batch has any padding, and
+`reflop.capture` refuses such a step. A Guest who trains one of those had
+no test that matched their step.
+
+**Decision.**
+
+- testzoo has an eleventh workload, `padded`: the 4-layer GPT of `gpt`, on
+  right-padded batches (token 0 is padding, rows of 32 to 128 tokens, label
+  -100 on padding). Its forward reads `(idx != PAD).all()` on the host and
+  takes either the causal path or attention with a padding mask, as
+  transformers does. Row 0 of every batch is padded, so the step always
+  takes the masked path.
+- `Workload.guarded` marks it. `reflop test` wraps a guarded workload's
+  step in `reflop.gcapture` instead of `reflop.capture` and names the
+  wrapper in its output. The native baseline runs the same step with plain
+  PyTorch, so it pays the same read as a device sync.
+- The batch stays the same on every step, so the guard holds on every
+  replay. Real padded training also takes the masked path on nearly every
+  batch. The cost of a failed guard (an eager step) is not part of the
+  score.
+- `ZOO_VERSION` stays 1. The ten existing models compute what they did
+  before (`SelfAttention` and `Block` take an optional mask that only
+  `padded` passes), and a new name gets a cache key of its own, so the
+  cached baselines stay valid.
+- An older reflopd refuses the unknown name with `ERROR_PROTOCOL`. The
+  client then prints the times without a score and asks for an update.
+  This matches how it treats a reflopd without native baselines.
+
+**Alternatives.**
+
+- Alternating padded and unpadded batches, so that guards fail and plans
+  are replaced during the test. The score would then mix replays with eager
+  steps and depend on the alternation chosen. The replan path is covered by
+  `tests/client/test_gcapture.py` and the X7 study.
+- Running every workload under `reflop.gcapture`. On a step without reads
+  it does the same as `reflop.capture`, minus the attention trial, and
+  would change the existing scores.
+- Bumping `ZOO_VERSION`: every Owner would measure all baselines again for
+  no change in the models.
+
+**Consequences.** On an RTX 5070 with the Guest on the same machine, batch
+32, `padded` kept 94% of native speed (6.32 against 5.91 ms per step), 93%
+uploading each batch and 25% eager. On the server's CPU at batch 8 it kept
+89%. `reflop test --all` took 37 s there with eleven models. The new test
+`test_guarded_workload_replays_under_gcapture` checks that the workload
+runs under `reflop.gcapture` and that every replay checks its guard and
+none fails.

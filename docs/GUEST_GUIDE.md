@@ -679,7 +679,7 @@ How fast reFLOP is for you depends on your connection as much as on the GPU.
 `reflop test` measures it for one kind of model in about 10 seconds:
 
 ```sh
-reflop test --transformer      # or --mlp, --cnn, --resnet, --unet, --lstm, --gru, --gpt, --lora, --autoencoder
+reflop test --transformer      # or --mlp, --cnn, --resnet, --unet, --lstm, --gru, --gpt, --lora, --autoencoder, --padded
 reflop test --unet --batch 128 # batch 8, 16, 32 (default), 64 or 128
 reflop test --all              # every architecture, about 2 minutes (up to 5 on a slow connection)
 ```
@@ -692,6 +692,12 @@ machine. It shows three ways of training:
 - `reflop.capture` with the data on the server (a dataset): the score;
 - the same, uploading each batch from your machine;
 - eager, without `reflop.capture`.
+
+`--padded` is the one model trained with
+[`reflop.gcapture`](#reflopgcapture-reads-and-changing-shapes) instead: a GPT on
+right-padded batches whose step reads on the host whether the batch has any
+padding, as transformers models do. Its score includes checking that read
+on every replay.
 
 Each score is rated great (70% or more), okay (30 to 70%) or slow (under 30%),
 in green, yellow or red on a terminal. It also shows the round trip and upload

@@ -5,7 +5,7 @@
 This file exists twice, byte for byte: client/python/reflop/testzoo.py and server/worker/reflop_worker/
 testzoo.py (tests/client/test_reflop_test.py keeps them equal). Only plain torch: the worker runs it
 natively, the client on reFLOP tensors. Bump ZOO_VERSION whenever a model, a batch or the timing changes:
-reflopd keys its cache of native baselines on it.
+reflopd keys its cache of native baselines on it. A new workload needs no bump: its name is in the key too.
 """
 
 from __future__ import annotations
@@ -127,11 +127,14 @@ class SelfAttention(nn.Module):
         self.qkv = nn.Linear(d, 3 * d)
         self.proj = nn.Linear(d, d)
 
-    def forward(self, x):
+    def forward(self, x, mask=None):
         B, T, C = x.shape
         q, k, v = self.qkv(x).split(C, dim=2)
         q, k, v = (t.view(B, T, self.h, C // self.h).transpose(1, 2) for t in (q, k, v))
-        y = F.scaled_dot_product_attention(q, k, v, is_causal=self.causal)
+        if mask is None:
+            y = F.scaled_dot_product_attention(q, k, v, is_causal=self.causal)
+        else:
+            y = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
         return self.proj(y.transpose(1, 2).contiguous().view(B, T, C))
 
 
@@ -142,8 +145,8 @@ class Block(nn.Module):
         self.attn = SelfAttention(d, heads, causal)
         self.mlp = nn.Sequential(nn.Linear(d, 4 * d), nn.GELU(), nn.Linear(4 * d, d))
 
-    def forward(self, x):
-        x = x + self.attn(self.ln1(x))
+    def forward(self, x, mask=None):
+        x = x + self.attn(self.ln1(x), mask)
         return x + self.mlp(self.ln2(x))
 
 
@@ -179,6 +182,27 @@ class GPT(nn.Module):
         T = idx.shape[1]
         pos = torch.arange(T, device=idx.device)
         h = self.blocks(self.tok(idx) + self.pos(pos))
+        return self.head(self.ln(h))
+
+
+PAD = 0   # the padding token of PaddedGPT
+
+
+class PaddedGPT(GPT):
+    """GPT on right-padded batches. Like transformers, forward reads on the host whether the batch has any
+    padding: a batch without takes the causal fast path, one with padding masks it out of attention. `reflop test`
+    trains it under reflop.gcapture, which turns that read into a guard (ADR-124)."""
+
+    def forward(self, idx):
+        keep = idx != PAD
+        if keep.all():
+            return super().forward(idx)
+        T = idx.shape[1]
+        pos = torch.arange(T, device=idx.device)
+        mask = (pos[None, :] <= pos[:, None]) & keep[:, None, None, :]
+        h = self.tok(idx) + self.pos(pos)
+        for block in self.blocks:
+            h = block(h, mask)
         return self.head(self.ln(h))
 
 
@@ -246,15 +270,28 @@ def _mse(out, y):
 
 
 class Workload:
-    """name, what it is, build() -> module, batch(B) -> (x, y) on the CPU, loss(out, y)."""
+    """name, what it is, build() -> module, batch(B) -> (x, y) on the CPU, loss(out, y). guarded: the step reads a
+    device value on the host, so `reflop test` runs it under reflop.gcapture instead of reflop.capture."""
 
-    def __init__(self, name, label, build, batch, loss):
+    def __init__(self, name, label, build, batch, loss, guarded=False):
         self.name, self.label, self.build, self.batch, self.loss = name, label, build, batch, loss
+        self.guarded = guarded
 
 
 def _autoenc_batch(B):
     x = _img(B)
     return x, x.clone()
+
+
+def _padded_batch(B, T=128):
+    """Tokens 1-95 in rows of 32 to 128, right-padded to T with PAD; labels -100 (ignored) on the padding. Row 0
+    is always padded, so every batch takes PaddedGPT's masked path."""
+    lengths = torch.randint(T // 4, T + 1, (B,), generator=_g(3))
+    lengths[0] = T // 2
+    pad = torch.arange(T)[None, :] >= lengths[:, None]
+    x = torch.randint(1, 96, (B, T), generator=_g(1)).masked_fill(pad, PAD)
+    y = torch.randint(1, 96, (B, T), generator=_g(2)).masked_fill(pad, -100)
+    return x, y
 
 
 WORKLOADS = {w.name: w for w in (
@@ -276,6 +313,8 @@ WORKLOADS = {w.name: w for w in (
     Workload("lora", "LoRA adapters on a frozen 4-layer MLP", LoRAMLP,
              lambda B: (torch.randn(B, 1024, generator=_g(1)), _cls(B)), _ce),
     Workload("autoencoder", "convolutional autoencoder, 32x32 images", AutoEncoder, _autoenc_batch, _mse),
+    Workload("padded", "4-layer GPT on padded batches, reflop.gcapture", PaddedGPT, _padded_batch, _lm,
+             guarded=True),
 )}
 
 
