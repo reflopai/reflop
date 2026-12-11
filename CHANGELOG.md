@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- `reflopd up` starts on an Owner with two or more GPUs. reflopd
+  shows each worker only its own card, which CUDA numbers 0, but the
+  worker opened the card's index on the Owner's machine, so every card
+  after the first failed its self-test with "invalid device ordinal". The
+  worker now opens the one card it sees. Guests still name the card by its
+  index (`cuda:1`), and requests are checked against that index. Checked
+  on a two-GPU machine: sessions on both cards from one process,
+  per-GPU quotas and revoking one card (GH#234).
+
 ## 0.8.1 (2026-12-11)
 
 - `reflop test --padded` (also part of `--all`) trains a small GPT on
