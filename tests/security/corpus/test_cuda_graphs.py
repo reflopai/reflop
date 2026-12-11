@@ -313,6 +313,32 @@ def test_an_input_the_program_rebinds_is_copied_in(keep, monkeypatch):
     assert torch.equal(sess.handles.t[b"\x01" * 16].cpu(), w)
 
 
+def test_an_input_bound_through_a_contiguous_copy_is_copied_in(keep, monkeypatch):
+    # GH#218: a handle that is not contiguous is bound as a new contiguous
+    # copy each execute (ADR-126). The graph copies it in instead of reading
+    # it in place, and is recorded once.
+    sess = gsess()
+    n = _spy(monkeypatch)
+    g = graph(sess, [(F32, (4, 8)), (F32, (4, 8))], [("aten.add.Tensor", [tin(0), tin(1), I(1)])], [(F32, (4, 8))])
+    h = register(sess, g).graph_registered.graph_hash
+    w = torch.randn(8, 4)
+    sess.handles.put_new(b"\x01" * 16, w.cuda().t())
+    captures = []
+    real = cudagraphs.GraphCache.capture
+    monkeypatch.setattr(cudagraphs.GraphCache, "capture", lambda self, *a: captures.append(1) or real(self, *a))
+    for k in range(12):
+        x = torch.full((4, 8), float(k))
+        ex = cpb.Execute(graph_hash=h)
+        ex.bindings.append(cpb.Binding(handle=b"\x01" * 16))
+        ex.bindings.append(tensor_binding(x))
+        ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_RETURN))
+        r = call(sess, cpb.Envelope(request_id=2, execute=ex))[0]
+        assert r.WhichOneof("body") == "execute_result", r
+        assert torch.equal(decode(r.execute_result.returned[0]), w.t() + x)
+    e = sess.graphs.e[h]
+    assert e.state == cudagraphs.GRAPH and 0 not in e.stable and len(captures) == 1 and n["replays"] > 0
+
+
 class _Net(torch.nn.Module):
     def __init__(self):
         super().__init__()

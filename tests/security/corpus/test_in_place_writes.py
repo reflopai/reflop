@@ -99,6 +99,22 @@ def test_training_batch_norm_updates_the_handles_without_writing_in_place(sess, 
     torch.testing.assert_close(decode(e.execute_result.returned[0]), want_out, rtol=1e-4, atol=1e-5)
 
 
+def test_statistics_bound_through_a_contiguous_copy_still_update_the_handles(sess):
+    # Handles with gaps are bound as contiguous copies (GH#218, ADR-126);
+    # the kernel writes for the tensors the handles hold.
+    x, (rm, rv) = _x(), _stats()
+    want_m, want_v = rm.clone(), rv.clone()
+    A.native_batch_norm.default(x, None, None, want_m, want_v, True, 0.1, 1e-5)
+    for h, t in ((HM, rm), (HV, rv)):
+        sess.handles.put_new(h, torch.empty_strided((3,), (2,), device=sess.device).copy_(t))
+    old_m = sess.handles.get(HM)
+    e = _execute(sess, _bn_graph(sess, BN), [x, HM, HV], [DISCARD])
+    assert e.WhichOneof("body") == "execute_result", e
+    assert torch.equal(old_m.cpu(), rm)
+    torch.testing.assert_close(sess.handles.get(HM).cpu(), want_m)
+    torch.testing.assert_close(sess.handles.get(HV).cpu(), want_v)
+
+
 def test_eval_batch_norm_keeps_the_same_tensors(sess):
     x, (rm, rv) = _x(), _stats()
     old_m, old_v = _store(sess, HM, rm), _store(sess, HV, rv)

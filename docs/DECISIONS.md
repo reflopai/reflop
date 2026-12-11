@@ -3780,7 +3780,8 @@ the real storage, so this was never out of bounds.
   handle's own size, strides and offset, so validation sees the layout the
   kernels run on (a view: no copy, and the worker checks its bounds). A
   layout with gaps does not fit the input's validated storage and is read
-  as before.
+  as before. (Since ADR-126 the worker binds such a handle as a contiguous
+  copy when a node reads it directly.)
 - `view` in a write's inverse is used only when both layouts are
   contiguous; otherwise `reshape`.
 
@@ -3858,7 +3859,10 @@ wrong strides; with the rules no corpus op does. The client binds only
 contiguous handles and reads others through `as_strided` (ADR-087), so
 nodes with non-contiguous inputs are those V5 counts; if the Owner
 disables `aten.as_strided`, a channels_last handle is bound directly and a
-convolution on it fails rather than diverging. Checking strides costs
+convolution on it fails rather than diverging. (Superseded by ADR-126: a
+handle that is not contiguous and is read directly, from the client's
+gapped layouts, from a protocol-level client, or with `aten.as_strided`
+disabled, is bound as a contiguous copy and runs.) Checking strides costs
 about 60 ns per output.
 
 ## ADR-089: reflop update installs the signed wheel and moves nothing else
@@ -6142,3 +6146,73 @@ programs keep graphs, each holding its pool (34-42 MiB for these). New
 tests: `test_cuda_graphs.py` (cuts, a failed guard in a graph replay,
 an undecidable index check refused on replay), `test_executor_plans.py`
 (sentinel, pad and shift ranges, with property tests), `test_guard.py`.
+
+## ADR-126: a handle that is not contiguous is bound as a contiguous copy (GH#218)
+
+**Context.** The wire has no strides, so V4 validates every graph input
+as contiguous (ADR-087), and the executor refuses a kernel output whose
+strides differ from the validated ones where V5 counted no copy
+(ADR-088). E1 bound a handle's tensor as it was. A handle stored with
+other strides and then read directly by `clone`, `add` or `neg` gave an
+output in the handle's layout, and the execute failed with an E3
+`ERROR_INTERNAL`. The nightly sequence fuzzer found it in a stored
+transposed output. The real client sends it too: it reads a dense
+strided handle through `as_strided`, but binds a handle whose layout has
+gaps (`torch.empty_strided((2, 3), (1, 4))`) directly, so `e + 1` on such
+a tensor failed after a flush. The issue first agreed on refusing every
+non-contiguous handle binding with `ERROR_BINDING`; probing the client
+tests showed that this would break working programs (8 tests, 20
+bindings: gapped handles bound directly, dense strided ones bound and
+then viewed). The user chose on 2026-12-11 to copy instead.
+
+**Decision.**
+
+- For each program, compile() records which graph inputs a node reads as
+  a value (`direct`) and which it reads as the `self` argument of
+  `as_strided` (`viewed`). An input that is only a graph output is in
+  neither.
+- E1 binds a handle that is not contiguous (`is_contiguous`, which
+  ignores the strides of size-1 dims) and is in `direct` as a contiguous
+  copy, the layout V4 validated. One tensor bound to several inputs gets
+  one copy, so the kernels see the same aliasing. The copy keeps an
+  integer tensor's verified value range (same values). An input read only
+  through `as_strided` is bound as it is: the view addresses the handle's
+  own storage in the layout the client knows, and the worker checks its
+  bounds against that storage. An input read both ways is refused with
+  `ERROR_BINDING`; the client never sends it.
+- Memory: V5 counts every tensor input's contiguous bytes as live for the
+  whole execute, and the handle's tensor was allocated before the
+  execute, so the copy is within the peak V5 checked against the device
+  and the quota at registration. An out-of-memory error during the copy
+  is `ERROR_OUT_OF_MEMORY` at E1.
+- Writes: a kernel that writes an argument writes a copy (ADR-058) and
+  the commit points every handle that held the original at it. For an
+  input bound through a contiguous copy, finish() maps the copy back to
+  the tensor the handle holds before the commit, so the write is not
+  lost; the handle then holds a contiguous tensor.
+- Buffer donation (ADR-120) never writes the copy: no handle holds it.
+  The CUDA graph cache treats a copied input as changing on every execute
+  and copies it in.
+
+**Alternatives.**
+
+- Refusing a non-contiguous direct binding with `ERROR_BINDING` (the
+  issue's first option): breaks the client's gapped tensors, which work
+  for most ops today, unless the client also copied them first.
+- Refusing at E1 and making the client lay out gapped handles itself:
+  two changes, and older clients keep failing.
+- Strides on the wire (ADR-087's alternative): closes every case, but
+  changes the protocol and V4.
+- A separate slot so that an input read both ways gets its own tensor
+  for `as_strided` and a copy for the direct reads: more invasive for a
+  request only a protocol-level client sends.
+
+**Consequences.** The real client's gapped tensors run every op, and a
+protocol-level request that binds a stored non-contiguous output runs
+with the values PyTorch gives, instead of an internal error. Such a
+binding costs one device copy per execute; contiguous handles and those
+read through `as_strided` cost one `is_contiguous` per binding. The E3
+check of ADR-088 still guards every kernel output. New tests:
+`test_noncontiguous_binding.py`, the batch_norm write through a copy in
+`test_in_place_writes.py`, the CUDA graph case in `test_cuda_graphs.py`,
+`test_remote_strides.py`, and `corpus/seq/noncontiguous-handle-binding.bin`.

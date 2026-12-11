@@ -98,6 +98,16 @@ def test_a_strided_tensor_after_a_flush(dev):
     assert torch.equal((g + 1).cpu(), A[:2, :3] + 1)
 
 
+def test_a_column_major_tensor_with_gaps_after_a_flush(dev):
+    # GH#218: bound directly (it has gaps, so no as_strided), the server
+    # ran add, clone and neg in its layout and refused the output's strides.
+    e = torch.empty_strided((2, 3), (1, 4), device=dev).copy_(A[:2, :3])
+    reflop.synchronize()
+    assert torch.equal((e + 1).cpu(), A[:2, :3] + 1)
+    assert torch.equal(e.clone().cpu(), A[:2, :3])
+    assert torch.equal(torch.neg(e).cpu(), -A[:2, :3])
+
+
 def test_copying_a_transposed_tensor_into_a_contiguous_one_can_be_viewed(dev):
     b = torch.zeros(4, 6, device=dev)
     b.copy_(A.to(dev).t())
