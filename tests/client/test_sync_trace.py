@@ -8,7 +8,8 @@ thread after a delay, as in test_fetch_async.py, so waits take real time.
 
 torch._is_all_true and _is_any_true (torch.distributions' argument checks)
 run on the server as all and any: one round trip per check, no upload
-(PERFORMANCE.md L2)."""
+(PERFORMANCE.md L2). So do torch.unique and unique_consecutive from
+UNIQUE_SERVER_MIN elements up (ADR-129)."""
 
 from __future__ import annotations
 
@@ -24,7 +25,7 @@ from concurrent.futures import Future
 import pytest
 import reflop
 import torch
-from reflop import _syncs
+from reflop import _syncs, decomp
 from reflop import session as rsession
 from reflop import tensor as rtensor
 
@@ -227,3 +228,79 @@ def test_env_variable_reports_at_exit(tmp_path):
     env["REFLOP_TRACE_SYNCS"] = "0"
     r = subprocess.run([sys.executable, str(script)], env=env, capture_output=True, text=True, timeout=300)
     assert r.returncode == 0 and "round trip" not in r.stderr
+
+
+def _unique_calls(fn, x):
+    return [fn(x, return_inverse=i, return_counts=c) for i in (False, True) for c in (False, True)]
+
+
+def _assert_same(got, ref):
+    assert got.dtype == ref.dtype and got.shape == ref.shape
+    assert torch.equal(got.cpu(), ref) if not ref.is_floating_point() else torch.allclose(got.cpu(), ref, equal_nan=True)
+
+
+@pytest.mark.parametrize("fn", [torch.unique, torch.unique_consecutive])
+def test_large_unique_runs_on_the_server(dev, fn, monkeypatch):
+    # It ran on the client: a fetch of the input and an upload of every
+    # output (GH#199). Now nonzero's count is the one read.
+    torch.manual_seed(0)
+    x = torch.randint(0, 50, (decomp.UNIQUE_SERVER_MIN + 7,)).repeat_interleave(2).view(-1, 2)
+    rx = x.to(dev)
+    reflop.synchronize()
+    conn = rsession.by_index(INDEX).conn
+    uploads, local = [], []
+    orig = conn.upload
+    monkeypatch.setattr(conn, "upload", lambda *a: uploads.append(1) or orig(*a))
+    orig_local = rtensor._run_locally
+    monkeypatch.setattr(rtensor, "_run_locally", lambda *a, **k: local.append(a[1]) or orig_local(*a, **k))
+    with reflop.trace_syncs(print_report=False) as t:
+        got = _unique_calls(fn, rx)
+        for g in got:
+            for o in g if isinstance(g, tuple) else (g,):
+                o.cpu()
+    assert uploads == [] and local == []
+    assert t.round_trips >= 4
+    for g, r in zip(got, _unique_calls(fn, x), strict=True):
+        for go, ro in zip(g if isinstance(g, tuple) else (g,), r if isinstance(r, tuple) else (r,), strict=True):
+            _assert_same(go, ro)
+
+
+@pytest.mark.filterwarnings("ignore:reflop")
+def test_small_unique_stays_on_the_client(dev, monkeypatch):
+    # Below the threshold the fallback is faster than the decomposition.
+    local = []
+    orig_local = rtensor._run_locally
+    monkeypatch.setattr(rtensor, "_run_locally", lambda *a, **k: local.append(a[1]) or orig_local(*a, **k))
+    x = torch.tensor([3, 1, 3, 2])
+    u = torch.unique(x.to(dev))
+    assert torch.equal(u.cpu(), torch.unique(x))
+    assert local == [torch.ops.aten._unique2.default]
+
+
+_NAN = float("nan")
+
+
+@pytest.mark.parametrize("x", [
+    torch.tensor([2.0, _NAN, 1.0, 2.0, _NAN, -1.0, _NAN]),
+    torch.tensor([[5, 5, 1], [1, 9, 5]], dtype=torch.int32),
+    torch.tensor([True, False, True]),
+    torch.tensor([1.5, 1.5], dtype=torch.float16),
+    torch.tensor([0.5, -2.0, 0.5], dtype=torch.bfloat16),
+    torch.tensor(7, dtype=torch.uint8),
+    torch.zeros(0, 3),
+])
+@pytest.mark.parametrize("fn", [torch.unique, torch.unique_consecutive])
+def test_unique_decomposition_matches_pytorch(dev, x, fn, monkeypatch):
+    monkeypatch.setattr(decomp, "UNIQUE_SERVER_MIN", 0)
+    for g, r in zip(_unique_calls(fn, x.to(dev)), _unique_calls(fn, x), strict=True):
+        for go, ro in zip(g if isinstance(g, tuple) else (g,), r if isinstance(r, tuple) else (r,), strict=True):
+            _assert_same(go, ro)
+
+
+@pytest.mark.filterwarnings("ignore:reflop")
+def test_unique_cases_the_decomposition_leaves_to_the_client(dev, monkeypatch):
+    monkeypatch.setattr(decomp, "UNIQUE_SERVER_MIN", 0)
+    x = torch.tensor([[1, 2], [1, 2], [0, 4]])
+    assert torch.equal(torch.unique_consecutive(x.to(dev), dim=0).cpu(), torch.unique_consecutive(x, dim=0))
+    with pytest.raises(NotImplementedError):
+        torch.unique(torch.tensor([1j, 1j]).to(dev))
