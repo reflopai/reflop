@@ -164,6 +164,12 @@ request is answered with `ERROR_PAUSED` instead of queued, so a Guest that
 keeps sending during a pause cannot grow reflopd until its cgroup OOM-kills
 it (#15).
 
+A connection's dataset requests are stored by a goroutine of their own
+behind a queue of 2 (ADR-131). A chunk longer than the store's chunk size
+is refused before it is queued, so a connection holds at most three chunks
+plus the frame being read, and a full queue stops the read loop. The
+identity is checked again before each queued request runs.
+
 Quotas (device memory, sessions, wall clock per execute, FLOPs per execute,
 storage, upload bandwidth) are optional and off by default. The upload
 bandwidth quota counts every frame an authenticated Guest sends, on all of

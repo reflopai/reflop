@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `reflop data push` is about twice as fast on a fast link. On one machine
+  with no network in between, a 1 GiB dataset pushed in 0.99 s instead of
+  1.93 s. reflopd now stores a chunk while it reads the next one, and the
+  client reads and hashes the next chunks on a helper thread and no longer
+  copies each chunk into a protobuf message. A connection may now hold up
+  to three dataset chunks in reflopd (12 MiB at the default chunk size)
+  (GH#206, ADR-131).
 - The worker could lose the CUDA graph of a step that sends a small CPU
   tensor (sent inline, up to 1 MiB) on every call. It told inputs apart
   by `id()`, and the tensor decoded on one execute could get the id of the

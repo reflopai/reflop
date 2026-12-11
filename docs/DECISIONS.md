@@ -5769,6 +5769,8 @@ refused by the worker's host memory budget, which it does not use; the
 cgroup limits are unchanged. reflopd keeps up to 8 MiB per connection
 between frames, and its encoder keeps a pool of buffers of up to 8 MiB.
 
+Dataset chunks (`PackChunk`) are encoded the same way since ADR-131.
+
 ## ADR-122: Validated rewrites of how a program runs (E7), and the layouts the fused attention kernels take (GH#187)
 
 **Context.** E7 of the performance roadmap: rewrite a validated program into
@@ -6402,3 +6404,73 @@ recorded at most twice, but recurs too rarely to pay back the recording.
 A session can hold twice as much graph memory as before when it has no
 quota, or when the quota has room (34-56 MiB per graph in these
 workloads). New tests in `tests/security/corpus/test_cuda_graphs.py`.
+
+## ADR-131: Dataset push: chunks stored off the read loop, read and hashed ahead on the Guest (GH#206)
+
+**Context.** U1.1 (ADR-121) asked whether dataset pushes, like tensor
+uploads, run below a fast link. Measured on one machine with a throwaway
+reflopd and no proxy, a 1 GiB pack (4 MiB chunks) pushed in 1.93 s, about
+4.4 Gbit/s; 256 tensors of 4 MiB uploaded at 10.4–10.9 Gbit/s on the same
+machine. The chunks took 1.5 s and the commit 0.43 s (its whole-shard
+SHA-256). Two serial loops set the pace:
+
+- reflopd stored each chunk on the connection's read loop: `PutChunk`
+  hashes it and writes it to disk, and only then is the next frame read,
+  decrypted and decoded.
+- The Guest's main thread spent 1.5 s of CPU per GiB: reading each chunk,
+  its SHA-256 (0.39 s), an `Envelope(pack_chunk=...)` built around the
+  bytes (two copies, 0.23 s), serialization (0.08 s) and the TLS writes.
+
+Either fix alone gained little, because the other loop still set the pace.
+The reflopd change alone measured 4.5 Gbit/s.
+
+**Decision.**
+
+- reflopd. A connection's dataset requests (`PackBegin`, `PackChunk`,
+  `PackCommit`, list, delete) go to one goroutine of its own (`dataLoop`,
+  started by the first one) through a queue of 2, so the read loop goes on
+  to the next frame while a chunk is hashed and written. They are served in
+  the order they arrived, as before. A chunk longer than the store's chunk
+  size is refused before it is queued. When the queue is full, the read
+  loop waits. The identity is checked again before each queued request
+  runs, and a revoked one ends the connection. When the connection closes,
+  queued requests are dropped, and a push run again resumes from the
+  chunks the store has.
+- Guest. `reflop data push` reads and hashes the next two chunks on one
+  helper thread (file reads and hashlib release the GIL), and encodes each
+  chunk's frame by hand (`connection.pack_chunk_frame`, through
+  `Connection.pack_chunk`) like ADR-121's uploads: the envelope and
+  `PackChunk` fields, the data field's length prefix, then the chunk's
+  bytes, written without joining them. The frame parses to the same
+  message as the one built and serialized. This is a second hand-encoded
+  message type; the user chose it over keeping one.
+
+**Alternatives.**
+
+- No change, closing the issue as measured: pushes stay at 4.4 Gbit/s.
+- The reflopd queue alone: 4.5 Gbit/s, no gain.
+- The Guest change alone: 6.1–6.6 Gbit/s; reflopd's read loop then sets the
+  pace.
+- A deeper queue in reflopd: 1 and 4 measured the same as 2.
+- Dropping the commit's whole-shard SHA-256, now 44 % of a push: it binds
+  the blob to the manifest, and stays.
+
+**Consequences.** The same machine, 1 GiB pack, median of 3:
+
+| reflopd / Guest | time | Gbit/s | CPU per GiB: Guest main thread / reflopd |
+|---|---|---|---|
+| before / before | 1.93 s | 4.45 | 1.5 / 1.5 s |
+| after / before | 1.90 s | 4.5 | 1.5 / 1.5 s |
+| before / after | 1.30 s | 6.6 | 0.2 / 1.45 s |
+| after / after | 0.99 s | 8.7 | 0.2 / 1.37 s |
+
+The commit is 0.44 s of each. Tensor uploads are unchanged. The wire
+protocol and every check in the store are unchanged. A connection can now
+hold up to three chunks plus the frame being read instead of one frame:
+12 MiB plus the frame at the default 4 MiB chunk, and at most 1.5 GiB plus
+the frame when the Owner raises `upload_chunk_bytes` to its maximum. The
+push holds two chunks read ahead. New tests: the Go test
+`TestDatasetChunksAreStoredOffTheReadLoop`, and in
+`tests/client/test_transfer_copies.py` the frame test and a push through a
+fake server.
+

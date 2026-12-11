@@ -18,6 +18,8 @@ from reflop import client as rclient
 from reflop import connection as rconn
 from reflop import session as rsession
 from reflop._pb import compute_pb2 as cpb
+from reflop._pb import data_pb2 as dpb
+from reflop.data import push as rpush
 from reflop.data import tensorpack
 from reflop.errors import ReflopError
 from reflop.trace import tensor_meta
@@ -189,6 +191,62 @@ def test_an_upload_frame_is_the_envelope_it_stands_for(nbytes, first, final):
         got = rclient.Framer(rfile, None, lambda: None).read()
         assert got == want
         assert got.WhichOneof("body") == "upload_tensor"
+
+
+@pytest.mark.parametrize("nbytes", [0, 1, 200, 3 << 20])
+def test_a_pack_chunk_frame_is_the_envelope_it_stands_for(nbytes):
+    data = os.urandom(nbytes)
+    c = dpb.PackChunk(pack_id=b"p" * 32, shard=3, chunk=nbytes, sha256=hashlib.sha256(data).digest())
+    want = cpb.Envelope(request_id=7 + nbytes)
+    want.pack_chunk.CopyFrom(c)
+    want.pack_chunk.data = data
+    out = io.BytesIO()
+    rclient.Framer(None, out, lambda: None).write_upload(rconn.pack_chunk_frame(want.request_id, c, data), data)
+    wire = out.getvalue()
+    assert len(wire) == 4 + want.ByteSize()
+    for rfile in (io.BytesIO(wire), _Trickle(wire)):
+        assert rclient.Framer(rfile, None, lambda: None).read() == want
+
+
+class _PackServer(rconn.Connection):
+    """Answers a push the way reflopd does; records every chunk it gets."""
+
+    def __init__(self, chunk: int, missing: dict[int, list[int]]) -> None:
+        super().__init__()
+        self.chunk, self.missing = chunk, missing
+        self.chunks: list[dpb.PackChunk] = []
+
+    def _send(self, env: cpb.Envelope) -> None:
+        r = cpb.Envelope(request_id=env.request_id)
+        body = env.WhichOneof("body")
+        if body == "pack_begin":
+            r.pack_status.pack_id = b"p" * 32
+            r.pack_status.chunk_bytes = self.chunk
+            for sh, cs in self.missing.items():
+                r.pack_status.shards.add(shard=sh, missing_chunks=cs)
+        elif body == "pack_chunk":
+            self.chunks.append(env.pack_chunk)
+            r.freed.SetInParent()
+        else:
+            r.dataset_info.name = "ds"
+        self._deliver(r)
+
+
+def test_push_sends_each_missing_chunk_with_its_hash(tmp_path, monkeypatch):
+    pack = tensorpack.write_pack({"x": torch.randn(3000, 50)}, tmp_path / "p", shard_bytes=200_000)
+    _, man = tensorpack.read_manifest(pack)
+    assert len(man["shards"]) > 1
+    chunk = 64 << 10
+    blobs = [(pack / sh["file"]).read_bytes() for sh in man["shards"]]
+    missing = {i: list(range(0, -(-len(b) // chunk), 2)) for i, b in enumerate(blobs)}  # a resume: some chunks only
+    monkeypatch.setattr(rpush, "WINDOW", 3)
+    c = _PackServer(chunk, missing)
+    assert rpush.push(c, str(pack), "ds", progress=False).name == "ds"
+    assert [(p.shard, p.chunk) for p in c.chunks] == [(s, k) for s, ks in missing.items() for k in ks]
+    for p in c.chunks:
+        assert p.pack_id == b"p" * 32
+        assert p.data == blobs[p.shard][p.chunk * chunk:(p.chunk + 1) * chunk]
+        assert p.sha256 == hashlib.sha256(p.data).digest()
 
 
 def test_upload_takes_a_view_and_sends_every_chunk_before_returning():

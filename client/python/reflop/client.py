@@ -30,9 +30,10 @@ from google.protobuf.message import DecodeError
 from . import _debug, _sshhost, keys
 from ._pb import auth_pb2 as apb
 from ._pb import compute_pb2 as cpb
+from ._pb import data_pb2 as dpb
 from ._pb import graph_pb2 as gpb
 from .config import GPU_UUID, ClientConfig, ServerEntry, config_lock, validate_pairing_name
-from .connection import Connection, upload_frame
+from .connection import Connection, pack_chunk_frame, upload_frame
 from .errors import NotPairedError, ReflopError, ReflopRemoteError, ServerKeyMismatch, SessionLostError, sanitize
 
 PROTOCOL_VERSION = 1
@@ -716,6 +717,11 @@ class RemoteConnection(Connection):
         if self.closed:
             self._ensure_open()
         self.fr.write_upload(upload_frame(rid, u, part), part)
+
+    def _send_pack_chunk(self, rid: int, c: dpb.PackChunk, data) -> None:
+        if self.closed:
+            self._ensure_open()
+        self.fr.write_upload(pack_chunk_frame(rid, c, data), data)
 
     def _ensure_open(self) -> None:
         """A request on a dropped connection: re-attach to the same server

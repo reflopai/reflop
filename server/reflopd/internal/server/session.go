@@ -612,18 +612,81 @@ func (s *Session) ensureDatasets(ex *pb.Execute) error {
 	return nil
 }
 
+// dataQueue is how many dataset requests a connection holds behind the one
+// being stored (GH#206). The read loop hands them to dataLoop, so reading,
+// decrypting and decoding the next chunk overlap hashing and writing this
+// one. A chunk longer than the store's chunk size is refused before it is
+// queued, so a connection holds at most dataQueue+1 chunks plus the frame
+// being read.
+const dataQueue = 2
+
+// queueData passes a dataset request to the connection's dataLoop, starting
+// it on the first one. All of a connection's dataset requests go through
+// that one goroutine, in the order they arrived. When the queue is full the
+// read loop waits, and TCP slows the Guest down.
+func (c *clientConn) queueData(env *pb.Envelope) error {
+	if b, ok := env.Body.(*pb.Envelope_PackChunk); ok && int64(len(b.PackChunk.Data)) > c.srv.store.Chunk {
+		c.dataFailed(env.RequestId, fmt.Errorf("chunk has the wrong length"), pb.ErrorCode_ERROR_DATASET)
+		return nil
+	}
+	if c.data == nil {
+		c.data = make(chan *pb.Envelope, dataQueue)
+		go c.dataLoop(c.data)
+	}
+	select {
+	case c.data <- env:
+	case <-c.done:
+	}
+	return nil
+}
+
+// dataLoop serves one connection's dataset requests until it closes.
+// Requests still queued when it closes are dropped; `reflop data push`
+// resumes from the chunks the store has.
+func (c *clientConn) dataLoop(q <-chan *pb.Envelope) {
+	for {
+		select {
+		case <-c.done:
+			return
+		case env := <-q:
+			select {
+			case <-c.done:
+				return
+			default:
+			}
+			// clientConn.loop checked this when it read the frame; check
+			// again, since the request may have waited in the queue.
+			if !c.srv.ids.IsActive(c.identity.ID) {
+				c.sendErr(env.RequestId, pb.ErrorCode_ERROR_UNAUTHENTICATED, revokedMessage)
+				c.abort()
+				return
+			}
+			if err := c.dataRequest(env); err != nil {
+				c.srv.logf("%s: %v", c.srv.shown(c.identity.Name), err)
+				c.abort()
+				return
+			}
+		}
+	}
+}
+
+func (c *clientConn) dataFailed(rid uint64, err error, code pb.ErrorCode) {
+	var se *store.Error
+	if errors.As(err, &se) {
+		c.sendErr(rid, se.Code, se.Msg)
+	} else {
+		c.sendErr(rid, code, err.Error())
+	}
+	c.srv.audit.Write(audit.Record{Identity: c.identity.Name, ID: c.identity.ID, Event: "data_failed",
+		Fields: map[string]any{"error": err.Error()}})
+}
+
 func (c *clientConn) dataRequest(env *pb.Envelope) error {
 	st := c.srv.store
 	id := c.identity.ID
 	rid := env.RequestId
 	fail := func(err error) error {
-		var se *store.Error
-		if errors.As(err, &se) {
-			c.sendErr(rid, se.Code, se.Msg)
-		} else {
-			c.sendErr(rid, pb.ErrorCode_ERROR_INTERNAL, err.Error())
-		}
-		c.srv.audit.Write(audit.Record{Identity: c.identity.Name, ID: id, Event: "data_failed", Fields: map[string]any{"error": err.Error()}})
+		c.dataFailed(rid, err, pb.ErrorCode_ERROR_INTERNAL)
 		return nil
 	}
 	switch b := env.Body.(type) {
@@ -634,7 +697,8 @@ func (c *clientConn) dataRequest(env *pb.Envelope) error {
 		}
 		return c.send(&pb.Envelope{RequestId: rid, End: true, Body: &pb.Envelope_PackStatus{PackStatus: res}})
 	case *pb.Envelope_PackChunk:
-		// The upload quota was applied when the frame was read (clientConn.loop).
+		// The upload quota was applied when the frame was read (clientConn.loop),
+		// and queueData refused a chunk longer than the store's chunk size.
 		if err := st.PutChunk(id, b.PackChunk); err != nil {
 			return fail(err)
 		}
