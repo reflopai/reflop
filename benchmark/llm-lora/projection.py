@@ -3,17 +3,19 @@
 
     benchmark/.venv/bin/python benchmark/llm-lora/projection.py
 
-A simple model fitted to the two models run on 2026-12-10 (data/2026-12-10), then made more pessimistic:
+A simple model fitted to the 2026-12-11 gcapture runs (data/2026-12-11), then made more pessimistic:
 
     kept = N / (N + O + RTT)      one round trip per step (the loss read)
-    N = native step time          420 ms per billion parameters on the RTX 5070 at batch 4 x 512 (from Qwen2.5-1.5B);
+    N = native step time          450 ms per billion parameters on the RTX 5070 at batch 4 x 512 (from Qwen2.5-1.5B);
                                   halved here, for a GPU about twice as fast, where larger models would run
-    O = reFLOP's own cost         4.7 ms per layer per step (0.5B: ~110 ms over 24 layers, 1.5B: ~131 ms over 28);
+    O = reFLOP's own cost         4.7 ms per layer per step (0.5B: ~89 ms over 24 layers, 1.5B: ~132 ms over 28);
                                   25 % more here
 
-Unadjusted, the model gives the measured 55 % (0.5B) and 73 % (1.5B) at 100 ms. Layer counts are typical of dense
-models of each size. It ignores memory: one session has one GPU, so LoRA in bf16 does not fit above roughly 30-35B
-today. Writes docs/images/benchmark-projection-{light,dark}.png and prints the numbers, for the alt text.
+Unadjusted, with each model's measured native time, the model gives 56 % (0.5B, measured 59 %), 74 % (1.5B,
+measured 74 %) and 69 % (3B at batch 2, measured 79 %) at 100 ms. 3B was measured, so the chart starts at 5B.
+Layer counts are typical of dense models of each size. It ignores memory: one session has one GPU, so LoRA in
+bf16 does not fit above roughly 30-35B today. Writes docs/images/benchmark-projection-{light,dark}.png and prints
+the numbers, for the alt text.
 """
 
 from __future__ import annotations
@@ -30,13 +32,12 @@ _spec = importlib.util.spec_from_file_location("per_latency_plot", HERE.parent /
 chart = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(chart)
 
-NATIVE_MS_PER_B = 420.0       # measured, Qwen2.5-1.5B LoRA, RTX 5070
-REFLOP_MS_PER_LAYER = 4.7     # measured, captured, 0.5B and 1.5B
+NATIVE_MS_PER_B = 450.0       # measured, Qwen2.5-1.5B LoRA, RTX 5070
+REFLOP_MS_PER_LAYER = 4.7     # measured, gcapture, 1.5B (0.5B: 3.7)
 GPU_SPEEDUP = 2.0             # assumption: larger models run on a faster GPU
 OVERHEAD_MARGIN = 1.25        # assumption: reFLOP's cost per layer is higher than measured
 RTTS = [5, 20, 50, 100]       # as in the two charts above it
-SIZES = [("3B", 3, 36), ("5B", 5, 40), ("10B", 10, 48), ("15B", 15, 48), ("20B", 20, 52), ("30B", 30, 64),
-         ("50B", 50, 72)]
+SIZES = [("5B", 5, 40), ("10B", 10, 48), ("15B", 15, 48), ("20B", 20, 52), ("30B", 30, 64), ("50B", 50, 72)]
 
 
 def kept(billions: float, layers: int, rtt: float) -> float:

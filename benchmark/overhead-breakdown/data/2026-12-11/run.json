@@ -1,0 +1,31 @@
+{
+ "started": "2026-12-11T15:03:46+0900",
+ "machine": {
+  "cpus": 32,
+  "gpu": "NVIDIA GeForce RTX 5070",
+  "driver": "595.71.05",
+  "gpu_memory": "12227 MiB",
+  "cpu": "AMD Ryzen 9 9950X 16-Core Processor",
+  "commit": "9e63445",
+  "dirty": false,
+  "reflopd": "0.8.0",
+  "runtime": "cu132-x86_64-81d54f9ee8f3",
+  "loadavg": [
+   1.263671875,
+   1.3662109375,
+   1.46240234375
+  ]
+ },
+ "settings": {
+  "workloads": "mlp,cnn,resnet18,unet,lstm,gru,bilstm,attn,gpt,lora,autoenc",
+  "modes": "eager,capture",
+  "batch": 32,
+  "sync_every": "20,1",
+  "rtt": 5.0,
+  "rounds": 5,
+  "warmup": 20,
+  "steps": 20,
+  "repeats": 5
+ },
+ "finished": "2026-12-11T15:24:26+0900"
+}

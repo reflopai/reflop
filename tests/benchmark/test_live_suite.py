@@ -36,6 +36,11 @@ REPORTS = [
      ("| TOTAL | 698 | 0 | 14 | 22 | 0 nonzero | 3616 | 684 | 0 | 14 | 20 | 0 nonzero | 3183 |",
       "| capture | resident | 33 | +24.0% | -55.2% | +137.0% | 38.36 | 56.88 | 1.192 | 0.5626 | +104.9% | -0.3% |",
       "| bfloat16 | 8192 | 68.35 | 68.21 | 53.34 | 61.02 | 69.37 | 69.33 | 78.04 | 1 |")),
+    # One machine over loopback, compared with no earlier run.
+    ("2026-12-11-0.8.0-local", "2026-12-11_16-00-11", None,
+     ("| TOTAL | 716 | 1 | 14 | 3 | 1 nonzero | 2235 |",
+      "| capture | resident | 33 |  |  |  | 93.41 |  | 0.1512 |  |  |  |",
+      "| bfloat16 | 8192 | 62.9 |  | 61.55 |  | 63.94 |  | 97.86 | 1 |")),
 ]
 
 
@@ -132,7 +137,8 @@ def test_published_report_is_clean(live, name):
 def test_report_reproduces_the_published_tables(live, name, new_run, old_run, rows):
     report = BENCH / "report" / name
     data = report / "data"
-    new, old = (live.report.Run(data / n) for n in (new_run, old_run))
+    new = live.report.Run(data / new_run)
+    old = live.report.Run(data / old_run) if old_run else None
     text = live.report.report(new, old, None)
     published = (report / "README.md").read_text()
     for row in rows:
@@ -286,6 +292,24 @@ def test_guest_identity_is_configurable(live, monkeypatch):
     monkeypatch.setenv("E2E_GUEST_IDENTITY", "mac")
     o = importlib.reload(live.owner)
     assert o.is_ours("mac@gpu-x") and not o.is_ours("guest")
+
+
+def test_guest_usage_takes_the_name_status_shows(live, monkeypatch):
+    # reflopd status shows guest@gpu1 while usage --json keeps the stored name (ADR-101, GH#220)
+    import subprocess
+
+    stored = {"guest@gpu0": "guest@gpu-u0", "guest@gpu1": "guest@gpu-u1"}
+    ids = {"a1": {"name": "guest@gpu-u0", "executes": 7}, "b2": {"name": "guest@gpu-u1", "executes": 9}}
+
+    def usage(*args, timeout=120, check=False):
+        a = [str(x) for x in args]
+        want = stored.get(a[1], a[1]) if len(a) == 3 else None
+        hits = {k: v for k, v in ids.items() if want in (None, v["name"])}
+        return subprocess.CompletedProcess(a, 0, json.dumps({"identities": hits}), "")
+
+    monkeypatch.setattr(live.owner, "reflopd", usage)
+    assert live.owner.guest_usage("guest@gpu1")["executes"] == 9
+    assert live.owner.guest_usage("guest@gpu-u0")["executes"] == 7
 
 
 class FakeOwner:
