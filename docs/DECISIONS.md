@@ -6308,3 +6308,45 @@ MLP, CNN and ResNet-18 have 32 nodes or more anyway and are recorded or
 refused as before. New test:
 `test_foreach_optimizer_step_stays_eligible_for_a_cuda_graph` in
 `tests/e2e/test_features.py`.
+
+## ADR-129: large `torch.unique` runs on the server as existing ops (GH#199)
+
+**Context.** `aten._unique2` (`torch.unique`) and
+`aten.unique_consecutive` are not in the opset, so the client ran them on
+its CPU: it fetched the input and uploaded every output. A census of the 65
+programs in `research/network-latency/phase0` found `_unique2` to be the
+only op that still falls back to the Guest, and its outputs are used on the
+server (as an index), never read. Keeping the outputs on the Guest
+(ADR-034 placement) would therefore save nothing.
+
+**Decision.** `decomp.py` rewrites both ops with ops the opset has: `sort`,
+a comparison of neighbours, `nonzero` (the two-phase form of ADR-012, whose
+count is the one read), `cumsum` for the inverse and `index_select` for the
+values. Each NaN is a run of its own and NaN runs are numbered in input
+order, as in PyTorch. The rewrite applies only from
+`decomp.UNIQUE_SERVER_MIN` (16384) elements up. Below that the old
+fallback is faster on a fast link, so it stays. `unique_consecutive` with
+`dim`, the legacy `aten._unique`, `unique(dim=...)` and complex inputs keep
+the fallback.
+
+**Alternatives.**
+
+- Always rewriting: about 0.4 ms slower per call below 16k elements on
+  loopback (the census `shapes:unique` step went from 2.8 to 3.2 ms at RTT
+  0 and from 23.5 to 24.2 ms at RTT 20). Rejected by the user in favour of
+  the size gate.
+- New worker ops (`unique_count`, `unique_static`): fewer recorded ops,
+  but new opset surface for no measured gain. Rejected by the user.
+- Keeping the outputs on the Guest (ADR-034): the census found no program
+  that reads them.
+
+**Consequences.** Both paths make one blocking read. Per call on loopback
+(in-process, CUDA, int64 with `return_inverse`): 1.27 to 1.06-1.21 ms at
+16384 elements, 1.64 to 1.14 ms at 64k, 4.5 to 1.2 ms at 262k and 111 to
+4.0 ms at 4M. Over a slower link the gain grows, because the input and the
+outputs no longer cross it. Two results can differ from a native CPU run.
+Which of -0.0 and 0.0 stands for their run follows the server's sort,
+which on CUDA picks +0.0. On a CPU server, native unique numbers NaN runs
+in an order of its own at large sizes, and the rewrite numbers them in
+input order. Below the threshold results are as before. New tests in
+`tests/client/test_sync_trace.py`.

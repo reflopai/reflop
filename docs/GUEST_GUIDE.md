@@ -1263,8 +1263,9 @@ Does not work:
 
 - `torch.compile` on reFLOP tensors (use `reflop.capture`)
 - custom CUDA, Triton or C++ extension kernels, and `torch.library` custom ops
-- operations whose output shape depends on data, beyond `nonzero` and boolean
-  masks (`torch.unique`, for example, runs on your CPU in `"auto"` placement)
+- operations whose output shape depends on data, beyond `nonzero`, boolean
+  masks and `torch.unique` (`torch.unique` on fewer than 16384 elements or
+  with `dim=` runs on your CPU in `"auto"` placement)
 - sparse, nested or quantized tensors
 - multi-GPU training, `torch.distributed`
 - device generators: `torch.Generator(device=dev)` raises a `ReflopError` (also a

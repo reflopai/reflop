@@ -98,7 +98,8 @@ Grouping every bubble in the table above by its source:
    are expensive: boolean-mask indexing (`logits[mask]`, the usual masked-LM loss) costs 3 per step: one per
    indexing in the forward pass and one more in the backward pass (the `index_put` that reverses it counts the mask
    again). `nonzero` and `masked_select` cost 1 each. `torch.unique` costs 1 but runs on the Guest (not in the
-   opset: the input is fetched and the outputs uploaded). Rewrites without a data-dependent shape cost 0:
+   opset: the input is fetched and the outputs uploaded). Since ADR-129 it runs on the server from 16384 elements
+   up, still at 1. Rewrites without a data-dependent shape cost 0:
    `ignore_index` instead of a boolean mask, `torch.where` weights instead of selection.
 
 Learning-rate schedulers (OneCycleLR, CosineAnnealingWarmRestarts, LambdaLR, timm's cosine scheduler),

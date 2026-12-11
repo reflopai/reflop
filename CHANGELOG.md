@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `torch.unique` and `torch.unique_consecutive` on a reFLOP tensor of
+  16384 elements or more now run on the server. They used to run on your
+  CPU: the client downloaded the input and uploaded every output. On a
+  4M-element tensor a call took 4 ms instead of 111 ms on the same
+  machine, and the gain is larger over a network. Smaller tensors still
+  run on your CPU, which is faster for them. With `dim=` and for complex
+  tensors nothing changes (GH#199, ADR-129).
 - A captured training step of a small model, such as the live suite's
   autoencoder with momentum SGD, was no longer replayed as a CUDA graph
   since 0.8.0 and took 15-25 % longer per step. The optimizer now updates

@@ -91,9 +91,62 @@ def _bool_reduce(name, op):
     return f
 
 
+# Below this many elements the old client fallback (fetch the input, upload
+# the outputs) is faster than the decomposition's extra ops; above it the
+# decomposition wins, more so on a slow link (ADR-129).
+UNIQUE_SERVER_MIN = 16384
+
+
+def _runs(vals, perm, shape, return_inverse, return_counts):
+    """unique's outputs from vals, a 1-D tensor whose equal values are
+    adjacent; perm[i] is where vals[i] was in the input (None: in place).
+    unique is not in the opset, so it ran on the client: a fetch of the input
+    and an upload of every output (GH#199). Here the server finds the runs,
+    and the one read is nonzero's count (the two-phase rewrite, ADR-012)."""
+    n = vals.numel()
+    empty = vals.new_zeros(0, dtype=torch.int64)
+    if n == 0:
+        return vals, vals.new_zeros(shape, dtype=torch.int64) if return_inverse else empty, empty
+    # NaN != NaN, so each NaN is a run of its own, as in PyTorch.
+    first = torch.cat([vals.new_ones(1, dtype=torch.bool), vals[1:] != vals[:-1]])
+    starts = first.nonzero().view(-1)
+    inverse = counts = empty
+    if return_inverse:
+        group = first.cumsum(0) - 1
+        inverse = (group if perm is None else group.new_zeros(n).scatter(0, perm, group)).view(shape)
+    if return_counts:
+        counts = torch.cat([starts[1:], starts.new_full((1,), n)]) - starts
+    return vals.index_select(0, starts), inverse, counts
+
+
+def _unique2(x, sorted=True, return_inverse=False, return_counts=False):
+    # PyTorch sorts whatever `sorted` says, on the CPU and on CUDA. Which of
+    # -0.0 and 0.0 stands for their run follows the server's sort.
+    if x.is_complex() or x.numel() < UNIQUE_SERVER_MIN:
+        return NotImplemented
+    vals, perm = torch.sort(x.reshape(-1))
+    if vals.is_floating_point():
+        # Every NaN is a run of its own, numbered in input order as PyTorch's
+        # stable sort does; the server's sort need not be stable. NaNs sort as
+        # blocks (on CUDA a negative NaN first, a positive one last), and
+        # this key orders each block by input position, leaving the rest.
+        num = vals == vals
+        key = num.cumsum(0) * (vals.numel() + 1) + torch.where(num, -1, perm)
+        perm = perm.index_select(0, key.sort()[1])
+    return _runs(vals, perm, x.shape, return_inverse, return_counts)
+
+
+def _unique_consecutive(x, return_inverse=False, return_counts=False, dim=None):
+    if dim is not None or x.is_complex() or x.numel() < UNIQUE_SERVER_MIN:
+        return NotImplemented
+    return _runs(x.reshape(-1), None, x.shape, return_inverse, return_counts)
+
+
 TABLE = {
     aten._is_all_true.default: _bool_reduce("_is_all_true", aten.all.default),
     aten._is_any_true.default: _bool_reduce("_is_any_true", aten.any.default),
+    aten._unique2.default: _unique2,
+    aten.unique_consecutive.default: _unique_consecutive,
     aten._conj_physical.default: _conj_physical,
     aten._thnn_fused_lstm_cell.default: _thnn_fused_lstm_cell,
     aten._thnn_fused_lstm_cell_backward_impl.default: _thnn_fused_lstm_cell_backward_impl,
