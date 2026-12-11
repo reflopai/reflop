@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The graph fuzzer no longer fails every case after one whose
+  `reflop.guard` fails. It now checks that the guard fences the session,
+  then clears the fence as the client does (#217). The nightly fuzz run
+  had failed since 0.8.0 because of this; the worker was not at fault.
+
 ## 0.8.0 (2026-12-11)
 
 - Steps under `reflop.gcapture` now run as CUDA graphs on the server. A

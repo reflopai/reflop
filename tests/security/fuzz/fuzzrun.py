@@ -18,6 +18,10 @@ properties of GH#4 (ADR-044):
 6. On CUDA, no request leaves an asynchronous kernel fault behind (the
    device is synchronized after each one, so a fault is pinned to the
    request that caused it).
+7. Only a failed reflop.guard fences the session, and a fenced session
+   refuses an execute until ClearGuardFence (ADR-124). The fence is then
+   cleared, as the client does, so it does not carry over into the next
+   case on a shared session (GH#217).
 
 Cases are written as replay files (framed WorkerEnvelopes, the worker's
 own wire format) so a failure can be added to `corpus/`."""
@@ -249,12 +253,17 @@ def run_frames(sess, frs: list[bytes]) -> list[str]:
             return [f"{which}: {len(finals)} final responses"]
         r = finals[0]
         body = r.WhichOneof("body")
+        guard_failed = body == "error" and r.error.code == cpb.ERROR_GUARD_FAILED
+        if sess.fenced and not guard_failed:
+            return [f"{which}: the session is fenced, but no reflop.guard failed"]
         if body == "error":
             e = r.error
             if e.code == cpb.ERROR_INTERNAL:
                 findings.append(f"{which}: INTERNAL error: {e.message[:300]}")
             if e.stage == cpb.STAGE_NONE and e.code not in (cpb.ERROR_PROTOCOL, cpb.ERROR_UNKNOWN_GRAPH):
                 findings.append(f"{which}: error without a stage: {cpb.ErrorCode.Name(e.code)} {e.message[:200]}")
+            if guard_failed:
+                findings += check_fence(sess, req)
             return findings
         if which == "register_graph":
             if body != "graph_registered":
@@ -283,6 +292,24 @@ def run_frames(sess, frs: list[bytes]) -> list[str]:
                                 f"{registered.peak_memory_bytes}")
             _free_stored(sess, req.execute)
     return findings
+
+
+def check_fence(sess, req: cpb.Envelope) -> list[str]:
+    """After a failed reflop.guard the session refuses device work until the
+    client sends ClearGuardFence (ADR-124). Check that it does, then clear
+    the fence as the client would, so the fence does not carry over into the
+    cases that run after this one on the same session (GH#217)."""
+    if not sess.fenced:
+        return ["execute: a reflop.guard failed, but the session is not fenced"]
+    out: list = []
+    sess.handle(cpb.Envelope(request_id=4, execute=req.execute), out.append)
+    if len(out) != 1 or out[0].WhichOneof("body") != "error" or out[0].error.code != cpb.ERROR_GUARD_FENCED:
+        return [f"fenced session answered an execute with {[o.WhichOneof('body') for o in out]}"]
+    out = []
+    sess.handle(cpb.Envelope(request_id=5, clear_guard_fence=cpb.ClearGuardFence()), out.append)
+    if len(out) != 1 or out[0].WhichOneof("body") != "guard_fence_cleared" or sess.fenced:
+        return [f"clear_guard_fence answered {[o.WhichOneof('body') for o in out]}"]
+    return []
 
 
 def _free_stored(sess, ex: cpb.Execute) -> None:
