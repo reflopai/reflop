@@ -282,8 +282,7 @@ def test_every_op_that_writes_an_argument_is_known():
 # Natives with no parity seed: they read a dataset, check indices or
 # allocate, and are covered by their own tests.
 UNSEEDED = {"reflop.bounds_check.default", "reflop.dataset_gather.default", "reflop.randperm_seeded.default"}
-FUSED = ("reflop.fused_adam.default", "reflop.fused_adamw.default", "reflop.fused_sgd.default",
-         "reflop.fused_adagrad.default")
+FUSED = tuple(f"reflop.fused_{o}.{ov}" for o in ("adam", "adamw", "sgd", "adagrad") for ov in ("default", "tensor_lr"))
 OPS_BY_NAME = {o.name: o for o in OPS.values()}
 
 

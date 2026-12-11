@@ -457,6 +457,10 @@ STRICT = {
     "aten.grid_sampler_2d_backward.default", "aten.grid_sampler_3d.default", "aten.grid_sampler_3d_backward.default",
     "reflop.fused_adam.default", "reflop.fused_adamw.default", "reflop.fused_sgd.default",
     "reflop.fused_adagrad.default", "reflop.amp_unscale_and_check.default", "reflop.amp_update_scale.default",
+    # GH#190: lr must be one float32 element; PyTorch's CPU kernels read any
+    # lr with item(), its CUDA kernels one float32 without a size check.
+    "reflop.fused_adam.tensor_lr", "reflop.fused_adamw.tensor_lr", "reflop.fused_sgd.tensor_lr",
+    "reflop.fused_adagrad.tensor_lr",
     # ADR-070: one shape family for every kernel the worker may pick; the
     # math path would broadcast batch dims.
     "reflop.sdpa.default", "reflop.sdpa_backward.default",

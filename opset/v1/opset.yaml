@@ -15089,3 +15089,212 @@ ops:
   impl: reflop
   cost: elementwise
   since: 1
+- id: 598
+  name: reflop.fused_adam.tensor_lr
+  tier: 1
+  category: optimizer
+  flags:
+  - FUNC
+  - RESTRICTED
+  validator: fused_optim
+  devices:
+  - cuda
+  - cpu
+  schema:
+    args:
+    - name: params
+      type: Tensor[]
+    - name: grads
+      type: Tensor[]
+    - name: exp_avgs
+      type: Tensor[]
+    - name: exp_avg_sqs
+      type: Tensor[]
+    - name: max_exp_avg_sqs
+      type: Tensor[]
+    - name: state_steps
+      type: Tensor[]
+    - name: lr
+      type: Tensor
+    - name: beta1
+      type: float
+    - name: beta2
+      type: float
+    - name: weight_decay
+      type: float
+    - name: eps
+      type: float
+    - name: amsgrad
+      type: bool
+    - name: maximize
+      type: bool
+    - name: grad_scale
+      type: Tensor?
+      default: null
+    - name: found_inf
+      type: Tensor?
+      default: null
+    returns:
+    - type: Tensor[]
+    - type: Tensor[]
+    - type: Tensor[]
+    - type: Tensor[]
+    - type: Tensor[]
+    text: reflop::fused_adam.tensor_lr(Tensor[] params, Tensor[] grads, Tensor[] exp_avgs, Tensor[] exp_avg_sqs, Tensor[] max_exp_avg_sqs,
+      Tensor[] state_steps, Tensor lr, float beta1, float beta2, float weight_decay, float eps, bool amsgrad, bool maximize,
+      Tensor? grad_scale=None, Tensor? found_inf=None) -> (Tensor[], Tensor[], Tensor[], Tensor[], Tensor[])
+  impl: reflop
+  cost: elementwise
+  since: 1
+- id: 599
+  name: reflop.fused_adamw.tensor_lr
+  tier: 1
+  category: optimizer
+  flags:
+  - FUNC
+  - RESTRICTED
+  validator: fused_optim
+  devices:
+  - cuda
+  - cpu
+  schema:
+    args:
+    - name: params
+      type: Tensor[]
+    - name: grads
+      type: Tensor[]
+    - name: exp_avgs
+      type: Tensor[]
+    - name: exp_avg_sqs
+      type: Tensor[]
+    - name: max_exp_avg_sqs
+      type: Tensor[]
+    - name: state_steps
+      type: Tensor[]
+    - name: lr
+      type: Tensor
+    - name: beta1
+      type: float
+    - name: beta2
+      type: float
+    - name: weight_decay
+      type: float
+    - name: eps
+      type: float
+    - name: amsgrad
+      type: bool
+    - name: maximize
+      type: bool
+    - name: grad_scale
+      type: Tensor?
+      default: null
+    - name: found_inf
+      type: Tensor?
+      default: null
+    returns:
+    - type: Tensor[]
+    - type: Tensor[]
+    - type: Tensor[]
+    - type: Tensor[]
+    - type: Tensor[]
+    text: reflop::fused_adamw.tensor_lr(Tensor[] params, Tensor[] grads, Tensor[] exp_avgs, Tensor[] exp_avg_sqs, Tensor[] max_exp_avg_sqs,
+      Tensor[] state_steps, Tensor lr, float beta1, float beta2, float weight_decay, float eps, bool amsgrad, bool maximize,
+      Tensor? grad_scale=None, Tensor? found_inf=None) -> (Tensor[], Tensor[], Tensor[], Tensor[], Tensor[])
+  impl: reflop
+  cost: elementwise
+  since: 1
+- id: 600
+  name: reflop.fused_sgd.tensor_lr
+  tier: 1
+  category: optimizer
+  flags:
+  - FUNC
+  - RESTRICTED
+  validator: fused_optim
+  devices:
+  - cuda
+  - cpu
+  schema:
+    args:
+    - name: params
+      type: Tensor[]
+    - name: grads
+      type: Tensor[]
+    - name: momentum_buffers
+      type: Tensor[]
+    - name: weight_decay
+      type: float
+    - name: momentum
+      type: float
+    - name: lr
+      type: Tensor
+    - name: dampening
+      type: float
+    - name: nesterov
+      type: bool
+    - name: maximize
+      type: bool
+    - name: is_first_step
+      type: bool
+    - name: grad_scale
+      type: Tensor?
+      default: null
+    - name: found_inf
+      type: Tensor?
+      default: null
+    returns:
+    - type: Tensor[]
+    - type: Tensor[]
+    text: reflop::fused_sgd.tensor_lr(Tensor[] params, Tensor[] grads, Tensor[] momentum_buffers, float weight_decay, float momentum,
+      Tensor lr, float dampening, bool nesterov, bool maximize, bool is_first_step, Tensor? grad_scale=None, Tensor? found_inf=None)
+      -> (Tensor[], Tensor[])
+  impl: reflop
+  cost: elementwise
+  since: 1
+- id: 601
+  name: reflop.fused_adagrad.tensor_lr
+  tier: 1
+  category: optimizer
+  flags:
+  - FUNC
+  - RESTRICTED
+  validator: fused_optim
+  devices:
+  - cuda
+  - cpu
+  schema:
+    args:
+    - name: params
+      type: Tensor[]
+    - name: grads
+      type: Tensor[]
+    - name: state_sums
+      type: Tensor[]
+    - name: state_steps
+      type: Tensor[]
+    - name: lr
+      type: Tensor
+    - name: lr_decay
+      type: float
+    - name: weight_decay
+      type: float
+    - name: eps
+      type: float
+    - name: maximize
+      type: bool
+    - name: grad_scale
+      type: Tensor?
+      default: null
+    - name: found_inf
+      type: Tensor?
+      default: null
+    returns:
+    - type: Tensor[]
+    - type: Tensor[]
+    - type: Tensor[]
+    text: reflop::fused_adagrad.tensor_lr(Tensor[] params, Tensor[] grads, Tensor[] state_sums, Tensor[] state_steps, Tensor lr, float
+      lr_decay, float weight_decay, float eps, bool maximize, Tensor? grad_scale=None, Tensor? found_inf=None) -> (Tensor[],
+      Tensor[], Tensor[])
+  impl: reflop
+  cost: elementwise
+  since: 1

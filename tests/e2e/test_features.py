@@ -46,6 +46,82 @@ def test_fused_adamw(dev):
     assert abs(loss.item() - rl.item()) < tol()
 
 
+_FUSED_TENSOR_LR = {
+    "adam": lambda p, lr, **k: torch.optim.Adam(p, lr, **k),
+    "adamw-amsgrad": lambda p, lr, **k: torch.optim.AdamW(p, lr, amsgrad=True, **k),
+    "sgd-momentum": lambda p, lr, **k: torch.optim.SGD(p, lr, momentum=0.9, nesterov=True, **k),
+    "adagrad": lambda p, lr, **k: torch.optim.Adagrad(p, lr, **k),
+}
+
+
+@pytest.mark.parametrize("kind", _FUSED_TENSOR_LR)
+def test_fused_tensor_lr_is_captured_without_reads(dev, kind):
+    # A tensor lr makes the fused optimizers call aten._fused_*_.tensor_lr,
+    # which ran on the Guest's CPU every step and made reflop.capture refuse
+    # the step (GH#190). Now it is one server node that reads lr on the
+    # device, so the step replays and a new lr needs no recapture.
+    import warnings
+
+    make = _FUSED_TENSOR_LR[kind]
+    m, r = mk().to(dev), mk()
+    lr = torch.tensor(1e-2).to(dev)
+    o = make(m.parameters(), lr, fused=True)
+    ro = make(r.parameters(), 1e-2)
+
+    def step(x, y):
+        o.zero_grad(set_to_none=False)
+        loss = F.cross_entropy(m(x), y)
+        loss.backward()
+        o.step()
+        return loss
+
+    s = reflop.capture(step)
+    x, y = X.to(dev), Y.to(dev)
+    reflop.synchronize()
+    before = dict(reflop.stats()[5])
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=".*running it on the client CPU")
+        for i in range(6):
+            if i == 3:
+                lr.fill_(5e-3)
+                for g in ro.param_groups:
+                    g["lr"] = 5e-3
+            loss = s(x, y)
+            rl = F.cross_entropy(r(X), Y)
+            ro.zero_grad()
+            rl.backward()
+            ro.step()
+    reflop.synchronize()
+    assert reflop.stats()[5]["bytes_down"] == before["bytes_down"]
+    assert s.replays >= 3
+    for p, q in zip(m.parameters(), r.parameters(), strict=True):
+        torch.testing.assert_close(p.cpu(), q, rtol=max(tol(), 1e-5), atol=max(tol(), 1e-5))
+    assert abs(loss.item() - rl.item()) < max(tol(), 1e-5)
+
+
+@pytest.mark.filterwarnings("error:.*running it on the client CPU")
+def test_fused_tensor_lr_on_a_server_without_the_ops(dev, monkeypatch):
+    # A reflopd that predates the .tensor_lr ops still gets the step on the
+    # server, with lr read as a float.
+    from reflop.session import Session
+
+    real = Session.op_enabled
+    monkeypatch.setattr(Session, "op_enabled", lambda self, n: not n.endswith(".tensor_lr") and real(self, n))
+    m, r = mk().to(dev), mk()
+    o = torch.optim.AdamW(m.parameters(), torch.tensor(1e-2).to(dev), fused=True)
+    ro = torch.optim.AdamW(r.parameters(), 1e-2)
+    for _ in range(3):
+        loss = F.cross_entropy(m(X.to(dev)), Y.to(dev))
+        o.zero_grad()
+        loss.backward()
+        o.step()
+        rl = F.cross_entropy(r(X), Y)
+        ro.zero_grad()
+        rl.backward()
+        ro.step()
+    assert abs(loss.item() - rl.item()) < tol()
+
+
 @pytest.mark.parametrize("opt", [
     lambda p: torch.optim.Adam(p, 1e-2, foreach=True),
     lambda p: torch.optim.NAdam(p, 1e-2, foreach=True),

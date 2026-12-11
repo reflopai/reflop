@@ -2,7 +2,7 @@
 
 # reFLOP opset v1
 
-Pinned PyTorch: 2.15.0. 597 operators. Flags are explained in [PLAN.md §8.3](PLAN.md#83-security-flags). "In place" marks the ops the worker may run in place on a buffer it owns (buffer donation, ADR-120); Guests always send the functional op.
+Pinned PyTorch: 2.15.0. 601 operators. Flags are explained in [PLAN.md §8.3](PLAN.md#83-security-flags). "In place" marks the ops the worker may run in place on a buffer it owns (buffer donation, ADR-120); Guests always send the functional op.
 
 ## Tier 0: Core ATen (193)
 
@@ -202,7 +202,7 @@ Pinned PyTorch: 2.15.0. 597 operators. Flags are explained in [PLAN.md §8.3](PL
 | 192 | `aten._local_scalar_dense.default` | CLIENT |  |  |  |
 | 193 | `aten.resize_.default` | BANNED |  |  |  |
 
-## Tier 1: performance and training extensions (363)
+## Tier 1: performance and training extensions (367)
 
 | id | operator | flags | validator | capability | in place |
 |---:|---|---|---|---|---|
@@ -569,6 +569,10 @@ Pinned PyTorch: 2.15.0. 597 operators. Flags are explained in [PLAN.md §8.3](PL
 | 583 | `reflop.sdpa.default` | FUNC RESTRICTED | sdpa |  |  |
 | 584 | `reflop.sdpa_backward.default` | FUNC RESTRICTED | sdpa |  |  |
 | 597 | `reflop.guard.default` |  | guard |  |  |
+| 598 | `reflop.fused_adam.tensor_lr` | FUNC RESTRICTED | fused_optim |  |  |
+| 599 | `reflop.fused_adamw.tensor_lr` | FUNC RESTRICTED | fused_optim |  |  |
+| 600 | `reflop.fused_sgd.tensor_lr` | FUNC RESTRICTED | fused_optim |  |  |
+| 601 | `reflop.fused_adagrad.tensor_lr` | FUNC RESTRICTED | fused_optim |  |  |
 
 ## Tier 2: capability-gated (41)
 

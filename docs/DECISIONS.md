@@ -6216,3 +6216,55 @@ check of ADR-088 still guards every kernel output. New tests:
 `test_noncontiguous_binding.py`, the batch_norm write through a copy in
 `test_in_place_writes.py`, the CUDA graph case in `test_cuda_graphs.py`,
 `test_remote_strides.py`, and `corpus/seq/noncontiguous-handle-binding.bin`.
+
+## ADR-127: fused optimizers take a tensor learning rate (GH#190)
+
+**Context.** `torch.optim.Adam`, `AdamW`, `SGD` and `Adagrad` with
+`fused=True` call the `tensor_lr` overload of their fused kernel when
+`lr` is a tensor (`aten._fused_adam_.tensor_lr` and the others). The
+client mapped only the `.default` overloads to `reflop.fused_*`, so the
+`tensor_lr` call fell back to the Guest's CPU: every parameter, gradient
+and state was fetched, updated on the CPU and uploaded again, each step.
+The step read values, so `reflop.capture` refused it, although the Guest
+guide recommends a tensor learning rate for capture. PyTorch's CPU
+`tensor_lr` kernels read `lr` with `item()`; its CUDA kernels read it on
+the device as one float32: they refuse another dtype but do not check
+the size, so an empty `lr` reads past its storage (probed on CUDA with
+PyTorch 2.15).
+
+**Decision.**
+
+- Four new ops, `reflop.fused_{adam,adamw,sgd,adagrad}.tensor_lr` (ids
+  598-601), the `.default` schemas with `Tensor lr`. The worker runs them
+  with the same natives as `.default`, which pass `lr` through to
+  `torch._fused_*_`; the cost function and the copies of every list
+  (ADR-079) are the same.
+- V4 requires `lr` to be a tensor of exactly one float32 element and
+  refuses a scalar graph input bound to it, which would reach the kernel
+  as a Python number.
+- The ops are not `inplace` (ADR-120): like `.default`, they write copies
+  and return them.
+- The client sends a one-element float32 reFLOP tensor `lr` as it is, so
+  the step reads nothing. A CPU tensor, another dtype or size, or a server
+  without the new ops (`op_enabled`) gets the `.default` op with
+  `float(lr.item())`: one read per step for a reFLOP tensor, but no CPU
+  fallback.
+
+**Alternatives.**
+
+- Reading `lr` on the client and sending the `.default` op, with no new
+  ops: no CPU fallback, but one read per step, so `reflop.capture` still
+  refuses the step. Rejected by the user.
+- Casting a float64 or bfloat16 reFLOP `lr` to float32 on the server
+  before the op: no read, but a rate PyTorch's own CUDA kernel refuses;
+  the read keeps the result exact.
+
+**Consequences.** A fused optimizer with a tensor learning rate runs on
+the server, replays under `reflop.capture`, and a schedule that sets the
+rate in place (`lr.fill_`) needs no re-capture. A Guest that uses these
+ops needs a reflopd that has them; with an older one the client falls
+back to the float path. New tests: the four `tensor_lr` parity seeds
+(strict, `parity.py`), the bad-`lr` cases in `test_kernel_bounds.py`,
+`test_fused_tensor_lr_refuses_a_scalar_input` in `test_corpus.py`, the
+`FUSED` grad_scale seeds in `test_in_place_writes.py`, and
+`test_fused_tensor_lr_*` in `tests/e2e/test_features.py`.
