@@ -301,11 +301,11 @@ machine, with the round trip added by a delay proxy.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-dark.png">
-    <img alt="Share of native speed kept, at 5, 20, 50 and 100 ms: GPT 90, 80, 65, 50%; ResNet-18 89, 78, 59, 41%; UNet 82, 76, 59, 43%; Attention 75, 47, 27, 15%; CNN 60, 31, 15, 8%; LSTM 40, 27, 16, 10%; GRU 28, 19, 12, 7%; MLP 50, 17, 7, 4%." src="docs/images/benchmark-light.png" width="840">
+    <img alt="Share of native speed kept, at 5, 20, 50 and 100 ms: GPT 94, 83, 67, 51%; UNet 88, 77, 60, 45%; ResNet-18 90, 76, 57, 41%; Attention 79, 49, 27, 16%; CNN 71, 35, 18, 10%; LSTM 37, 27, 16, 10%; GRU 33, 23, 14, 9%; MLP 59, 20, 8, 4%." src="docs/images/benchmark-light.png" width="840">
   </picture>
 </p>
 
-reFLOP 0.7.3, captured, batch 32, data on the GPU, loss read every 20 steps.
+reFLOP 0.8.0, captured, batch 32, data on the GPU, loss read every 20 steps.
 Each value read back costs one round trip, so short steps feel the distance
 most. [`reflop.fetch_async`](docs/GUEST_GUIDE.md#reading-a-value-without-waiting)
 skips the wait; [`reflop.trace_syncs()`](docs/GUEST_GUIDE.md#round-trips)
@@ -316,43 +316,37 @@ finds the reads libraries make.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-llm-dark.png">
-    <img alt="Share of native speed kept, at 5, 20, 50 and 100 ms: Qwen2.5-1.5B captured 82, 79, 78, 73%; Qwen2.5-0.5B captured 67, 68, 63, 56%; Qwen2.5-1.5B eager 44, 42, 42, 40%; Qwen2.5-0.5B eager 28, 28, 27, 25%." src="docs/images/benchmark-llm-light.png" width="840">
+    <img alt="Share of native speed kept, at 5, 20, 50 and 100 ms: Qwen2.5-3B gcapture, batch 2 91, 89, 85, 79%; Qwen2.5-1.5B gcapture 82, 82, 78, 74%; Qwen2.5-0.5B gcapture 74, 71, 66, 59%; Qwen2.5-1.5B eager 47, 46, 44, 41%; Qwen2.5-3B eager, batch 2 43, 42, 40, 38%; Qwen2.5-0.5B eager 29, 28, 27, 24%." src="docs/images/benchmark-llm-light.png" width="840">
   </picture>
 </p>
 
-LoRA r=16 on every linear layer, bf16, batch 4 × 512 tokens, loss read every
-step, 1 Gbit/s. transformers' per-forward packed-sequence check, which
-`reflop.capture` refuses, was skipped on both sides
-([how](benchmark/llm-lora/README.md)). `reflop.gcapture` keeps the check
-and runs as fast: Qwen2.5-0.5B took 359.4 ms per step under it and 358.6
-under capture with the check skipped (in-process worker, no network).
+reFLOP 0.8.0, LoRA r=16 on every linear layer, bf16, batch 4 × 512 tokens
+(3B: batch 2, the most that fits 12 GB natively), loss read every step,
+1 Gbit/s. Transformers runs unchanged:
+[`reflop.gcapture`](docs/GUEST_GUIDE.md#reflopgcapture-reads-and-changing-shapes)
+replays the step with transformers' per-forward packed-sequence check kept
+([details](benchmark/llm-lora/README.md)).
 
 ### Projected: larger models
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-projection-dark.png">
-    <img alt="Projected, not measured. Share of native speed kept, at 5, 20, 50 and 100 ms: 3B 74, 73, 70, 66%; 5B 81, 80, 78, 75%; 10B 87, 87, 86, 84%; 15B 91, 91, 90, 89%; 20B 93, 92, 92, 91%; 30B 94, 94, 93, 92%; 50B 96, 95, 95, 95%." src="docs/images/benchmark-projection-light.png" width="840">
+    <img alt="Projected, not measured. Share of native speed kept, at 5, 20, 50 and 100 ms: 5B 82, 81, 79, 77%; 10B 88, 88, 87, 85%; 15B 92, 91, 91, 89%; 20B 93, 93, 92, 91%; 30B 94, 94, 94, 93%; 50B 96, 96, 95, 95%." src="docs/images/benchmark-projection-light.png" width="840">
   </picture>
 </p>
 
-Not measured. Extrapolated from the two runs above: native time grows with
+Not measured. Extrapolated from the runs above: native time grows with
 parameters, reFLOP's cost only with layers. Assumes a GPU twice as fast as an
 RTX 5070 and 25% more reFLOP overhead. One session uses one GPU, so bf16 LoRA
 fits up to about 30–35B.
 
 ### Other results
 
-- **Upload data once.** A [dataset](docs/GUEST_GUIDE.md#datasets) cut a CNN
-  step from 142 ms to 2.3 ms ([if you must upload](docs/GUEST_GUIDE.md#uploading-a-batch-every-step)).
-- **Stable.** 83,400 steps in 20 minutes at a flat 14.1 ms/step and flat memory.
-
-Measure your own setup in 10 seconds with `reflop test --<architecture>`
-(e.g. `--transformer`). Sources: [`per-latency`](benchmark/per-latency/README.md),
-[`llm-lora`](benchmark/llm-lora/README.md),
-[overhead breakdown](benchmark/overhead-breakdown/README.md),
-[full suite](benchmark/README.md), and a
-[0.6.0 run over a LAN](benchmark/report/2026-12-02-0.6.0/README.md).
+Other benchmarks and their full results are in
+[`benchmark/`](benchmark/README.md#latency-and-overhead-studies) and the
+[live-suite reports](benchmark/report/README.md). Measure your own setup in 10
+seconds with `reflop test --<architecture>` (e.g. `--transformer`).
 
 ## Limitations
 

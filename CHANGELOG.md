@@ -6,6 +6,20 @@
   `reflop.guard` fails. It now checks that the guard fences the session,
   then clears the fence as the client does (#217). The nightly fuzz run
   had failed since 0.8.0 because of this; the worker was not at fault.
+- The benchmarks were run again on 0.8.0 (RTX 5070): the README charts
+  (training by model, Qwen2.5 LoRA with `reflop.gcapture` and 3B, the
+  latency projection), `benchmark/per-latency`, `benchmark/llm-lora`,
+  `benchmark/overhead-breakdown` and `benchmark/upload-overlap`, with the
+  figures in GUEST_GUIDE and OWNER_GUIDE. New:
+  `benchmark/overhead-breakdown/report.py` prints the tables and draws the
+  graphs from a run. The rerun found that a small captured step can lose
+  its CUDA graph since the foreach optimizer path (#219).
+
+- The live suite ran on 0.8.0 with Guest and Owner on one machine, and is
+  published as `benchmark/report/2026-12-11-0.8.0-local` (716 pass, 14
+  documented failures, 3 skips). Its one failure was the suite's own: the
+  a11 usage check looked up the `alice@gpu0` name `reflopd status` shows
+  among stored names, which never matched since 0.7.1 (#220). Fixed.
 
 ## 0.8.0 (2026-12-11)
 
