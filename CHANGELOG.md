@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- `tests/modal/` tests a release on rented [Modal](https://modal.com) GPUs:
+  the release's `install.sh --server` and reflopd in a Modal Sandbox, the
+  PyPI client on the Owner's machine as the Guest, through a Modal tunnel.
+  It runs the self-test, the tag's tests against that reflopd, Guest
+  workloads against a native reference, the session lifecycle, multi-GPU
+  serving and the per-latency benchmark. A budget ledger with a hard ceiling
+  reserves each Sandbox's worst-case cost before it starts. Nothing runs in
+  CI. 0.8.1 was run on T4, L4, A100 40GB, H100 and B200; the findings are
+  GH#234 to GH#241.
+- The README's benchmark section has a per-GPU chart (T4, L4, A100 40GB,
+  H100, B200 next to the RTX 5070), drawn by
+  `benchmark/per-latency/gpus.py`.
+
 ## 0.8.1 (2026-12-11)
 
 - `reflop test --padded` (also part of `--all`) trains a small GPT on
