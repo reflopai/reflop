@@ -589,10 +589,12 @@ its check, on every replay (ADR-125). Each decision is a `cuda graph:` line in t
 38.0 MiB`.
 
 The cost is GPU memory. In the 0.6.0 benchmark run (RTX 5070) a kept graph
-held 4–114 MiB, at most two per session, and a worker's first graph adds
-68 MiB for PyTorch's stream pool, kept until the worker exits. A graph is
-recorded only if it fits in half the GPU's free memory and in the Guest's
-`--device-memory` quota. In that run, captured LSTM and GRU steps took about
+held 4–114 MiB, and a worker's first graph adds 68 MiB for PyTorch's stream
+pool, kept until the worker exits. A session keeps at most four graphs. A
+graph is recorded only if it fits in half the GPU's free memory and in the
+Guest's `--device-memory` quota; the third and fourth count the memory
+every held graph keeps toward that quota, and the least recently used graph
+is dropped to make room (ADR-130). In that run, captured LSTM and GRU steps took about
 half the time on the server (LSTM at batch 128: 10.5 → 5.0 ms), and CNN and
 attention steps at batch 8 and 32 took 23–41 % less time on the Guest; GPT,
 ResNet-18 and the U-Net were not recorded. Since 0.6.1 a graph of a Guest's

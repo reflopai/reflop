@@ -650,3 +650,56 @@ def test_an_index_check_that_needs_the_device_is_a_cut(keep, monkeypatch):
     assert torch.equal(decode(r.returned[0]), table[[9] * 6] * 2)
     assert n["replays"] == before + 1 and e.state == cudagraphs.GRAPH  # the refused ones raised in their cut
     ok_after(sess)
+
+
+def _scaled(sess, c):
+    g = graph(sess, [(F32, (4, 4))], [("aten.mul.Scalar", [tin(0), gpb.Arg(f=c)])], [(F32, (4, 4))])
+    return register(sess, g).graph_registered.graph_hash
+
+
+def _by_handle(sess, h, x):
+    # Bound by handle, the input is the same tensor object every time. A
+    # value sent inline is decoded into a new one, whose id() can repeat.
+    if b"\x02" * 16 not in sess.handles.t:
+        sess.handles.put_new(b"\x02" * 16, x.cuda())
+    ex = cpb.Execute(graph_hash=h, bindings=[cpb.Binding(handle=b"\x02" * 16)])
+    ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_RETURN))
+    return decode(call(sess, cpb.Envelope(request_id=2, execute=ex))[0].execute_result.returned[0])
+
+
+def test_four_programs_that_alternate_keep_their_graphs(keep, monkeypatch):
+    # GH#203: a step that cycles through a few shapes (multi-scale images,
+    # length buckets) has a program per shape. With 2 graphs per session
+    # the LRU dropped one each cycle and recorded it again.
+    sess = gsess()
+    hs = [_scaled(sess, c) for c in (2.0, 3.0, 4.0, 5.0)]
+    captures = []
+    real = cudagraphs.GraphCache.capture
+    monkeypatch.setattr(cudagraphs.GraphCache, "capture", lambda self, *a: captures.append(1) or real(self, *a))
+    x = torch.randn(4, 4)
+    for _ in range(12):
+        for h, c in zip(hs, (2.0, 3.0, 4.0, 5.0), strict=True):
+            assert torch.equal(_by_handle(sess, h, x), x * c)
+    assert all(sess.graphs.e[h].state == cudagraphs.GRAPH for h in hs)
+    assert len(captures) == 4
+    ok_after(sess)
+
+
+@pytest.mark.parametrize("quota", [False, True])
+def test_graphs_past_two_count_held_pools_toward_the_quota(keep, monkeypatch, quota):
+    # A pool is reserved, not allocated, so the quota check does not see it.
+    # The first two graphs are recorded as before; a third must fit in the
+    # quota with every held pool counted, or the least recently used goes.
+    sess = gsess()
+    if quota:
+        sess.executor.device_memory_quota = torch.cuda.memory_allocated() + (1 << 30)
+    hs = [_scaled(sess, c) for c in (2.0, 3.0, 4.0)]
+    x = torch.randn(4, 4)
+    for h, c in zip(hs, (2.0, 3.0, 4.0), strict=True):
+        for _ in range(8):
+            assert torch.equal(_by_handle(sess, h, x), x * c)
+        assert sess.graphs.e[h].graph is not None
+        sess.graphs.e[h].held = 1 << 30  # as if each pool were 1 GiB
+    held = [h for h in hs if sess.graphs.e[h].graph is not None]
+    assert held == (hs[1:] if quota else hs)
+    ok_after(sess)
