@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `_scaled_mm` gets `self`, `bias` and the scales as contiguous copies and
+  `mat2` as a compact column-major copy (ADR-095). On an L4 and an H100
+  the FP8 kernels read a sliced `self` or a sliced or expanded `bias` as
+  if it were compact: they returned another result, and for an expanded
+  `bias` they read past its storage into other memory of the same worker.
+  An argument that is already compact is not copied.
+  `tests/security/corpus/test_strided_inputs.py` now also passes `mat2`
+  with a padded leading dimension. Found on Modal L4 and H100.
 - Tests: `test_meta_parity.py` passes on GPUs without FP8 (T4, A100). There
   the worker refuses every float8 tensor before an op's own rule runs, so
   the test no longer expects those rules to refuse a float8 case. The op

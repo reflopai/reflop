@@ -4238,6 +4238,16 @@ ERROR_RUNTIME_CHECK instead of a wrong result. The ops in
 takes about 9 seconds on CPU and CUDA together. The fused natives
 already pass their arguments contiguous (ADR-079).
 
+Amendment (`_scaled_mm`): the FP8 kernels on an L4 and an H100 read a
+sliced `self` and a sliced or expanded `bias` as compact; the RTX 5070
+refuses or handles the same views. `mat2` must stay column-major, which a
+plain `CONTIGUOUS` entry would undo, so `_scaled_mm` has its own PRE
+(`execute._scaled_mm_compact`): `self`, `bias` and the scales go
+contiguous, and `mat2` gets a compact column-major copy when its leading
+dimension is padded. The stride sweep builds the views of a seed's
+column-major argument in its own layout, so a padded `mat2` reaches the
+kernel there.
+
 ## ADR-096: worker start-up and runtime unpacking clean up after themselves
 
 **Context.** A code sweep found five problems in how reflopd unpacks a

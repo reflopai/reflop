@@ -349,9 +349,24 @@ def _embedding_bag_contiguous(node, pos, kw, cuda) -> None:
         _contiguous(node, pos, kw, ("weight", "per_sample_weights"))
 
 
+def _scaled_mm_compact(node, pos, kw, cuda) -> None:
+    """On some GPUs (L4, H100) the FP8 kernels read a sliced self or a
+    sliced or expanded bias as if it were compact: they gave another
+    result, and an expanded bias was read past its storage (BUGS #152).
+    self, bias and the scales go contiguous. mat2 must stay column-major
+    (V4's meta kernel refuses any other layout), so it gets a compact
+    column-major copy when its leading dimension is padded. A compact
+    argument is not copied."""
+    _contiguous(node, pos, kw, ("self", "scale_a", "scale_b", "bias", "scale_result"))
+    w = pos[1]
+    if isinstance(w, torch.Tensor) and w.dim() == 2 and not w.t().is_contiguous():
+        pos[1] = w.t().contiguous().t()
+
+
 # Kernel arguments adjusted before the kernel runs.
 PRE = {**{op: _contiguous_args(names) for op, names in CONTIGUOUS.items()},
-       "aten._embedding_bag.default": _embedding_bag_contiguous}
+       "aten._embedding_bag.default": _embedding_bag_contiguous,
+       "aten._scaled_mm.default": _scaled_mm_compact}
 
 
 def _foreach_pow_scalar_and_tensor(base, exponent):
