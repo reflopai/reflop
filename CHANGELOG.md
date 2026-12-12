@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A captured step lets go of the small tensors it replaces (each under
+  1 MiB, such as LoRA gradients) before it runs, when its previous run
+  was long enough that this costs at most 0.1 % of it (ADR-134, GH#210).
+  A captured Qwen2.5-0.5B LoRA step at batch 4 peaked at 4741 MiB on an
+  RTX 5070; it now peaks at 4707 MiB, the same as native PyTorch, at the
+  same step time. Shorter steps keep those tensors until the commit, as
+  before.
 - The worker copies the BatchNorm running statistics a training step
   writes in one launch at the first BatchNorm node, not one clone per
   tensor at each node (ADR-133, GH#209). ResNet-18 eager steps that read

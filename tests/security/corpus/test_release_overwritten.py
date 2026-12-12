@@ -8,8 +8,10 @@ worker kept the old gradients until the commit: a captured full fine-tuning
 step held one gradient set (the size of the weights) above native. The
 price, as for buffer donation (ADR-120): if the execute fails, those handles
 are lost, and their next use says so. A handle the execute reads, a tensor
-another handle or view shares, a small tensor, and anything while a snapshot
-or checkpoint is being written keep the old rule (unchanged on failure).
+another handle or view shares, and anything while a snapshot or checkpoint is
+being written keep the old rule (unchanged on failure). A small tensor too,
+unless the program's previous execute was long enough to pay for releasing
+it (GH#210) and nothing else refers to it.
 """
 
 from __future__ import annotations
@@ -125,6 +127,63 @@ def test_small_tensors_are_kept(sess, monkeypatch):
     monkeypatch.setattr(execute, "DONATE_MIN_BYTES", 1 << 20)
     old = _store(sess, H1, torch.zeros(2, 3))
     _kept(sess, old)
+
+
+def _after_a_run(sess, monkeypatch, per_tensor):
+    """Small tensors (under DONATE_MIN_BYTES): run the failing program once
+    with a valid index, so it has a last_us and H1 holds its output, as a
+    replayed step's gradients do; then set SMALL_RELEASE_US from it."""
+    monkeypatch.setattr(execute, "DONATE_MIN_BYTES", 1 << 20)
+    g = _overwrite_then_fail(sess)
+    _store(sess, H1, torch.zeros(2, 3))
+    e = _execute(sess, g, [torch.ones(2, 3), torch.tensor([1])], [(REBIND, H1), (RETURN, None)])
+    assert e.WhichOneof("body") == "execute_result", e
+    prog = sess.programs[register(sess, g).graph_registered.graph_hash]
+    assert prog.last_us == e.execute_result.duration_us
+    monkeypatch.setattr(execute, "SMALL_RELEASE_US", per_tensor(prog.last_us))
+
+
+def _small_kept(sess, old):
+    e = _fail(sess)
+    assert "lost" not in e.error.message
+    assert sess.handles.t[H1] is old and torch.equal(old.cpu(), torch.full((2, 3), 2.0))
+
+
+def test_small_tensors_are_released_after_a_long_enough_execute(sess, monkeypatch):
+    """GH#210: one small tensor costs SMALL_RELEASE_US of the previous
+    execute; a captured LoRA step's small gradients stayed next to the new
+    ones. Released, so the failed execute loses H1."""
+    _after_a_run(sess, monkeypatch, lambda us: us)
+    e = _fail(sess)
+    assert "1 stored tensor(s) it was replacing are lost" in e.error.message
+    assert H1 not in sess.handles.t and H1 in sess.handles.lost
+
+
+def test_small_tensors_are_kept_after_a_short_execute(sess, monkeypatch):
+    _after_a_run(sess, monkeypatch, lambda us: us + 1)
+    _small_kept(sess, sess.handles.t[H1])
+
+
+def test_a_small_tensor_another_handle_holds_is_kept(sess, monkeypatch):
+    _after_a_run(sess, monkeypatch, lambda us: 0)
+    sess.handles.put_new(H2, sess.handles.t[H1])
+    e = _fail(sess)
+    assert "lost" not in e.error.message
+    assert sess.handles.t[H1] is sess.handles.t[H2]
+
+
+def test_a_small_tensor_a_view_shares_is_kept(sess, monkeypatch):
+    _after_a_run(sess, monkeypatch, lambda us: 0)
+    sess.handles.put_new(H2, sess.handles.t[H1][1:])
+    e = _fail(sess)
+    assert "lost" not in e.error.message and H1 in sess.handles.t
+
+
+def test_a_small_tensor_referred_to_elsewhere_is_kept(sess, monkeypatch):
+    """Any reference outside the handle table (a CUDA graph, here the test)
+    keeps a small tensor: nothing scans for it."""
+    _after_a_run(sess, monkeypatch, lambda us: 0)
+    _small_kept(sess, sess.handles.t[H1])
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="no CUDA")

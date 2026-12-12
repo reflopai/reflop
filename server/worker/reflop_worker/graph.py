@@ -79,6 +79,7 @@ class Program:
     rechecks: list = field(default_factory=list)  # nodes whose V4 checks read a scalar input's value
     rewrites: object = None  # rewrites.Rewrites, planned before V5 (ADR-122); None runs the graph as sent
     last_guard: int = -1  # index of the last reflop.guard node, or -1 (ADR-124)
+    last_us: int = 0  # the previous execute's duration (Executor.release_overwritten)
 
 
 def _base(t: str) -> str:
