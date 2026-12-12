@@ -40,6 +40,8 @@ security corpus, in CI's order), `--pytest-set cuda` (conformance, e2e and the
 corpus files that cover the CUDA-only paths), `--pytest-set fuzz` (the graph
 and sequence fuzzers on CUDA, the second half of `make test-cuda`) and
 `--pytest-set sdpa` (the `reflop.sdpa` corpus files only, a few minutes).
+`--pytest-args 'tests/security/corpus/test_x.py -k y'` runs those paths and
+options instead of a set.
 
 `--fuzz-seeds 101,102` runs the fuzzers with other seeds than CI's
 (`REFLOP_FUZZ_SEED`); each seed is a fresh set of random graphs.
