@@ -133,9 +133,11 @@ ONE_DEVICE.update(dict.fromkeys(["aten._scaled_dot_product_flash_attention_for_c
 ONE_DEVICE.update(dict.fromkeys([f"aten.{n}.default" for n in (
     "_fused_rms_norm", "_fused_rms_norm_backward", "_thnn_fused_lstm_cell", "_thnn_fused_lstm_cell_backward_impl",
     "_thnn_fused_gru_cell", "_thnn_fused_gru_cell_backward")], "cuda"))
-# Float8 rules: a CPU session has no float8.
-ONE_DEVICE.update(dict.fromkeys(["aten.cat.default", "aten.stack.default", "aten.where.self", "aten.eq.Tensor",
-                                 "aten.ne.Tensor", "aten._scaled_mm.default"], "cuda"))
+# Float8 rules: a CPU session has no float8, and neither has a GPU without
+# the fp8 capability (GH#239).
+FP8_RULES = {"aten.cat.default", "aten.stack.default", "aten.where.self", "aten.eq.Tensor", "aten.ne.Tensor",
+             "aten._scaled_mm.default"}
+ONE_DEVICE.update(dict.fromkeys(FP8_RULES, "cuda"))
 
 CASES = all_cases(cuda=torch.cuda.is_available())
 BY_OP = collections.defaultdict(list)
@@ -206,28 +208,36 @@ def test_worker_decides_like_pytorch(sess, device, op):
         # False rejections are checked on the CPU only (parity.check).
         stale = [m for m in DELIBERATE.get(op, ()) if not any(m in why for why in found)]
         assert not stale, f"no longer refused, remove from DELIBERATE: {stale}"
-    elif op in FP8_DELIBERATE:
+    elif op in FP8_DELIBERATE and "fp8" in sess.caps:
+        # Without the fp8 capability (T4, A100) V2 refuses every float8
+        # tensor before the op is looked at (GH#239).
         assert any(FP8[0] in why for why in found), "the CUDA kernel no longer takes float8: remove from FP8_DELIBERATE"
     ok_after(sess)
     PASSED[device].add(op)
 
 
-def test_every_precheck_refuses_a_case(device):
+def test_every_precheck_refuses_a_case(sess, device):
     # Runs after the cases on its device (pytest groups tests by the
     # module-scoped param). A rule no case reaches is untested.
     if PASSED[device] != set(BY_OP):
         pytest.skip("needs every case on this device to pass")
     rules = {name for name in prechecks.CHECKS if ONE_DEVICE.get(name, device) == device}
+    if "fp8" not in sess.caps:
+        rules -= FP8_RULES
     assert not rules - REFUSED[device], f"never refused a case on {device}: {sorted(rules - REFUSED[device])}"
 
 
-def test_every_fp8_op_runs_float8(device):
+def test_every_fp8_op_runs_float8(sess, device):
     # The other half of the float8 allowlist: each FP8 op's kernel runs a
     # float8 case the worker accepted, and gives the same values.
     if device != "cuda":
         pytest.skip("a CPU session has no float8")
     if PASSED[device] != set(BY_OP):
         pytest.skip("needs every case on this device to pass")
+    if "fp8" not in sess.caps:
+        # A GPU without FP8 (before sm_89) offers no float8 at all (GH#239).
+        assert not RAN_FP8[device], f"ran float8 without the fp8 capability: {sorted(RAN_FP8[device])}"
+        return
     fp8 = {name for name, s in SPEC.items() if s.flags & FLAG_FP8} - {"reflop.dataset_gather.default"}
     assert not fp8 - RAN_FP8[device], f"never ran float8: {sorted(fp8 - RAN_FP8[device])}"
 

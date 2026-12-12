@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Tests: `test_meta_parity.py` passes on GPUs without FP8 (T4, A100). There
+  the worker refuses every float8 tensor before an op's own rule runs, so
+  the test no longer expects those rules to refuse a float8 case. The op
+  census in `spikes/` used by `tests/e2e/test_models.py` now removes its
+  hooks on the client after each run; left in place, they made
+  `tests/client/test_sync_trace.py` fail when it ran later in the same
+  process (GH#239).
 - A channels-last bfloat16 convolution runs on a T4 and other GPUs older
   than sm_80. PyTorch runs it there on its native CUDA kernels, not cuDNN,
   and these return a contiguous result, but the worker and the client
