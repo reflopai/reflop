@@ -648,9 +648,9 @@ it on this machine (ADR-106). The
 [per-latency study](../benchmark/per-latency/README.md) adds a round trip of 0
 to 100 ms with a delay proxy and shows how much of native speed Guests keep at
 each; the [overhead breakdown](../benchmark/overhead-breakdown/README.md) shows
-where a step's extra time goes. On this workstation (RTX 5070, 0.8.0), reflopd,
-TLS and the worker's sandbox together added 0.00–0.04 ms per captured training
-step and up to 0.23 ms per eager one, and reflopd itself used 0.05–0.5 ms of CPU
+where a step's extra time goes. On this workstation (RTX 5070, 0.8.2), reflopd,
+TLS and the worker's sandbox together added at most 0.03 ms per captured training
+step and up to 0.13 ms per eager one, and reflopd itself used 0.04–0.4 ms of CPU
 per step. Both refuse to start while
 another process uses the GPU.
 

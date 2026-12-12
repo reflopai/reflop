@@ -206,13 +206,13 @@ sent before the read failed, `.result()` raises that error rather than return a
 value that may be stale, as every read does; a failure of a later request
 surfaces at your next read or `reflop.synchronize()`.
 
-How much reading costs follows one rule. In the 0.8.0
+How much reading costs follows one rule. In the 0.8.2
 [latency study](../benchmark/per-latency/README.md) (11 models, round trips of
-0 to 100 ms), every read cost exactly one round trip and nothing else waited on
-the network: a step took its time on a loopback connection plus the round trip
-divided by the steps between reads. At a 5 ms round trip, captured steps that
-read the loss every step kept 4–48% of native speed; read every 20 steps, the
-same steps kept 33–94%. A model keeps half its loopback speed when the round
+0 to 100 ms over a 1 Gbit/s link), every read cost exactly one round trip and
+nothing else waited on the network: a step took its time on a loopback
+connection plus the round trip divided by the steps between reads. At a 5 ms
+round trip, captured steps that read the loss every step kept 4–51% of native
+speed; read every 20 steps, the same steps kept 34–99%. A model keeps half its loopback speed when the round
 trip reaches (steps between reads) × (its step time), so read rarely, or late
 with `fetch_async`.
 
@@ -471,12 +471,12 @@ large to push):
   ```
 
   Measured over a 100 Mbit/s link with a 5 ms round trip, with a 1 MiB batch
-  and a step that takes 84 ms on the GPU (`benchmark/upload-overlap`, 0.8.0):
+  and a step that takes 84 ms on the GPU (`benchmark/upload-overlap`, 0.8.2):
 
   | Loop | ms per step |
   |---|---:|
   | upload only | 85 |
-  | upload and step, read every 20 steps | 90 |
+  | upload and step, read every 20 steps | 88 |
   | read every step, then upload the next batch | 172 |
   | upload the next batch, then read | 92 |
 
@@ -768,12 +768,12 @@ every step pays the whole round trip each time; to log a value every step, use
 [`reflop.fetch_async`](#reading-a-value-without-waiting).
 
 The [LLM fine-tuning study](../benchmark/llm-lora/README.md) does the same for
-LoRA on Qwen2.5 (0.8.0, 11 December 2026; batch 4 × 512 tokens, loss read
-every step, transformers unchanged). With `reflop.gcapture`, which keeps
-transformers' packed-sequence check as a guard on the server, Qwen2.5-1.5B
-kept 82% of native speed at a 5 ms round trip and 74% at 100 ms, and
-Qwen2.5-3B (batch 2, the most that fits a 12 GB GPU natively) 91% and 79%;
-eager, 38–47%. Full fine-tuning of Qwen2.5-0.5B at batch 2 needs 6.9 GB on
+LoRA on Qwen2.5 (0.8.2, 13 December 2026; batch 4 × 512 tokens, loss read
+every step, transformers unchanged, 1 Gbit/s link). With `reflop.gcapture`,
+which keeps transformers' packed-sequence check as a guard on the server,
+Qwen2.5-1.5B kept 84% of native speed at a 5 ms round trip and 75% at 100 ms,
+and Qwen2.5-3B (batch 2, the most that fits a 12 GB GPU natively) 87% and 76%;
+eager, 37–46%. Full fine-tuning of Qwen2.5-0.5B at batch 2 needs 6.9 GB on
 reFLOP eager, 7.9 GB under gcapture and 7.0 GB natively (GPU memory as
 `nvidia-smi` shows it): an update writes its tensor's own memory when nothing
 else reads it (buffer donation, ADR-120), and memory a step no longer needs,
@@ -785,18 +785,18 @@ such as the previous step's gradients, is let go of before the step runs
 Two studies in `benchmark/` run on one machine against a throwaway reflopd and
 add the round trip with a delay proxy, so nothing but the round trip changes
 between their points. The [per-latency study](../benchmark/per-latency/README.md)
-times 11 models at 0 to 100 ms (0.8.0, 11 December 2026); with `reflop.capture`,
-batch 32 and the loss read every 20 steps:
+times 11 models at 0 to 100 ms (0.8.2, 13 December 2026, 1 Gbit/s link); with
+`reflop.capture`, batch 32 and the loss read every 20 steps:
 
 | Model | 0 ms | 5 ms | 20 ms | 50 ms | 100 ms |
 |---|---:|---:|---:|---:|---:|
-| GPT | 97% | 94% | 83% | 67% | 51% |
-| U-Net | 93% | 88% | 77% | 60% | 45% |
-| ResNet-18 | 96% | 90% | 76% | 57% | 41% |
-| Attention | 99% | 79% | 49% | 27% | 16% |
-| CNN | 109% | 71% | 35% | 18% | 10% |
-| LSTM | 45% | 37% | 27% | 16% | 10% |
-| MLP | 172% | 59% | 20% | 8% | 4% |
+| GPT | 106% | 99% | 88% | 73% | 52% |
+| U-Net | 99% | 95% | 82% | 65% | 45% |
+| ResNet-18 | 104% | 98% | 82% | 61% | 42% |
+| Attention | 102% | 81% | 50% | 28% | 17% |
+| CNN | 96% | 64% | 32% | 16% | 9% |
+| LSTM | 47% | 41% | 29% | 18% | 11% |
+| MLP | 182% | 58% | 19% | 8% | 4% |
 
 Above 100%, the captured step ran faster than native PyTorch: the worker replays
 it as a CUDA graph, which launches many small kernels faster than eager PyTorch
@@ -804,7 +804,7 @@ does.
 
 ![Share of native speed kept by round trip, per model, captured and eager, loss read every 20 steps](../benchmark/per-latency/graphs/retained_vs_rtt_read20.png)
 
-Eager steps keep 13–46% even at 0 ms, and their curves are nearly flat: the
+Eager steps keep 12–48% even at 0 ms, and their curves are nearly flat: the
 cost there is your own machine recording each operation, which the network
 does not change. The [heatmaps](../benchmark/per-latency/graphs/retained_heatmaps.png)
 show every model with the loss read every step, every 20 and every 100 steps.
@@ -818,12 +818,12 @@ network), so the parts add up to the whole loss:
 
 ![Share of the time reFLOP adds to a step, by layer, at a 5 ms round trip](../benchmark/overhead-breakdown/graphs/loss_shares_read20.png)
 
-Measured on reFLOP 0.8.0 (RTX 5070, batch 32, loss read every 20 steps):
+Measured on reFLOP 0.8.2 (RTX 5070, batch 32, loss read every 20 steps):
 
 - **Eager steps lose most of their time on your machine.** Recording each
-  operation and PyTorch's own work around it are 82–97% of the loss for
-  every model but the RNNs; a GPT step spent 6.9 ms in recording and 2.3 ms
-  building its graph, against a native step of 5.6 ms. Use `reflop.capture`
+  operation and PyTorch's own work around it are 86–97% of the loss for
+  every model but the RNNs; a GPT step spent 7.2 ms in recording and 2.3 ms
+  building its graph, against a native step of 5.5 ms. Use `reflop.capture`
   for steps that repeat.
 - **Captured steps lose it to the network and the GPU.** Your machine's share
   falls to a few percent. For most models the round trip of each read is
@@ -831,16 +831,16 @@ Measured on reFLOP 0.8.0 (RTX 5070, batch 32, loss read every 20 steps):
   [Recurrent layers](#recurrent-layers)).
 - **The server's checks cost nothing on most captured steps.** The worker's
   validation, executor and decoding run while the GPU is still busy with
-  the step's kernels, for every model in the study but the autoencoder
-  (0.08 ms per step). Under 0.7.1 they cost 0.04–0.48 ms per captured step
+  the step's kernels, for every model in the study but the CNN, whose
+  session in that run did not keep its CUDA graph (0.25 ms per step). Under 0.7.1 they cost 0.04–0.48 ms per captured step
   for MLP, CNN, LoRA and ResNet-18; the worker now checks requests about
   four times faster and copies a CUDA graph's inputs and outputs in one
   launch each (ADR-117).
 - **Some captured steps beat native PyTorch on the server.** A step replayed as
   a [CUDA graph](#cuda-graphs-on-the-server) launches its kernels for less
   than eager PyTorch does (MLP, LoRA, the autoencoder).
-- **reflopd, TLS and the sandbox add 0.00–0.04 ms per captured step and up
-  to 0.23 ms per eager one**, mostly within the noise of the measurement.
+- **reflopd, TLS and the sandbox add at most 0.03 ms per captured step and
+  up to 0.13 ms per eager one**, mostly within the noise of the measurement.
 
 ## Unmodified CUDA scripts
 
@@ -1248,12 +1248,12 @@ A kept CUDA graph of a stack holds more GPU memory than one of single layers
 (106–428 MiB against 38–172 MiB in these runs).
 
 What is left of the gap to native is on the GPU, not in reFLOP's Python. In
-the 0.8.0 [overhead breakdown](../benchmark/overhead-breakdown/README.md)
-(batch 32, captured), the worker's kernels kept the GPU busy 1.49 ms per LSTM
-step and 1.53 ms per GRU step against 0.61 and 0.34 ms for cuDNN, and 2.72 ms
-against 1.31 ms for a bidirectional LSTM: cuDNN's fused RNN kernel cannot be
+the 0.8.2 [overhead breakdown](../benchmark/overhead-breakdown/README.md)
+(batch 32, captured), the worker's kernels kept the GPU busy 1.54 ms per LSTM
+step and 1.52 ms per GRU step against 0.59 and 0.34 ms for cuDNN, and 2.74 ms
+against 1.29 ms for a bidirectional LSTM: cuDNN's fused RNN kernel cannot be
 offered to Guests (ADR-051), so the server runs the fused cell kernel once per
-timestep. That accounts for 70–79% of their captured loss; the worker's own
+timestep. That accounts for 71–83% of their captured loss; the worker's own
 Python work runs while those kernels do and costs nothing.
 
 The results round slightly differently from one timestep at a time (about
