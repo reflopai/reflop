@@ -46,7 +46,7 @@ EGRESS_PER_GIB = 0.04
 # bill a few seconds past terminate, and rounds memory up.
 SAFETY = 1.25
 
-DEFAULT_CEILING = 29.5                   # $30 credit with a hard usage cap; $0.50 kept for billing lag
+DEFAULT_CEILING = 30.0                   # the $30 hard usage cap; SAFETY and the rebase margin cover billing lag
 LEDGER = Path(os.environ.get("REFLOP_MODAL_LEDGER") or Path(__file__).with_name(".ledger.json"))
 
 
