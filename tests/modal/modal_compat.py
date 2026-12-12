@@ -889,7 +889,7 @@ def build_image(version: str, ledger: Ledger) -> None:
 def cmd_run(a) -> None:
     global SANDBOX_TIMEOUT, PYTEST_TIMEOUT, PYTEST_DIRS
     from guest import GuestEnv
-    PYTEST_DIRS = PYTEST_SETS[a.pytest_set]
+    PYTEST_DIRS = a.pytest_args or PYTEST_SETS[a.pytest_set]
     globals()["FIT_BUDGET"] = a.fit_budget
     globals()["GUEST_REPEAT"] = max(1, a.guest_repeat)
     if a.timeout_min:
@@ -1034,6 +1034,8 @@ def main() -> None:
     sr.add_argument("--fuzz-seeds", help="REFLOP_FUZZ_SEED for the fuzz tests (default: theirs, 1,2,3,4)")
     sr.add_argument("--cpu", type=int, help=f"Sandbox CPU cores (default {CPU})")
     sr.add_argument("--pytest-set", choices=sorted(PYTEST_SETS), default="full", help="which pytest selection to run")
+    sr.add_argument("--pytest-args", metavar="ARGS",
+                    help="run pytest on these paths and options instead of a --pytest-set (e.g. 'tests/x.py -k y')")
     sr.add_argument("--guest-repeat", type=int, default=1,
                     help="run the guest workloads this many times in one session pairing (catch intermittent results)")
     sr.add_argument("--fit-budget", action="store_true",

@@ -489,9 +489,12 @@ def _channel_shuffle(a, cuda):
 
 def _int_mm(a, cuda):
     x, y = a["self"], a["mat2"]
-    if cuda and (x.shape[0] <= 16 or x.shape[1] <= 0 or x.shape[1] % 8 or y.shape[1] <= 0 or y.shape[1] % 8):
-        _fail(f"_int_mm on CUDA needs self.size(0) > 16 and the other sizes positive multiples of 8, got "
-              f"{list(x.shape)} and {list(y.shape)}")
+    # cuBLASLt has no int8 kernel for a self.size(0) that is not a multiple
+    # of 32 on T4, L4 and A100 (GH#236); newer GPUs take some of them.
+    if cuda and (x.shape[0] <= 0 or x.shape[0] % 32 or x.shape[1] <= 0 or x.shape[1] % 8 or y.shape[1] <= 0
+                 or y.shape[1] % 8):
+        _fail(f"_int_mm on CUDA needs self.size(0) a positive multiple of 32 and the other sizes positive "
+              f"multiples of 8, got {list(x.shape)} and {list(y.shape)}")
 
 
 def pin_memory(a):
