@@ -212,7 +212,7 @@ body {{ position: relative; width: 840px; height: {height}px; overflow: hidden; 
 .track {{ position: absolute; width: 109px; height: 20px; border-radius: 3px; background: {t["track"]};
           overflow: hidden; }}
 .fill {{ height: 20px; border-radius: 3px; }}
-.value {{ position: absolute; width: 37px; height: 20px; line-height: 20px; text-align: right; font-weight: 600;
+.value {{ position: absolute; width: 44px; height: 20px; line-height: 20px; text-align: right; font-weight: 600;
           font-size: 13.5px; }}
 .value.hot {{ color: {ACCENT}; }}
 </style></head><body>

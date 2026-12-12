@@ -1,0 +1,50 @@
+{
+ "started": "2026-12-11T18:59:05+0000",
+ "machine": {
+  "cpus": 24,
+  "gpu": "NVIDIA H100 80GB HBM3",
+  "driver": "620.70.06",
+  "gpu_memory": "81559 MiB",
+  "cpu": "unknown",
+  "reflopd": "0.8.1",
+  "runtime": "cu132-x86_64-81d54f9ee8f3",
+  "loadavg": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "loadavg_end": [
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ "settings": {
+  "rtts": [
+   0,
+   5,
+   20,
+   50,
+   100
+  ],
+  "workloads": [
+   "gpt",
+   "unet",
+   "resnet18",
+   "attn",
+   "cnn",
+   "lstm",
+   "gru",
+   "mlp"
+  ],
+  "modes": [
+   "capture"
+  ],
+  "batch": 32,
+  "sync_every": "20",
+  "warmup": 5,
+  "steps": 20,
+  "repeats": 5
+ },
+ "finished": "2026-12-11T19:03:49+0000"
+}

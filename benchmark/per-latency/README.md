@@ -48,6 +48,7 @@ Output goes to `results/<time>/` (gitignored):
 | `delay_proxy.py` | the TCP proxy that adds the round trip |
 | `lab.py` | the throwaway daemon, the proxy, process CPU readings (shared with `../overhead-breakdown`) |
 | `plot.py` | the graphs in `graphs/` and the README's chart, from a run's `summary.csv` |
+| `gpus.py` | the README's per-GPU chart, from several runs (one per GPU) |
 
 **Workloads.** The live suite's 11 models (`benchmark/live/workloads.py`): MLP, CNN, ResNet-18, U-Net, LSTM, GRU,
 bidirectional LSTM, an attention classifier, GPT (4 layers, d=192, T=128), a LoRA MLP and a convolutional
@@ -217,3 +218,60 @@ retained %, since the native baseline moved too.
 - **The native baselines drifted again**, by 0-4 % for most workloads and by 14-23 % for the MLP, CNN and GRU
   (GRU 0.46 → 0.57 ms). The native side did not change between the runs, so this is drift, not reFLOP; it is why
   CNN's and GRU's retained % rose more than their reFLOP steps changed.
+
+## Other GPUs
+
+Run 2026-12-12 on rented [Modal](https://modal.com) GPUs by the `bench` stage of
+[`tests/modal/`](../../tests/modal/README.md): the released reflopd 0.8.1 and client 0.8.1, runtime `cu132`
+(PyTorch 2.15.0), Guest, throwaway reflopd and delay proxy in one Modal Sandbox with 8 vCPUs and 32 GiB, under
+gVisor. Only the README chart's cases: the eight models, captured, loss read every 20 steps, at 0, 5, 20, 50 and
+100 ms. The tables are in [`data/2026-12-12-modal/`](data/2026-12-12-modal/), one directory per GPU; `gpus.py` draws
+the README's per-GPU chart (the median of the eight models) from them and the RTX 5070 run.
+
+**Native ms/step** (plain PyTorch, eager, on the same machine):
+
+| Workload | T4 | L4 | A100 40GB | H100 | B200 | RTX 5070 |
+|---|---:|---:|---:|---:|---:|---:|
+| GPT | 19.31 | 9.81 | 5.65 | 3.85 | 3.97 | 5.45 |
+| UNet | 17.50 | 6.92 | 4.40 | 3.29 | 2.83 | 4.32 |
+| ResNet-18 | 11.99 | 9.19 | 6.57 | 4.31 | 4.38 | 3.59 |
+| Attention | 3.20 | 4.43 | 3.19 | 2.43 | 2.37 | 0.95 |
+| CNN | 1.69 | 2.32 | 1.70 | 1.56 | 1.34 | 0.53 |
+| LSTM | 1.84 | 2.27 | 1.66 | 1.46 | 1.45 | 0.64 |
+| GRU | 1.54 | 2.10 | 1.53 | 1.39 | 1.35 | 0.57 |
+| MLP | 0.89 | 1.24 | 0.90 | 0.69 | 0.64 | 0.22 |
+
+The small models are slower natively on every Modal GPU than on the RTX 5070, B200 included. Their steps are most likely
+bound by launching kernels from the CPU, which costs more in a Modal container (not profiled). A captured step is one CUDA graph replay, so
+it keeps a larger share there, and at 0-5 ms often beats native (above 100%). Compare GPUs by milliseconds, not by
+retained %, since the native baseline differs this much.
+
+**Retained % at 20 ms:**
+
+| Workload | T4 | L4 | A100 40GB | H100 | B200 |
+|---|---:|---:|---:|---:|---:|
+| GPT | 82% | 88% | 71% | 93% | 103% |
+| UNet | 92% | 77% | 63% | 59% | 55% |
+| ResNet-18 | 91% | 65% | 98% | 81% | 79% |
+| Attention | 58% | 168% | 108% | 121% | 125% |
+| CNN | 48% | 85% | 71% | 77% | 66% |
+| LSTM | 39% | 79% | 39% | 50% | 53% |
+| GRU | 27% | 58% | 34% | 45% | 44% |
+| MLP | 53% | 72% | 60% | 49% | 47% |
+
+**Retained % at 50 ms:**
+
+| Workload | T4 | L4 | A100 40GB | H100 | B200 |
+|---|---:|---:|---:|---:|---:|
+| GPT | 77% | 74% | 60% | 68% | 74% |
+| UNet | 86% | 67% | 51% | 47% | 43% |
+| ResNet-18 | 82% | 58% | 67% | 61% | 62% |
+| Attention | 49% | 106% | 77% | 67% | 69% |
+| CNN | 34% | 55% | 44% | 44% | 38% |
+| LSTM | 26% | 52% | 29% | 33% | 34% |
+| GRU | 23% | 41% | 27% | 30% | 30% |
+| MLP | 28% | 39% | 30% | 24% | 22% |
+
+Noise: T4 ran twice (2026-12-12, runs `bench` and `t4-full2`); the cases agreed within a few points, except the
+short-step GPT and GRU at 5 ms (84% and 99%, 30% and 40%). L4's ResNet-18 reads 71% at 0 ms and 97% at 5 ms, so
+treat one value as ±10 points.
