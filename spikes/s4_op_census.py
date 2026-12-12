@@ -35,14 +35,8 @@ def spy_dispatch(sess, func, args, kwargs, *rest):
 
 
 def spy_fb(sess, func, args, kwargs, **kw):
-    # Pass everything through: tests import this module, and the spy stays
-    # installed for the rest of the process.
     fallback[str(func)] += 1
     return orig_fb(sess, func, args, kwargs, **kw)
-
-
-T._dispatch = spy_dispatch
-T._run_locally = spy_fb
 
 
 def mlp():
@@ -116,6 +110,17 @@ MODELS = {"mlp": mlp, "resnet18": resnet18, "gpt": gpt, "unet": unet, "lstm": ls
 
 
 def run(name, device):
+    # The spies are installed only while a model runs: tests import this
+    # module, and a spy left in place shows up as the caller in the client's
+    # sync trace (GH#239).
+    T._dispatch, T._run_locally = spy_dispatch, spy_fb
+    try:
+        return _run(name, device)
+    finally:
+        T._dispatch, T._run_locally = orig_dispatch, orig_fb
+
+
+def _run(name, device):
     seen.clear()
     fallback.clear()
     torch.manual_seed(0)
