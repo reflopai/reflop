@@ -285,7 +285,10 @@ class Writer:
         ring = self.ring
         cuda = ev is not None
         stream = torch.cuda.Stream(self.sess.device) if cuda else None
-        evs = [torch.cuda.Event() for _ in range(2)] if cuda else None
+        # Blocking sync: the first wait lasts as long as the GPU is behind the
+        # cut, and a spinning wait would keep a core busy all that time
+        # (GH#207). Later chunks are usually copied before they are waited on.
+        evs = [torch.cuda.Event(blocking=True) for _ in range(2)] if cuda else None
         if cuda:
             stream.wait_event(ev)
         k = 0

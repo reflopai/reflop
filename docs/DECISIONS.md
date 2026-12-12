@@ -5604,6 +5604,21 @@ checks, snapshot writers) still spin. Tests: `tests/client/test_host_wait.py`
 (the decisions, with a fake event; on CUDA, a fetched value and a returned
 value after a busy GPU, each through its own path, exact).
 
+Amendment (GH#207): the checkpoint and snapshot writer (ADR-029, ADR-061)
+also waited on the GPU with a spinning event: its first wait lasts until
+the GPU reaches the cut. With 1 GiB to copy and the GPU about 390 ms
+behind, its thread used 533 ms of CPU; with `torch.cuda.Event(blocking=True)`
+for its ring events it used 140 ms, at the same wall time, and on an idle
+GPU both took about 140 ms. The writer runs on its own thread, off every
+read path, so the 45 µs late wake-up costs nothing a Guest waits for, and
+it blocks always rather than adaptively. The data-dependent checks were
+measured too, on the 22 recorded workloads of
+`benchmark/overhead-breakdown`: about 1–2 µs each, CPU equal to wall,
+because the range of an index is known in nearly every step. A check on an
+index without a known range waits for the GPU once and stores the range,
+so they keep spinning. `test_a_checkpoint_write_sleeps_while_the_gpu_catches_up`
+fails if the writer spins.
+
 ## ADR-120: An update writes its tensor's own memory when nothing else reads it (buffer donation)
 
 **Context.** The wire form is functional (PLAN.md §4): `p.add_(u)` reaches
@@ -6573,3 +6588,44 @@ uploading each batch and 25% eager. On the server's CPU at batch 8 it kept
 `test_guarded_workload_replays_under_gcapture` checks that the workload
 runs under `reflop.gcapture` and that every replay checks its guard and
 none fails.
+
+## ADR-133: BatchNorm running statistics are copied together (GH#209)
+
+**Context.** A training-mode BatchNorm writes its running mean and
+variance, so the worker runs it on copies (ADR-058). Each copy was a
+`clone()` at its node: two allocations and two kernel launches per
+BatchNorm layer, 42 for ResNet-18, every eager step. A CUDA graph replay
+does not pay them, an eager step does.
+
+**Decision.** `writes.precopied` lists, per BatchNorm node with a literal
+true training flag, the graph inputs it writes that no earlier node wrote.
+`Executor.compile` groups the BatchNorm nodes of each run of nodes without
+a runtime check and gives the first node of the run every such input of
+the run. That node allocates them with `empty_like` and copies them in one
+`torch._foreach_copy_`. Each later node takes its ready copy only if the
+tensor in its argument is the very tensor the copy was made from;
+otherwise it clones as before. A runtime check ends a run, because a
+recorded program is cut into CUDA graphs only there, so a run never spans
+two graphs. An input that some node may donate (ADR-120) is left out and
+copied at its own node. V5 charges these copies from the start of the
+execute instead of at their nodes.
+
+**Alternatives.**
+
+- One `_foreach_copy_` for the whole program: it would cross the cuts of
+  a captured program and copy before a runtime check that might refuse
+  the execute.
+- Keeping the statistics in place (no copies): it breaks checkpoint cuts
+  and failed executes (ADR-058).
+
+**Consequences.** Shuffled replay of the recorded workloads, `main` against
+this change, 6 rounds (16 more for the CNN), RTX 5070: ResNet-18 eager
+reading every step −2.5 % step time, every 20 steps −0.6 %; U-Net eager
+every step −0.9 %; captured ResNet-18 and U-Net ±0.3 %; the CNN (two
+BatchNorm layers) within noise. On the CPU, copying 2 tensors took
+5.6 µs against 5.69, 6 tensors 9.8 µs against 16.2, 42 tensors 52 µs
+against 114. A program's V5 peak can be up to the size of its running
+statistics higher than before, which for BatchNorm is two vectors of the
+channel count per layer. `test_in_place_writes.py` checks that a run's copies
+are made in one launch, that a runtime check ends a run, and that V5
+charges the copies from the start.

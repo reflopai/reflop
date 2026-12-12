@@ -17,6 +17,16 @@ would have read the original, and when the execute commits, every handle
 that held the original holds the copy. A write that would resize its
 tensor is refused. The original is never changed, so a checkpoint cut that
 holds it stays consistent, and a failed execute changes no handle.
+
+BatchNorm's running statistics are copied together (GH#209): the first
+batch norm node of a run of nodes without a runtime check copies the
+statistics every batch norm node of the run writes, in one launch
+(precopied, precopy), instead of one clone per tensor. Nothing writes a
+graph input's buffer in place between those nodes (inputs a node may
+donate, ADR-120, are left out), and a node takes a ready copy only of the
+very tensor it was made from, so each kernel still writes a copy of the
+value it would have copied itself. V5 charges these copies from the start
+of the execute (cost.py).
 """
 
 from __future__ import annotations
@@ -27,10 +37,14 @@ import torch
 
 from ._pb import compute_pb2 as cpb
 from .errors import ReflopError
+from .graph import Ref
 from .ops_generated import OPS
 
 # Writes the schema does not declare.
 HIDDEN = {"aten.native_batch_norm.default": ("running_mean", "running_var")}
+
+# Batch norm kernels whose running statistics are copied together.
+PRECOPY = frozenset({"aten.native_batch_norm.default", "aten._native_batch_norm_legit.default"})
 
 # Kernels that write only when this argument is true.
 WHEN = {"aten.native_batch_norm.default": "training", "aten._native_batch_norm_legit.default": "training"}
@@ -56,7 +70,9 @@ def written(op_id: int):
 
 
 def plan(op):
-    """written() as places in a node's call: ("p", position) or ("k", name)."""
+    """written() as places in a node's call: ("p", position) or ("k", name),
+    and the graph inputs to copy in one launch at this node (none here;
+    Executor.compile sets them, precopied)."""
     w = written(op.id)
     if w is None:
         return None
@@ -70,7 +86,45 @@ def plan(op):
         return ("k", op.args[i].name) if op.args[i].kwarg_only else ("p", pos_of[i])
 
     targets, gate = w
-    return tuple(place(i) for i in targets), (place(gate) if gate is not None else None)
+    return tuple(place(i) for i in targets), (place(gate) if gate is not None else None), ()
+
+
+def precopied(prog) -> dict:
+    """{node index: (graph input index, ...)}: the running statistics batch
+    norm nodes write that may be copied together (see the module docstring).
+    Only a literal true training flag, and only an input's first written
+    use: a later node reads the copy the first one wrote."""
+    out, seen = {}, set()
+    for node in prog.nodes:
+        if node.op.name not in PRECOPY:
+            continue
+        targets, gate = written(node.op.id)
+        if gate is not None and node.args[gate] is not True:
+            continue
+        ins = []
+        for i in targets:
+            a = node.args[i]
+            if isinstance(a, Ref) and a.node < 0 and a.index not in seen:  # a graph input
+                seen.add(a.index)
+                ins.append(a.index)
+        if ins:
+            out[node.index] = tuple(ins)
+    return out
+
+
+def precopy(slots: tuple, env, ready: dict | None) -> dict:
+    """Copy the tensors in these env slots in one launch (empty_like keeps a
+    dense tensor's strides, as clone() does). Returns ready with
+    id(tensor) -> (tensor, copy) added; holding the tensor keeps its id."""
+    if ready is None:
+        ready = {}
+    src = list({id(t): t for s in slots if isinstance(t := env[s], torch.Tensor)}.values())
+    if src:
+        dst = [torch.empty_like(t) for t in src]
+        torch._foreach_copy_(dst, src)
+        for t, c in zip(src, dst):
+            ready[id(t)] = (t, c)
+    return ready
 
 
 def _get(where, pos, kw):
@@ -94,11 +148,12 @@ def shapes(p, pos: list, kw: dict) -> list:
     return out
 
 
-def copy_written(p, pos: list, kw: dict) -> list:
+def copy_written(p, pos: list, kw: dict, ready: dict | None = None) -> list:
     """Replace each tensor the kernel would write with a copy, in pos and kw.
     Returns [(original, copy)]. A tensor passed twice gets one copy, so the
-    kernel sees the aliasing it would have seen."""
-    targets, gate = p
+    kernel sees the aliasing it would have seen. ready: copies precopy made
+    (each taken once, and only for the tensor it was made from)."""
+    targets, gate = p[0], p[1]
     if gate is not None and not _get(gate, pos, kw):
         return []
     copies: dict[int, tuple] = {}
@@ -106,7 +161,11 @@ def copy_written(p, pos: list, kw: dict) -> list:
     def copy(t):
         if not isinstance(t, torch.Tensor):
             return t
-        return copies.setdefault(id(t), (t, t.clone()))[1]
+        got = copies.get(id(t))
+        if got is None:
+            r = ready.pop(id(t), None) if ready else None
+            got = copies[id(t)] = (t, r[1] if r is not None and r[0] is t else t.clone())
+        return got[1]
 
     for where in targets:
         if where[0] == "k" and where[1] not in kw:
