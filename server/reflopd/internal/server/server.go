@@ -508,18 +508,13 @@ func (s *Server) missingIsolation() []string {
 	return sandboxMissingLayers()
 }
 
-// spawnWorker starts a sandboxed worker for a session.
-func (s *Server) spawnWorker(ctx context.Context, sess *Session) (*supervisor.Worker, error) {
-	cfg := s.cfg()
+// workerInit is what a session's worker starts with, all but its host
+// memory budget.
+func (s *Server) workerInit(sess *Session, requireSeccomp bool) *pb.WorkerInit {
 	slot := sess.Device
-	// A Guest's worker never starts without a layer (ADR-082), even if the
-	// session gate were bypassed. The Owner's own probe and self-test
-	// workers run no Guest input and use every layer the kernel has.
-	strict := !cfg.Sandbox.AcceptWeakIsolation
-	guest := strict && sess.Identity.ID != ""
 	init := &pb.WorkerInit{
 		SessionId: sess.ID[:], Device: slot.PB, Seed: sess.seed, Numerics: sess.numerics,
-		Limits: s.limits(), RequireSeccomp: guest || strict && sandbox.SeccompAvailable(),
+		Limits: s.limits(), RequireSeccomp: requireSeccomp, CapabilityMetas: sess.capabilityMetas,
 	}
 	if slot.Enabled != nil {
 		init.EnabledOpIds = s.filterOps(slot)
@@ -530,6 +525,19 @@ func (s *Server) spawnWorker(ctx context.Context, sess *Session) (*supervisor.Wo
 		init.DeviceMemoryQuotaBytes = uint64(q.DeviceMemoryBytes)
 		init.ExecuteFlopsQuota = q.ExecuteFLOPs
 	}
+	return init
+}
+
+// spawnWorker starts a sandboxed worker for a session.
+func (s *Server) spawnWorker(ctx context.Context, sess *Session) (*supervisor.Worker, error) {
+	cfg := s.cfg()
+	slot := sess.Device
+	// A Guest's worker never starts without a layer (ADR-082), even if the
+	// session gate were bypassed. The Owner's own probe and self-test
+	// workers run no Guest input and use every layer the kernel has.
+	strict := !cfg.Sandbox.AcceptWeakIsolation
+	guest := strict && sess.Identity.ID != ""
+	init := s.workerInit(sess, guest || strict && sandbox.SeccompAvailable())
 	m, err := rails.Memory()
 	if err != nil {
 		return nil, fmt.Errorf("the host RAM safety rail cannot read memory use (%v); not starting a worker", err)

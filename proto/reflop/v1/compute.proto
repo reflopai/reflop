@@ -102,6 +102,10 @@ message OpenSession {
   uint64 seed = 3;
   Numerics numerics = 4;        // requested; the server applies an allowlist
   bytes resume_session_id = 5;  // 16 bytes; resume a disconnected session
+  // The client predicts output layouts from the GPU's compute capability
+  // (DeviceInfo), or never predicts them. Older clients assume sm_80 and
+  // later; for them the server refuses what that would get wrong (GH#237).
+  bool capability_metas = 6;
 }
 
 message SessionOpened {

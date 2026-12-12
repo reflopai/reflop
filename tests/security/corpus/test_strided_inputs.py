@@ -199,7 +199,7 @@ def test_strided_arguments_give_the_layout_v4_infers(device):
                     got = [x for x in tree_flatten(op.fn(*pos, **kw))[0] if isinstance(x, torch.Tensor)]
                     mpos, mkw = _kw(c, [_meta(x) for x in a])
                     m = outmeta.fixup(c.op, op.fn(*mpos, **mkw), {s.name: x for s, x in zip(op.args, a)},
-                                      device == "cuda")
+                                      torch.cuda.get_device_capability() if device == "cuda" else None)
                 except Exception:  # noqa: BLE001 - refused on the device or on meta: nothing to compare
                     continue
                 m = [x for x in tree_flatten(m)[0] if isinstance(x, torch.Tensor)]

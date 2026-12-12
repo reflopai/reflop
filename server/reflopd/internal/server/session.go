@@ -41,8 +41,11 @@ type Session struct {
 	worker   *supervisor.Worker
 	numerics *pb.Numerics
 	seed     uint64
-	created  time.Time
-	quiet    bool // probe or self-test: worker stderr is not logged (see workerLog)
+	// The client predicts output layouts from the GPU's compute capability
+	// (OpenSession.capability_metas, GH#237); passed to the worker.
+	capabilityMetas bool
+	created         time.Time
+	quiet           bool // probe or self-test: worker stderr is not logged (see workerLog)
 
 	mu             sync.Mutex
 	conn           *clientConn
@@ -109,6 +112,7 @@ func (s *Server) openSession(c *clientConn, req *pb.OpenSession) (*Session, erro
 			uint64(b[5])<<40 | uint64(b[6])<<48 | uint64(b[7]&0x7f)<<56
 	}
 	sess.numerics = s.allowedNumerics(req.Numerics)
+	sess.capabilityMetas = req.CapabilityMetas
 	w, err := s.spawnWorker(context.Background(), sess)
 	// A detached session belongs to a client that went away; its worker still
 	// holds GPU memory until the session TTL. Reclaim those before refusing.

@@ -62,6 +62,12 @@ def _follow_input_cpu(out, a, cuda):
     return out if cuda else _laid_out(out, _smf(a["self"]))
 
 
+def _depthwise(a):
+    # ConvParams::is_depthwise in PyTorch's Convolution.cpp.
+    x, w, g = a["input"], a["weight"], a["groups"]
+    return not a["transposed"] and g > 1 and x.shape[1] == g and w.shape[0] % g == 0
+
+
 def _conv_format(a, cuda):
     """The memory format the convolution kernels write their output (and
     gradients) in: channels-last when input or weight suggests it and the
@@ -74,7 +80,14 @@ def _conv_format(a, cuda):
         return _CF
     cl = torch.channels_last if k == 4 else torch.channels_last_3d
     if cuda:
-        return _CF if torch.float64 in (x.dtype, w.dtype) else cl
+        if torch.float64 in (x.dtype, w.dtype):
+            return _CF
+        if torch.bfloat16 in (x.dtype, w.dtype) and not _depthwise(a) and cuda < (8, 0):
+            # Before sm_80 PyTorch keeps bfloat16 off cuDNN (use_cudnn), and
+            # the native CUDA kernels it falls back to write contiguous
+            # outputs. Depthwise channels-last stays on cuDNN (GH#237).
+            return _CF
+        return cl
     if k == 4 or x.dtype == torch.bfloat16:
         return cl
     if x.dtype != torch.float32:
@@ -410,6 +423,12 @@ def _view_copy(a):
     return torch.empty(tuple(x.reshape(a["size"]).shape), dtype=x.dtype, device="meta")
 
 
+# Rules that read the compute capability, and what clients that predate
+# that (OpenSession.capability_metas unset) assume of every GPU (GH#237).
+BY_CAPABILITY = frozenset({"aten.convolution.default", "aten.convolution_backward.default"})
+NO_CAPABILITY = (8, 0)
+
+
 # Ops whose meta kernel refuses calls the kernels run: the meta output,
 # from arguments by schema name (meta tensors).
 META = {
@@ -418,8 +437,9 @@ META = {
 }
 
 
-def fixup(name: str, out, a: dict, cuda: bool):
+def fixup(name: str, out, a: dict, cuda: tuple[int, int] | None):
     """`out`, the meta output of op `name` with arguments `a` (by schema
-    name), as the kernel on the session's device returns it."""
+    name), as the kernel on the session's device returns it. `cuda` is the
+    session GPU's compute capability, None on a CPU session."""
     f = FIXUPS.get(name)
     return out if f is None else f(out, a, cuda)

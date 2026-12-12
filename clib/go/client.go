@@ -511,7 +511,8 @@ func connect(server, device string) (*conn, error) {
 		}
 		return nil, fmt.Errorf("the server has no %s device", device)
 	}
-	if _, err := c.callTimeout(&pb.Envelope{Body: &pb.Envelope_OpenSession{OpenSession: &pb.OpenSession{Device: c.device}}},
+	// libreflop never predicts output layouts, so it cannot mispredict them (GH#237).
+	if _, err := c.callTimeout(&pb.Envelope{Body: &pb.Envelope_OpenSession{OpenSession: &pb.OpenSession{Device: c.device, CapabilityMetas: true}}},
 		openTimeout); err != nil {
 		rw.Close()
 		return nil, err

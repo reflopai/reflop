@@ -119,3 +119,16 @@ func TestCUDAGraphsSwitch(t *testing.T) {
 		}
 	}
 }
+
+// A client that predicts output layouts from the GPU's compute capability
+// says so in OpenSession; the worker must hear it, or it refuses the layouts
+// an older client would get wrong (GH#237).
+func TestCapabilityMetasReachTheWorker(t *testing.T) {
+	s := testServer(8)
+	slot := &DeviceSlot{PB: &pb.Device{Kind: pb.DeviceKind_DEVICE_CUDA}}
+	for _, on := range []bool{false, true} {
+		if got := s.workerInit(&Session{Device: slot, capabilityMetas: on}, true).CapabilityMetas; got != on {
+			t.Fatalf("capability_metas %v reached the worker as %v", on, got)
+		}
+	}
+}

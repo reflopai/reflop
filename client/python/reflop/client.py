@@ -644,7 +644,8 @@ class RemoteConnection(Connection):
     def open_session(self, seed: int | None = None) -> None:
         from . import _numerics
 
-        req = cpb.OpenSession(device=self.gdevice)
+        # tensor._outmeta_device: output layouts follow the GPU (GH#237).
+        req = cpb.OpenSession(device=self.gdevice, capability_metas=True)
         if seed is not None:
             req.has_seed, req.seed = True, seed
         if self.want_numerics:
