@@ -36,7 +36,7 @@ from budget import GPU_RATES, SAFETY, BudgetExceeded, Ledger, Resources, image_b
 
 DEFAULT_VERSION = "0.8.1"
 RESULTS = HERE / "results"
-STAGES = ["info", "selftest", "reference", "daemon", "pytest", "guest", "lifecycle", "diag", "multigpu", "bench", "fuzzcase"]
+STAGES = ["info", "selftest", "reference", "daemon", "pytest", "guest", "lifecycle", "diag", "loop", "multigpu", "bench", "fuzzcase"]
 PYTEST_SETS = {
     # CI's order (pytest tests): tests/client before tests/e2e, whose test_models imports spikes/ modules
     # that stay patched in for later client tests.
@@ -64,6 +64,7 @@ PYTEST_TIMEOUT_MAX = PYTEST_TIMEOUT
 FUZZ_SEEDS = ""
 FUZZ_CASES = ""
 FUZZ_BISECT = False
+LOOP_MINUTES = (3.0, 1.5)              # --loop-minutes: the loop stage's two phases
 REFLOPD_BINARY: Path | None = None     # --reflopd-binary: a local build instead of the release's
 SOURCE: dict | None = None             # --source: {"ref", "commit"}; reflopd, tests and client from that commit
 
@@ -227,17 +228,25 @@ def stage_daemon(owner, R: Results) -> bool:
     return st["ok"]
 
 
+def pair_in_container(owner, R: Results, st: str, name: str, home: str) -> bool:
+    """Pair a client inside the container (the source tree's) with reflopd over loopback: no tunnel."""
+    from image import SRC, TESTENV
+    code, ir = owner.invite(name, address="127.0.0.1:7460")
+    if not code:
+        R.case(st, "pair_in_container", "fail", ir["out"] + ir["err"], category="harness")
+        return False
+    pr = owner.sh(f"cd {SRC} && REFLOP_CLIENT_HOME={home} PYTHONPATH=client/python {TESTENV}/bin/python -m reflop "
+                  f"pair {code} --name {name}", timeout=180)
+    if pr["rc"] != 0:
+        R.case(st, "pair_in_container", "fail", pr["out"] + pr["err"], category="harness")
+        return False
+    return True
+
+
 def stage_pytest(owner, R: Results) -> None:
     from image import SRC, TESTENV
     home = "/home/owner/e2e-client"
-    code, ir = owner.invite("e2e", address="127.0.0.1:7460")
-    if not code:
-        R.case("pytest", "pair_in_container", "fail", ir["out"] + ir["err"], category="harness")
-        return
-    pr = owner.sh(f"cd {SRC} && REFLOP_CLIENT_HOME={home} PYTHONPATH=client/python {TESTENV}/bin/python -m reflop "
-                  f"pair {code} --name e2e", timeout=180)
-    if pr["rc"] != 0:
-        R.case("pytest", "pair_in_container", "fail", pr["out"] + pr["err"], category="harness")
+    if not pair_in_container(owner, R, "pytest", "e2e", home):
         return
     seeds = f"REFLOP_FUZZ_SEED={FUZZ_SEEDS} " if FUZZ_SEEDS else ""
     cmd = (f"cd {SRC} && {seeds}REFLOP_CLIENT_HOME={home} REFLOP_E2E=1 REFLOP_TEST_DEVICE=cuda REFLOP_FUZZ_DEVICE=cuda "
@@ -564,6 +573,34 @@ def stage_diag(owner, g, R: Results, homes: dict) -> None:
         R.case(st, k, "fail" if bad else "pass", json.dumps({"info": d["info"], "bad": bad})[:1500])
 
 
+def stage_loop(owner, R: Results) -> None:
+    """The op workloads over and over through reflopd from a client inside the container, against the
+    reference stage's native results; every mismatch kept with its values (remote/workloads.py loop, GH#238)."""
+    from image import REMOTE_DIR, SRC, TESTENV
+    st = "loop"
+    if owner.sh("test -s /tmp/ref.pt", timeout=60)["rc"] != 0:
+        R.case(st, "stage", "blocked", "no native reference: add the reference stage", category="prerequisite")
+        return
+    home = "/home/owner/loop-client"
+    if not pair_in_container(owner, R, st, "loop", home):
+        return
+    a, b = LOOP_MINUTES
+    r = owner.sh(f"cd /tmp && REFLOP_CLIENT_HOME={home} PYTHONPATH={SRC}/client/python {TESTENV}/bin/python "
+                 f"{REMOTE_DIR}/workloads.py loop --ref /tmp/ref.pt --out /tmp/loop.json --minutes {a} "
+                 f"--tight-minutes {b}", timeout=int((a + b) * 60) + 600)
+    data = owner.sh("cat /tmp/loop.json 2>/dev/null", timeout=120)["out"]
+    R.artifact("loop.json", data or (r["out"] + "\n--- stderr\n" + r["err"][-4000:]))
+    try:
+        d = json.loads(data)
+    except ValueError:
+        R.case(st, "run", "fail", (r["out"] + r["err"])[-1500:], category="harness")
+        return
+    summary = {k: v for k, v in d.items() if k != "events"}
+    first = [{k: e.get(k) for k in ("id", "phase", "round", "detail")} for e in d["events"][:5]]
+    R.case(st, "mismatches", "fail" if d["events"] else "pass",
+           json.dumps(summary | {"mismatches": len(d["events"]), "first": first})[:1500], seconds=d["seconds"])
+
+
 BENCH_ARGS = ("--rtts 0,5,20,50,100 --workloads gpt,unet,resnet18,attn,cnn,lstm,gru,mlp --modes capture "
               "--sync-every 20")
 
@@ -820,7 +857,7 @@ def run_gpu(gpu: str, version: str, stages: list[str], run_dir: Path, g, ledger:
         for stage in STAGES:
             if stage not in stages:
                 continue
-            if stage in ("pytest", "guest", "lifecycle", "diag") and not daemon_ok:
+            if stage in ("pytest", "guest", "lifecycle", "diag", "loop") and not daemon_ok:
                 R.case(stage, "stage", "blocked", "reflopd did not start", category="prerequisite")
                 continue
             log(f"{gpu}: stage {stage}")
@@ -842,6 +879,8 @@ def run_gpu(gpu: str, version: str, stages: list[str], run_dir: Path, g, ledger:
                     stage_lifecycle(owner, g, R, homes)
                 elif stage == "diag":
                     stage_diag(owner, g, R, homes)
+                elif stage == "loop":
+                    stage_loop(owner, R)
                 elif stage == "multigpu":
                     stage_multigpu(owner, g, R, homes, int(gpu.partition(":")[2] or 1))
                 elif stage == "bench":
@@ -899,6 +938,8 @@ def cmd_run(a) -> None:
     globals()["FUZZ_SEEDS"] = a.fuzz_seeds or ""
     globals()["FUZZ_CASES"] = a.fuzz_cases or ""
     globals()["FUZZ_BISECT"] = a.fuzz_bisect
+    if a.loop_minutes:
+        globals()["LOOP_MINUTES"] = tuple(float(x) for x in a.loop_minutes.split(","))
     if a.reflopd_binary and a.source:
         sys.exit("--source builds its own reflopd; drop --reflopd-binary")
     if a.reflopd_binary:
@@ -1032,6 +1073,8 @@ def main() -> None:
     sr.add_argument("--fuzz-bisect", action="store_true",
                     help="fuzzcase: find the earlier case each failure needs (bisection) instead")
     sr.add_argument("--fuzz-seeds", help="REFLOP_FUZZ_SEED for the fuzz tests (default: theirs, 1,2,3,4)")
+    sr.add_argument("--loop-minutes", metavar="FULL,TIGHT",
+                    help=f"the loop stage's two phases in minutes (default {','.join(map(str, LOOP_MINUTES))})")
     sr.add_argument("--cpu", type=int, help=f"Sandbox CPU cores (default {CPU})")
     sr.add_argument("--pytest-set", choices=sorted(PYTEST_SETS), default="full", help="which pytest selection to run")
     sr.add_argument("--pytest-args", metavar="ARGS",

@@ -667,6 +667,67 @@ def guest(args) -> None:
     print(json.dumps({k: sum(c["status"] == k for c in cases) for k in ("pass", "fail", "xfail", "skip")}))
 
 
+def _small(v):
+    """Tensors of up to 64 elements as lists, others as their shape and sum, for a mismatch report."""
+    out = []
+    for t in flat(v):
+        t = t.detach().cpu()
+        if t.numel() <= 64:
+            out.append({"dtype": str(t.dtype), "shape": list(t.shape), "values": t.flatten().tolist()})
+        else:
+            out.append({"dtype": str(t.dtype), "shape": list(t.shape), "sum": t.double().sum().item()})
+    return out
+
+
+def loop(args) -> None:
+    """Run the op workloads over and over against the native reference and record every mismatch
+    with its values (GH#238). Phase 1: each pass in a new session, every op in order, as the guest
+    stage runs them. Phase 2: one session repeating the target op, the op run before it and --also."""
+    import reflop
+
+    refusals = {"UnsupportedOperatorError", "CaptureError"}
+    ref = torch.load(args.ref, weights_only=False)["ops"]
+    names = list(OPS)
+    events: list[dict] = []
+    counts = {"passes": 0, "op_runs": 0, "tight_rounds": 0}
+
+    def check(name, r, phase, n):
+        counts["op_runs"] += 1
+        c = classify(name, r, ref.get(name), OPS[name][1], refusals)
+        if c["status"] != "fail":
+            return
+        ev = {**c, "phase": phase, "round": n, "at_seconds": round(time.time() - t0, 1)}
+        if r["ok"] and ref.get(name, {}).get("ok"):
+            ev["got"], ev["want"] = _small(r["value"]), _small(ref[name]["value"])
+        events.append(ev)
+        print(json.dumps({"mismatch": name, "phase": phase, "round": n, "detail": c["detail"]}), flush=True)
+
+    def session():
+        return reflop.device(allow_local_fallback=False, numerics=NUMERICS, kind=args.kind, local=args.local)
+
+    t0 = time.time()
+    while time.time() - t0 < args.minutes * 60:
+        dev = session()
+        for name, r in run_all(dev, OPS).items():
+            check(name, r, "full", counts["passes"])
+        reflop.close()
+        counts["passes"] += 1
+    k = names.index(args.target)
+    tight = list(dict.fromkeys([names[k - 1], args.target, *filter(None, (args.also or "").split(","))]))
+    dev = session()
+    t1 = time.time()
+    while time.time() - t1 < args.tight_minutes * 60:
+        for name, r in run_all(dev, {n: OPS[n] for n in tight}).items():
+            check(name, r, "tight", counts["tight_rounds"])
+        counts["tight_rounds"] += 1
+    reflop.close()
+    out = {**counts, "tight_ops": tight, "seconds": round(time.time() - t0, 1), "events": events,
+           "reflop": reflop.__version__, "torch": torch.__version__}
+    with open(args.out, "w") as f:
+        json.dump(out, f, indent=1, default=str)
+    print(json.dumps({k: v for k, v in out.items() if k != "events"} | {"mismatches": len(events)}))
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -679,8 +740,17 @@ def main() -> None:
     g.add_argument("--only", help="comma-separated case names")
     g.add_argument("--kind", default="cuda", help="session kind: cuda, cpu or auto")
     g.add_argument("--local", help="in-process worker (cpu/cuda), to try this script without a reflopd")
+    lp = sub.add_parser("loop")
+    lp.add_argument("--ref", required=True)
+    lp.add_argument("--out", required=True)
+    lp.add_argument("--minutes", type=float, default=3, help="phase 1: full passes, a new session each")
+    lp.add_argument("--tight-minutes", type=float, default=1.5, help="phase 2: the target op in one session")
+    lp.add_argument("--target", default="index_gather_scatter")
+    lp.add_argument("--also", default="scatter_add_float", help="comma-separated ops to add to phase 2")
+    lp.add_argument("--kind", default="cuda")
+    lp.add_argument("--local", help="in-process worker (cpu/cuda), to try this script without a reflopd")
     a = p.parse_args()
-    {"reference": reference, "guest": guest}[a.cmd](a)
+    {"reference": reference, "guest": guest, "loop": loop}[a.cmd](a)
 
 
 if __name__ == "__main__":
