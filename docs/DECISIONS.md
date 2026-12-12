@@ -6030,6 +6030,10 @@ only those it was updating in place; in a captured training step those are
 the gradients, which an eager step with `zero_grad(set_to_none=True)` would
 have dropped too.
 
+Amendment (GH#210): tensors under `DONATE_MIN_BYTES` are let go of too
+when the program's previous execute was long enough to pay for it
+(ADR-134).
+
 ## ADR-124: reflop.gcapture, capture with a plan per signature and guarded reads
 
 **Context.** `reflop.capture` replays a step only when two calls in a row
@@ -6629,3 +6633,56 @@ statistics higher than before, which for BatchNorm is two vectors of the
 channel count per layer. `test_in_place_writes.py` checks that a run's copies
 are made in one launch, that a runtime check ends a run, and that V5
 charges the copies from the start.
+
+## ADR-134: small replaced tensors are let go of when the step can pay for it (GH#210)
+
+**Context.** `Executor.release_overwritten` (ADR-123) lets go of a
+handle's old tensor before an execute that rebinds the handle without
+reading it, but only from `DONATE_MIN_BYTES` (1 MiB) up. A captured LoRA
+step of Qwen2.5-0.5B (batch 4 × 512, gradient checkpointing, RTX 5070)
+rebinds 337 fp32 adapter gradients, about 33 MiB in all, each under
+1 MiB. They stayed allocated next to the new ones, so the step peaked
+at 4741 MiB against 4707 natively. Lowering the floor to 0 closed the
+gap, but made the small recorded steps 1.7–3.0 % slower at a read
+every step (CNN, LoRA, MLP, ResNet-18, attention, BiLSTM; 8 shuffled
+rounds). Most of that cost was the scan over every handle that proves
+no other handle holds the tensor, not the release itself
+(`GraphCache.released` takes 1–3 µs).
+
+**Decision.** A tensor under `DONATE_MIN_BYTES` is let go of when the
+program's previous execute took at least `SMALL_RELEASE_US` (400 µs) per
+such tensor, so releasing costs at most 0.1 % of it. Each one costs about
+0.4 µs, net of the work the commit no longer does. `Program.last_us`
+holds the duration the previous execute reported (host time from the
+start of the execute to its result, replays included). A program's first
+execute releases no small tensor. A small tensor also needs to be alone
+on its storage and to have no reference besides the handle table:
+`sys.getrefcount` against the count measured at import (`_ALONE_REFS`).
+That rules out another handle, a CUDA graph or any other holder without
+the scan. Tensors of 1 MiB or more take the path ADR-123 gave them. A
+failed execute loses the released handles as before.
+
+**Alternatives.**
+
+- Floor 0 for everything: native parity, 1.7–3.0 % slower small steps.
+  Scrapped.
+- Small tensors only when the step is bound by the device, judged by how
+  long the last read waited (`HostWait.last_s`). That signal never fires
+  for the LoRA step: its read waited 9.5 ms of a 338 ms step. On the
+  recordings the longest wait was 47 ms.
+- A threshold per program computed at compile time from the graph: it
+  would guess at a step's length that the previous execute measures.
+- Leaving the 33 MiB (0.7 % of the peak) and documenting it.
+
+**Consequences.** Qwen2.5-0.5B LoRA, captured, batch 4: 4741 → 4707 MiB
+from step 4 (native 4707), 338.4 ms a step both ways, the same losses. At
+batch 1 without checkpointing (68 ms a step, 135 ms needed) nothing small
+is released and the step stays 33 MiB above native. Shuffled replay of the
+22 recorded workloads, `main` against this change, 6 rounds: within noise,
+because no steady-state step is long enough (GPT needs 20.8 ms for its
+52 small gradients and takes 6.5). The outliers re-run for 10 rounds
+were within ±0.6 %, and on the captured CNN `release_overwritten` took
+35 ns longer a call (4.0 µs). `test_release_overwritten.py` checks that a
+small tensor is released after a long enough execute and kept after a
+shorter one, and kept while another handle, a view or any other reference
+holds it.

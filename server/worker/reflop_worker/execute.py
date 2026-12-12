@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import sys
 import time
 
 import torch
@@ -492,6 +493,23 @@ _storage_use_count = torch._C._storage_Use_Count
 # smaller buffers save no memory worth it.
 DONATE_MIN_BYTES = 1 << 20
 
+# Executor.release_overwritten lets go of tensors under DONATE_MIN_BYTES too,
+# but only when that costs at most 0.1 % of the program's previous execute:
+# about 0.4 us each, net of the commit's own work (GH#210), times 1000.
+SMALL_RELEASE_US = 400
+
+
+def _alone_refs() -> int:
+    """sys.getrefcount of an object held by one dict value and one local,
+    as release_overwritten reads it (the count differs across CPython
+    versions)."""
+    d = {0: object()}
+    t = d[0]
+    return sys.getrefcount(t)
+
+
+_ALONE_REFS = _alone_refs()
+
 
 def _use_count(t: torch.Tensor) -> int:
     """Tensors sharing t's storage, plus one for the storage object made here."""
@@ -665,6 +683,7 @@ class Executor:
         # by this execute (release_overwritten).
         self.on_guards = None
         self._released = 0
+        self._guard_last_us = 0  # prog.last_us for _guards_held
         self._bound: dict = {}  # the last bind(): graph input -> handle, and the handles it rebinds
         self._rebound: set = set()
         self._copies: dict = {}  # the last bind(): id(contiguous copy) -> the tensor bound (_contiguous)
@@ -980,8 +999,11 @@ class Executor:
         # A guarded program lets go of them once its last guard has held
         # (_guards_held), so a failed guard loses nothing.
         self._released = 0
-        if self._rebound and prog.last_guard < 0:
-            self._released = self.release_overwritten()
+        if self._rebound:
+            if prog.last_guard < 0:
+                self._released = self.release_overwritten(prog.last_us)
+            else:
+                self._guard_last_us = prog.last_us
         try:
             # A timed execute (ADR-072) measures the plan itself, never a graph.
             if self.graphs is not None and not ex.timed:
@@ -1006,38 +1028,53 @@ class Executor:
     def _guards_held(self, node, pos, kw, flat) -> None:
         """The post hook of a program's last reflop.guard (ADR-124)."""
         if self._rebound:
-            self._released = self.release_overwritten()
+            self._released = self.release_overwritten(self._guard_last_us)
         if self.on_guards is not None:
             self.on_guards()
 
-    def release_overwritten(self) -> int:
+    def release_overwritten(self, last_us: int) -> int:
         """Let go, before the program runs, of the tensors of handles this
         execute rebinds without reading them (ADR-123): a captured step's
         replay replaces its gradients this way, and they stayed on the
-        device next to the new ones until the commit. Only a tensor of at
-        least DONATE_MIN_BYTES that is alone on its storage and held by no
-        other handle, and none while a snapshot or checkpoint is being
-        written. If the execute fails, those handles are lost, as the
-        handles a donated node wrote are (ADR-120). Returns how many."""
+        device next to the new ones until the commit. Only a tensor that is
+        alone on its storage and held by no other handle, and none while a
+        snapshot or checkpoint is being written. A tensor under
+        DONATE_MIN_BYTES only when the program's previous execute took
+        last_us >= SMALL_RELEASE_US per such tensor (GH#210), and only if
+        nothing else in the worker refers to it. If the execute fails,
+        those handles are lost, as the handles a donated node wrote are
+        (ADR-120). Returns how many."""
         if self.cut_active is not None and self.cut_active():
             return 0
         read = set(self._bound.values())
-        cand = {}
+        cand, small = {}, []
         for h in self._rebound:
             if h in read:
                 continue
             t = self.handles.t.get(h)
-            if (isinstance(t, torch.Tensor) and t.untyped_storage().nbytes() >= DONATE_MIN_BYTES
-                    and _use_count(t) == 2):
-                cand[id(t)] = h
-        if not cand:
-            return 0
-        held = dict.fromkeys(cand, 0)
-        for t in self.handles.t.values():
-            k = id(t)
-            if k in held:
-                held[k] += 1
-        old = [self.handles.release(h) for k, h in cand.items() if held[k] == 1]
+            if not isinstance(t, torch.Tensor):
+                continue
+            if t.untyped_storage().nbytes() >= DONATE_MIN_BYTES:
+                if _use_count(t) == 2:
+                    cand[id(t)] = h
+            else:
+                small.append(h)
+        old = []
+        if small and len(small) * SMALL_RELEASE_US <= last_us:
+            for h in small:
+                t = self.handles.t[h]
+                # Referred to only by handles.t and t: any other holder
+                # (another handle, a CUDA graph) keeps it.
+                if sys.getrefcount(t) == _ALONE_REFS and _use_count(t) == 2:
+                    old.append(self.handles.release(h))
+                del t
+        if cand:
+            held = dict.fromkeys(cand, 0)
+            for t in self.handles.t.values():
+                k = id(t)
+                if k in held:
+                    held[k] += 1
+            old += [self.handles.release(h) for k, h in cand.items() if held[k] == 1]
         if old and self.graphs is not None:
             self.graphs.released(old)
         return len(old)
@@ -1321,7 +1358,7 @@ class Executor:
             self.graphs.released(old)
         if ex.timed and self.device.type == "cuda":
             torch.cuda.synchronize(self.device)
-        res.duration_us = int((time.perf_counter() - t0) * 1e6)
+        res.duration_us = prog.last_us = int((time.perf_counter() - t0) * 1e6)
         res.flops = prog.flops
         res.peak_memory_bytes = prog.peak_bytes
         return res
