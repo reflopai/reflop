@@ -6,6 +6,8 @@ expanded along its last dimension (BUGS #136).
 Regression: the CUDA backward of embedding_bag in max mode read
 maximum_indices past an expanded view and wrote the gradient at the rows
 it found there: an illegal memory access, or a silent write out of bounds.
+In mean and sum mode, _embedding_bag_dense_backward read offset2bag the
+same way and indexed grad and bag_size with what it found (BUGS #154).
 _embedding_bag_backward calls the dense kernel inside ATen, so the entry
 for _embedding_bag_dense_backward did not cover it. On the CPU, median.dim
 and nanmedian.dim over an expanded dimension, and the CPU flash-attention
@@ -90,4 +92,24 @@ def test_embedding_bag_max_backward_reads_maximum_indices_as_a_view():
     g = graph(s, [(F32, (3, 4)), (I64, (6,)), (I64, (3,)), (I64, (6,)), (I64, (3,)), (I64, (12,))], nodes,
               [(F32, (6, 4))], outputs=[(3, 0)])
     (got,) = _out(run(s, g, [grad, indices, offsets, offset2bag, bag_size, store]))
+    assert torch.equal(got, want), got
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_embedding_bag_dense_backward_reads_offset2bag_as_a_view(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("no CUDA")
+    s = make_session(device)
+    grad = torch.arange(12, dtype=F32).reshape(3, 4)  # rows differ, so a wrong bag gives another result
+    indices, bag_size, maxi = torch.tensor([1, 2, 4, 5, 4, 3]), torch.tensor([6, 2, 3]), torch.zeros(3, dtype=I64)
+    store = torch.full((6,), 2, dtype=I64)  # past the view: bag 2, in range
+    store[0] = 0
+    want = torch.ops.aten._embedding_bag_dense_backward.default(
+        grad, indices, torch.zeros(6, dtype=I64), bag_size, maxi, 6, False, 1, None, -1)
+    nodes = _view(4, 1, (1,), (6,)) + [
+        ("aten._embedding_bag_dense_backward.default",
+         [tin(0), tin(1), tnode(2), tin(2), tin(3), I(6), B(False), I(1), NONE, I(-1)])]
+    g = graph(s, [(F32, (3, 4)), (I64, (6,)), (I64, (3,)), (I64, (3,)), (I64, (6,))], nodes,
+              [(F32, (6, 4))], outputs=[(3, 0)])
+    (got,) = _out(run(s, g, [grad, indices, bag_size, maxi, store]))
     assert torch.equal(got, want), got

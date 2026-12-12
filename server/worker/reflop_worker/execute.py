@@ -315,7 +315,9 @@ CONTIGUOUS = {
     # It calls _embedding_bag_dense_backward inside ATen, below PRE, so it
     # needs every argument that one reads as contiguous (BUGS #136).
     "aten._embedding_bag_backward.default": ("bag_size", "maximum_indices"),
-    "aten._embedding_bag_dense_backward.default": ("bag_size", "maximum_indices"),
+    # The CUDA kernel reads offset2bag as contiguous; _embedding_bag_backward
+    # refuses a strided one, called directly nothing checks it (BUGS #154).
+    "aten._embedding_bag_dense_backward.default": ("offset2bag", "bag_size", "maximum_indices"),
     "aten.native_layer_norm_backward.default": ("mean", "rstd"),
     "aten._fused_rms_norm_backward.default": ("rstd",),
     "aten._weight_norm_interface.default": ("v", "g"),

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `_embedding_bag_dense_backward` gets a contiguous copy of `offset2bag`
+  (ADR-095). Called directly with `offset2bag` as an expanded view, the
+  CUDA kernel in sum and mean mode read past the view and took what
+  followed in memory as bag numbers, then read `grad` and `bag_size` at
+  those rows: an illegal memory access that ended the session, or a
+  gradient built from other memory of the same worker.
+  `_embedding_bag_backward` was not affected, because ATen refuses a
+  strided `offset2bag` there. The graph fuzzer found it on CUDA with seeds
+  120 and 121.
 - `reflopd up` starts on an Owner with two or more GPUs. reflopd
   shows each worker only its own card, which CUDA numbers 0, but the
   worker opened the card's index on the Owner's machine, so every card
