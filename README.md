@@ -126,8 +126,8 @@ checking the release signature.
 
 <br>
 
-Download `reflopd_0.8.1_linux_<arch>.tar.gz` or
-`reflop-0.8.1-py3-none-any.whl` from
+Download `reflopd_0.8.2_linux_<arch>.tar.gz` or
+`reflop-0.8.2-py3-none-any.whl` from
 [Releases](https://github.com/reflopai/reflop/releases) with `checksums.txt`
 and `checksums.txt.sig`. Check the signature, then the file:
 
@@ -320,18 +320,11 @@ finds the reads libraries make.
   </picture>
 </p>
 
-The median of the eight models above, measured the same way. reFLOP 0.8.1 on
-rented [Modal](https://modal.com) GPUs, in a container with 8 vCPUs; the
-RTX 5070 row is the chart above. In Modal's containers each kernel launch
-costs more than on the RTX 5070's machine, so small models run slower
-natively there (MLP: 0.64 ms per step on a B200, 0.22 ms on the RTX 5070). A
-captured step replays as one CUDA graph and keeps a larger share; above 100%,
-it beat native PyTorch. Per-model
-tables are in [`benchmark/per-latency`](benchmark/per-latency/README.md#other-gpus).
-The same runs tested compatibility ([`tests/modal/`](tests/modal/README.md));
-open issues from them: two or more GPUs on one Owner
-([#234](https://github.com/reflopai/reflop/issues/234)) and bfloat16
-attention on T4 ([#235](https://github.com/reflopai/reflop/issues/235)).
+The median of the eight models above, reFLOP 0.8.1 on rented
+[Modal](https://modal.com) GPUs. Modal runs each GPU in a container, where a
+kernel launch costs more, so small models run slower natively and reFLOP keeps
+a larger share; above 100%, a captured step beat native PyTorch.
+[Per-model tables](benchmark/per-latency/README.md#other-gpus).
 
 ### Fine-tuning Qwen2.5 with LoRA
 

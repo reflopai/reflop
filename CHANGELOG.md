@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.2 (2026-12-12)
 
 - A captured step lets go of the small tensors it replaces (each under
   1 MiB, such as LoRA gradients) before it runs, when its previous run
@@ -20,7 +20,6 @@
   CPU instead of 533 ms, at the same wall time.
 - Data-dependent shape checks enter `torch.inference_mode` once per
   execute, not once per node (GH#208).
-
 - V5 sizes cuSOLVER's QR workspace (`linalg_qr`, and `svd` and `pinv`,
   which factor through it) by the GPU's compute capability (ADR-113,
   GH#251). The bound had been measured on an RTX 5070 only. On a T4, L4
@@ -103,6 +102,11 @@
 - The README's benchmark section has a per-GPU chart (T4, L4, A100 40GB,
   H100, B200 next to the RTX 5070), drawn by
   `benchmark/per-latency/gpus.py`.
+- `tests/modal/` tests an unreleased commit with `--source REF` (built in
+  the Sandbox from that ref), runs only the `reflop.sdpa` corpus with
+  `--pytest-set sdpa`, and has a `loop` stage that repeats the op workloads
+  on one GPU over loopback for `--loop-minutes`. The budget ceiling is the
+  $30 Modal spending cap.
 
 ## 0.8.1 (2026-12-11)
 
