@@ -311,6 +311,28 @@ most. [`reflop.fetch_async`](docs/GUEST_GUIDE.md#reading-a-value-without-waiting
 skips the wait; [`reflop.trace_syncs()`](docs/GUEST_GUIDE.md#round-trips)
 finds the reads libraries make.
 
+### Other GPUs
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-gpus-dark.png">
+    <img alt="Median share of native speed kept over the eight models above, at 5, 20, 50 and 100 ms: RTX 5070 75, 42, 22, 13%; T4 85, 55, 41, 28%; L4 101, 78, 56, 42%; A100 40GB 92, 67, 47, 33%; H100 103, 68, 45, 30%; B200 99, 60, 40, 27%." src="docs/images/benchmark-gpus-light.png" width="840">
+  </picture>
+</p>
+
+The median of the eight models above, measured the same way. reFLOP 0.8.1 on
+rented [Modal](https://modal.com) GPUs, in a container with 8 vCPUs; the
+RTX 5070 row is the chart above. In Modal's containers each kernel launch
+costs more than on the RTX 5070's machine, so small models run slower
+natively there (MLP: 0.64 ms per step on a B200, 0.22 ms on the RTX 5070). A
+captured step replays as one CUDA graph and keeps a larger share; above 100%,
+it beat native PyTorch. Per-model
+tables are in [`benchmark/per-latency`](benchmark/per-latency/README.md#other-gpus).
+The same runs tested compatibility ([`tests/modal/`](tests/modal/README.md));
+open issues from them: two or more GPUs on one Owner
+([#234](https://github.com/reflopai/reflop/issues/234)) and bfloat16
+attention on T4 ([#235](https://github.com/reflopai/reflop/issues/235)).
+
 ### Fine-tuning Qwen2.5 with LoRA
 
 <p align="center">
