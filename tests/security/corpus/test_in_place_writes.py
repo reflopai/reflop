@@ -267,8 +267,84 @@ def test_the_copies_count_toward_peak_memory(sess, monkeypatch):
         return r.graph_registered.peak_memory_bytes
 
     counted = peak(1e-5)
-    monkeypatch.setattr(cost, "written_bytes", lambda node, metas: 0)
+    monkeypatch.setattr(cost, "written_bytes", lambda node, metas, precopied=(): 0)
+    monkeypatch.setattr(writes, "precopied", lambda prog: {})
     assert counted - peak(1e-3) == 2 * 4096 * 4  # another eps: not the cached graph
+
+
+H4, H5 = b"\x04" * 16, b"\x05" * 16
+
+
+def _spy_precopy(monkeypatch):
+    calls = []
+    real = writes.precopy
+
+    def spy(slots, env, ready):
+        calls.append(slots)
+        return real(slots, env, ready)
+
+    monkeypatch.setattr(writes, "precopy", spy)
+    return calls
+
+
+def _two_bns(sess, between=()):
+    """BN(x, in1, in2), then the nodes between, then BN(x, in3, in4)."""
+    s = (F32, (3,))
+    first = (BN, [tin(0), NONE, NONE, tin(1), tin(2), B(True), F(0.1), F(1e-5)])
+    second = (BN, [tin(0), NONE, NONE, tin(3), tin(4), B(True), F(0.1), F(1e-5)])
+    ins = [(F32, (4, 3, 5)), s, s, s, s]
+    if between:
+        ins.append((torch.int64, (1,)))
+    return graph(sess, ins, [first, *between, second], [(F32, (4, 3, 5))], outputs=[(0, 0)])
+
+
+def _two_bns_run(sess, monkeypatch, between=(), extra=()):
+    calls = _spy_precopy(monkeypatch)
+    x = _x()
+    stats = [_stats(), (torch.randn(3), torch.rand(3) + 0.25)]
+    wants = []
+    for rm, rv in stats:
+        m, v = rm.clone(), rv.clone()
+        A.native_batch_norm.default(x, None, None, m, v, True, 0.1, 1e-5)
+        wants += [m, v]
+    handles = (HM, HV, H4, H5)
+    olds = [_store(sess, h, t) for h, t in zip(handles, (*stats[0], *stats[1]))]
+    e = _execute(sess, _two_bns(sess, between), [x, *handles, *extra], [DISCARD])
+    assert e.WhichOneof("body") == "execute_result", e
+    for h, old, t, want in zip(handles, olds, (*stats[0], *stats[1]), wants):
+        assert torch.equal(old.cpu(), t)  # what a checkpoint cut holds
+        assert sess.handles.get(h) is not old
+        torch.testing.assert_close(sess.handles.get(h).cpu(), want)
+    return calls
+
+
+def test_the_statistics_of_a_run_are_copied_in_one_launch(sess, monkeypatch):
+    # GH#209: ResNet-18 made one copy kernel per statistic, 40 a step.
+    assert _two_bns_run(sess, monkeypatch) == [(1, 2, 3, 4)]
+
+
+def test_a_runtime_check_ends_the_run(sess, monkeypatch):
+    # A recorded program is cut at a runtime check (cudagraphs.groups): a
+    # copy made before it must not be read by a graph recorded after it.
+    check = ("aten.index_select.default", [tin(1), I(0), tin(5)])
+    assert _two_bns_run(sess, monkeypatch, [check], [torch.tensor([0])]) == [(1, 2), (3, 4)]
+
+
+def test_copies_made_together_count_from_the_start(sess, monkeypatch):
+    # The copies are made at the first batch norm, so V5 charges them from
+    # the start: here the peak (a [2, 2**16] temporary) comes before it.
+    def peak(k):
+        g = graph(sess, [(F32, (2, 4096, 1)), (F32, (4096,)), (F32, (4096,)), (F32, (2, 1 << 16))],
+                  [("aten.mul.Scalar", [tin(3), F(k)]), ("aten.sum.default", [tnode(0), NONE]),
+                   (BN, [tin(0), NONE, NONE, tin(1), tin(2), B(True), F(0.1), F(1e-5)])],
+                  [(F32, (2, 4096, 1))], outputs=[(2, 0)])
+        r = register(sess, g)
+        assert r.WhichOneof("body") == "graph_registered", r
+        return r.graph_registered.peak_memory_bytes
+
+    early = peak(2.0)
+    monkeypatch.setattr(writes, "precopied", lambda prog: {})
+    assert early - peak(3.0) == 2 * 4096 * 4  # another constant: not the cached graph
 
 
 def test_every_op_that_writes_an_argument_is_known():

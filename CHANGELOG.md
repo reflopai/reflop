@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The worker copies the BatchNorm running statistics a training step
+  writes in one launch at the first BatchNorm node, not one clone per
+  tensor at each node (ADR-133, GH#209). ResNet-18 eager steps that read
+  every step got 2.5 % faster on an RTX 5070, U-Net 0.9 %. V5 counts
+  those copies from the start of the execute.
+- The checkpoint and snapshot writer sleeps while it waits for the GPU to
+  reach the cut instead of spinning a CPU core (ADR-119 amendment,
+  GH#207). With the GPU 390 ms behind, the writer thread used 140 ms of
+  CPU instead of 533 ms, at the same wall time.
+- Data-dependent shape checks enter `torch.inference_mode` once per
+  execute, not once per node (GH#208).
+
 - V5 sizes cuSOLVER's QR workspace (`linalg_qr`, and `svd` and `pinv`,
   which factor through it) by the GPU's compute capability (ADR-113,
   GH#251). The bound had been measured on an RTX 5070 only. On a T4, L4

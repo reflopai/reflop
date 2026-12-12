@@ -146,3 +146,46 @@ def test_a_fetched_value(monkeypatch):
         _busy(a)
         return y.cpu()
     _check_path(worker, read, a_cpu[0] * 2, monkeypatch, "fetch")
+
+
+@CUDA
+def test_a_checkpoint_write_sleeps_while_the_gpu_catches_up(tmp_path):
+    """GH#207: the snapshot and checkpoint writer's first wait lasts as long as the GPU is behind the cut. It spun
+    there; now its thread sleeps, so its CPU time is the copy and write alone."""
+    import os
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    from reflop_worker.checkpoint import Ring, Writer
+
+    dev = torch.device("cuda")
+    w = Writer(SimpleNamespace(device=dev))
+    w.ring = Ring(dev)
+    a = torch.randn(2048, 2048, device=dev) * 1e-3
+    item = torch.randn(1 << 20, device=dev)
+    torch.cuda.synchronize()
+    took = {}
+    try:
+        for warm in (True, False):
+            b = a
+            for _ in range(1 if warm else 200):
+                b = b @ a                                     # GPU work queued before the cut
+            ev = torch.cuda.Event()
+            ev.record()
+            fd = os.open(tmp_path / "ck", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+
+            def run(fd=fd, ev=ev):
+                t0, c0 = time.perf_counter(), time.thread_time()
+                w._write(fd, [("x", item)], b"h", ev)
+                took.update(wall=time.perf_counter() - t0, cpu=time.thread_time() - c0)
+
+            th = threading.Thread(target=run)
+            th.start()
+            th.join()
+            os.close(fd)
+    finally:
+        w.ring.close()
+    assert took["wall"] > 0.02, took                          # the writer did wait for the GPU
+    assert took["cpu"] < took["wall"] / 4, took
+    assert (tmp_path / "ck").read_bytes()[1:] == item.cpu().numpy().tobytes()

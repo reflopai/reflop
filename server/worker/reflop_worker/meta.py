@@ -607,26 +607,28 @@ def recheck_scalars(prog: Program, scalars: list) -> None:
     computed (BUGS.md #80)."""
     cuda = prog.device.kind == gpb.DEVICE_CUDA
     metas = prog.metas
-    for node in prog.rechecks:
-        def resolve(a):
-            if isinstance(a, Ref):
-                return metas[a]
-            if isinstance(a, ScalarRef):
-                return scalars[a.input]
-            if isinstance(a, list):
-                return [resolve(x) for x in a]
-            if a == "session-device":
-                return torch.device("meta")
-            return a
 
-        pos, kw = call_args(node, resolve)
-        try:
-            validators.check_static(node, pos, kw)
-            with torch.inference_mode():
+    def resolve(a):
+        if isinstance(a, Ref):
+            return metas[a]
+        if isinstance(a, ScalarRef):
+            return scalars[a.input]
+        if isinstance(a, list):
+            return [resolve(x) for x in a]
+        if a == "session-device":
+            return torch.device("meta")
+        return a
+
+    # Entered once, not per node: about 0.6 us each (GH#208).
+    with torch.inference_mode():
+        for node in prog.rechecks:
+            pos, kw = call_args(node, resolve)
+            try:
+                validators.check_static(node, pos, kw)
                 prechecks.check(node.op.name, node.op.flags, validators._named(node, pos, kw), cuda)
-        except ReflopError as e:
-            raise ReflopError(cpb.ERROR_RUNTIME_CHECK, e.message, cpb.STAGE_E2_RUNTIME, node.index,
-                              node.op.id) from None
-        except Exception as e:  # noqa: BLE001 - as in V4: every refusal is structured
-            raise ReflopError(cpb.ERROR_RUNTIME_CHECK, f"{node.op.name}: {str(e)[:500]}", cpb.STAGE_E2_RUNTIME,
-                              node.index, node.op.id) from None
+            except ReflopError as e:
+                raise ReflopError(cpb.ERROR_RUNTIME_CHECK, e.message, cpb.STAGE_E2_RUNTIME, node.index,
+                                  node.op.id) from None
+            except Exception as e:  # noqa: BLE001 - as in V4: every refusal is structured
+                raise ReflopError(cpb.ERROR_RUNTIME_CHECK, f"{node.op.name}: {str(e)[:500]}",
+                                  cpb.STAGE_E2_RUNTIME, node.index, node.op.id) from None
