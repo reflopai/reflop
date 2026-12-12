@@ -62,6 +62,11 @@ FUZZ_SEEDS = ""
 FUZZ_CASES = ""
 FUZZ_BISECT = False
 REFLOPD_BINARY: Path | None = None     # --reflopd-binary: a local build instead of the release's
+SOURCE: dict | None = None             # --source: {"ref", "commit"}; reflopd, tests and client from that commit
+
+
+def src_commit() -> str | None:
+    return SOURCE["commit"] if SOURCE else None
 
 
 def now() -> str:
@@ -784,13 +789,15 @@ def run_gpu(gpu: str, version: str, stages: list[str], run_dir: Path, g, ledger:
     try:
         log(f"{gpu}: starting Sandbox (worst case ${worst:.2f}, ${ledger.remaining():.2f} left)")
         try:
-            sb = modal.Sandbox.create(app=app, image=owner_image(version, reflopd_binary=REFLOPD_BINARY), gpu=gpu, cpu=CPU, memory=MEM_GIB * 1024,
+            sb = modal.Sandbox.create(app=app, image=owner_image(version, reflopd_binary=REFLOPD_BINARY, source_commit=src_commit()), gpu=gpu, cpu=CPU, memory=MEM_GIB * 1024,
                                       timeout=timeout, unencrypted_ports=[PORT],
                                       tags={"run": run_dir.name, "gpu": gpu})
         except Exception as e:  # noqa: BLE001
             R.case("sandbox", "create", "blocked", f"{type(e).__name__}: {e}", category="modal")
             return R.data
         R.data["facts"]["sandbox_id"] = sb.object_id
+        if SOURCE:
+            R.data["facts"]["source"] = SOURCE
         R.data["facts"]["sandbox_start_seconds"] = round(time.time() - t0, 1)
         if REFLOPD_BINARY is not None:
             from image import OVERRIDE
@@ -871,7 +878,7 @@ def build_image(version: str, ledger: Ledger) -> None:
     try:
         app = modal.App.lookup(APP_NAME, create_if_missing=True)
         with modal.enable_output():
-            owner_image(version, reflopd_binary=REFLOPD_BINARY).build(app)
+            owner_image(version, reflopd_binary=REFLOPD_BINARY, source_commit=src_commit()).build(app)
     finally:
         ledger.settle(rid, image_build_bound((time.time() - t) / 60), seconds=round(time.time() - t, 1))
 
@@ -889,10 +896,20 @@ def cmd_run(a) -> None:
     globals()["FUZZ_SEEDS"] = a.fuzz_seeds or ""
     globals()["FUZZ_CASES"] = a.fuzz_cases or ""
     globals()["FUZZ_BISECT"] = a.fuzz_bisect
+    if a.reflopd_binary and a.source:
+        sys.exit("--source builds its own reflopd; drop --reflopd-binary")
     if a.reflopd_binary:
         globals()["REFLOPD_BINARY"] = Path(a.reflopd_binary).resolve()
         if not REFLOPD_BINARY.is_file():
             sys.exit(f"no such file: {REFLOPD_BINARY}")
+    wheel = None
+    if a.source:
+        from image import build_source, commit_of
+        commit = commit_of(a.source)
+        log(f"building reflopd and the client wheel from {a.source} ({commit[:12]})")
+        reflopd, wheel = build_source(a.version, commit)
+        globals()["REFLOPD_BINARY"] = reflopd
+        globals()["SOURCE"] = {"ref": a.source, "commit": commit, "wheel": wheel.name}
     gpus = a.gpus.split(",")
     unknown = [x for x in gpus if x.partition(":")[0] not in GPU_RATES]
     if unknown:
@@ -903,14 +920,15 @@ def cmd_run(a) -> None:
     run_dir.mkdir(parents=True, exist_ok=True)
     ledger = Ledger()
     meta = {"run_id": run_id, "version": a.version, "gpus": gpus, "stages": stages, "started": now(),
-            "preflight": preflight(a.version), "reflopd_binary": str(REFLOPD_BINARY) if REFLOPD_BINARY else None}
+            "preflight": preflight(a.version), "reflopd_binary": str(REFLOPD_BINARY) if REFLOPD_BINARY else None, "source": SOURCE}
     if (run_dir / "run.json").exists():       # a later invocation into the same run adds GPUs
         old = json.loads((run_dir / "run.json").read_text())
         meta.update(started=old["started"], gpus=old["gpus"] + [x for x in gpus if x not in old["gpus"]])
     (run_dir / "run.json").write_text(json.dumps(meta, indent=1))
     log("building the Owner image (cached after the first build)")
     build_image(a.version, ledger)
-    g = GuestEnv(a.version, root=Path(a.guest_dir) if a.guest_dir else None, keep=a.keep_guest)
+    g = GuestEnv(a.version, root=Path(a.guest_dir) if a.guest_dir else None, keep=a.keep_guest, wheel=wheel,
+                 commit=src_commit())
     log(f"Guest venv: {g.create()}")
     try:
         for gpu in gpus:
@@ -930,6 +948,8 @@ def write_report(run_dir: Path) -> Path:
     gpus = [json.loads(p.read_text()) for p in sorted(run_dir.glob("*/result.json"))]
     lines = [f"# reFLOP {meta['version']} on Modal GPUs: run {meta['run_id']}", "",
              f"Started {meta['started']}, ended {meta.get('ended', '?')}. Stages: {', '.join(meta['stages'])}.", "",
+             *([f"Source: `{meta['source']['ref']}` at `{meta['source']['commit'][:12]}` (reflopd, in-container "
+                f"tests and Guest client built from it; not a release).", ""] if meta.get("source") else []),
              "| GPU | device | cc | driver | pass | fail | xfail | skip | blocked | minutes | cost bound |",
              "|---|---|---|---|---|---|---|---|---|---|---|"]
     for d in gpus:
@@ -1002,6 +1022,9 @@ def main() -> None:
     sr.add_argument("--keep-guest", action="store_true", help="keep the Guest venv and client homes (keys!)")
     sr.add_argument("--timeout-min", type=float, help=f"hard Sandbox lifetime (default {SANDBOX_TIMEOUT // 60})")
     sr.add_argument("--reflopd-binary", help="test this local reflopd build (same version) instead of the release's")
+    sr.add_argument("--source", metavar="REF",
+                    help="test a git ref of this checkout: reflopd, in-container tests and Guest client built from it "
+                         "(its version and runtime lock must be --version's)")
     sr.add_argument("--fuzz-cases", help="SEED:CASE,... graph-fuzz failures for the fuzzcase stage to pin down")
     sr.add_argument("--fuzz-bisect", action="store_true",
                     help="fuzzcase: find the earlier case each failure needs (bisection) instead")

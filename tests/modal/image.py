@@ -11,11 +11,13 @@ Layers, cheapest to change last:
      (about 5 GB), downloaded once at build time on a CPU builder so that no
      GPU second is spent on it. Every file is checked against the build's lock.
   4. A test venv on top of that runtime (pytest and the test-only packages)
-     and the tag's source tree, for the in-container pytest stage.
+     and the tag's source tree (or --source's), for the in-container pytest stage.
 """
 
 from __future__ import annotations
 
+import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -39,13 +41,19 @@ TORCHVISION = "torchvision==0.29.2"
 TORCH_INDEX = "https://download.pytorch.org/whl/cu132"
 
 
-def source_tree(version: str) -> Path:
-    """The tag's files that the in-container tests need, extracted to a cache dir."""
-    out = Path(tempfile.gettempdir()) / f"reflop-modal-src-v{version}"
+def commit_of(ref: str) -> str:
+    return subprocess.run(["git", "-C", str(REPO), "rev-parse", "--verify", f"{ref}^{{commit}}"],
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
+def source_tree(version: str, commit: str | None = None) -> Path:
+    """The files the in-container tests need, from the tag or from `commit` (--source), extracted to a cache dir."""
+    rev, key = (commit, commit[:12]) if commit else (f"v{version}", f"v{version}")
+    out = Path(tempfile.gettempdir()) / f"reflop-modal-src-{key}"
     if not (out / "spikes").is_dir():
         out.mkdir(parents=True, exist_ok=True)
         archive = subprocess.run(
-            ["git", "-C", str(REPO), "archive", f"v{version}", "--", "client", "server/worker", "tests",
+            ["git", "-C", str(REPO), "archive", rev, "--", "client", "server/worker", "tests",
              "opset", "proto", "codegen", "spikes", "install.sh", "server/reflopd/internal/selfupdate/testdata",
              "server/reflopd/internal/suspend/helper.py"],
             check=True, capture_output=True).stdout
@@ -53,10 +61,44 @@ def source_tree(version: str) -> Path:
     return out
 
 
-def owner_image(version: str, variant: str = "cu132", reflopd_binary: Path | None = None) -> modal.Image:
+def build_source(version: str, commit: str) -> tuple[Path, Path]:
+    """reflopd (worker embedded) and the client wheel, built from `commit` for --source; cached per commit.
+
+    Refuses a commit whose version or runtime lock differs from the release's: the Sandbox keeps the release's
+    runtime, and the Guest venv pins the release's version."""
+    m = re.search(r'^__version__ = "([^"]+)"', show_at(commit, "client/python/reflop/__init__.py"), re.M)
+    if not m or m.group(1) != version:
+        raise SystemExit(f"--source {commit[:12]} is version {m and m.group(1)}, not {version}: "
+                         f"pass --version with the release it is based on")
+    lock = "server/reflopd/internal/runtime/lock.json"
+    if show_at(commit, lock) != show_at(f"v{version}", lock):
+        raise SystemExit(f"--source {commit[:12]} changes the runtime lock; the Sandbox only has v{version}'s runtime")
+    out = Path(tempfile.gettempdir()) / f"reflop-modal-build-{commit[:12]}"
+    reflopd, dist = out / "bin" / "reflopd", out / "dist"
+    if not (reflopd.is_file() and any(dist.glob("reflop-*.whl"))):
+        shutil.rmtree(out, ignore_errors=True)
+        out.mkdir(parents=True)
+        archive = subprocess.run(["git", "-C", str(REPO), "archive", commit], check=True, capture_output=True).stdout
+        subprocess.run(["tar", "-x", "-C", str(out)], input=archive, check=True)
+        describe = subprocess.run(["git", "-C", str(REPO), "describe", "--tags", "--always", commit], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+        subprocess.run(["make", "-C", str(out), "build", f"VERSION={describe}", f"COMMIT={commit}"], check=True)
+        subprocess.run(["uv", "build", "-q", "--wheel", "--out-dir", str(dist), str(out / "client" / "python")],
+                       check=True)
+    return reflopd, next(dist.glob("reflop-*.whl"))
+
+
+def show_at(rev: str, path: str) -> str:
+    return subprocess.run(["git", "-C", str(REPO), "show", f"{rev}:{path}"], check=True, capture_output=True,
+                          text=True).stdout
+
+
+def owner_image(version: str, variant: str = "cu132", reflopd_binary: Path | None = None,
+                source_commit: str | None = None) -> modal.Image:
     """reflopd_binary: a local build to test instead of the release's (mounted at OVERRIDE; the Sandbox copies
-    it over /usr/local/bin/reflopd before any stage). The release's runtime stays: the build must be the same
-    version, so that it accepts that runtime."""
+    it over /usr/local/bin/reflopd before any stage). The release's runtime stays: the build must have the
+    release's runtime lock, so that it accepts that runtime. source_commit: the in-container tests come from
+    that commit instead of the tag."""
     tag = f"v{version}"
     as_owner = f"runuser -u owner -- env HOME={OWNER_HOME} REFLOP_HOME={REFLOP_HOME}"
     image = (
@@ -86,7 +128,7 @@ def owner_image(version: str, variant: str = "cu132", reflopd_binary: Path | Non
             f"torchvision.__version__, transformers.__version__)'",
             f"chown -R owner:owner {TESTENV}",
         )
-        .add_local_dir(source_tree(version), SRC, copy=True)
+        .add_local_dir(source_tree(version, source_commit), SRC, copy=True)
         .run_commands(f"chown -R owner:owner {SRC}")
         .add_local_dir(Path(__file__).parent / "remote", REMOTE_DIR)
         .add_local_dir(REPO / "benchmark" / "per-latency", f"{BENCH_DIR}/per-latency",

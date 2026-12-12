@@ -5,6 +5,7 @@ Modal GPUs. Each GPU type gets its own Modal Sandbox, and the Sandboxes run one
 at a time. Inside a Sandbox, the release's own `install.sh --server` installs
 `reflopd`, which serves the GPU. This workstation acts as the Guest: it runs
 `reflop` from PyPI in a throwaway venv and connects through a Modal TCP tunnel.
+With `--source REF` it tests an unreleased commit instead ("Running it").
 Nothing here runs in CI, and nothing uses the local GPU.
 
 It is an Owner-run tool, like the live suite (`benchmark/`). It costs money, so
@@ -61,10 +62,20 @@ and a git checkout that has the release tag.
 ```
 
 `--version` picks the release; it defaults to the current one.
-`--reflopd-binary bin/reflopd` replaces the release `reflopd` in the Sandbox
-with a local `make build` (worker embedded), to check a fix on a GPU before
-it is released; the checkout's version must still be the release's, or the
-release runtime is refused. `--cpu N` sets the Sandbox's vCPUs (default 4,
+`--source REF` tests a git ref of this checkout instead of the release, on
+the release's image: it builds `reflopd` (worker embedded) and the client
+wheel from that commit, copies that `reflopd` over the release's in the
+Sandbox, runs that commit's tests in the `pytest` and `fuzzcase` stages, and
+installs that wheel as the Guest. Use it to check a fix on a GPU before it is
+released. The ref must be committed (it can be a local branch) and must keep
+`--version`'s version and runtime lock (`lock.json`), since the Sandbox has
+only that release's runtime; the harness refuses it otherwise. Builds are
+cached per commit in the temp dir, and the Modal image reuses its cached
+layers up to the source tree, so a new commit costs no runtime download.
+`--reflopd-binary bin/reflopd` replaces only the release `reflopd` with a
+local `make build`; the tests and the Guest stay the release's.
+
+`--cpu N` sets the Sandbox's vCPUs (default 4,
 with 32 GiB memory); the `bench` stage uses `--cpu 8`, because Guest, reflopd
 and proxy share those vCPUs. Results go to
 `tests/modal/results/<run-id>/`: `run.json`, `REPORT.md`, and one directory per
