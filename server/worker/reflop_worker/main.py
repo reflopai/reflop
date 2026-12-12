@@ -102,7 +102,7 @@ def main() -> None:
         ch.max_frame = int(init.limits.max_frame_bytes)
 
     from . import sandbox
-    from .core import Session, torch_device
+    from .core import Session, sandboxed_device
     from .errors import FatalError, ReflopError
 
     def fatal(msg: str, code: int = cpb.ERROR_INTERNAL) -> None:
@@ -114,8 +114,9 @@ def main() -> None:
         os._exit(3)
 
     try:
-        warm_up(torch_device(init.device))
-        session = Session(init)
+        device = sandboxed_device(init.device)
+        warm_up(device)
+        session = Session(init, device)
     except Exception as e:  # noqa: BLE001
         fatal(f"worker initialization failed: {e}")
         return

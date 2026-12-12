@@ -39,6 +39,15 @@ def torch_device(d: gpb.Device) -> torch.device:
     return torch.device("cpu")
 
 
+def sandboxed_device(d: gpb.Device) -> torch.device:
+    """The device a worker that reflopd started opens. reflopd shows such a worker only its own card
+    (CUDA_VISIBLE_DEVICES is that card's UUID), which CUDA numbers 0 whatever the card's index on the Owner's
+    machine. d keeps that index: it is the device the Guest names, and requests are checked against it."""
+    if d.kind == gpb.DEVICE_CUDA:
+        return torch.device("cuda", 0)
+    return torch.device("cpu")
+
+
 def detect_capabilities(device: torch.device, allowed: set[str] | None) -> list[str]:
     # timed_execute and guarded_capture (reflop.guard, the fence and
     # GuardsPassed, ADR-124) are not Tier 2 groups: always understood.
@@ -160,11 +169,11 @@ def fenced_error() -> ReflopError:
 class Session:
     """All state of one (identity, session)."""
 
-    def __init__(self, init: wpb.WorkerInit) -> None:
+    def __init__(self, init: wpb.WorkerInit, device: torch.device | None = None) -> None:
         self.init = init
         self.limits = init.limits
         self.gdevice = init.device
-        self.device = torch_device(init.device)
+        self.device = device if device is not None else torch_device(init.device)
         allowed = None  # reflopd already filtered Tier 2 capabilities in enabled_op_ids
         self.caps = detect_capabilities(self.device, allowed)
         self.enabled = enabled_ops(self.device, self.caps, list(init.enabled_op_ids))
