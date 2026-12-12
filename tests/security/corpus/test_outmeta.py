@@ -287,12 +287,15 @@ def _split(args):
 # (ADR-088), and the executor copies the output into it, which V5 allows
 # because an input is not contiguous (cost.relayouts). PyTorch runs float16
 # 3-D convolutions through mkldnn, channels-last, only on CPUs with native
-# float16 (AVX512-FP16, AMX), as some CI runners have.
+# float16 (AVX512-FP16, AMX), as some CI runners have; bfloat16 ones only
+# on CPUs with bfloat16 support (AVX512 or AMX), and some CI runners lack it,
+# so there the native kernel returns contiguous.
 # On a T4 cuDNN fails these with "unable to find an engine" (GH#237).
 PRE_SM80_REFUSED = {"conv2d cl bf16 depthwise"}
 
 OTHER_PATH = {
     "conv3d cl f16": lambda dev: dev == "cpu" and torch.ops.mkldnn._is_mkldnn_fp16_supported(),
+    "conv3d cl bf16": lambda dev: dev == "cpu" and not torch.ops.mkldnn._is_mkldnn_bf16_supported(),
 }
 
 

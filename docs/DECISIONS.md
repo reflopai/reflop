@@ -5220,6 +5220,23 @@ LAPACK's workspaces on the CPU are host memory, under the RAM rail, and
 are still not counted. Tests: `test_linalg_memory_cuda.py`, the CUDA graph
 fuzzer.
 
+Amendment (GH#251): the QR bound depends on the GPU. A sweep of about 850
+QR shapes on a T4, L4, A100, H100 and B200 found the RTX 5070 bound short
+on all of them. Before sm_90 (T4, L4 and A100 gave identical numbers)
+cuSOLVER takes the wide-matrix workspace at every row count, 48 Mi
+elements or 32 Mi plus 8192 per column, plus about m * n: 640 MiB for a
+1025x16384 float32 matrix against 112 MiB counted. The H100 and B200 took
+up to 32 MiB more than counted, which the cuBLAS term hid. So
+`cost._qr_words` takes the compute capability: sm_90, sm_100 and sm_120
+get a bound fitted to their measurements (20 Mi plus about 2 m * n up to
+1024 rows, then 20 Mi plus m * n, each with a quarter to spare), and
+every other GPU, including one never measured and V5 run without CUDA,
+gets the pre-sm90 bound, which is at least as large everywhere.
+`CUBLAS_WORKSPACE_CONFIG` changes none of it. An alternative was one bound
+for all GPUs: it would charge the H100 and B200 up to 5.7 times what they
+use. `test_linalg_memory_cuda.py` keeps the worst points measured per GPU
+and checks the bound against them without a GPU.
+
 ## ADR-114: `aminmax` over every element keeps its dims on CUDA
 
 **Context.** The CUDA graph fuzzer (seed 12) found that on CUDA,
