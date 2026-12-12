@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `_int_mm` on CUDA is refused in validation unless `self.size(0)` is a
+  multiple of 32. cuBLASLt has no int8 kernel for many other shapes, and
+  which ones depends on the GPU: a T4, L4 and A100 refused every other
+  `self.size(0)`. The worker accepted any `self.size(0)` above 16, so a
+  shape such as (33, 32) × (32, 32) failed in the kernel instead of in
+  validation. Checked on Modal T4, L4, A100 and H100 (GH#236).
+- `tests/modal/` takes `--pytest-args` to run chosen tests instead of a
+  named set.
 - `reflop.sdpa` in bfloat16 runs on a T4 and other GPUs older than sm_80.
   PyTorch has no memory-efficient attention kernel for bfloat16 there, but
   the worker checked that kernel with float32 only and then used it for
