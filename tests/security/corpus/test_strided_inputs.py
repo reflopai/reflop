@@ -4,7 +4,7 @@ values passed contiguous.
 
 Some kernels read an argument as if it were contiguous, so an expanded or
 sliced view paired the wrong elements and gave wrong results (ADR-095).
-The worker passes those arguments contiguous (execute.CONTIGUOUS). This
+The worker passes those arguments contiguous (execute.PRE). This
 test runs each seed once per tensor argument, with that argument as a
 slice view (other elements set to garbage) and as an expand view, and
 compares with the contiguous call, both with the PRE and POST hooks the
@@ -89,6 +89,17 @@ def _views(t):
         yield f"expand dim {e}", base.expand(t.shape).contiguous(), view, store, (slice(0, base.numel()),)
 
 
+def _arg_views(c, k, t):
+    """_views, keeping a seed's transposed argument column-major: the
+    kernel refuses a row-major mat2 for _scaled_mm, so only views in its
+    own layout (a padded leading dimension) reach the kernel."""
+    if k != c.transposed:
+        yield from _views(t)
+        return
+    for how, contig, view, storage, index in _views(t.transpose(0, -1)):
+        yield how, contig.transpose(0, -1), view.transpose(0, -1), storage, index
+
+
 def _call(c, vals, dev):
     op = BY_NAME[c.op]
     pos, kw = _kw(c, vals)
@@ -128,7 +139,7 @@ def test_strided_arguments_read_only_their_elements(device):
         for k, t in enumerate(c.args):
             if not isinstance(t, torch.Tensor) or t.numel() == 0 or all(s <= 1 for s in t.shape):
                 continue
-            for how, contig, view, storage, index in _views(native_args(c, dev)[k]):
+            for how, contig, view, storage, index in _arg_views(c, k, native_args(c, dev)[k]):
                 a = native_args(c, dev)
                 a[k] = contig
                 try:
@@ -187,7 +198,7 @@ def test_strided_arguments_give_the_layout_v4_infers(device):
         for k, t in enumerate(c.args):
             if not isinstance(t, torch.Tensor) or t.numel() == 0 or all(s <= 1 for s in t.shape):
                 continue
-            for how, _, view, _, _ in _views(native_args(c, dev)[k]):
+            for how, _, view, _, _ in _arg_views(c, k, native_args(c, dev)[k]):
                 a = native_args(c, dev)
                 a[k] = view
                 try:
@@ -210,3 +221,22 @@ def test_strided_arguments_give_the_layout_v4_infers(device):
                         differ.append(f"{c.op} ({c.label}) argument {k}, {how}: output {i} has strides "
                                       f"{tuple(x.stride())}, V4 infers {tuple(y.stride())}")
     assert not differ, differ
+
+
+def test_scaled_mm_gets_compact_arguments():
+    # The FP8 kernels on L4 and H100 read a sliced self and a sliced or
+    # expanded bias as compact, past an expanded bias's storage (BUGS #152);
+    # the RTX 5070 refuses or handles them, so the test above misses it
+    # there. The layouts the kernel gets do not depend on the GPU.
+    op = BY_NAME["aten._scaled_mm.default"]
+    x = torch.ones(16, 64)[:, :32]
+    w = torch.ones(64, 48).t()[:, :32].t()      # column-major, leading dimension 64
+    w_compact = torch.ones(48, 32).t()
+    sa, sb = torch.ones(32, 1)[::2], torch.ones(1, 1).expand(1, 48)
+    bias = torch.ones(1).expand(48)
+    for mat2 in (w, w_compact):
+        pos = [x, mat2, sa, sb, bias, None, torch.bfloat16, True]
+        execute.PRE[op.name](types.SimpleNamespace(op=op), pos, {}, True)
+        assert all(t.is_contiguous() for t in (pos[0], *pos[2:5]))
+        assert pos[1].stride() == (1, 32) and torch.equal(pos[1], mat2)
+    assert pos[1] is w_compact  # already compact: not copied
