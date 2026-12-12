@@ -38,6 +38,9 @@ message WorkerInit {
   // itself from the validated plan, with every per-execute check still run
   // before each replay (ADR-076). The Owner's cuda_graphs switch.
   bool cuda_graphs = 12;
+  // OpenSession.capability_metas of the session's client. Unset, the worker
+  // refuses nodes whose output layout depends on the GPU (GH#237).
+  bool capability_metas = 13;
 }
 
 message SandboxReport {

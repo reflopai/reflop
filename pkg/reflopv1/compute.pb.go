@@ -576,6 +576,10 @@ type OpenSession struct {
 	Seed            uint64                 `protobuf:"varint,3,opt,name=seed,proto3" json:"seed,omitempty"`
 	Numerics        *Numerics              `protobuf:"bytes,4,opt,name=numerics,proto3" json:"numerics,omitempty"`                                        // requested; the server applies an allowlist
 	ResumeSessionId []byte                 `protobuf:"bytes,5,opt,name=resume_session_id,json=resumeSessionId,proto3" json:"resume_session_id,omitempty"` // 16 bytes; resume a disconnected session
+	// The client predicts output layouts from the GPU's compute capability
+	// (DeviceInfo), or never predicts them. Older clients assume sm_80 and
+	// later; for them the server refuses what that would get wrong (GH#237).
+	CapabilityMetas bool `protobuf:"varint,6,opt,name=capability_metas,json=capabilityMetas,proto3" json:"capability_metas,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -643,6 +647,13 @@ func (x *OpenSession) GetResumeSessionId() []byte {
 		return x.ResumeSessionId
 	}
 	return nil
+}
+
+func (x *OpenSession) GetCapabilityMetas() bool {
+	if x != nil {
+		return x.CapabilityMetas
+	}
+	return false
 }
 
 type SessionOpened struct {
@@ -4467,13 +4478,14 @@ const file_reflop_v1_compute_proto_rawDesc = "" +
 	"\rHelloResponse\x12)\n" +
 	"\x10protocol_version\x18\x01 \x01(\rR\x0fprotocolVersion\x12!\n" +
 	"\fserver_nonce\x18\x02 \x01(\fR\vserverNonce\x124\n" +
-	"\x16server_key_fingerprint\x18\x03 \x01(\fR\x14serverKeyFingerprint\"\xc4\x01\n" +
+	"\x16server_key_fingerprint\x18\x03 \x01(\fR\x14serverKeyFingerprint\"\xef\x01\n" +
 	"\vOpenSession\x12)\n" +
 	"\x06device\x18\x01 \x01(\v2\x11.reflop.v1.DeviceR\x06device\x12\x19\n" +
 	"\bhas_seed\x18\x02 \x01(\bR\ahasSeed\x12\x12\n" +
 	"\x04seed\x18\x03 \x01(\x04R\x04seed\x12/\n" +
 	"\bnumerics\x18\x04 \x01(\v2\x13.reflop.v1.NumericsR\bnumerics\x12*\n" +
-	"\x11resume_session_id\x18\x05 \x01(\fR\x0fresumeSessionId\"\xb3\x01\n" +
+	"\x11resume_session_id\x18\x05 \x01(\fR\x0fresumeSessionId\x12)\n" +
+	"\x10capability_metas\x18\x06 \x01(\bR\x0fcapabilityMetas\"\xb3\x01\n" +
 	"\rSessionOpened\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\fR\tsessionId\x12\x18\n" +

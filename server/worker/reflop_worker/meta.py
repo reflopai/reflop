@@ -477,9 +477,17 @@ OVERRIDES = {
 }
 
 
-def infer(prog: Program, limits: cpb.Limits) -> None:
+def _strides(out) -> list:
+    return [x.stride() for x in tree_flatten(out)[0] if isinstance(x, torch.Tensor)]
+
+
+def infer(prog: Program, limits: cpb.Limits, capability_metas: bool = True) -> None:
+    """V4. capability_metas: the client said it predicts output layouts from
+    the GPU's compute capability (OpenSession.capability_metas); when it did
+    not, a node whose layout depends on it is refused (GH#237)."""
     S = cpb.STAGE_V4_META
     cuda = prog.device.kind == gpb.DEVICE_CUDA
+    cap = torch.cuda.get_device_capability() if cuda else None
     metas: dict = {}
     for i, inp in enumerate(prog.inputs):
         if inp.kind == gpb.GraphInput.KIND_TENSOR:
@@ -521,7 +529,11 @@ def infer(prog: Program, limits: cpb.Limits) -> None:
                     out = OVERRIDES[node.op.name](node, pos, kw)
                 else:
                     out = node.op.fn(*pos, **kw)
-                out = outmeta.fixup(node.op.name, out, a, cuda)
+                raw, out = out, outmeta.fixup(node.op.name, out, a, cap)
+                if not capability_metas and cap is not None and node.op.name in outmeta.BY_CAPABILITY:
+                    if _strides(outmeta.fixup(node.op.name, raw, a, outmeta.NO_CAPABILITY)) != _strides(out):
+                        raise invalid(f"{node.op.name}: this reflop client expects another output layout on "
+                                      "this GPU (GH#237); update reflop", S, node.index, node.op.id)
         except ReflopError:
             raise
         except NotImplementedError as e:

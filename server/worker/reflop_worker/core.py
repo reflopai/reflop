@@ -208,6 +208,7 @@ class Session:
             self.graphs.busy = self.writer.busy  # no capture while a checkpoint is copied out
         self.executor.cut_active = self.writer.busy  # no handle buffer is donated meanwhile (ADR-120)
         self.fenced = False  # a reflop.guard failed (ADR-124)
+        self.capability_metas = init.capability_metas  # GH#237
 
     def _apply_numerics(self, n: kpb.Numerics) -> None:
         if self.device.type == "cuda":
@@ -292,7 +293,7 @@ class Session:
             # Same hash ⇒ same structural validation result (R7). Per-execute
             # checks are never cached.
             prog = self.builder.build(g)
-            infer(prog, self.limits)
+            infer(prog, self.limits, self.capability_metas)
             prog.rewrites = rewrites.plan(prog, self.device.type)
             analyze(prog, input_bytes(prog))
             total = self.dev_info.total_memory_bytes

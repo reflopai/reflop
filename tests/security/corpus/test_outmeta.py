@@ -14,6 +14,7 @@ from reflop_worker import outmeta
 
 A = torch.ops.aten
 f16, f32, f64, i32, i64 = torch.float16, torch.float32, torch.float64, torch.int32, torch.int64
+bf16 = torch.bfloat16
 
 
 def T(*shape, dt=f32):
@@ -199,6 +200,16 @@ CASES = {
     "conv2d cl weight": _conv(T(2, 4, 6, 6), CL(3, 4, 3, 3)),
     "conv2d cl bf16": _conv(CL(2, 4, 6, 6, dt=torch.bfloat16), CL(3, 4, 3, 3, dt=torch.bfloat16)),
     "conv2d cl f64": _conv(CL(2, 4, 6, 6, dt=f64), CL(3, 4, 3, 3, dt=f64)),
+    # bfloat16 before sm_80: native CUDA kernels, contiguous, except
+    # depthwise, which stays on cuDNN (GH#237)
+    "conv2d cl bf16 input": _conv(CL(2, 4, 6, 6, dt=bf16), T(3, 4, 3, 3, dt=bf16)),
+    "conv2d cl bf16 transposed": _conv(CL(2, 4, 6, 6, dt=bf16), T(4, 3, 3, 3, dt=bf16), transposed=True, stride=2),
+    "conv2d cl bf16 depthwise": _conv(CL(2, 4, 6, 6, dt=bf16), T(8, 1, 3, 3, dt=bf16), groups=4),
+    "conv2d cl bf16 groups": _conv(CL(2, 4, 6, 6, dt=bf16), T(6, 2, 3, 3, dt=bf16), groups=2),
+    "conv3d cl bf16": _conv(CL(2, 4, 5, 5, 5, dt=bf16), T(3, 4, 3, 3, 3, dt=bf16)),
+    "conv_bw cl bf16": _conv_bw(T(2, 3, 6, 6, dt=bf16), CL(2, 4, 6, 6, dt=bf16), T(3, 4, 3, 3, dt=bf16)),
+    "conv_bw cl bf16 transposed": _conv_bw(T(2, 3, 6, 6, dt=bf16), CL(2, 4, 6, 6, dt=bf16), T(4, 3, 3, 3, dt=bf16),
+                                           transposed=True),
     "conv2d cl transposed": _conv(CL(2, 4, 6, 6), T(4, 3, 3, 3), transposed=True, stride=2),
     "conv2d cl groups": _conv(CL(2, 4, 6, 6), T(8, 1, 3, 3), groups=4),
     "conv2d cl one channel": _conv(CL(2, 1, 6, 6), CL(3, 1, 3, 3)),
@@ -277,6 +288,9 @@ def _split(args):
 # because an input is not contiguous (cost.relayouts). PyTorch runs float16
 # 3-D convolutions through mkldnn, channels-last, only on CPUs with native
 # float16 (AVX512-FP16, AMX), as some CI runners have.
+# On a T4 cuDNN fails these with "unable to find an engine" (GH#237).
+PRE_SM80_REFUSED = {"conv2d cl bf16 depthwise"}
+
 OTHER_PATH = {
     "conv3d cl f16": lambda dev: dev == "cpu" and torch.ops.mkldnn._is_mkldnn_fp16_supported(),
 }
@@ -288,11 +302,14 @@ def test_fixup_matches_kernel(case, dev):
     op, args, *devs = CASES[case]
     if devs and dev not in devs[0]:
         pytest.skip(f"{dev} kernels refuse these arguments")
+    if dev == "cuda" and case in PRE_SM80_REFUSED and torch.cuda.get_device_capability()[0] < 8:
+        pytest.skip("cuDNN has no engine for it before sm_80 (PyTorch fails the same way)")
     pos, kw = _split([_on(v, dev) for v in args])
     want = [(t.dtype, tuple(t.shape), _layout(t)) for t in _flat(op(*pos, **kw))]
     pos, kw = _split([_on(v, "meta") for v in args])
     a = {x.name: None for x in op._schema.arguments} | dict(zip((x.name for x in op._schema.arguments), pos)) | kw
-    got = _flat(outmeta.fixup(f"aten.{op.__name__}", op(*pos, **kw), a, dev == "cuda"))
+    cap = torch.cuda.get_device_capability() if dev == "cuda" else None
+    got = _flat(outmeta.fixup(f"aten.{op.__name__}", op(*pos, **kw), a, cap))
     assert all(t.device.type == "meta" for t in got)
     got = [(t.dtype, tuple(t.shape), _layout(t)) for t in got]
     if got != want and case in OTHER_PATH and OTHER_PATH[case](dev):
@@ -302,10 +319,65 @@ def test_fixup_matches_kernel(case, dev):
     assert got == want
 
 
+@pytest.mark.parametrize("cap", [(7, 5), (8, 0)])
+@pytest.mark.parametrize("case", ["conv2d cl bf16", "conv2d cl bf16 depthwise", "conv3d cl bf16", "conv_bw cl bf16"])
+def test_bf16_conv_layout_follows_capability(case, cap):
+    # GH#237: a T4 (sm_75) runs bfloat16 convolutions on native CUDA kernels,
+    # which write contiguous outputs; depthwise ones stay on cuDNN. The T4
+    # itself checks this against the kernels in test_fixup_matches_kernel.
+    op, args, *_ = CASES[case]
+    pos, kw = _split([_on(v, "meta") for v in args])
+    a = {x.name: None for x in op._schema.arguments} | dict(zip((x.name for x in op._schema.arguments), pos)) | kw
+    out = _flat(outmeta.fixup(f"aten.{op.__name__}", op(*pos, **kw), a, cap))
+    cl = cap >= (8, 0) or "depthwise" in case
+    out = [t for t in out if t.dim() > 3]
+    assert out and [outmeta._smf(t) != torch.contiguous_format for t in out] == [cl] * len(out)
+
+
 def test_other_path_cases_exist():
-    assert set(OTHER_PATH) <= set(CASES)
+    assert set(OTHER_PATH) | PRE_SM80_REFUSED <= set(CASES)
 
 
 def test_every_fixup_has_a_case():
     names = {f"aten.{op.__name__}" for op, *_ in CASES.values()}
     assert set(outmeta.FIXUPS) <= names
+
+
+def _conv_v4(cap, capability_metas, monkeypatch, groups=1):
+    """V4 of permute (NHWC → channels-last NCHW) then a bf16 convolution,
+    on a CUDA session whose GPU has compute capability cap."""
+    import types
+
+    from helpers import INTS, NAME, NONE, B, I, graph, tin, tnode
+    from reflop.connection import default_limits
+    from reflop_worker import meta
+    from reflop_worker._pb import capabilities_pb2 as kpb
+    from reflop_worker._pb import graph_pb2 as gpb
+    from reflop_worker.graph import Builder
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: cap)
+    dev = gpb.Device(kind=gpb.DEVICE_CUDA)
+    limits = default_limits(kpb)
+    sess = types.SimpleNamespace(gdevice=dev)
+    g = graph(sess, [(bf16, (2, 6, 6, 3)), (bf16, (6, 3 // groups, 3, 3))], [
+        ("aten.permute.default", [tin(0), INTS(0, 3, 1, 2)]),
+        ("aten.convolution.default", [tnode(0), tin(1), NONE, INTS(1, 1), INTS(0, 0), INTS(1, 1), B(False),
+                                      INTS(0, 0), I(groups)]),
+    ], [(bf16, (2, 6, 4, 4))])
+    prog = Builder(limits, frozenset(NAME.values()), frozenset(), dev).build(g)
+    meta.infer(prog, limits, capability_metas)
+
+
+# GH#237: a client that predates capability-based metas predicts channels-last
+# for this conv everywhere; on a pre-sm_80 GPU the kernel writes it
+# contiguous, so the worker refuses it rather than let that client read the
+# result at the wrong strides. A depthwise conv or sm_80 and later is the same
+# for both clients.
+def test_old_client_refused_where_its_layout_is_wrong(monkeypatch):
+    from reflop_worker.errors import ReflopError
+
+    with pytest.raises(ReflopError, match="update reflop"):
+        _conv_v4((7, 5), False, monkeypatch)
+    _conv_v4((7, 5), True, monkeypatch)
+    _conv_v4((8, 0), False, monkeypatch)
+    _conv_v4((7, 5), False, monkeypatch, groups=3)  # depthwise

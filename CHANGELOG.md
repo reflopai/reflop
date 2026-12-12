@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- A channels-last bfloat16 convolution runs on a T4 and other GPUs older
+  than sm_80. PyTorch runs it there on its native CUDA kernels, not cuDNN,
+  and these return a contiguous result, but the worker and the client
+  expected channels-last, so the worker refused the kernel's output. Both
+  now take the GPU's compute capability into account (the client reads it
+  from the server). Checked on a Modal T4 (GH#237). Before sm_80, a
+  channels-last bfloat16 depthwise convolution still fails in cuDNN, as it
+  does in plain PyTorch.
+- Protocol: `OpenSession.capability_metas` says the client computes output
+  layouts from the GPU's compute capability. A client that does not set it
+  (0.8.1 and earlier) would expect the wrong layout for those convolutions
+  and read their results at the wrong strides, so on a GPU older than sm_80
+  the server refuses them for that client and asks it to update reflop.
 - `_int_mm` on CUDA is refused in validation unless `self.size(0)` is a
   multiple of 32. cuBLASLt has no int8 kernel for many other shapes, and
   which ones depends on the GPU: a T4, L4 and A100 refused every other

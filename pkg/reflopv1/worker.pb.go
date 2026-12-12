@@ -51,9 +51,12 @@ type WorkerInit struct {
 	// The worker may replay a captured program as a CUDA graph it records
 	// itself from the validated plan, with every per-execute check still run
 	// before each replay (ADR-076). The Owner's cuda_graphs switch.
-	CudaGraphs    bool `protobuf:"varint,12,opt,name=cuda_graphs,json=cudaGraphs,proto3" json:"cuda_graphs,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	CudaGraphs bool `protobuf:"varint,12,opt,name=cuda_graphs,json=cudaGraphs,proto3" json:"cuda_graphs,omitempty"`
+	// OpenSession.capability_metas of the session's client. Unset, the worker
+	// refuses nodes whose output layout depends on the GPU (GH#237).
+	CapabilityMetas bool `protobuf:"varint,13,opt,name=capability_metas,json=capabilityMetas,proto3" json:"capability_metas,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *WorkerInit) Reset() {
@@ -166,6 +169,13 @@ func (x *WorkerInit) GetExecuteFlopsQuota() uint64 {
 func (x *WorkerInit) GetCudaGraphs() bool {
 	if x != nil {
 		return x.CudaGraphs
+	}
+	return false
+}
+
+func (x *WorkerInit) GetCapabilityMetas() bool {
+	if x != nil {
+		return x.CapabilityMetas
 	}
 	return false
 }
@@ -1300,7 +1310,7 @@ var File_reflop_v1_worker_proto protoreflect.FileDescriptor
 
 const file_reflop_v1_worker_proto_rawDesc = "" +
 	"\n" +
-	"\x16reflop/v1/worker.proto\x12\treflop.v1\x1a\x15reflop/v1/graph.proto\x1a\x1creflop/v1/capabilities.proto\x1a\x17reflop/v1/compute.proto\"\x81\x04\n" +
+	"\x16reflop/v1/worker.proto\x12\treflop.v1\x1a\x15reflop/v1/graph.proto\x1a\x1creflop/v1/capabilities.proto\x1a\x17reflop/v1/compute.proto\"\xac\x04\n" +
 	"\n" +
 	"WorkerInit\x12\x1d\n" +
 	"\n" +
@@ -1317,7 +1327,8 @@ const file_reflop_v1_worker_proto_rawDesc = "" +
 	" \x01(\bR\x0erequireSeccomp\x12.\n" +
 	"\x13execute_flops_quota\x18\v \x01(\x04R\x11executeFlopsQuota\x12\x1f\n" +
 	"\vcuda_graphs\x18\f \x01(\bR\n" +
-	"cudaGraphs\"\xc3\x01\n" +
+	"cudaGraphs\x12)\n" +
+	"\x10capability_metas\x18\r \x01(\bR\x0fcapabilityMetas\"\xc3\x01\n" +
 	"\rSandboxReport\x12 \n" +
 	"\fno_new_privs\x18\x01 \x01(\bR\n" +
 	"noNewPrivs\x12\x18\n" +

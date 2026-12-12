@@ -3872,6 +3872,22 @@ gapped layouts, from a protocol-level client, or with `aten.as_strided`
 disabled, is bound as a contiguous copy and runs.) Checking strides costs
 about 60 ns per output.
 
+Amendment (GH#237): on CUDA a rule can depend on the GPU. Before sm_80
+PyTorch runs bfloat16 convolutions on its native CUDA kernels instead of
+cuDNN, and these write contiguous outputs and gradients; depthwise
+channels-last convolutions stay on cuDNN. outmeta.py therefore takes the
+session GPU's compute capability instead of a CUDA flag. The worker reads
+it from its own device, and the client from the server's `DeviceInfo`.
+A client that predates this predicts the sm_80 layout everywhere and, since
+E1 checks only shapes and dtypes, would read a kept result at the wrong
+strides. The client now sets `OpenSession.capability_metas`; reflopd passes
+it to the worker in `WorkerInit`. Without it, V4 refuses a node of a rule
+that reads the capability (`outmeta.BY_CAPABILITY`) when its layout on this
+GPU differs from the sm_80 one, and says to update reflop. libreflop sets
+the flag too: it never predicts layouts. Gating on `Hello.client_version`
+was rejected: it never reaches the worker, and builds from a branch report
+the released version.
+
 ## ADR-089: reflop update installs the signed wheel and moves nothing else
 
 **Context.** Outside a uv project, `reflop update` installed the release's

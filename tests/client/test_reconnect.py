@@ -58,6 +58,7 @@ class FakeServer:
     def __init__(self) -> None:
         self.framers: list[FakeFramer] = []
         self.resumes: list[bytes] = []
+        self.opens: list[cpb.OpenSession] = []
         self.pings: list[FakeFramer] = []
         self.resume_ok = True
         self.lock = threading.Lock()
@@ -75,6 +76,8 @@ class FakeServer:
         body = env.WhichOneof("body")
         r = cpb.Envelope(request_id=env.request_id)
         if body == "open_session":
+            with self.lock:
+                self.opens.append(env.open_session)
             resume = env.open_session.resume_session_id
             if resume:
                 with self.lock:
@@ -213,3 +216,14 @@ def test_nothing_reconnects_after_close(server):
     n = len(server.framers)
     time.sleep(0.2)  # several keepalive periods
     assert len(server.framers) == n == 1 and server.resumes == []
+
+
+# GH#237: the client predicts output layouts from the GPU's compute
+# capability and says so; without it the server refuses the layouts that
+# would differ on an older GPU.
+def test_a_new_session_says_its_metas_follow_the_gpu(server):
+    conn = connect()
+    try:
+        assert [o.capability_metas for o in server.opens] == [True]
+    finally:
+        conn.close()

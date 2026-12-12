@@ -499,7 +499,7 @@ def run_meta(func, args, kwargs):
         return _META_OVERRIDES.get(func, func)(*tree_map(_to_meta, args), **tree_map(_to_meta, kwargs))
 
 
-def device_meta(func, args, kwargs, cuda: bool):
+def device_meta(func, args, kwargs, cuda: tuple[int, int] | None):
     """run_meta, with the output shapes and dtypes that the kernel on the
     session's device returns where they differ from the meta kernel's. The
     worker infers the same (outmeta.py), so later graphs that bind these
@@ -555,7 +555,23 @@ def _sig(x):
     raise TypeError  # unknown: do not cache
 
 
-def meta_cached(func, args, kwargs, cuda: bool = False):
+def _outmeta_device(sess):
+    """The session's device as outmeta.fixup takes it: the GPU's compute
+    capability from the server's DeviceInfo, None on a CPU session. Kept on
+    the session for its current gdevice."""
+    g = sess.gdevice
+    hit = sess.__dict__.get("_rf_outmeta_device")
+    if hit is not None and hit[0] is g:
+        return hit[1]
+    cap = None
+    if g.kind == gpb.DEVICE_CUDA:
+        cap = next(((d.compute_capability_major, d.compute_capability_minor) for d in sess.caps.devices
+                    if d.device.kind == g.kind and d.device.index == g.index), (0, 0))
+    sess._rf_outmeta_device = (g, cap)
+    return cap
+
+
+def meta_cached(func, args, kwargs, cuda: tuple[int, int] | None = None):
     global _UNCACHED_FLAGS
     if _UNCACHED_FLAGS is None:
         _UNCACHED_FLAGS = opset.FLAG_ALLOC | opset.FLAG_RNG
@@ -1280,7 +1296,7 @@ def _functional(sess, func, args, kwargs):
         return _dds(sess, func, args, kwargs)
     if entry[1] & (opset.FLAG_CLIENT | opset.FLAG_BANNED):
         return _fallback(sess, func, args, kwargs)
-    out_meta = meta_cached(func, args, kwargs, sess.gdevice.kind == gpb.DEVICE_CUDA)
+    out_meta = meta_cached(func, args, kwargs, _outmeta_device(sess))
     vals = normalize(func, args, kwargs)
     outs = sess.record_values(name, func, vals, _flat_tensors(out_meta))
     return _wrap_outputs(sess, out_meta, outs)
