@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- V5 sizes cuSOLVER's QR workspace (`linalg_qr`, and `svd` and `pinv`,
+  which factor through it) by the GPU's compute capability (ADR-113,
+  GH#251). The bound had been measured on an RTX 5070 only. On a T4, L4
+  and A100 cuSOLVER takes up to 5.7 times that (640 MiB for a 1025x16384
+  float32 matrix), so a graph that passed V5 could fail with
+  OUT_OF_MEMORY while running; on an H100 and a B200 it took up to 32 MiB
+  more. Those three GPUs (sm_90, sm_100, sm_120) keep a fitted bound,
+  slightly higher than before; every other GPU gets the larger one
+  measured on the T4, L4 and A100.
 - `_scaled_mm` gets `self`, `bias` and the scales as contiguous copies and
   `mat2` as a compact column-major copy (ADR-095). On an L4 and an H100
   the FP8 kernels read a sliced `self` or a sliced or expanded `bias` as

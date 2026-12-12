@@ -322,24 +322,44 @@ def _mats(t):
 _Mi = 1 << 20
 
 
-def _qr_words(m: int, n: int) -> int:
-    """cuSOLVER's geqrf/orgqr workspace in elements for an m x n matrix, as a
-    bound: it is sized by rows (48 Mi elements up to 256 rows, plus 8192 per
-    column past 2048 columns; 20 Mi up to 1024 rows; then about m * n, and
-    48 Mi again past 65536 rows), once per call whatever the batch. A
-    1 x 262144 float32 matrix asks for 8 GiB. Measured, plus a quarter."""
+# GPUs whose QR workspaces were measured to fit _qr_words's smaller bound:
+# H100 (sm_90), B200 (sm_100) and RTX 5070 (sm_120). T4, A100 and L4
+# (sm_75, sm_80, sm_89) take the larger one, and so does any GPU not
+# measured (GH#251).
+_QR_COMPACT = frozenset({(9, 0), (10, 0), (12, 0)})
+
+
+def _capability():
+    """The worker's GPU's compute capability; None without CUDA (V5 run
+    for a CUDA graph in a CPU-only test), which gets the larger bounds."""
+    return torch.cuda.get_device_capability() if torch.cuda.is_available() else None
+
+
+def _qr_words(m: int, n: int, cc) -> int:
+    """cuSOLVER's geqrf/orgqr workspace in elements for an m x n matrix on a
+    GPU of compute capability cc, as a bound, once per call whatever the
+    batch. Measured, plus a quarter. Every GPU measured takes 48 Mi
+    elements up to 256 rows, plus 8192 per column past 2048 columns (a
+    1 x 262144 float32 matrix asks for 8 GiB). On the GPUs in _QR_COMPACT
+    that is all up to 256 rows; above it they take 20 Mi plus about 2 m * n
+    up to 1024 rows, then 20 Mi plus m * n, and 48 Mi again past 65536 rows.
+    The others take the wide-matrix term at every row count, plus m * n:
+    a 257 x 65536 float32 matrix took 2.1 GiB there, 160 MiB on an H100."""
+    wide = 40 * _Mi + 10240 * max(n, 2048)
+    if cc not in _QR_COMPACT:
+        return wide + 5 * m * n // 4
     if m <= 256:
-        return 40 * _Mi + 10240 * max(n, 2048)
+        return wide
     if m <= 1024:
-        return 24 * _Mi + 3 * m * n
-    return 12 * _Mi + m * n + (60 * _Mi if m > 65536 else 0)
+        return 25 * _Mi + 3 * m * n
+    return 25 * _Mi + 5 * m * n // 4 + (35 * _Mi if m > 65536 else 0)
 
 
-def _svd_words(b: int, m: int, n: int) -> int:
+def _svd_words(b: int, m: int, n: int, cc) -> int:
     """An SVD factors a rectangular matrix through its QR first, then runs
     on about five copies of the matrix; very tall or wide ones also take
     about 256 elements per row or column."""
-    return _qr_words(max(m, n), min(m, n)) + 5 * b * m * n + 256 * max(m, n)
+    return _qr_words(max(m, n), min(m, n), cc) + 5 * b * m * n + 256 * max(m, n)
 
 
 def _eigh_bytes(t) -> int:
@@ -355,8 +375,9 @@ def _linalg_workspace(kind):
     and the cuBLAS workspace (CUBLAS): cuSOLVER's workspaces and the
     kernel's own temporaries, which V5 counted as nothing. Measured for
     float32 to complex128, unbatched sizes 1 to 262144 a side, batches of 2
-    to 1024 and every mode, on an RTX 5070 (torch 2.15); each bound covers
-    every measurement with a margin, and 1 MiB covers the small temporaries
+    to 1024 and every mode, on an RTX 5070 (torch 2.15), and QR again on a
+    T4, L4, A100, H100 and B200 (GH#251); each bound covers every
+    measurement with a margin, and 1 MiB covers the small temporaries
     of the rest. The CPU kernels' LAPACK workspaces are host memory, which
     the RAM rail watches, and are not counted."""
     def ws(node, ins, outs, device_type) -> int:
@@ -366,13 +387,14 @@ def _linalg_workspace(kind):
         a = ts[0]
         b, m, n, el = _mats(a) if a.dim() >= 2 else (1, 1, 1, a.element_size())
         size = _bytes(a)
+        cc = _capability()
         if kind == "qr":
-            w = el * _qr_words(m, n)
+            w = el * _qr_words(m, n, cc)
         elif kind == "svd":
-            w = el * _svd_words(b, m, n)
+            w = el * _svd_words(b, m, n, cc)
         elif kind == "pinv":
             hermitian = len(node.args) > 3 and node.args[3] is True
-            w = _eigh_bytes(a) + 4 * size if hermitian else el * (_svd_words(b, m, n) + 4 * b * m * n)
+            w = _eigh_bytes(a) + 4 * size if hermitian else el * (_svd_words(b, m, n, cc) + 4 * b * m * n)
         elif kind == "eigh":
             w = _eigh_bytes(a)
         elif kind == "inv":

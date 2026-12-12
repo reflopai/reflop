@@ -9,7 +9,9 @@ up to 76 times its input. V5 counted none of it, so the device-memory quota
 and the check against the GPU's size let such graphs through, and they
 failed with OUT_OF_MEMORY while running instead. Each case here is one of
 the worst measured for its op (ADR-113); the allocator's peak during the
-execute must stay within V5's estimate.
+execute must stay within V5's estimate. cuSOLVER's QR workspace depends
+on the GPU (GH#251): before sm_90 a wide matrix takes 8192 elements per
+column at any row count.
 """
 
 from __future__ import annotations
@@ -19,8 +21,7 @@ import torch
 from helpers import make_session, tensor_binding
 from parity import Call, _call, encode, graph_of, infer_outputs
 from reflop_worker._pb import compute_pb2 as cpb
-
-pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="no CUDA")
+from reflop_worker.cost import _qr_words
 
 F32, F64, C64, C128 = torch.float32, torch.float64, torch.complex64, torch.complex128
 
@@ -54,6 +55,7 @@ CASES = {
     "qr 4x4 f32": lambda: ("aten.linalg_qr.default", [_r(4, 4, dt=F32), "reduced"]),
     "qr 64x64 c128": lambda: ("aten.linalg_qr.default", [_r(64, 64, dt=C128), "complete"]),
     "qr 1000x1000 f32": lambda: ("aten.linalg_qr.default", [_r(1000, 1000, dt=F32), "r"]),
+    "qr 1025x16384 f32": lambda: ("aten.linalg_qr.default", [_r(1025, 16384, dt=F32), "r"]),
     "qr batched": lambda: ("aten.linalg_qr.default", [_r(128, 64, 64, dt=C128), "reduced"]),
     # grow with the matrices
     "svd no uv": lambda: ("aten._linalg_svd.default", [_r(1024, 1024, dt=C128), False, False, None]),
@@ -89,6 +91,7 @@ def sess():
     return make_session("cuda", max_inline_tensor_bytes=1 << 30, max_frame_bytes=1 << 30)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="no CUDA")
 @pytest.mark.parametrize("case", sorted(CASES))
 def test_v5_counts_what_linalg_allocates(sess, case):
     op, args = CASES[case]()
@@ -109,3 +112,21 @@ def test_v5_counts_what_linalg_allocates(sess, case):
     assert e.WhichOneof("body") == "execute_result", e
     # 4 KiB: the allocator rounds each block up to 512 bytes.
     assert peak <= v5 + 4096, f"{case}: the execute took {peak / 2**20:.1f} MiB, V5 counted {v5 / 2**20:.1f} MiB"
+
+
+# The worst of about 850 QR workspaces measured per GPU (float32, one
+# matrix, bytes above the outputs, sides within linalg_static's 32768): (compute capability, m, n, bytes).
+# T4, L4 and A100 gave the same numbers. The bound before GH#251 had
+# been measured on the RTX 5070 only and was short on every GPU here.
+QR_MEASURED = [
+    ((7, 5), 1025, 16384, 671094272), ((7, 5), 1000, 1000, 201331968), ((7, 5), 2048, 1000, 210111232),
+    ((7, 5), 8192, 1000, 234886400), ((8, 0), 1025, 16384, 671094272), ((8, 9), 1025, 16384, 671094272), ((9, 0), 4096, 1, 83887616), ((9, 0), 4096, 1000, 100862720),
+    ((10, 0), 1025, 1, 83888632), ((10, 0), 2048, 1000, 92670720), ((12, 0), 1025, 16384, 134223360),
+]
+
+
+@pytest.mark.parametrize(("cc", "m", "n", "measured"), QR_MEASURED)
+def test_qr_bound_covers_the_measured_workspaces(cc, m, n, measured):
+    assert 4 * _qr_words(m, n, cc) >= measured
+    # A GPU not measured gets the largest bound.
+    assert _qr_words(m, n, (13, 0)) >= max(_qr_words(m, n, c) for c in ((7, 5), (9, 0), (10, 0), (12, 0)))
