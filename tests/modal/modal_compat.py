@@ -49,6 +49,9 @@ PYTEST_SETS = {
         "test_rewrites", "test_meta_parity", "test_corpus")),
     # make test-cuda's second half: the graph and sequence fuzzers, each case run on CUDA.
     "fuzz": "tests/security/fuzz",
+    # reflop.sdpa only: the kernel rule, the fused kernels and the attention rewrites.
+    "sdpa": " ".join(f"tests/security/corpus/{f}.py" for f in (
+        "test_sdpa_native", "test_sdpa_cuda", "test_sdpa_layouts", "test_rewrites")),
 }
 PYTEST_DIRS = PYTEST_SETS["full"]
 FIT_BUDGET = False

@@ -35,10 +35,11 @@ cannot do it either) or `blocked` (a prerequisite, Modal or the budget). Each
 case also gets a category so the report can tell reFLOP bugs from harness,
 hardware, Modal and budget problems.
 
-Three pytest selections exist: `--pytest-set full` (client, conformance, e2e,
+Four pytest selections exist: `--pytest-set full` (client, conformance, e2e,
 security corpus, in CI's order), `--pytest-set cuda` (conformance, e2e and the
-corpus files that cover the CUDA-only paths) and `--pytest-set fuzz` (the graph
-and sequence fuzzers on CUDA, the second half of `make test-cuda`).
+corpus files that cover the CUDA-only paths), `--pytest-set fuzz` (the graph
+and sequence fuzzers on CUDA, the second half of `make test-cuda`) and
+`--pytest-set sdpa` (the `reflop.sdpa` corpus files only, a few minutes).
 
 `--fuzz-seeds 101,102` runs the fuzzers with other seeds than CI's
 (`REFLOP_FUZZ_SEED`); each seed is a fresh set of random graphs.
