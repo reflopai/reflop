@@ -228,12 +228,22 @@ def fused():
     torch.use_deterministic_algorithms(prev, warn_only=warn)
 
 
+def _fused(dev, dt, shape):
+    """Whether this device runs a fused kernel for the block (a T4 has no
+    efficient bfloat16 build and runs bf16 on math, GH#235)."""
+    q = torch.empty(shape, dtype=dt, device="meta")
+    return natives.kernel(q, q, q, True, dev) != "math"
+
+
 @pytest.mark.parametrize("dev,dt,shape", CASES, ids=str)
 def test_attention_plan(dev, dt, shape):
     s = make_session(dev)
     rw = _prog(s, _attn_graphs(s, dt, shape)).rewrites
     assert rw.raw == {9: frozenset({0}), 15: frozenset({0, 1, 2})}
-    assert rw.keep == {9: 15} and rw.reuse == {15: 9}
+    if _fused(dev, dt, shape):
+        assert rw.keep == {9: 15} and rw.reuse == {15: 9}
+    else:
+        assert not rw.keep and not rw.reuse  # the math path keeps no state
     assert {11, 17, 20, 23} <= rw.elide
 
 
@@ -248,7 +258,7 @@ def test_attention_block_gives_the_values_of_the_plain_path(dev, dt, shape, monk
     s = make_session(dev)
     xs = _attn_inputs(dt, shape)
     got = _execute(s, _attn_graphs(s, dt, shape), xs)
-    assert len(calls) == 1
+    assert len(calls) == (1 if _fused(dev, dt, shape) else 0)
     want = _reference(xs, shape, True, None, dev)
     for w, x_, what in zip(want, got, ("out", "dq", "dk", "dv")):
         assert torch.equal(w, x_), what
@@ -307,6 +317,8 @@ def test_kept_state_of_other_tensors_is_not_used(monkeypatch):
 
 @pytest.mark.parametrize("dev,dt,shape", CASES, ids=str)
 def test_v5_counts_the_kept_state(dev, dt, shape, no_rewrites):
+    if not _fused(dev, dt, shape):
+        pytest.skip("this GPU runs the block on math, which keeps no state")
     s = make_session(dev)
     p = _prog(s, _attn_graphs(s, dt, shape))
     fwd, (bwd, held) = next(iter(p.rewrites.held.items()))
@@ -363,14 +375,14 @@ def test_attention_block_in_a_cuda_graph(monkeypatch):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 @pytest.mark.parametrize("through_clone", [False, True], ids=["donation", "elision-then-donation"])
 def test_kept_state_blocks_donation_and_elision(monkeypatch, through_clone):
-    """The flash forward's output can be contiguous, so `.contiguous()` is
+    """The fused forward's output can be contiguous, so `.contiguous()` is
     the very tensor kept for the backward. A later in-place update of that
     output (buffer donation, ADR-120) must not write the kept state: the
     kept reference counts on the storage like any other holder."""
     monkeypatch.setattr(execute, "DONATE_MIN_BYTES", 0)
     s = make_session("cuda")
-    dt, (b, h, l_, e) = torch.bfloat16, (2, 4, 64, 32)
-    shp = (b, h, l_, e)
+    b, h, l_, e = shp = (2, 4, 64, 32)
+    dt = torch.bfloat16 if _fused("cuda", torch.bfloat16, shp) else torch.float16  # a T4 has no fused bf16
     n = 3 if through_clone else 2  # the backward node
     g = graph(s, [(dt, shp)] * 5,
               [(FWD, [tin(0), tin(1), tin(2), B(True), NONE])]
@@ -384,7 +396,7 @@ def test_kept_state_blocks_donation_and_elision(monkeypatch, through_clone):
     q, k, v, go, x = (torch.randn(*shp, generator=gen).to(dt) for _ in range(5))
     got = _execute(s, g, [q, k, v, go, x])
     cq, ck, cv, cgo = (t.cuda() for t in (q, k, v, go))
-    assert natives.kernel(cq, ck, cv, True, "cuda") == "flash"
+    assert natives.kernel(cq, ck, cv, True, "cuda") != "math"
     out = natives.sdpa(cq, ck, cv, True)
     want = [(out + x.cuda()).cpu(), *(t.cpu() for t in natives.sdpa_backward(cgo, cq, ck, cv, True))]
     for w, y, what in zip(want, got, ("out + x", "dq", "dk", "dv")):

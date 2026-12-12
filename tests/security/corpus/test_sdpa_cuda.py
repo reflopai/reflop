@@ -68,7 +68,9 @@ def test_kernel_rule_agrees_with_pytorch(fused, dt, causal, shape):
         assert can_use_efficient_attention(p, False)
     else:
         e, ev = shape[2], shape[3]
-        assert e % 8 or ev % 8 or max(e, ev) > 256
+        assert e % 8 or ev % 8 or max(e, ev) > 256 or not can_use_efficient_attention(p, False)
+        if dt not in fused.CUDA_FUSED["efficient"]:
+            assert not can_use_efficient_attention(p, False)  # no such build on this GPU (T4 bf16, GH#235)
 
 
 def _ref(q, k, v, g, causal, scale):
@@ -87,7 +89,8 @@ def _ref(q, k, v, g, causal, scale):
 def test_fused_results_match_math(fused, dt, causal, scale, shape):
     q, k, v, g = _qkv(dt, *shape)
     kind = fused.kernel(q, k, v, causal, "cuda")
-    assert kind in ("flash", "efficient")
+    # A GPU without an efficient bfloat16 build (T4, GH#235) runs bf16 on math.
+    assert kind in (("flash", "efficient") if dt in fused.CUDA_FUSED["efficient"] else ("math",))
     got = (fused.sdpa(q, k, v, causal, scale), *fused.sdpa_backward(g, q, k, v, causal, scale))
     for x, w, what in zip(got, _ref(q, k, v, g, causal, scale), ("out", "dq", "dk", "dv")):
         assert x.dtype == dt and x.shape == w.shape and x.is_contiguous(), what

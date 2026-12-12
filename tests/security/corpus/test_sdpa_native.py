@@ -96,6 +96,17 @@ def test_cpu_flash_left_out_where_it_fails(nondeterministic, shape):
 
 
 @pytest.mark.parametrize("causal", [False, True])
+def test_cuda_rule_takes_efficient_only_for_probed_dtypes(nondeterministic, monkeypatch, causal):
+    """A T4 (sm_75) has the efficient kernel for float32 and float16 but not
+    bfloat16, and no flash: bfloat16 takes math there, not a kernel that
+    fails with "cutlassF: no kernel found to launch" (GH#235)."""
+    monkeypatch.setattr(natives, "CUDA_FUSED", {"flash": False, "efficient": frozenset({torch.float32, torch.float16})})
+    for dt, want in ((torch.float32, "efficient"), (torch.float16, "efficient"), (torch.bfloat16, "math")):
+        q, k, v = (torch.empty(2, 3, 16, 64, dtype=dt, device="meta") for _ in range(3))
+        assert natives.kernel(q, k, v, causal, "cuda") == want, dt
+
+
+@pytest.mark.parametrize("causal", [False, True])
 @pytest.mark.parametrize("scale", [-0.7, 0.0, 1e-30])
 def test_cpu_flash_takes_any_scale(nondeterministic, causal, scale):
     """The kernel does not depend on the runtime scale (V5 sized it before

@@ -2756,7 +2756,9 @@ drop the stage if GPU steps stay slower.
   when the head dims match, batch and heads are at most 65535 (flash puts
   them in CUDA grid dims y and z: "invalid argument" at 65536) and, with
   `is_causal`, L == S (flash aligns its causal mask bottom-right when
-  L != S); efficient otherwise. Anything else takes the math path. The rule
+  L != S); efficient otherwise, for the dtypes the GPU has an efficient
+  build for (before sm_80, a T4 for example, PyTorch has none for
+  bfloat16: GH#235). Anything else takes the math path. The rule
   reads shapes, dtypes, `is_causal` (always a constant), the device and the
   session's numerics only, so V4/V5 decide the same kernel the run does.
   A test checks it against PyTorch's `can_use_flash_attention` /
@@ -2775,8 +2777,8 @@ drop the stage if GPU steps stay slower.
   measured peak.
 - Owner switch: the Tier 2 capability `fused_attention` (on by default).
   The worker reports it when PyTorch's checks accept flash or efficient on
-  its GPU (probed on tiny tensors at start), and enables the two ops on a
-  CUDA device only with it; reflopd drops them from a GPU slot's enabled
+  its GPU (probed on tiny tensors at start, efficient once per dtype), and
+  enables the two ops on a CUDA device only with it; reflopd drops them from a GPU slot's enabled
   ops when the Owner turns it off (`filterOps`). CPU sessions keep the ops.
 - Client (replaces ADR-070's rule of always recording the op where it
   fits; the captured half was replaced in turn by ADR-072's measured

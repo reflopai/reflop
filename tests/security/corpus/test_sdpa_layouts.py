@@ -124,7 +124,8 @@ def test_every_layout_gives_the_contiguous_result(fused, dt, shape, causal):
         others = _fresh([x * 0.5, x.flip(-1), x * -0.25])
         for g, q, k, v in ((others[2], x, others[0], others[1]), (x, x, x, x)):
             kind = fused.kernel(q, k, v, causal, "cuda")
-            assert kind in ("flash", "efficient"), (name, kind)
+            # A GPU without an efficient bfloat16 build (T4, GH#235) runs bf16 on math.
+            assert kind in (("flash", "efficient") if dt in fused.CUDA_FUSED["efficient"] else ("math",)), (name, kind)
             fq, fk, fv, fg = _fresh([q, k, v, g])
             want = (fused.sdpa(fq, fk, fv, causal), *fused.sdpa_backward(fg, fq, fk, fv, causal))
             got = (fused.sdpa(q, k, v, causal), *fused.sdpa_backward(g, q, k, v, causal))
