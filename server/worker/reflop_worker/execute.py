@@ -963,6 +963,7 @@ class Executor:
                            node.index in rw.keep)
                 plans.append((FULL, node, fn, native, ptmpl, ktmpl, tuple(dyn), tuple(outs), check,
                               uninit, free, pre, post, wplan, ranged, don, att))
+        _batch_precopies(prog, plans, donors)
         prog._donors = tuple(sorted(donors))
         prog._direct, prog._viewed = _input_reads(prog)
         prog._compiled = (plans, nslots, [slot(r) for r in prog.outputs])
@@ -1110,6 +1111,7 @@ class Executor:
         cuda = dev.type == "cuda"
         node = None
         Tensor = torch.Tensor
+        ready = None  # writes.precopy's copies
         if held is None:
             held = {}
         try:
@@ -1212,7 +1214,12 @@ class Executor:
                         validators.check_runtime(node, pos, kw)
                     if pre is not None:
                         pre(node, pos, kw, cuda)
-                    wr = writes.copy_written(wplan, pos, kw) if wplan is not None else None
+                    if wplan is not None:
+                        if wplan[2]:
+                            ready = writes.precopy(wplan[2], env, ready)
+                        wr = writes.copy_written(wplan, pos, kw, ready)
+                    else:
+                        wr = None
                     if don is not None and donate is not None:
                         out = flat = t = r = None  # the previous node's (see the simple path)
                     if don is not None and donate is not None and _donate(don, env, donate, moved):
@@ -1318,6 +1325,36 @@ class Executor:
         res.flops = prog.flops
         res.peak_memory_bytes = prog.peak_bytes
         return res
+
+
+def _batch_precopies(prog: Program, plans: list, donors: set) -> None:
+    """Give the first batch norm node of each run of plans without a runtime
+    check the graph inputs whose running statistics the run's batch norm
+    nodes write (writes.precopied, GH#209). A runtime check ends a run: a
+    recorded program is cut only there (cudagraphs.groups), so a run never
+    spans two graphs. An input some node may donate is copied at its node."""
+    pre = writes.precopied(prog)
+    if not pre:
+        return
+    lead, run = None, []
+
+    def close():
+        if lead is not None:
+            p = plans[lead]
+            plans[lead] = p[:13] + ((p[13][0], p[13][1], tuple(run)),) + p[14:]
+
+    for k, p in enumerate(plans):
+        if p[0] != FULL:
+            continue
+        if p[8]:
+            close()
+            lead, run = None, []
+        ins = [i for i in pre.get(p[1].index, ()) if i not in donors]
+        if ins:
+            if lead is None:
+                lead = k
+            run.extend(ins)
+    close()
 
 
 def _donate(don, env: list, donate: frozenset, moved: dict) -> bool:

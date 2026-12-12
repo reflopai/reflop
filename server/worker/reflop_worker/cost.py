@@ -607,7 +607,13 @@ def analyze(prog: Program, input_bytes: int = 0) -> None:
     metas = prog.metas
     device_type = "cuda" if prog.device.kind == gpb.DEVICE_CUDA else "cpu"
     flops = 0
-    live = input_bytes
+    # Batch norm running statistics may be copied together at the first
+    # batch norm node of a run (writes.precopied, GH#209): charged from the
+    # start, and not again at their node.
+    from . import writes
+
+    pre = writes.precopied(prog)
+    live = input_bytes + sum(_bytes(metas[Ref(-1, i)]) for ins in pre.values() for i in ins)
     peak = live
     # Bytes for every node output; views alias their input, and keep it
     # alive as long as they live.
@@ -638,7 +644,7 @@ def analyze(prog: Program, input_bytes: int = 0) -> None:
             live += b
         # Copies of the tensors the kernel writes (writes.py) live until the
         # execute commits.
-        live += written_bytes(node, metas)
+        live += written_bytes(node, metas, pre.get(node.index, ()))
         w = WORKSPACE.get(node.op.name)
         ws = w(node, ins, outs, device_type) if w else 0
         if not is_view and node.op.name not in COPIES_IN_WORKSPACE:
@@ -674,9 +680,10 @@ def analyze(prog: Program, input_bytes: int = 0) -> None:
     prog.peak_bytes = max(peak, live + prog.view_output_bytes)
 
 
-def written_bytes(node, metas) -> int:
+def written_bytes(node, metas, precopied: tuple = ()) -> int:
     """Bytes of the copies writes.copy_written makes for this node: every
-    tensor argument the kernel may write, unless a literal false gates it."""
+    tensor argument the kernel may write, unless a literal false gates it,
+    but for the graph inputs in precopied (charged from the start)."""
     from . import writes
 
     w = writes.written(node.op.id)
@@ -689,7 +696,7 @@ def written_bytes(node, metas) -> int:
     for i in targets:
         a = node.args[i]
         for b in (a if isinstance(a, list) else [a]):
-            if isinstance(b, Ref) and b not in seen:
+            if isinstance(b, Ref) and b not in seen and not (b.node < 0 and b.index in precopied):
                 seen.add(b)
                 n += _bytes(metas[b])
     return n
