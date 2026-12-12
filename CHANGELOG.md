@@ -25,7 +25,9 @@
   census in `spikes/` used by `tests/e2e/test_models.py` now removes its
   hooks on the client after each run; left in place, they made
   `tests/client/test_sync_trace.py` fail when it ran later in the same
-  process (GH#239).
+  process (GH#239). `test_outmeta.py` accepts a contiguous bfloat16 3-D convolution
+  output on CPUs without oneDNN bfloat16 support, as some CI runners are:
+  the worker copies it into channels-last, as it does for float16.
 - A channels-last bfloat16 convolution runs on a T4 and other GPUs older
   than sm_80. PyTorch runs it there on its native CUDA kernels, not cuDNN,
   and these return a contiguous result, but the worker and the client
