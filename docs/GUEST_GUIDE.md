@@ -1177,8 +1177,9 @@ decomposition as before.
 On a GPU the server runs PyTorch's fused kernels, flash attention for float16
 and bfloat16 and memory-efficient attention for float32, as native PyTorch
 does, when the head dims (of query and value) are multiples of 8 and at most
-256; otherwise PyTorch's math. On a server CPU session it uses PyTorch's CPU
-flash attention kernel. The Owner can turn the GPU kernels off
+256; otherwise PyTorch's math. A GPU older than sm_80 (a T4, for example) has
+no fused kernel for bfloat16, so bfloat16 runs on math there. On a server CPU
+session it uses PyTorch's CPU flash attention kernel. The Owner can turn the GPU kernels off
 (`fused_attention`).
 
 Eager calls always use the one operation. Inside `reflop.capture`, reFLOP

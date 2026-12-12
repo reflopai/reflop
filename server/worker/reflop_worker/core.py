@@ -72,7 +72,8 @@ def detect_capabilities(device: torch.device, allowed: set[str] | None) -> list[
 def probe_fused_attention(device: torch.device) -> dict:
     """Whether PyTorch's own checks let this GPU run the flash and efficient
     attention kernels for reflop.sdpa (ADR-071), on tiny worker-made tensors
-    before any Guest input. Flash needs float16 and bfloat16."""
+    before any Guest input. Flash needs float16 and bfloat16. Efficient is
+    probed per dtype: before sm_80 it has no bfloat16 build (GH#235)."""
     from torch.backends.cuda import SDPAParams, can_use_efficient_attention, can_use_flash_attention
 
     def ok(fn, dt):
@@ -80,7 +81,8 @@ def probe_fused_attention(device: torch.device) -> dict:
         return bool(fn(SDPAParams(t, t, t, None, 0.0, False, False), False))
 
     return {"flash": ok(can_use_flash_attention, torch.float16) and ok(can_use_flash_attention, torch.bfloat16),
-            "efficient": ok(can_use_efficient_attention, torch.float32)}
+            "efficient": frozenset(dt for dt in (torch.float32, torch.float16, torch.bfloat16)
+                                   if ok(can_use_efficient_attention, dt))}
 
 
 _COMPOSITE_KEYS = None

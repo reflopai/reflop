@@ -141,7 +141,8 @@ def amp_update_scale(scale, growth_tracker, found_inf, growth_factor, backoff_fa
 _LOW = (torch.float16, torch.bfloat16)
 FUSED_OPS = ("reflop.sdpa.default", "reflop.sdpa_backward.default")
 # What PyTorch's own checks allow on this worker's GPU (core.detect_capabilities
-# probes it once, before any Guest input): {"flash": bool, "efficient": bool}.
+# probes it once, before any Guest input): {"flash": bool, "efficient":
+# frozenset of the dtypes the efficient kernel takes}.
 CUDA_FUSED: dict = {}
 # The CUDA allowlist (ADR-071): head dims a multiple of 8 and at most 256.
 MAX_HEAD_DIM = 256
@@ -177,7 +178,7 @@ def kernel(q, k, v, is_causal, device_type: str) -> str:
     if (CUDA_FUSED.get("flash") and q.dtype in _LOW and e == ev and b <= 65535 and h <= 65535
             and (not is_causal or q.shape[-2] == k.shape[-2])):
         return "flash"
-    return "efficient" if CUDA_FUSED.get("efficient") else "math"
+    return "efficient" if q.dtype in CUDA_FUSED.get("efficient", ()) else "math"
 
 
 def _positive_scale(q, scale):

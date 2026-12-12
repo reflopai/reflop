@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `reflop.sdpa` in bfloat16 runs on a T4 and other GPUs older than sm_80.
+  PyTorch has no memory-efficient attention kernel for bfloat16 there, but
+  the worker checked that kernel with float32 only and then used it for
+  every dtype, so a bfloat16 call failed with "cutlassF: no kernel found to
+  launch". The worker now checks each dtype once at start, and bfloat16
+  takes the math path on these GPUs. Checked on a Modal T4 (GH#235).
 - `_embedding_bag_dense_backward` gets a contiguous copy of `offset2bag`
   (ADR-095). Called directly with `offset2bag` as an expanded view, the
   CUDA kernel in sum and mean mode read past the view and took what
