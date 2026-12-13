@@ -12,7 +12,7 @@ Actions supplies the events, so the App can keep webhooks disabled.
 | Contribution gate | Closes external PRs targeting `main` that lack an open issue in this repository and explains how to fix the link. GitHub must recognize the link through a closing keyword or the Development sidebar. A separate job converts linked PRs that open as ready to drafts. Contributors can mark their PRs ready later. |
 | Security watchdog | Labels PRs from any author, including bots and maintainers, when a changed path matches [CODEOWNERS](../.github/CODEOWNERS). It checks both sides of renames and adds the `security review` label if GitHub returns an incomplete file list. GitHub requests code owner review when a PR is ready. The required review rule in Settings enforces approval. |
 | Duplicate detector | Ranks earlier issues and PRs, including closed ones, by weighted title and body terms with project-specific synonyms. It checks the newest 300 repository entries and links up to three matches in one editable comment. A maintainer decides whether the items are duplicates. |
-| CodeRabbit trigger | Adds the `coderabbit: ci approved` label when GitHub starts the PR's CI workflow. The bot checks that the CI run matches the current PR head before applying the label. The label starts a hosted review, including on a draft PR. |
+| CodeRabbit trigger | Adds the `coderabbit: ci approved` label when GitHub starts the PR's CI workflow. The bot checks that the CI run matches the current PR head before applying the label. The label starts a hosted review, including on a draft PR. One editable comment names the approved commit, such as "GitHub started CI for `ff7c0a7`", and holds its full SHA in a hidden line. |
 
 The bot checks live repository permissions. Human authors with write,
 maintain, or admin access are exempt from the external contribution rules.
@@ -76,7 +76,9 @@ explicit bypasses administered there. The command code is in
 4. In CodeRabbit's repository review settings, set **Configuration source**
    to **Default branch** so existing fork PRs use the merged
    [configuration](../.coderabbit.yaml) too. That file disables opening and
-   push reviews and enables reviews requested by the CI approval label.
+   push reviews and enables reviews requested by the CI approval label. It
+   also turns off CodeRabbit's review status messages, such as the notice
+   that a review was skipped.
    See [CodeRabbit's configuration branch settings](https://docs.coderabbit.ai/configuration/branch).
 
 After deployment, open a ready fork PR linked to an open issue. Confirm that

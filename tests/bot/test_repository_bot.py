@@ -415,32 +415,70 @@ class RepositoryBotTests(unittest.TestCase):
         pr["labels"] = [{"name": label}]
         api = self.api(pr)
         api.is_bot_comment.return_value = True
-        for head in ("approved", "old"):
-            with self.subTest(recorded_head=head):
+        recorded = {
+            "approved, old format": "<!-- CI head approved -->",
+            "approved, new format": review.approval_message("approved"),
+            "old head, old format": "<!-- CI head old -->",
+            "old head, new format": review.approval_message("old"),
+        }
+        for name, message in recorded.items():
+            with self.subTest(recorded=name):
                 api.reset_mock()
-                comment = {"body": f"{review.REVIEW_MARKER}\n<!-- CI head {head} -->", "user": BOT}
+                comment = {"body": f"{review.REVIEW_MARKER}\n{message}", "user": BOT}
                 api.pages.side_effect = lambda path, comment=comment, **params: iter([pr] if path == "/pulls" else [comment])
+                approved = name.startswith("approved")
                 # GitHub returns the new label set after the bot removes an old approval.
                 api.repo.side_effect = None
-                api.repo.return_value = pr if head == "approved" else pr | {"labels": []}
+                api.repo.return_value = pr if approved else pr | {"labels": []}
                 review.after_ci_starts(api, run, CONFIG)
-                if head == "approved":
-                    api.reconcile_comment.assert_not_called()
+                # The comment is rewritten in the current format; GitHub skips an unchanged body.
+                api.reconcile_comment.assert_called_once_with(
+                    9, [comment], "coderabbit-ci", review.approval_message("approved"))
+                if approved:
                     api.update_labels.assert_not_called()
                 else:
-                    api.reconcile_comment.assert_called_once_with(9, [comment], "coderabbit-ci", "<!-- CI head approved -->")
                     self.assertEqual(api.update_labels.call_args_list, [
                         call(9, {label}, set(), CONFIG["new_labels"], managed={label}),
                         call(9, set(), {label}, CONFIG["new_labels"]),
                     ])
 
+    def test_ci_approval_comment_shows_the_head_and_records_the_full_sha(self):
+        sha = "ff7c0a7" + "0123456789abcdef0123456789abcdef0"
+        self.assertEqual(review.approval_message(sha), f"GitHub started CI for `ff7c0a7`.\n<!-- CI head {sha} -->")
+
+    def test_ci_approval_accepts_both_formats_from_the_bot_only(self):
+        api = GitHub(REPO, "test-only-token", "reflop")
+        sha = "ff7c0a7" + "0123456789abcdef0123456789abcdef0"
+        old = f"{review.REVIEW_MARKER}\n<!-- CI head {sha} -->"
+        new = f"{review.REVIEW_MARKER}\n{review.approval_message(sha)}"
+        for body in (old, new):
+            with self.subTest(body=body):
+                self.assertTrue(review.approved_for(api, [{"body": body, "user": BOT}], sha))
+                self.assertFalse(review.approved_for(api, [{"body": body, "user": CONTRIBUTOR}], sha))
+                self.assertFalse(review.approved_for(api, [{"body": body, "user": BOT}], "1" * 40))
+                self.assertFalse(review.approved_for(api, [{"body": body, "user": BOT}], sha[:7]))
+
+    def test_ci_start_rewrites_an_old_format_approval_in_place(self):
+        api = GitHub(REPO, "test-only-token", "reflop")
+        sha = "ff7c0a7" + "0123456789abcdef0123456789abcdef0"
+        old = {"id": 3, "body": f"{review.REVIEW_MARKER}\n<!-- CI head {sha} -->", "user": BOT}
+        new_body = f"{review.REVIEW_MARKER}\n{review.approval_message(sha)}"
+        with patch.object(api, "repo") as repo:
+            api.reconcile_comment(9, [old], "coderabbit-ci", review.approval_message(sha))
+            repo.assert_called_once_with("PATCH", "/issues/comments/3", {"body": new_body})
+            repo.reset_mock()
+            api.reconcile_comment(9, [old | {"body": new_body}], "coderabbit-ci", review.approval_message(sha))
+            repo.assert_not_called()
+
     def test_push_cleanup_keeps_a_coderabbit_label_for_the_approved_head(self):
         label = CONFIG["coderabbit_label"]
         pr, run = self.ci_approval()
         pr["labels"] = [{"name": label}]
-        for approved in (run["head_sha"], "old"):
-            with self.subTest(approved=approved):
-                comment = {"body": f"{review.REVIEW_MARKER}\n<!-- CI head {approved} -->", "user": BOT}
+        cases = [(approved, message) for approved in (run["head_sha"], "old")
+                 for message in (f"<!-- CI head {approved} -->", review.approval_message(approved))]
+        for approved, message in cases:
+            with self.subTest(approved=approved, message=message):
+                comment = {"body": f"{review.REVIEW_MARKER}\n{message}", "user": BOT}
                 api = self.api(pr, comments=[comment])
                 api.is_bot_comment.return_value = True
                 review.process(api, "pull_request_target", event("synchronize", pr=pr), CONFIG)

@@ -14,12 +14,13 @@ def process(api, event_name, event, config):
 
 
 def approval_message(sha):
-    return f"<!-- CI head {sha} -->"
+    return f"GitHub started CI for `{sha[:7]}`.\n<!-- CI head {sha} -->"
 
 
 def approved_for(api, comments, sha):
-    body = f"{REVIEW_MARKER}\n{approval_message(sha)}"
-    return any(api.is_bot_comment(comment) and comment.get("body") == body for comment in comments)
+    # Comments written before the visible line was added hold only the hidden head.
+    bodies = {f"{REVIEW_MARKER}\n{message}" for message in (approval_message(sha), f"<!-- CI head {sha} -->")}
+    return any(api.is_bot_comment(comment) and comment.get("body") in bodies for comment in comments)
 
 
 def clear_stale_approval(api, pull, comments, config):
@@ -86,7 +87,8 @@ def after_ci_starts(api, run, config):
         label = config["coderabbit_label"]
         if not labeled_head:
             clear_stale_approval(api, pull, comments, config)
-            api.reconcile_comment(number, comments, "coderabbit-ci", approval_message(run["head_sha"]))
+        # Also rewrites an approval for this head that still uses the old format.
+        api.reconcile_comment(number, comments, "coderabbit-ci", approval_message(run["head_sha"]))
 
         # The author may have pushed since CI started or while recording the
         # approval. Only send the label when the approved head is still current.
