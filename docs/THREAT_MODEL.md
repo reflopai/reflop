@@ -104,7 +104,10 @@ The credentialed Python step imports the standard library and the code-owned
 bot package directly.
 It uses a repository-scoped App token for issue and PR operations and
 checks live repository permissions before accepting maintainer commands.
-GitHub's branch ruleset enforces code owner approval for sensitive paths.
+Only the draft-conversion job receives a GitHub job token with contents
+write access. This job runs inline commands without a checkout or the
+App key. The branch ruleset enforces code owner approval for sensitive
+paths when enabled.
 PR builds run in the separate CI workflow. The bot checks GitHub's CI start
 event and the current PR head before it applies the CodeRabbit review label.
 
