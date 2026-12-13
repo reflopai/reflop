@@ -92,7 +92,7 @@ jobs:
       contents: write # GitHub requires this for the GraphQL draft mutation.
       pull-requests: write
     steps:
-      - name: Convert an eligible PR to draft
+      - name: Convert an eligible unlinked PR to draft
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -122,10 +122,16 @@ jobs:
                   timelineItems(first: 1, itemTypes: [CONVERT_TO_DRAFT_EVENT, READY_FOR_REVIEW_EVENT]) {
                     nodes { __typename }
                   }
+                  closingIssuesReferences(first: 50) {
+                    nodes { state repository { nameWithOwner } }
+                  }
                 }
               }
             }' --jq '.data.repository.pullRequest
               | .state == "OPEN" and .baseRefName == "main" and .isDraft == false
-                and (.timelineItems.nodes | length == 0)')
+                and (.timelineItems.nodes | length == 0)
+                and ([.closingIssuesReferences.nodes[]
+                      | select(.state == "OPEN" and (.repository.nameWithOwner | ascii_downcase) == "reflopai/reflop")]
+                     | length == 0)')
           [[ "$eligible" == true ]] || exit 0
           gh pr ready "$DRAFT_PR" --undo --repo reflopai/reflop

@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 LINK_NOTICE = (
-    "Is there an issue for this pull request? If there is, link it through the Development sidebar "
-    "or with a closing keyword such as `Closes #123` in the description, replacing `123` with the "
-    "issue number. If there isn't, please open an issue first so maintainers can discuss the change. "
-    "This comment goes away on your next push or description edit after the link is in place. "
-    "See the [contribution guide](https://github.com/reflopai/reflop/blob/main/CONTRIBUTING.md#pull-requests)."
+    "🔗 **If there is an issue for this pull request**, please link it through the Development sidebar "
+    "or with a keyword such as `Closes #N`.\n\n"
+    "📝 **If there isn't one**, please open an issue first so maintainers can discuss the change.\n\n"
+    "✅ This pull request stays a draft until then. Once the issue is linked, click **Ready for review** "
+    "at the bottom of the pull request.\n\n"
+    "ℹ️ This comment goes away on your next push or description edit once the issue is linked. See the "
+    "[contribution guide](https://github.com/reflopai/reflop/blob/main/CONTRIBUTING.md#pull-requests)."
 )
 
 
@@ -28,6 +30,7 @@ def enforce(api, pull, comments, saw_draft) -> tuple[bool, bool]:
     """Post or clear the issue-link notice.
 
     Return whether the PR is still open on the same base, and whether to request draft conversion.
+    Only an unlinked PR is drafted; a linked PR keeps the state its author chose.
     """
     number = pull["number"]
     current, linked = check(api, number)
@@ -35,4 +38,4 @@ def enforce(api, pull, comments, saw_draft) -> tuple[bool, bool]:
         return False, False
     # The bot never closes a PR over a missing link; it only asks for one.
     api.reconcile_comment(number, comments, "gate", None if linked else LINK_NOTICE)
-    return True, needs_draft(current, saw_draft)
+    return True, not linked and needs_draft(current, saw_draft)

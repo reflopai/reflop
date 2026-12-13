@@ -9,7 +9,7 @@ Actions supplies the events, so the App can keep webhooks disabled.
 | Feature | Behavior |
 |---|---|
 | Auto-labeler | Adds component labels to external PRs from their changed paths, plus `documentation` when every changed file is documentation and `dependencies` when a dependency file changes. It ignores titles and descriptions, and it does not label issues. An existing type label takes precedence. Suggested labels are additive, so maintainers can keep their own labels. |
-| Contribution gate | Comments on external PRs targeting `main` that lack an open issue in this repository. The comment asks whether an issue exists, explains how to link it, and asks the contributor to open one first if there is none. The bot never closes the PR, and it removes the comment once GitHub recognizes a link through a closing keyword or the Development sidebar. A separate job converts external PRs that open as ready to drafts. Contributors can mark their PRs ready later. |
+| Contribution gate | Comments on external PRs targeting `main` that lack an open issue in this repository. The comment asks whether an issue exists, explains how to link it, and asks the contributor to open one first if there is none. The bot never closes the PR, and it removes the comment once GitHub recognizes a link through a closing keyword or the Development sidebar. A separate job converts unlinked PRs that open as ready to drafts, and the comment tells the contributor to mark the PR ready after linking. Linked PRs keep the state their author chose. |
 | Security watchdog | Labels PRs from any author, including bots and maintainers, when a changed path matches [CODEOWNERS](../.github/CODEOWNERS). It checks both sides of renames and adds the `security review` label if GitHub returns an incomplete file list. GitHub requests code owner review when a PR is ready. The required review rule in Settings enforces approval. |
 | Duplicate detector | Ranks earlier issues and PRs, including closed ones, by weighted title and body terms with project-specific synonyms. It checks the newest 300 repository entries and links up to three matches in one editable comment. A maintainer decides whether the items are duplicates. |
 | CodeRabbit trigger | Adds the `coderabbit: ci approved` label when GitHub starts the PR's CI workflow. The bot checks that the CI run matches the current PR head before applying the label. The label starts a hosted review, including on a draft PR. One editable comment names the approved commit, such as "GitHub started CI for `ff7c0a7`", and holds its full SHA in a hidden line. |
@@ -82,11 +82,11 @@ explicit bypasses administered there. The command code is in
    See [CodeRabbit's configuration branch settings](https://docs.coderabbit.ai/configuration/branch).
 
 After deployment, open a ready fork PR linked to an open issue. Confirm that
-the draft job converts it to draft and CodeRabbit waits. Approve CI from a
-maintainer account and confirm that CI starts, the label appears, and
-CodeRabbit starts a review. Open another fork PR without a link and confirm
-that it receives the issue-link comment and stays open. Link an issue in its
-description and confirm the comment goes away. For a PR
+it stays ready and CodeRabbit waits. Approve CI from a maintainer account
+and confirm that CI starts, the label appears, and CodeRabbit starts a
+review. Open another ready fork PR without a link and confirm that it
+receives the issue-link comment, becomes a draft and stays open. Link an
+issue in its description and confirm the comment goes away. For a PR
 touching an owned path, confirm GitHub blocks merging until review. Check
 the Actions run for any policy or token errors.
 
@@ -120,8 +120,8 @@ The API client sends requests only to `api.github.com` and rejects redirects.
 Draft conversion uses a separate job with GitHub's short-lived job token
 and `contents: write` and `pull-requests: write`. GitHub checks contents
 write access for the draft mutation. The job checks for a current maintainer
-exemption and verifies that the PR is still open on `main` and has never
-been a draft. It runs inline workflow commands with no checkout or App key.
+exemption and verifies that the PR is still open on `main`, has never
+been a draft, and still has no open issue link. It runs inline workflow commands with no checkout or App key.
 
 The existing PR CI workflow handles builds and their artifacts separately.
 The review trigger consumes GitHub's CI start metadata and checks the
