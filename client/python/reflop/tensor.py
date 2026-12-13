@@ -1470,6 +1470,14 @@ def _dds(sess, func, args, kwargs):
         cnt = dispatch(sess, _native("nonzero_count"), (x,), {})
         n = int(sess.fetch_scalar(value_of(cnt)))
         return dispatch(sess, aten.nonzero_static.default, (x,), {"size": n, "fill_value": -1})
+    if name == "aten.bincount.default" and sess.op_enabled("reflop.bincount_size.default") \
+            and sess.op_enabled("reflop.bincount_static.default"):
+        x, w, minlength = normalize(func, args, kwargs)
+        n = minlength
+        if x.numel() > 0:
+            cnt = dispatch(sess, _native("bincount_size"), (x, minlength), {})
+            n = int(sess.fetch_scalar(value_of(cnt)))
+        return dispatch(sess, _native("bincount_static"), (x, w, n), {})
     return _fallback(sess, func, args, kwargs)
 
 

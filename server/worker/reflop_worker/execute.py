@@ -364,10 +364,43 @@ def _scaled_mm_compact(node, pos, kw, cuda) -> None:
         pos[1] = w.t().contiguous().t()
 
 
+def _histc_edge(v: float, kind, up: bool) -> float:
+    """PyTorch's CPU bins_edges_correction for float and double: the next
+    value of kind past v, or v -/+ 1 if that is further out."""
+    fi = torch.finfo(kind)
+    nxt = float(torch.nextafter(torch.tensor(v, dtype=kind), torch.tensor(fi.max if up else fi.min, dtype=kind)))
+    return max(nxt, v + 1.0) if up else min(nxt, v - 1.0)
+
+
+def _histc_range(node, pos, kw, cuda) -> None:
+    """histc with min == max takes its range from the data, which V4 could
+    not check: measure it (one sync, as PyTorch's own .item() does), widen
+    an empty range as the CPU kernel does, and pass it explicitly, so both
+    devices bin with the same edges. Every call's range is checked again
+    here (validators.histc_range), before the kernel."""
+    a = validators._named(node, pos, kw)
+    self_, bins, lo, hi = a["self"], a["bins"], a["min"], a["max"]
+    kind = validators.histc_kind(self_.dtype)
+    if isinstance(lo, (int, float)) and isinstance(hi, (int, float)) and lo == hi:
+        lo = hi = float(lo)
+        if self_.numel() > 0:
+            mn, mx = torch.aminmax(self_)
+            lo, hi = float(mn), float(mx)
+        if lo == hi and math.isfinite(lo):
+            lo, hi = _histc_edge(lo, kind, False), _histc_edge(hi, kind, True)
+        names = [s.name for s in node.op.args]
+        pos[names.index("min")], pos[names.index("max")] = lo, hi
+    why = validators.histc_range(lo, hi, bins, kind)
+    if why is not None:
+        raise ReflopError(cpb.ERROR_RUNTIME_CHECK, f"{node.op.name}: {why}", cpb.STAGE_E2_RUNTIME,
+                          getattr(node, "index", None), node.op.id)
+
+
 # Kernel arguments adjusted before the kernel runs.
 PRE = {**{op: _contiguous_args(names) for op, names in CONTIGUOUS.items()},
        "aten._embedding_bag.default": _embedding_bag_contiguous,
-       "aten._scaled_mm.default": _scaled_mm_compact}
+       "aten._scaled_mm.default": _scaled_mm_compact,
+       "aten.histc.default": _histc_range}
 
 
 def _foreach_pow_scalar_and_tensor(base, exponent):
@@ -395,10 +428,22 @@ def _aminmax(self, *, dim=None, keepdim=False):
     return torch.ops.aten.aminmax.default(self, dim=dim, keepdim=keepdim)
 
 
+def _histc(self, bins=100, lo=0, hi=0):
+    """float16 and bfloat16 histograms are computed in float32 and rounded
+    back: the CPU kernel bins them in their own precision, and with more
+    than 256 bins wrote past the histogram (GH#240); the CUDA kernel takes
+    neither."""
+    if self.dtype in (torch.float16, torch.bfloat16):
+        x = self.to(torch.float32, memory_format=torch.contiguous_format)
+        return torch.ops.aten.histc.default(x, bins, lo, hi).to(self.dtype)
+    return torch.ops.aten.histc.default(self, bins, lo, hi)
+
+
 # Kernels replaced by a function with the same arguments and results.
 KERNELS = {
     "aten._foreach_pow.ScalarAndTensor": _foreach_pow_scalar_and_tensor,
     "aten.aminmax.default": _aminmax,
+    "aten.histc.default": _histc,
 }
 
 

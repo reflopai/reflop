@@ -104,6 +104,10 @@ CASES = {
     "masked": (lambda a, m: (a.masked_fill(m, 0.0), a[m], a.masked_select(m)), [g(4, 4), g(4, 4, dtype=torch.bool, seed=9)]),
     "embedding": (lambda w, i: F.embedding(i, w, padding_idx=0), [g(10, 4), torch.tensor([[1, 0, 9], [3, 3, 2]])]),
     "nonzero": (lambda a: (a > 0).nonzero(), [g(4, 5)]),
+    # GH#240
+    "sort_stable": (lambda a: (torch.sort(a, stable=True), torch.sort(a, dim=0, descending=True, stable=True)), [g(6, 5, dtype=torch.int64, low=0, high=3)]),
+    "bincount": (lambda i, w: (torch.bincount(i), torch.bincount(i, minlength=12), torch.bincount(i, w), torch.bincount(i, w.double(), minlength=3), torch.bincount(i[:0], w[:0], minlength=4), torch.bincount(i.to(torch.uint8))), [g(20, dtype=torch.int64, low=0, high=7), g(20, seed=3)]),
+    "histc": (lambda a: (torch.histc(a), torch.histc(a, 7, -1.0, 1.0), torch.histc(a.double(), 5, -3, 3), torch.histc(torch.full((4,), 2.5), 3), torch.histc(a[:0], 4)), [g(50)]),
     # creation (on device)
     "factories": (None, []),
     # in-place and views
@@ -343,3 +347,13 @@ def test_aminmax_keeps_dims_like_cpu(dev, dtype, shape, dim, keepdim):
     for r, o in zip(ref, out):
         assert (o.shape, o.dtype) == (r.shape, r.dtype)
         assert torch.equal(o.cpu(), r)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_low_precision_histc_counts_in_float32(dev, dtype):
+    # GH#240: the worker bins float16 and bfloat16 in float32 (ADR-135);
+    # PyTorch's CPU kernel bins in the input dtype, where 300 bins overflow.
+    a = g(1000, dtype=dtype)
+    for args in ((300,), (300, -1.0, 1.0), (7,)):
+        want = torch.histc(a.float(), *args).to(dtype)
+        assert torch.equal(torch.histc(a.to(dev), *args).cpu(), want)

@@ -2,9 +2,9 @@
 
 # reFLOP opset v1
 
-Pinned PyTorch: 2.15.0. 601 operators. Flags are explained in [PLAN.md §8.3](PLAN.md#83-security-flags). "In place" marks the ops the worker may run in place on a buffer it owns (buffer donation, ADR-120); Guests always send the functional op.
+Pinned PyTorch: 2.15.0. 606 operators. Flags are explained in [PLAN.md §8.3](PLAN.md#83-security-flags). "In place" marks the ops the worker may run in place on a buffer it owns (buffer donation, ADR-120); Guests always send the functional op.
 
-## Tier 0: Core ATen (193)
+## Tier 0: Core ATen (194)
 
 | id | operator | flags | validator | capability | in place |
 |---:|---|---|---|---|---|
@@ -201,8 +201,9 @@ Pinned PyTorch: 2.15.0. 601 operators. Flags are explained in [PLAN.md §8.3](PL
 | 191 | `aten.sym_is_contiguous.default` | CLIENT |  |  |  |
 | 192 | `aten._local_scalar_dense.default` | CLIENT |  |  |  |
 | 193 | `aten.resize_.default` | BANNED |  |  |  |
+| 602 | `aten.sort.stable` |  |  |  |  |
 
-## Tier 1: performance and training extensions (367)
+## Tier 1: performance and training extensions (371)
 
 | id | operator | flags | validator | capability | in place |
 |---:|---|---|---|---|---|
@@ -573,6 +574,10 @@ Pinned PyTorch: 2.15.0. 601 operators. Flags are explained in [PLAN.md §8.3](PL
 | 599 | `reflop.fused_adamw.tensor_lr` | FUNC RESTRICTED | fused_optim |  |  |
 | 600 | `reflop.fused_sgd.tensor_lr` | FUNC RESTRICTED | fused_optim |  |  |
 | 601 | `reflop.fused_adagrad.tensor_lr` | FUNC RESTRICTED | fused_optim |  |  |
+| 603 | `aten.bincount.default` | DDS CLIENT |  |  |  |
+| 604 | `aten.histc.default` | ALLOC RESTRICTED | histc |  |  |
+| 605 | `reflop.bincount_size.default` | RESTRICTED | bincount_size |  |  |
+| 606 | `reflop.bincount_static.default` | IDX ALLOC | bincount |  |  |
 
 ## Tier 2: capability-gated (41)
 
