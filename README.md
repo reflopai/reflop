@@ -2,7 +2,7 @@
 
 # reFLOP
 
-TEST SMOKE
+TEST SMOKEv2
 
 [![CI](https://github.com/reflopai/reflop/actions/workflows/ci.yml/badge.svg)](https://github.com/reflopai/reflop/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/reflopai/reflop?include_prereleases)](https://github.com/reflopai/reflop/releases)
