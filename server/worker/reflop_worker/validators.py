@@ -571,6 +571,44 @@ def normal_std_runtime(node, a):
                           node.index, node.op.id)
 
 
+def grid_sampler_backward_runtime(node, a):
+    # The CPU bilinear backward clips grid coordinates with maximum/minimum,
+    # which keep NaN; on x86 NaN then converts to INT_MIN, and with border or
+    # reflection padding (which skip the bounds mask) the kernel adds into
+    # grad_input at that wrapped offset: an out-of-bounds write. Reflection
+    # turns +-inf into NaN, so reflection checks the coordinates the kernel
+    # reflects: a finite grid value can overflow to inf when scaled to the
+    # input size. CUDA bounds-checks every write, so it is not checked there
+    # (has_runtime). Nearest and bicubic clip NaN to 0 today; every
+    # interpolation mode is checked so that does not have to hold.
+    g = a["grid"]
+    if g.device.type != "cpu" or a["padding_mode"] == 0 or not g.numel():
+        return
+    if a["padding_mode"] == 1:
+        bad = not bool(torch.isfinite(g).all())
+    else:
+        # The kernel's unnormalize: x scales by the input's width, y by its
+        # height. float16 and bfloat16 run it in the grid dtype, rounding the
+        # scale and every step to that dtype, so it is mirrored step by step.
+        h, w = a["input"].shape[-2:]
+        bad = False
+        for k, size in ((0, w), (1, h)):
+            if g.dtype in (torch.float32, torch.float64):
+                c = g[..., k] + 1
+                u = c * ((size - 1) / 2) if a["align_corners"] else c * (size / 2) - 0.5
+            else:
+                c = g[..., k] + torch.ones((), dtype=g.dtype)
+                n = size - 1 if a["align_corners"] else size
+                u = c * (torch.tensor(n, dtype=g.dtype) / 2)
+                if not a["align_corners"]:
+                    u = u - torch.tensor(0.5, dtype=g.dtype)
+            bad = bad or not bool(torch.isfinite(u).all())
+    if bad:
+        raise ReflopError(cpb.ERROR_RUNTIME_CHECK, f"{node.op.name}: the grid has NaN or infinite values (for "
+                          "reflection, after scaling to the input size), which border and reflection padding "
+                          "cannot sample", R, node.index, node.op.id)
+
+
 def attention_static(node, a):
     p = a.get("dropout_p")
     if isinstance(p, float) and not 0.0 <= p < 1.0:
@@ -1041,7 +1079,7 @@ STATIC = {
     "fused_optim": fused_optim_static, "dataset_gather": dataset_gather_static, "alloc": alloc_static,
     "sdpa": sdpa_static, "rnn_sequence": rnn_sequence_static, "rnn_stack": rnn_stack_static,
     "rnn_bidir": rnn_bidir_static, "guard": guard_static, "bincount_size": bincount_size_static,
-    "bincount": bincount_static, "histc": histc_static,
+    "bincount": bincount_static, "histc": histc_static, "grid_sampler_backward": alloc_static,
 }
 
 RUNTIME = {
@@ -1055,7 +1093,13 @@ RUNTIME = {
     "dataset_gather": dataset_gather_runtime, "bounds_check": bounds_check_runtime, "bce": bce_runtime,
     "probability": probability_runtime, "normal_std": normal_std_runtime, "guard": guard_runtime,
     "bincount_size": bincount_size_runtime, "bincount": bincount_runtime,
+    "grid_sampler_backward": grid_sampler_backward_runtime,
 }
+
+# Runtime validators that guard a CPU kernel only. A CUDA plan leaves them
+# out (has_runtime), so the node stays a simple node and no CUDA graph is cut
+# there (cudagraphs.cut_nodes).
+CPU_ONLY = frozenset({"grid_sampler_backward"})
 
 # Every validator named in the opset must exist: checked below at import, and
 # by codegen/gen.py, which reads the keys of the two tables above.
@@ -1165,5 +1209,7 @@ def check_runtime(node, args, kwargs) -> None:
                               node.op.id) from None
 
 
-def has_runtime(op) -> bool:
+def has_runtime(op, device=None) -> bool:
+    if device is not None and device.type != "cpu" and op.validator in CPU_ONLY:
+        return False
     return op.validator in RUNTIME
