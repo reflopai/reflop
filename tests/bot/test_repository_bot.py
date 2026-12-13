@@ -95,7 +95,7 @@ class RepositoryBotTests(unittest.TestCase):
     def test_link_notice_asks_for_an_issue_and_never_closes(self):
         self.assertEqual(gate.LINK_NOTICE.split("\n\n"), [
             "🔗 **If there is an issue for this pull request**, please link it through the Development sidebar "
-            "or with a keyword such as `Closes #N`.",
+            "or with a keyword such as `Closes #N` in the pull request description.",
             "📝 **If there isn't one**, please open an issue first so maintainers can discuss the change.",
             "✅ This pull request stays a draft until then. Once the issue is linked, click **Ready for review** "
             "at the bottom of the pull request.",
@@ -350,6 +350,30 @@ class RepositoryBotTests(unittest.TestCase):
         api.repo.return_value = pr | {"head": pr["head"] | {"sha": "new-push"}}
         review.after_ci_starts(api, run, CONFIG)
         api.update_labels.assert_not_called()
+
+    def test_ci_start_clears_the_issue_notice_once_the_pr_is_linked(self):
+        pr, run = self.ci_approval()
+        notice = {"body": f"<!-- reflop-bot:gate -->\n{gate.LINK_NOTICE}", "user": BOT}
+        forged = notice | {"user": CONTRIBUTOR}
+        cases = {
+            # (comments, links): whether the bot removes the notice
+            "linked through the sidebar": ([notice], [history(issue_link())], True),
+            "still unlinked": ([notice], [history()], False),
+            "contributor's copy of the notice": ([forged], [history(issue_link())], False),
+        }
+        for name, (comments, links, cleared) in cases.items():
+            with self.subTest(name):
+                api = self.api(pr, links=links)
+                api.is_bot_comment.side_effect = lambda comment: comment["user"] == BOT
+                api.pages.side_effect = lambda path, comments=comments, **params: iter(
+                    [pr] if path == "/pulls" else comments)
+                review.after_ci_starts(api, run, CONFIG)
+                gate_calls = [item for item in api.reconcile_comment.call_args_list if item.args[2] == "gate"]
+                self.assertEqual(gate_calls, [call(9, comments, "gate", None)] if cleared else [])
+                if name == "contributor's copy of the notice":
+                    api.closing_issues.assert_not_called()
+                # The CodeRabbit approval still proceeds.
+                api.update_labels.assert_called_once_with(9, set(), {CONFIG["coderabbit_label"]}, CONFIG["new_labels"])
 
     def test_waiting_ci_and_other_workflows_do_not_trigger_review(self):
         pr, run = self.ci_approval()

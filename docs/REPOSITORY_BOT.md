@@ -30,8 +30,10 @@ a previously drafted PR back to draft when a contributor marks it ready.
 
 Linking an issue in the description fires an edit event, so the notice
 clears right away. Linking through the Development sidebar fires no PR
-event. The notice then clears on the next push or edit, or after
-`/reflop-bot recheck`.
+event. The notice then clears when GitHub starts CI for the PR, on the
+next push or edit, or after `/reflop-bot recheck`. A closing keyword in a
+PR comment is only a mention: GitHub does not link the issue, so the
+notice stays.
 
 ## Maintainer commands
 

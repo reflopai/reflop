@@ -2,7 +2,7 @@
 
 _ASK = (
     "🔗 **If there is an issue for this pull request**, please link it through the Development sidebar "
-    "or with a keyword such as `Closes #N`.\n\n"
+    "or with a keyword such as `Closes #N` in the pull request description.\n\n"
     "📝 **If there isn't one**, please open an issue first so maintainers can discuss the change.\n\n"
 )
 _CLEARS = (

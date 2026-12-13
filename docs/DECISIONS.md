@@ -7292,7 +7292,8 @@ The comment, together with CI approval, CodeRabbit's label and code owner
 review, keeps unreviewed work from moving forward. The bot no longer reads
 close or reopen history. A link added through the Development sidebar
 fires no PR event, so the comment clears on the next push, edit or
-`/reflop-bot recheck`. Maintainers label issues themselves.
+`/reflop-bot recheck` (ADR-147 adds CI start). Maintainers label issues
+themselves.
 
 ## ADR-146: Draft only external PRs without an issue link
 
@@ -7318,3 +7319,25 @@ bot drafted stays a draft after linking until its author marks it ready.
 A contributor who marks an unlinked PR ready before linking keeps it
 ready. The comment then asks them to convert it back to a draft until the
 issue is linked, and switches back to the draft wording if they do.
+
+## ADR-147: Clear the issue-link comment when CI starts
+
+**Context.** A link added through the Development sidebar fires no PR
+event, so the issue-link comment stayed until the contributor pushed or
+edited the description. In a test, a contributor also wrote `Closes #N`
+in a PR comment. GitHub records that as a mention, not a link, and the
+comment's wording did not say where the keyword belongs.
+
+**Decision.** When GitHub starts CI for a PR, the review-label job checks
+whether the bot's issue-link comment is present and, if so, whether the
+PR is now linked. A linked PR loses the comment. The job never posts the
+comment or changes its wording; triage still does that. The comment now
+asks for the keyword in the pull request description.
+
+**Alternatives.** Counting `Closes #N` in the author's comments as a link
+would make the bot disagree with GitHub: the Development sidebar would
+show no link, and merging would not close the issue.
+
+**Consequences.** By the time a maintainer approves CI, a stale comment
+for a sidebar link is gone. The check costs one GraphQL query per CI start,
+only on PRs that carry the comment.

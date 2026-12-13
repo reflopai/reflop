@@ -103,7 +103,8 @@ issue or pull request; follow [SECURITY.md](SECURITY.md) first.
 
 If you contribute without write access, link an open issue in this
 repository when you open the PR. Use the Development sidebar or put a
-closing reference such as `Closes #123` in the description.
+closing reference such as `Closes #123` in the description. A closing
+reference in a PR comment does not link the issue.
 
 If your PR has no valid issue link, the repository bot converts it to a
 draft and leaves a comment asking about one. Link the issue if it exists;

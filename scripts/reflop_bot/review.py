@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+from . import gate
 
 CI_WORKFLOW = ".github/workflows/ci.yml"
 REVIEW_MARKER = "<!-- reflop-bot:coderabbit-ci -->"
@@ -21,6 +22,17 @@ def approved_for(api, comments, sha):
     # Comments written before the visible line was added hold only the hidden head.
     bodies = {f"{REVIEW_MARKER}\n{message}" for message in (approval_message(sha), f"<!-- CI head {sha} -->")}
     return any(api.is_bot_comment(comment) and comment.get("body") in bodies for comment in comments)
+
+
+def clear_linked_notice(api, number, comments):
+    # A link added through the Development sidebar fires no PR event, so CI
+    # start is the next chance to see it. Only remove the notice here; the
+    # triage job decides whether to post it and which wording to use.
+    marker = "<!-- reflop-bot:gate -->\n"
+    if any(api.is_bot_comment(comment) and (comment.get("body") or "").startswith(marker) for comment in comments):
+        _, linked = gate.check(api, number)
+        if linked:
+            api.reconcile_comment(number, comments, "gate", None)
 
 
 def clear_stale_approval(api, pull, comments, config):
@@ -83,6 +95,7 @@ def after_ci_starts(api, run, config):
 
         number = pull["number"]
         comments = list(api.pages(f"/issues/{number}/comments"))
+        clear_linked_notice(api, number, comments)
         labeled_head = approved_for(api, comments, run["head_sha"])
         label = config["coderabbit_label"]
         if not labeled_head:
