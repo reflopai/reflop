@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock, call, patch
 from urllib.request import HTTPRedirectHandler
 
-from scripts.reflop_bot import commands, duplicates, gate, labeler, watchdog
+from scripts.reflop_bot import commands, duplicates, gate, labeler, review, watchdog
 from scripts.reflop_bot.__main__ import process
 from scripts.reflop_bot.github import ApiError, GitHub
 
@@ -42,6 +42,7 @@ def history(*links, draft=True, was_ready=False, converted=None, reopened=None, 
     if converted:
         nodes = [{"__typename": "ConvertToDraftEvent", "createdAt": converted}]
     return {
+        "id": "pull-9",
         "state": "CLOSED" if closed_by else "OPEN",
         "baseRefName": base,
         "closedAt": CLOSED_AT if closed_by else None,
@@ -107,8 +108,8 @@ class RepositoryBotTests(unittest.TestCase):
         self.assertEqual(api.update_labels.call_args_list[0].args[2], {"security review"})
         note = api.reconcile_comment.call_args_list[0].args
         self.assertEqual(note[2], "gate")
-        self.assertIn(gate.DRAFT_REQUIRED, note[3])
         self.assertIn(gate.LINK_REQUIRED, note[3])
+        api.convert_to_draft.assert_called_once_with("pull-9")
         api.repo.assert_any_call("PATCH", "/pulls/9", {"state": "closed"})
         self.assertEqual(api.closing_issues.call_count, 3)
 
@@ -127,6 +128,7 @@ class RepositoryBotTests(unittest.TestCase):
         api = self.api(pr, [{"filename": "README.md"}], links=[history(issue_link(), draft=False)])
         process(api, "pull_request_target", event("ready_for_review", pr=pr), CONFIG, OWNED)
         self.assertTrue(all(call.args[0] == "GET" for call in api.repo.call_args_list))
+        api.convert_to_draft.assert_not_called()
 
     def test_fresh_links_can_prevent_closure(self):
         pr = pull()
@@ -140,39 +142,12 @@ class RepositoryBotTests(unittest.TestCase):
         self.assertEqual([item[0] for item in trace.mock_calls], ["check", "notice", "check", "notice"])
         api.reconcile_comment.assert_called_with(9, [], "gate", None)
 
-    def test_gate_updates_notice_and_enforces_remaining_violation(self):
-        corrections = {
-            "linked an issue": ((issue_link(),), False, gate.DRAFT_REQUIRED, gate.LINK_REQUIRED),
-            "converted to draft": ((), True, gate.LINK_REQUIRED, gate.DRAFT_REQUIRED),
-        }
-        for correction, (links, draft, remaining, resolved) in corrections.items():
-            with self.subTest(correction=correction):
-                pr = pull(draft=False)
-                existing = {"id": 17, "user": BOT, "body": "<!-- reflop-bot:gate -->\nOriginal explanation"}
-                api = self.api(pr, comments=[existing])
-                api.closing_issues.side_effect = [
-                    iter([history(draft=False)]),
-                    iter([history(*links, draft=draft)]),
-                    iter([history(*links, draft=draft)]),
-                    iter([history(*links, draft=draft, closed_by=BOT["login"])]),
-                ]
-                trace = Mock()
-                trace.attach_mock(api.closing_issues, "check")
-                trace.attach_mock(api.reconcile_comment, "notice")
-                trace.attach_mock(api.repo, "write")
-
-                self.assertTrue(gate.enforce(api, pr, [], False))
-                self.assertEqual(
-                    [item[0] for item in trace.mock_calls],
-                    ["check", "notice", "check", "notice", "check", "write", "check"],
-                )
-                original, updated = api.reconcile_comment.call_args_list
-                self.assertIn(remaining, original.args[3])
-                self.assertIn(resolved, original.args[3])
-                self.assertEqual(updated.args[1], [existing])
-                self.assertIn(remaining, updated.args[3])
-                self.assertNotIn(resolved, updated.args[3])
-                api.repo.assert_called_once_with("PATCH", "/pulls/9", {"state": "closed"})
+    def test_draft_conversion_failure_does_not_skip_closing_an_unlinked_pr(self):
+        pr = pull(draft=False)
+        api = self.api(pr, links=[history(draft=False)])
+        api.convert_to_draft.side_effect = ApiError("cannot convert")
+        self.assertTrue(gate.enforce(api, pr, [], False))
+        api.repo.assert_called_once_with("PATCH", "/pulls/9", {"state": "closed"})
 
     def test_gate_recovers_its_own_close_after_a_concurrent_change(self):
         changes = {
@@ -220,31 +195,22 @@ class RepositoryBotTests(unittest.TestCase):
             gate.enforce(api, pr, [], True)
         api.repo.assert_called_with("PATCH", "/pulls/9", {"state": "open"})
 
-    def test_original_opening_state_is_enforced_but_a_replay_respects_reopening(self):
-        pr = pull()
-        opened = event("opened", pr=pr | {"draft": False})
-        api = self.api(pr, [{"filename": "README.md"}])
-        process(api, "pull_request_target", opened, CONFIG, OWNED)
-        api.repo.assert_any_call("PATCH", "/pulls/9", {"state": "closed"})
-
-        api = self.api(pr, [{"filename": "README.md"}], links=[history(issue_link(), reopened=BEFORE_CLOSE)])
-        process(api, "pull_request_target", opened, CONFIG, OWNED)
-        self.assertTrue(all(call.args[0] == "GET" for call in api.repo.call_args_list))
-
-    def test_later_events_require_a_corrective_reopen_for_a_ready_opening(self):
+    def test_ready_opening_with_an_issue_is_converted_and_kept_open(self):
         pr = pull(draft=False)
-        converted = "2026-12-13T11:58:00Z"
-        for reopened in (None, "2026-12-13T11:57:00Z"):
-            with self.subTest(reopened=reopened):
-                links = [history(issue_link(), draft=False, converted=converted, reopened=reopened)]
+        for action in ("opened", "edited"):
+            with self.subTest(action=action):
+                links = [history(issue_link(), draft=False)]
                 api = self.api(pr, [{"filename": "README.md"}], links=links)
-                process(api, "pull_request_target", event("ready_for_review", pr=pr), CONFIG, OWNED)
-                api.repo.assert_any_call("PATCH", "/pulls/9", {"state": "closed"})
-                self.assertIn(gate.DRAFT_REQUIRED, api.reconcile_comment.call_args.args[3])
+                process(api, "pull_request_target", event(action, pr=pr), CONFIG, OWNED)
+                api.convert_to_draft.assert_called_once_with("pull-9")
+                self.assertTrue(all(call.args[0] == "GET" for call in api.repo.call_args_list))
 
-        links = [history(issue_link(), draft=False, converted=converted, reopened=BEFORE_CLOSE)]
+    def test_ready_pr_with_a_prior_draft_does_not_get_converted_again(self):
+        pr = pull(draft=False)
+        links = [history(issue_link(), draft=False, converted=BEFORE_CLOSE)]
         api = self.api(pr, [{"filename": "README.md"}], links=links)
-        process(api, "pull_request_target", event("edited", pr=pr), CONFIG, OWNED)
+        process(api, "pull_request_target", event("opened", pr=pr), CONFIG, OWNED)
+        api.convert_to_draft.assert_not_called()
         self.assertTrue(all(call.args[0] == "GET" for call in api.repo.call_args_list))
 
     def test_live_maintainer_allow_wins_before_and_after_the_close(self):
@@ -393,6 +359,96 @@ class RepositoryBotTests(unittest.TestCase):
         self.assertEqual(api.update_labels.call_args.args[2], {"security review"})
         api.reconcile_comment.assert_any_call(pr["number"], comments, "duplicates", None)
         api.closing_issues.assert_called_once_with(pr["number"])
+
+    def ci_approval(self):
+        pr = pull(head={"sha": "approved", "ref": "topic", "repo": {"id": 25}})
+        run = {
+            "path": ".github/workflows/ci.yml",
+            "event": "pull_request",
+            "status": "in_progress",
+            "head_repository": {"id": 25, "owner": {"login": "guest"}},
+            "head_branch": "topic",
+            "head_sha": "approved",
+        }
+        return pr, run
+
+    def test_ci_start_labels_only_the_approved_current_pr_revision(self):
+        pr, run = self.ci_approval()
+        api = self.api(pr)
+        api.pages.side_effect = lambda path, **params: iter([pr] if path == "/pulls" else [])
+        review.process(api, "workflow_run", event("in_progress") | {"workflow_run": run}, CONFIG)
+        api.pages.assert_any_call("/pulls", state="open", head="guest:topic", base="main")
+        api.update_labels.assert_called_once_with(9, set(), {CONFIG["coderabbit_label"]}, CONFIG["new_labels"])
+
+        api.reset_mock()
+        api.repo.side_effect = None
+        api.repo.return_value = pr | {"head": pr["head"] | {"sha": "new-push"}}
+        review.after_ci_starts(api, run, CONFIG)
+        api.update_labels.assert_not_called()
+
+    def test_waiting_ci_and_other_workflows_do_not_trigger_review(self):
+        pr, run = self.ci_approval()
+        api = self.api(pr)
+        review.process(api, "workflow_run", event("requested") | {"workflow_run": run}, CONFIG)
+        for fields in ({"status": "waiting"}, {"path": ".github/workflows/other.yml"}, {"event": "push"}):
+            review.after_ci_starts(api, run | fields, CONFIG)
+        api.pages.assert_not_called()
+        api.update_labels.assert_not_called()
+
+    def test_ci_start_removes_label_if_a_push_overlaps_the_write(self):
+        pr, run = self.ci_approval()
+        label = CONFIG["coderabbit_label"]
+        newer = pr | {"head": pr["head"] | {"sha": "new-push"}, "labels": [{"name": label}]}
+        api = self.api(pr)
+        api.pages.side_effect = lambda path, **params: iter([pr] if path == "/pulls" else [])
+        api.repo.side_effect = [pr, newer]
+
+        review.after_ci_starts(api, run, CONFIG)
+
+        self.assertEqual(api.update_labels.call_args_list, [
+            call(9, set(), {label}, CONFIG["new_labels"]),
+            call(9, {label}, set(), CONFIG["new_labels"], managed={label}),
+        ])
+
+    def test_ci_start_refreshes_label_only_for_a_different_revision(self):
+        pr, run = self.ci_approval()
+        label = CONFIG["coderabbit_label"]
+        pr["labels"] = [{"name": label}]
+        api = self.api(pr)
+        api.is_bot_comment.return_value = True
+        for head in ("approved", "old"):
+            with self.subTest(recorded_head=head):
+                api.reset_mock()
+                comment = {"body": f"{review.REVIEW_MARKER}\n<!-- CI head {head} -->", "user": BOT}
+                api.pages.side_effect = lambda path, comment=comment, **params: iter([pr] if path == "/pulls" else [comment])
+                # GitHub returns the new label set after the bot removes an old approval.
+                api.repo.side_effect = None
+                api.repo.return_value = pr if head == "approved" else pr | {"labels": []}
+                review.after_ci_starts(api, run, CONFIG)
+                if head == "approved":
+                    api.reconcile_comment.assert_not_called()
+                    api.update_labels.assert_not_called()
+                else:
+                    api.reconcile_comment.assert_called_once_with(9, [comment], "coderabbit-ci", "<!-- CI head approved -->")
+                    self.assertEqual(api.update_labels.call_args_list, [
+                        call(9, {label}, set(), CONFIG["new_labels"], managed={label}),
+                        call(9, set(), {label}, CONFIG["new_labels"]),
+                    ])
+
+    def test_push_cleanup_keeps_a_coderabbit_label_for_the_approved_head(self):
+        label = CONFIG["coderabbit_label"]
+        pr, run = self.ci_approval()
+        pr["labels"] = [{"name": label}]
+        for approved in (run["head_sha"], "old"):
+            with self.subTest(approved=approved):
+                comment = {"body": f"{review.REVIEW_MARKER}\n<!-- CI head {approved} -->", "user": BOT}
+                api = self.api(pr, comments=[comment])
+                api.is_bot_comment.return_value = True
+                review.process(api, "pull_request_target", event("synchronize", pr=pr), CONFIG)
+                if approved == run["head_sha"]:
+                    api.update_labels.assert_not_called()
+                else:
+                    api.update_labels.assert_called_once_with(9, {label}, set(), CONFIG["new_labels"], managed={label})
 
     def test_type_labels_preserve_maintainer_triage(self):
         issue = entry(labels=[{"name": "enhancement"}, {"name": "blocked"}])

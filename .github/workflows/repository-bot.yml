@@ -8,6 +8,9 @@ on:
     types: [opened, edited, reopened, synchronize, ready_for_review, converted_to_draft]
   issue_comment:
     types: [created]
+  workflow_run:
+    workflows: [CI]
+    types: [in_progress]
 
 permissions:
   contents: read
@@ -16,6 +19,7 @@ jobs:
   triage:
     if: >-
       github.repository == 'reflopai/reflop' &&
+      github.event_name != 'workflow_run' &&
       (github.event_name != 'issue_comment' ||
         (github.event.sender.type == 'User' &&
           startsWith(github.event.comment.body, '/reflop-bot ')))
@@ -24,7 +28,7 @@ jobs:
     concurrency:
       group: repository-bot-${{ github.event.issue.number || github.event.pull_request.number }}
       queue: max
-    steps:
+    steps: &bot_steps
       # Both the policy and the Python code come from main, including for fork PRs.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -56,3 +60,19 @@ jobs:
           from reflop_bot.__main__ import main
           main()
           PY
+
+  review_label:
+    if: >-
+      github.repository == 'reflopai/reflop' &&
+      ((github.event_name == 'pull_request_target' && github.event.action == 'synchronize') ||
+        (github.event_name == 'workflow_run' &&
+          github.event.workflow_run.event == 'pull_request' &&
+          github.event.workflow_run.path == '.github/workflows/ci.yml'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: repository-review-${{ github.event.pull_request.head.repo.id || github.event.workflow_run.head_repository.id }}-${{ github.event.pull_request.head.ref || github.event.workflow_run.head_branch }}
+      queue: max
+    env:
+      REFLOP_BOT_JOB: review-label
+    steps: *bot_steps

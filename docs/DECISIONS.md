@@ -7234,3 +7234,26 @@ The credentialed Python step loads the bot package by filename in isolated
 mode. The gate rechecks PR state before closing and verifies the result
 afterwards. It reopens a stale closure only when GitHub attributes it to
 this App.
+
+## ADR-144: Draft external PRs and start CodeRabbit when CI starts
+
+**Context.** A fork PR can open as ready. GitHub's fork workflow approval
+gates Actions runs, while CodeRabbit receives PR events independently.
+
+**Decision.** The bot converts a new external PR to draft if it has never
+been a draft. The open-issue check can still close the PR if conversion
+fails. CodeRabbit's hosted configuration uses a positive label to opt in
+to review. The bot applies that label after GitHub reports that the
+repository's PR CI workflow has started, and checks that the PR still
+points to the approved head before labeling it. GitHub requires approval
+for CI runs from all external contributors.
+
+**Alternatives.** Closing ready PRs solely for their initial draft state
+made contributors reopen otherwise valid PRs. Calling CodeRabbit's API
+from a separate workflow would require another credential.
+
+**Consequences.** Pull request metadata and the CodeRabbit opt-in are
+handled by the trusted bot workflow. CodeRabbit reviews the PR head it
+sees when it processes the label. Its automatic reviews of later pushes
+are disabled so the bot can request another review when CI starts for
+the new head.

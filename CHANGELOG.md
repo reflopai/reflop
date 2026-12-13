@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-- The reFLOP GitHub App labels external contributions, checks draft PRs
-  and linked issues, flags changes that need code owner review, and
-  suggests related issues and PRs.
+- The reFLOP GitHub App labels external contributions, flags changes that
+  need code owner review, and suggests related issues and PRs. It drafts
+  new external PRs and closes them if they lack an open issue link.
+  CodeRabbit reviews start after GitHub starts PR CI.
 
 ## 0.8.3 (2026-12-13)
 

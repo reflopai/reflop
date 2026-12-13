@@ -11,6 +11,33 @@ import yaml
 ROOT = Path(__file__).resolve().parents[3]
 
 
+def test_coderabbit_configuration_only_opts_in_via_the_ci_label():
+    policy = json.loads((ROOT / ".github/repository-bot.json").read_text())
+    source = yaml.safe_load((ROOT / ".coderabbit.yaml").read_text())
+    auto_review = source["reviews"]["auto_review"]
+    assert auto_review == {
+        "enabled": False,
+        "auto_incremental_review": False,
+        "drafts": True,
+        "labels": [policy["coderabbit_label"]],
+    }
+    assert "/.coderabbit.yaml " in (ROOT / ".github/CODEOWNERS").read_text()
+
+
+def test_review_label_events_share_a_queue():
+    workflow = yaml.load((ROOT / ".github/workflows/repository-bot.yml").read_text(), Loader=yaml.BaseLoader)
+    jobs = workflow["jobs"]
+    review = jobs["review_label"]
+    assert "github.event.action == 'synchronize'" in review["if"]
+    assert "github.event_name == 'workflow_run'" in review["if"]
+    group = review["concurrency"]["group"]
+    assert "github.event.pull_request.head.repo.id || github.event.workflow_run.head_repository.id" in group
+    assert "github.event.pull_request.head.ref || github.event.workflow_run.head_branch" in group
+    assert review["concurrency"]["queue"] == "max"
+    assert review["env"]["REFLOP_BOT_JOB"] == "review-label"
+    assert review["steps"] is jobs["triage"]["steps"]
+
+
 def test_privileged_bot_launch_ignores_checkout_import_paths(tmp_path):
     github = tmp_path / ".github"
     github.mkdir()

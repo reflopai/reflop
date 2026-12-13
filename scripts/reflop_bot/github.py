@@ -145,20 +145,37 @@ class GitHub:
                 return
             cursor = links["pageInfo"]["endCursor"]
 
+    def convert_to_draft(self, pull_id):
+        result = self.request("POST", "/graphql", {
+            "query": CONVERT_TO_DRAFT,
+            "variables": {"id": pull_id},
+        })
+        if result.get("errors") or not result["data"]["convertPullRequestToDraft"]["pullRequest"]["isDraft"]:
+            raise ApiError("GitHub could not convert the pull request to draft")
+
+
+CONVERT_TO_DRAFT = """
+mutation ($id: ID!) {
+  convertPullRequestToDraft(input: {pullRequestId: $id}) {
+    pullRequest { isDraft }
+  }
+}
+"""
 
 PR_LINKS = """
 query ($owner: String!, $name: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
+      id
       state
       baseRefName
       closedAt
       isDraft
       draftHistory: timelineItems(first: 1, itemTypes: [CONVERT_TO_DRAFT_EVENT, READY_FOR_REVIEW_EVENT]) {
-        nodes { __typename ... on ConvertToDraftEvent { createdAt } }
+        nodes { __typename }
       }
       reopenHistory: timelineItems(last: 1, itemTypes: [REOPENED_EVENT]) {
-        nodes { ... on ReopenedEvent { id createdAt } }
+        nodes { ... on ReopenedEvent { id } }
       }
       latestClosure: timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) {
         nodes { ... on ClosedEvent { id createdAt actor { login } } }
