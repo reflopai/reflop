@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 from . import gate
+from .github import ApiError
 
 CI_WORKFLOW = ".github/workflows/ci.yml"
 REVIEW_MARKER = "<!-- reflop-bot:coderabbit-ci -->"
@@ -95,7 +96,11 @@ def after_ci_starts(api, run, config):
 
         number = pull["number"]
         comments = list(api.pages(f"/issues/{number}/comments"))
-        clear_linked_notice(api, number, comments)
+        try:
+            clear_linked_notice(api, number, comments)
+        except ApiError as error:
+            # The cleanup is cosmetic; it must not block the review label.
+            print(f"Could not refresh the issue-link comment on PR #{number}: {error}")
         labeled_head = approved_for(api, comments, run["head_sha"])
         label = config["coderabbit_label"]
         if not labeled_head:

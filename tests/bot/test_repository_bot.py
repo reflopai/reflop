@@ -375,6 +375,20 @@ class RepositoryBotTests(unittest.TestCase):
                 # The CodeRabbit approval still proceeds.
                 api.update_labels.assert_called_once_with(9, set(), {CONFIG["coderabbit_label"]}, CONFIG["new_labels"])
 
+    def test_a_failed_notice_refresh_does_not_block_the_review_label(self):
+        pr, run = self.ci_approval()
+        notice = {"body": f"<!-- reflop-bot:gate -->\n{gate.LINK_NOTICE}", "user": BOT}
+        api = self.api(pr)
+        api.is_bot_comment.side_effect = lambda comment: comment["user"] == BOT
+        api.pages.side_effect = lambda path, **params: iter([pr] if path == "/pulls" else [notice])
+        api.closing_issues.side_effect = ApiError("GitHub could not verify pull request links")
+        with patch("builtins.print") as log:
+            review.after_ci_starts(api, run, CONFIG)
+        log.assert_called_once()
+        self.assertNotIn("gate", [item.args[2] for item in api.reconcile_comment.call_args_list])
+        api.reconcile_comment.assert_any_call(9, [notice], "coderabbit-ci", review.approval_message("approved"))
+        api.update_labels.assert_called_once_with(9, set(), {CONFIG["coderabbit_label"]}, CONFIG["new_labels"])
+
     def test_waiting_ci_and_other_workflows_do_not_trigger_review(self):
         pr, run = self.ci_approval()
         api = self.api(pr)

@@ -7340,4 +7340,5 @@ show no link, and merging would not close the issue.
 
 **Consequences.** By the time a maintainer approves CI, a stale comment
 for a sidebar link is gone. The check costs one GraphQL query per CI start,
-only on PRs that carry the comment.
+only on PRs that carry the comment. If the check fails, the job logs it and
+still records the CI approval and applies the CodeRabbit label.
