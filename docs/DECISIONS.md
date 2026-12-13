@@ -6879,3 +6879,70 @@ refused instead of ending the worker. Under reflection padding the check
 scales the grid once more (one copy of each coordinate). `test_corpus.py`
 runs the faulting inputs, including values that overflow when scaled, on
 both devices: refused on the CPU, run on CUDA.
+
+## ADR-138: owner commands start from the settings in force; Level 1 update restarts the service (GH#275, GH#277)
+
+**Context.** `quota set`, `rails set` and `checkpoints on|off` write
+`settings.json`, whose entries replace the matching ones in `reflopd.toml`
+(a quota per Guest name, the whole `[rails]` and `[checkpoints]`). They
+started from `settings.json` or the defaults, so changing one value dropped
+every other value set only in `reflopd.toml`. `quota set` with every quota
+`unlimited` deleted the stored entry, which let the `reflopd.toml` quota
+apply again. Separately, `sudo reflopd --system update` ran as the `reflop`
+user like every other `--system` command, so it could not replace the
+root-owned service binary, and it replaced the caller's copy when that was
+writable.
+
+**Decision.**
+
+- The three commands start from the value in force: `settings.json` if it
+  has one, else `reflopd.toml` (`config.LoadFile`), else the default.
+  `quota set` stores an empty entry when the result is no quota but
+  `reflopd.toml` has one, so the command takes effect. `quota clear` deletes
+  what `quota set` stored and says when `reflopd.toml` still sets a quota.
+  `rails set` needs `--force` only for a value below the default and lower
+  than the value in force, compared as numbers; a value that was already
+  below the default was confirmed when it was set.
+- `--system update` stays root. It replaces
+  `/usr/local/lib/reflop/reflopd`, compares versions against that binary,
+  runs its `runtime install` as `reflop` (as `install --system` does), and
+  restarts `reflopd.service`. Without root it refuses and names the sudo
+  command. The runtime it installs is the one `serve` picks: over the GPUs
+  in `[devices] cuda` or the unit's `--gpu`, and `REFLOP_RUNTIME_VARIANT`
+  or `--variant`. The old binary is read before the swap; if the runtime
+  install or the restart fails, or `status` does not report the new version
+  within two minutes, the old binary goes back and is restarted. To ask
+  for that status, root accepts the `reflop` account behind the control
+  socket on the Level 1 layout only; every other client still accepts only
+  its own uid or root (root controls the `reflop` account anyway). The new
+  binary gets the unit's `--gpu` only if its `runtime install --help` lists
+  the flag, so a downgrade to a release without it still installs.
+- A reflopd holds a shared `flock` on `.<id>.inuse` next to the runtime it
+  serves, for its whole life. `runtime prune` removes a runtime only under
+  an exclusive non-blocking lock on that file, so it never removes one a
+  daemon runs, whatever that daemon's flags were.
+- An unreadable `usage.json` (GH#273) is moved aside only after the rebuild
+  from the audit log succeeded; a partial read of the log stops the start
+  and leaves the file. The copies keep per-Guest totals after
+  `users delete`, like the audit records ADR-101 keeps, and are deleted
+  after the same `[audit] retention_days`.
+
+**Alternatives.**
+
+- Write the merged result into `reflopd.toml`: the file is the Owner's,
+  with their comments, and reflopd never writes it.
+- Have `quota clear` store an empty override: then `clear` would hide a
+  quota the Owner can still see in `reflopd.toml`. Saying so leaves the
+  file in charge of what it sets.
+- Leave `--system update` to a manual `install --system` again: that
+  rewrites the unit and user setup for a binary swap.
+
+**Consequences.** A value set in `reflopd.toml` survives every command
+that changes another one. A Level 1 update is one command, and the service
+runs the new binary and runtime when it returns. Tests:
+`TestSettingsCommandsKeepConfigFileValues`, `TestUpdateCheckComparesTheVersion`,
+`TestSystemUpdateNeedsRoot`, `TestSystemRefusesRootWithoutTheReflopUser`
+(update stays root), `TestFinishLevel1RestoresOnFailure`,
+`TestServeChoiceUsesConfiguredGPUs`, `TestRootAcceptsTheSystemServiceAccount`,
+`TestHasFlag`, `TestRuntimePruneKeepsARuntimeMarkedInUse`,
+`TestOpenRefusesAPartialAuditRebuild` and `TestPruneRecovered`.

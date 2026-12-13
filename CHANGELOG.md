@@ -20,6 +20,48 @@
   transformers default) works with attention: the recompute in the
   backward used to take another path than the forward and failed.
 
+- reflopd fixes (GH#273–GH#279, GH#281; ADR-138):
+  - A `usage.json` cut short by a crash no longer stops reflopd from
+    starting. It is moved aside as `usage.json.unreadable-<time>` and usage
+    is rebuilt from the audit log, as when the file is missing, and the
+    daemon logs where it went. The ledger is written atomically. If the
+    audit log cannot be read in full, reflopd does not start and leaves the
+    file in place. A ledger from a newer reflopd is refused and never moved.
+    Two recoveries in the same second keep both copies, and copies are
+    deleted after `[audit] retention_days`.
+  - A dataset manifest whose shard counts wrap a 64-bit sum to
+    `num_samples` is refused.
+  - `quota set`, `rails set` and `checkpoints on|off` start from the values
+    in force. They used to start from the defaults and drop a value set only
+    in `reflopd.toml`. `quota set` with every quota `unlimited` now also
+    overrides a quota from `reflopd.toml`; `quota clear` removes what
+    `quota set` stored and says when `reflopd.toml` still sets a quota.
+    `rails set` needs `--force` only for a value below the default and
+    lower than the current one, compared as numbers.
+  - `runtime prune` keeps every runtime a running reflopd uses (it holds a
+    lock on a marker file next to it) and the one
+    `REFLOP_RUNTIME_VARIANT`, `[devices] cuda` or the installed service's
+    `--variant` and `--gpu` pick. It refuses to remove every runtime without
+    `--force`.
+  - `sudo reflopd --system update` replaces the Level 1 service binary in
+    `/usr/local/lib/reflop`, installs the runtime the new release pins as
+    the `reflop` user, and restarts the service. It used to run as `reflop`
+    and fail. The runtime is the one `serve` picks for the GPUs the service
+    serves; `runtime install` has a new `--gpu` flag for the same choice. If
+    the runtime install or the restart fails, or the new version is not
+    serving within two minutes, the old binary is put back and restarted. `update --check --version X` reports an update only when X is
+    newer.
+  - A worker killed by the cgroup's memory limit is reported as
+    out of memory again. The kill count was read after the worker's cgroup
+    was removed.
+  - `invite --address` takes precedence over `advertise` in `reflopd.toml`.
+    An address without a port or with an empty one, or an invite with no
+    address at all, is refused before the one-time invite is created. A bad
+    `advertise` entry no longer blocks an explicit `--address`.
+  - A `[devices] cuda` index that matches no GPU stops reflopd from
+    starting, like `up --gpu` does. It used to serve fewer GPUs, or the CPU
+    only.
+
 - New ops (GH#240, ADR-135): `torch.sort(..., stable=True)`,
   `torch.bincount` and `torch.histc` run on the server. `bincount` reads
   its output length from the server first, one round trip, as `nonzero`

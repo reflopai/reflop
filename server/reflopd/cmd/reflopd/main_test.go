@@ -18,7 +18,7 @@ func TestSystemRefusesRootWithoutTheReflopUser(t *testing.T) {
 	if u, err := systemUser([]string{"serve"}, 0, found); err != nil || u == nil || u.Uid != "990" {
 		t.Fatalf("root with a reflop user: %v %v", u, err)
 	}
-	for _, args := range [][]string{{"install"}, {"uninstall", "--purge"}} {
+	for _, args := range [][]string{{"install"}, {"uninstall", "--purge"}, {"update"}} {
 		if u, err := systemUser(args, 0, missing); err != nil || u != nil {
 			t.Fatalf("%v must run as root in this process: %v %v", args, u, err)
 		}

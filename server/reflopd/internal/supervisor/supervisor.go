@@ -74,7 +74,10 @@ type Worker struct {
 	mu      sync.Mutex
 	exitErr error
 	killed  string
-	stderr  []string
+	// oomKilled is read from the cgroup before Done closes; the cgroup is
+	// removed right after, so ExitReason cannot read it then.
+	oomKilled bool
+	stderr    []string
 }
 
 // WorkerRules is the Landlock policy for workers (PLAN.md §4.3, §9.4).
@@ -305,18 +308,7 @@ func SpawnWithFilter(ctx context.Context, spec Spec, filter func(pid int) ([]byt
 	w.w = wire.NewWriter(w.ctrl, spec.MaxFrame)
 	reportCh := make(chan sandbox.HelperReport, 1)
 	go w.readStderr(stderrR, reportCh)
-	go func() {
-		err := cmd.Wait()
-		w.mu.Lock()
-		w.exitErr = err
-		w.mu.Unlock()
-		close(w.done)
-		w.ctrl.Close()
-		w.fdpass.Close()
-		if cgw != nil {
-			cgw.Remove()
-		}
-	}()
+	go func() { w.reap(cmd.Wait(), cgw) }()
 
 	if err := w.Send(&pb.WorkerEnvelope{Body: &pb.WorkerEnvelope_Init{Init: spec.Init}}); err != nil {
 		w.Kill("init failed")
@@ -501,6 +493,23 @@ func (w *Worker) Kill(reason string) {
 	}
 }
 
+// reap records how the worker ended and releases what it held. The OOM
+// count is read before Done closes and before the cgroup is removed, so
+// ExitReason still sees it.
+func (w *Worker) reap(err error, cg *cgroup.Worker) {
+	oom := cg != nil && cg.OOMKills() > 0
+	w.mu.Lock()
+	w.exitErr = err
+	w.oomKilled = oom
+	w.mu.Unlock()
+	close(w.done)
+	w.ctrl.Close()
+	w.fdpass.Close()
+	if cg != nil {
+		cg.Remove()
+	}
+}
+
 // Done is closed when the process has exited.
 func (w *Worker) Done() <-chan struct{} { return w.done }
 
@@ -511,7 +520,7 @@ func (w *Worker) ExitReason() string {
 	if w.killed != "" {
 		return w.killed
 	}
-	if w.cg != nil && w.cg.OOMKills() > 0 {
+	if w.oomKilled {
 		return "host memory safety rail (OOM in worker cgroup)"
 	}
 	if w.exitErr != nil {
