@@ -7302,15 +7302,19 @@ mark the PR ready again, although nothing remained for them to fix.
 
 **Decision.** The bot requests draft conversion only for an external PR
 with no open issue link in this repository. The draft job checks the link
-again before converting, so a link added after triage keeps the PR as its
-author left it. The issue-link comment says the PR stays a draft until an
+again just before converting, so a link present at that check keeps the PR
+as its author left it. A link added between that check and the conversion
+still leaves a draft, which the contributor marks ready as the comment
+says. The issue-link comment says the PR stays a draft until an
 issue is linked and tells the contributor to click **Ready for review**
 afterwards. As before, the bot drafts a PR at most once.
 
 **Alternatives.** Drafting again whenever an unlinked PR is marked ready
 would make the bot undo the contributor's action each time.
 
-**Consequences.** A draft on an external PR now signals a missing issue
-link. A contributor who marks an unlinked PR ready before linking keeps it
+**Consequences.** A draft on an external PR often means a missing issue
+link, but not always: authors can open linked PRs as drafts, and a PR the
+bot drafted stays a draft after linking until its author marks it ready.
+A contributor who marks an unlinked PR ready before linking keeps it
 ready. The comment then asks them to convert it back to a draft until the
 issue is linked, and switches back to the draft wording if they do.
