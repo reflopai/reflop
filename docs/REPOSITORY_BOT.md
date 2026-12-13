@@ -9,9 +9,10 @@ Actions supplies the events, so the App can keep webhooks disabled.
 | Feature | Behavior |
 |---|---|
 | Auto-labeler | Adds component and type labels to external issues and PRs. PR labels use changed paths and title terms. Issue labels use the title and description. An existing type label takes precedence. Suggested component labels are additive, so maintainers can keep their own labels. |
-| Contribution gate | Checks that external PRs targeting `main` open as drafts and link an open issue in this repository. GitHub must recognize the link through a closing keyword or the Development sidebar. A PR can move to ready after being a draft. The bot explains failures and closes the PR. To correct an opening in ready state, convert the PR to draft before reopening it. |
+| Contribution gate | Converts new external PRs targeting `main` to drafts. The bot closes PRs without an open issue in this repository and explains how to fix the link. GitHub must recognize the link through a closing keyword or the Development sidebar. Contributors can mark their PRs ready later. |
 | Security watchdog | Labels PRs from any author, including bots and maintainers, when a changed path matches [CODEOWNERS](../.github/CODEOWNERS). It checks both sides of renames and adds the `security review` label if GitHub returns an incomplete file list. GitHub requests code owner review when a PR is ready. The required review rule in Settings enforces approval. |
 | Duplicate detector | Ranks earlier issues and PRs, including closed ones, by weighted title and body terms with project-specific synonyms. It checks the newest 300 repository entries and links up to three matches in one editable comment. A maintainer decides whether the items are duplicates. |
+| CodeRabbit trigger | Adds the `coderabbit: ci approved` label when GitHub starts the PR's CI workflow. The bot checks that the CI run matches the current PR head before applying the label. The label starts a hosted review, including on a draft PR. |
 
 The bot checks live repository permissions. Human authors with write,
 maintain, or admin access are exempt from the external contribution rules.
@@ -24,9 +25,8 @@ Duplicate suggestions refresh on opening, editing, reopening, or a
 maintainer recheck. If a linked issue closes without a PR event, the next
 PR check uses the issue's current state.
 
-The bot uses GitHub's first recorded draft transition to recover the PR's
-opening state on later checks. A PR opened ready needs a conversion to draft
-followed by a reopening, even if its opening check failed.
+The bot uses GitHub's first recorded draft transition to avoid converting
+a previously drafted PR back to draft when a contributor marks it ready.
 
 The gate checks eligibility again after posting its explanation. If GitHub
 records the bot's close after a concurrent link fix, retarget, reopening,
@@ -36,11 +36,11 @@ and clear the notice.
 ## Maintainer commands
 
 Post one exact command as the entire body of a regular issue or PR comment.
-The bot checks that the commenter currently has maintain or admin access.
+Commands require maintain or admin access. An @-mention has no command effect.
 
 | Command | Effect |
 |---|---|
-| `/reflop-bot allow` | Exempts a PR from the draft and linked-issue gate. If the PR was already closed when you posted the command, reopen it. |
+| `/reflop-bot allow` | Exempts a PR from automatic drafting and the linked-issue gate. If the PR was already closed when you posted the command, reopen it. |
 | `/reflop-bot skip-labels` | Pauses automatic type and component labels. Edit existing labels in GitHub to correct them. |
 | `/reflop-bot ignore-duplicates` | Removes the bot's duplicate suggestion and suppresses future suggestions on this item. |
 | `/reflop-bot recheck` | Re-runs the applicable checks against the current open issue or PR. |
@@ -58,9 +58,10 @@ explicit bypasses administered there. The command code is in
    approve the update on the installed App. The workflow reads the numeric
    App ID from `REFLOP_BOT_APP_ID` and the private key from the repository
    secret `REFLOP_BOT_PRIVATE_KEY`.
-2. Check the Actions event policy that applies to this repository. If it
-   blocks `pull_request_target`, explicitly allow that event for this
-   workflow, leaving existing policy restrictions in place. Review the
+2. In the Actions event policy scoped to `.github/workflows/repository-bot.yml`,
+   allow `issues`, `issue_comment`, `pull_request_target`, and `workflow_run`.
+   Under Actions settings, set fork PR approvals to **Require approval for
+   all external contributors**. Review the
    [GitHub Actions security guidance](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target).
 3. In a branch ruleset for `main`, require a pull request before merging,
    require at least one approval and code owner review, and dismiss stale
@@ -72,12 +73,19 @@ explicit bypasses administered there. The command code is in
    authored by the current administrator. See
    [GitHub's code owner requirements](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners)
    and [ruleset settings](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets).
+4. In CodeRabbit's repository review settings, set **Configuration source**
+   to **Default branch** so existing fork PRs use the merged
+   [configuration](../.coderabbit.yaml) too. That file disables opening and
+   push reviews and enables reviews requested by the CI approval label.
+   See [CodeRabbit's configuration branch settings](https://docs.coderabbit.ai/configuration/branch).
 
-After deployment, check a draft fork PR linked to an open issue and a ready
-fork PR without a link. Confirm the first stays open and the second receives
-an explanation and closes. For a PR touching an owned path, confirm GitHub
-blocks merging until review. Check the Actions run for any policy or token
-errors.
+After deployment, open a ready fork PR linked to an open issue. Confirm that
+the bot converts it to draft and CodeRabbit waits. Approve CI from a
+maintainer account and confirm that CI starts, the label appears, and
+CodeRabbit starts a review. Open another fork PR without a link and confirm
+that it receives an explanation and closes before CI approval. For a PR
+touching an owned path, confirm GitHub blocks merging until review. Check
+the Actions run for any policy or token errors.
 
 ## Code and configuration
 
@@ -105,6 +113,12 @@ credential persistence disabled, and passes a repository-scoped App token
 only to the bot step. The token action revokes that token after the job.
 The API client sends requests only to `api.github.com` and rejects redirects.
 The existing PR CI workflow handles builds and their artifacts separately.
+The review trigger consumes GitHub's CI start metadata and checks the
+live head before applying the label. A new push clears the previous
+revision's label. GitHub queues both label operations by source repository
+and branch so a push cannot clear the same revision's approval while the
+CI start job applies it. CodeRabbit reviews the PR head it sees when it
+processes the label event.
 
 Run the bot tests from the repository root with Python 3.10 or later.
 

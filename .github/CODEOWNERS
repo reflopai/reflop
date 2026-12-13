@@ -1,6 +1,7 @@
 # Security-sensitive paths. The repository bot uses these same anchored paths.
 # Add any new code owners to each matching line, or replace the owner with a team.
 /.github/ @chaseungjoon
+/.coderabbit.yaml @chaseungjoon
 /scripts/reflop_bot/ @chaseungjoon
 /scripts/sign-release.sh @chaseungjoon
 /scripts/verify-release.sh @chaseungjoon

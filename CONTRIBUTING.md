@@ -101,14 +101,16 @@ issue or pull request; follow [SECURITY.md](SECURITY.md) first.
 
 ## Pull requests
 
-If you contribute from outside the maintainer team, open your pull request
-as a draft and link an open issue in this repository. Use the Development
-sidebar or put a closing reference such as `Closes #123` in the description.
-Once the change is ready for review, mark the pull request ready.
+If you contribute from outside the maintainer team, link an open issue in
+this repository when opening a pull request. Use the Development sidebar
+or put a closing reference such as `Closes #123` in the description. The bot
+converts new pull requests to drafts. Mark yours ready once the change
+is ready for review.
 
 The [repository bot](docs/REPOSITORY_BOT.md) explains and closes pull requests
-that fail either check. Fix the draft status or issue link, then reopen the
-pull request. If GitHub prevents reopening it, ask a maintainer. Changes to
+without a valid issue link. Add the link and reopen the pull request. If
+GitHub prevents reopening it, ask a maintainer. A maintainer approves CI
+for fork pull requests. CodeRabbit starts when CI starts. Changes to
 [security-sensitive paths](.github/CODEOWNERS) require code owner approval.
 
 ## Layout

@@ -1,0 +1,7 @@
+reviews:
+  auto_review:
+    enabled: false
+    auto_incremental_review: false
+    drafts: true
+    labels:
+      - "coderabbit: ci approved"

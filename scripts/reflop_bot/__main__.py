@@ -4,7 +4,7 @@ import os
 from functools import cache
 from pathlib import Path
 
-from . import commands, duplicates, gate, labeler, watchdog
+from . import commands, duplicates, gate, labeler, review, watchdog
 from .github import ApiError, GitHub
 
 ITEM_EVENTS = {
@@ -88,8 +88,7 @@ def process(api, event_name, event, config, owned):
                 event_name == "pull_request_target"
                 and (action == "ready_for_review" or subject.get("draft") is True)
             )
-            opened_ready = event_name == "pull_request_target" and action == "opened" and subject.get("draft") is False
-            closed = gate.enforce(api, item, comments, saw_draft, opened_ready)
+            closed = gate.enforce(api, item, comments, saw_draft)
 
     # Synchronizing changes files but not the duplicate search text.
     if not (closed or ignore_duplicates) and action in {"opened", "edited", "reopened", "created"}:
@@ -103,8 +102,12 @@ def main():
     owned = watchdog.owned_paths((ROOT / ".github/CODEOWNERS").read_text())
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     api = GitHub(config["repository"], os.environ["REFLOP_BOT_TOKEN"], os.environ["REFLOP_BOT_SLUG"])
+    event_name = os.environ["GITHUB_EVENT_NAME"]
     try:
-        process(api, os.environ["GITHUB_EVENT_NAME"], event, config, owned)
+        if os.environ.get("REFLOP_BOT_JOB") == "review-label":
+            review.process(api, event_name, event, config)
+        else:
+            process(api, event_name, event, config, owned)
     except ApiError as error:
         raise SystemExit(str(error)) from None
 

@@ -105,7 +105,8 @@ bot package directly.
 It uses a repository-scoped App token for issue and PR operations and
 checks live repository permissions before accepting maintainer commands.
 GitHub's branch ruleset enforces code owner approval for sensitive paths.
-PR builds run in the separate CI workflow.
+PR builds run in the separate CI workflow. The bot checks GitHub's CI start
+event and the current PR head before it applies the CodeRabbit review label.
 
 ## Network and identity
 
