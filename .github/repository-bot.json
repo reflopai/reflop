@@ -1,0 +1,80 @@
+{
+  "repository": "reflopai/reflop",
+  "base_branch": "main",
+  "security_label": "security review",
+  "new_labels": {
+    "area: client": ["1d76db", "Python Guest library and CLI"],
+    "area: reflopd": ["1d76db", "Owner daemon and CLI"],
+    "area: worker": ["1d76db", "Tensor validation and execution"],
+    "area: protocol": ["1d76db", "Wire protocol, operator set and code generation"],
+    "area: libreflop": ["1d76db", "C and C++ Guest library"],
+    "area: packaging": ["1d76db", "Installation, updates and releases"],
+    "area: testing": ["1d76db", "Tests, benchmarks and Modal tooling"],
+    "security review": ["b60205", "Changes to security-sensitive paths require code owner review"]
+  },
+  "components": {
+    "area: client": {
+      "paths": ["client/python/"],
+      "terms": ["client", "guest", "RemoteTensor", "reflop capture", "gcapture"]
+    },
+    "area: reflopd": {
+      "paths": ["server/reflopd/"],
+      "terms": ["reflopd", "daemon", "owner", "pairing", "sandbox"]
+    },
+    "area: worker": {
+      "paths": ["server/worker/"],
+      "terms": ["reflop worker", "worker", "kernel", "executor"]
+    },
+    "area: protocol": {
+      "paths": ["proto/", "opset/", "codegen/", "pkg/wire/", "pkg/reflopv1/", "pkg/opset/"],
+      "terms": ["opset", "protocol", "protobuf", "FlopIR", "operator whitelist"]
+    },
+    "area: libreflop": {
+      "paths": ["clib/"],
+      "terms": ["libreflop", "C API", "C++"]
+    },
+    "area: packaging": {
+      "paths": ["install.sh", ".goreleaser.yaml", "scripts/sign-release.sh", "scripts/verify-release.sh",
+                "scripts/release-build-requirements.txt", ".github/workflows/release.yml",
+                ".github/workflows/pypi.yml", "client/python/pyproject.toml", "client/python/reflop/update.py"],
+      "terms": ["install", "installer", "release", "upgrade", "PyPI", "wheel"]
+    },
+    "area: testing": {
+      "paths": ["tests/", "benchmark/"],
+      "terms": ["benchmark", "test suite", "conformance", "fuzzer", "Modal"]
+    },
+    "github_actions": {
+      "paths": [".github/", "scripts/reflop_bot/"],
+      "terms": ["GitHub Actions", "repository bot", "CI workflow"]
+    }
+  },
+  "types": {
+    "bug": ["bug", "crash", "crashes", "error", "fail", "fails", "incorrect", "regression", "panic",
+            "wrong results", "hang", "broken", "OOM"],
+    "performance": ["performance", "slow", "speed", "latency", "throughput", "overhead", "memory usage", "VRAM"],
+    "documentation": ["docs", "documentation", "README", "guide", "typo"],
+    "enhancement": ["enhancement", "feature request", "support", "add", "allow", "implement"],
+    "question": ["question", "how do", "how can", "is it possible"],
+    "dependencies": ["dependency", "dependencies", "dependabot"]
+  },
+  "documentation_paths": ["docs/", "README.md", "CONTRIBUTING.md", "CHANGELOG.md", "SECURITY.md",
+                          "client/python/README.md", "benchmark/README.md"],
+  "dependency_paths": ["go.mod", "go.sum", "scripts/release-build-requirements.txt", "benchmark/requirements.txt"],
+  "default_types": {"issue": "question", "pull": "enhancement"},
+  "duplicates": {
+    "candidate_limit": 300,
+    "result_limit": 3,
+    "threshold": 0.42,
+    "min_shared_terms": 2,
+    "synonyms": {
+      "crash": ["segmentation fault", "segfault", "crashes", "crashed", "panic"],
+      "oom": ["out of memory", "allocation failure", "CUDA OOM"],
+      "vram": ["gpu memory", "device memory"],
+      "latency": ["round trip time", "round trip latency", "rtt"],
+      "reconnect": ["reconnection", "reconnecting", "reconnects", "reconnected"],
+      "hang": ["hangs", "hanging", "stalls", "stalled", "freezes"],
+      "incorrect": ["wrong result", "wrong results", "incorrect results"],
+      "install": ["installation", "installer", "installing"]
+    }
+  }
+}
