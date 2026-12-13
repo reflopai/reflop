@@ -4,10 +4,12 @@
 PyTorch runs attention on a PrivateUse1 device through its math
 decomposition, about 25 recorded ops forward and 25 backward, with the
 (B, H, L, S) scores as node outputs. When the call fits reflop.sdpa (no mask,
-no dropout, no GQA, 4-D inputs of one floating dtype), the client records
-one reflop.sdpa node instead, and its backward one reflop.sdpa_backward
-node, and the worker picks the kernel. The backward sends grad_out and the
-inputs only; the worker recomputes what its kernel needs.
+no dropout, 4-D inputs of one floating dtype), the client records one
+reflop.sdpa node instead, and its backward one reflop.sdpa_backward node,
+and the worker picks the kernel. The backward sends grad_out and the inputs
+only; the worker recomputes what its kernel needs. With enable_gqa, key and
+value are first repeated to the query's heads, as PyTorch's own GQA does
+(GH#254; torch >= 2.13, see _backward._call).
 
 Anything else, a server without the ops, or a program that limited SDPA to
 the math backend (torch.nn.attention.sdpa_kernel(SDPBackend.MATH)) keeps the
@@ -21,6 +23,7 @@ import math
 
 import torch
 
+from . import _backward
 from .natives import op
 
 SDPA = torch._C._nn.scaled_dot_product_attention  # F.scaled_dot_product_attention
@@ -44,14 +47,30 @@ def _bind(args, kwargs):
     return vals
 
 
-def _fits(q, k, v) -> bool:
+def _fits(q, k, v, gqa: bool = False) -> bool:
     if q.dim() != 4 or k.dim() != 4 or v.dim() != 4:
         return False
     if q.dtype not in _DTYPES or k.dtype != q.dtype or v.dtype != q.dtype:
         return False
     b, h, _, e = q.shape
-    s = k.shape[2]
-    return tuple(k.shape) == (b, h, s, e) and tuple(v.shape[:3]) == (b, h, s)
+    hk, s = k.shape[1], k.shape[2]
+    if gqa:
+        if hk == 0 or h % hk:
+            return False
+    elif hk != h:
+        return False
+    return tuple(k.shape) == (b, hk, s, e) and tuple(v.shape[:3]) == (b, hk, s)
+
+
+def _repeat_heads(t, n: int):
+    """t's heads each repeated n times in place, torch.repeat_interleave(t,
+    n, dim=1), which is what enable_gqa means (PyTorch's math attention does
+    the same). As expand and reshape: repeat_interleave on a reflop tensor
+    would read its repeats back."""
+    if n == 1:
+        return t
+    b, h, s, e = t.shape
+    return t[:, :, None].expand(b, h, n, s, e).reshape(b, h * n, s, e)
 
 
 def signature(q, k, v, causal) -> tuple:
@@ -97,7 +116,13 @@ def sdpa(sess, args, kwargs):
     q, k, v, scale = a["query"], a["key"], a["value"], a["scale"]
     if not all(isinstance(t, RemoteTensor) and t._rf_storage.session is sess for t in (q, k, v)):
         return NotImplemented
-    if a["attn_mask"] is not None or a["enable_gqa"] is not False or isinstance(a["is_causal"], torch.Tensor):
+    gqa = a["enable_gqa"]
+    if a["attn_mask"] is not None or not isinstance(gqa, bool) or isinstance(a["is_causal"], torch.Tensor):
+        return NotImplemented
+    if gqa and not _backward.TORCH_FUNCTION_IN_BACKWARD:
+        # Before torch 2.13 a checkpoint's recompute decomposes what the
+        # forward ran here, and checkpointing fails. GQA models are often
+        # checkpointed: keep their decomposition there.
         return NotImplemented
     p = a["dropout_p"]
     if isinstance(p, torch.Tensor) or p != 0.0:
@@ -115,8 +140,11 @@ def sdpa(sess, args, kwargs):
         dt = torch.get_autocast_dtype("reflop")
         q, k, v = (_cast(t, dt) for t in (q, k, v))
     causal = bool(a["is_causal"])
-    if not _fits(q, k, v) or not _use_op(sess, q, k, v, causal):
+    if not _fits(q, k, v, gqa) or not _use_op(sess, q, k, v, causal):
         return NotImplemented
+    if gqa:
+        n = q.shape[1] // k.shape[1]
+        k, v = _repeat_heads(k, n), _repeat_heads(v, n)
     scale = None if scale is None else float(scale)
     if torch.is_grad_enabled() and any(t.requires_grad for t in (q, k, v)):
         return _Sdpa.apply(q, k, v, causal, scale)
