@@ -523,12 +523,13 @@ def test_bernoulli_empty_self_skips_p(sess):
     assert decode(r.returned[0]).shape == (0,)
 
 
-def _grid_sampler_backward(sess, grid, mode, padding):
-    g = graph(sess, [(torch.float32, (1, 2, 3, 3)), (torch.float32, (1, 2, 5, 5)), (torch.float32, (1, 3, 3, 2))],
+def _grid_sampler_backward(sess, grid, mode, padding, align=False):
+    dt = grid.dtype
+    g = graph(sess, [(dt, (1, 2, 3, 3)), (dt, (1, 2, 5, 5)), (dt, (1, 3, 3, 2))],
               [("aten.grid_sampler_2d_backward.default",
-                [tin(0), tin(1), tin(2), I(mode), I(padding), B(False), gpb.Arg(bools=gpb.BoolList(values=[True, True]))])],
-              [(torch.float32, (1, 2, 5, 5)), (torch.float32, (1, 3, 3, 2))], outputs=[(0, 0), (0, 1)])
-    return run(sess, g, [torch.ones(1, 2, 3, 3), torch.randn(1, 2, 5, 5), grid])
+                [tin(0), tin(1), tin(2), I(mode), I(padding), B(align), gpb.Arg(bools=gpb.BoolList(values=[True, True]))])],
+              [(dt, (1, 2, 5, 5)), (dt, (1, 3, 3, 2))], outputs=[(0, 0), (0, 1)])
+    return run(sess, g, [torch.ones(1, 2, 3, 3, dtype=dt), torch.randn(1, 2, 5, 5, dtype=dt), grid])
 
 
 def _grid(fill, where):
@@ -562,6 +563,30 @@ def test_grid_sampler_backward_non_finite_grid(sess, mode, padding, fill, where)
     expect(r, E.ERROR_RUNTIME_CHECK, E.STAGE_E2_RUNTIME)
     assert "NaN or infinite" in r.message
     ok_after(sess)
+
+
+# A finite float32 value of 3e38 overflows to inf when the kernel scales it
+# to the input size, and reflection turns that into NaN as well.
+@pytest.mark.parametrize("align", [False, True])
+@pytest.mark.parametrize("fill", [3e38, -3e38])
+def test_grid_sampler_backward_reflection_overflow(sess, align, fill):
+    r = _grid_sampler_backward(sess, _grid(fill, "one"), 0, 2, align)
+    if sess.device.type == "cuda":
+        assert isinstance(r, cpb.ExecuteResult), r
+        return
+    expect(r, E.ERROR_RUNTIME_CHECK, E.STAGE_E2_RUNTIME)
+    assert "NaN or infinite" in r.message
+    ok_after(sess)
+
+
+# Coordinates that stay finite once scaled are clipped safely, and border
+# padding clips an overflowed coordinate.
+@pytest.mark.parametrize("align", [False, True])
+@pytest.mark.parametrize("padding,fill,dtype", [(2, 1e37, torch.float32), (2, 3e38, torch.float64),
+                                                (1, 3e38, torch.float32)])
+def test_grid_sampler_backward_large_finite_grid_runs(sess, align, padding, fill, dtype):
+    r = _grid_sampler_backward(sess, _grid(fill, "one").to(dtype), 0, padding, align)
+    assert isinstance(r, cpb.ExecuteResult), r
 
 
 # Zeros padding masks every corner it cannot sample, so NaN runs there.

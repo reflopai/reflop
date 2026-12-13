@@ -6838,16 +6838,21 @@ GQA).
 
 **Context.** `aten.grid_sampler_2d_backward` on the CPU, with border or
 reflection padding, ended the worker on a grid holding NaN, or with
-reflection padding ±inf. The CUDA kernel runs the same inputs. A runtime
+reflection padding ±inf, including a finite value that overflows to ±inf
+when the kernel scales it to the input size. The CUDA kernel runs the same inputs. A runtime
 check makes its node a full plan instead of a simple one. On CUDA it
 also cuts a captured program into separate graphs (`cudagraphs.cut_nodes`)
 and ends a run of BatchNorm copies (ADR-133). A check that only matters
 on the CPU would then cost CUDA sessions.
 
 **Decision.** The op's validator `grid_sampler_backward` refuses, at E2
-with `ERROR_RUNTIME_CHECK`, a CPU grid with any NaN or infinite value when
-the padding is border or reflection, in every interpolation mode. Zeros
-padding and empty grids are not read. `validators.CPU_ONLY` lists
+with `ERROR_RUNTIME_CHECK`, a CPU grid with any NaN or infinite value under
+border padding, and under reflection padding any coordinate that is NaN or
+infinite once scaled to the input size as the kernel does it (its formula
+for each `align_corners`, in the kernel's compute type: the grid's dtype,
+float32 for float16 and bfloat16). This covers every interpolation mode.
+Zeros padding and empty grids are not read. A large finite value that
+stays finite once scaled is clipped safely and runs. `validators.CPU_ONLY` lists
 runtime validators that guard only a CPU kernel. `has_runtime(op, device)`
 reports them only for a CPU device, and `Executor.compile` passes the
 session's device. A CUDA plan for the op stays a simple node and is
@@ -6870,5 +6875,7 @@ not on the CPU.
 **Consequences.** CUDA sessions see no change in behavior, plan shape or
 speed. On the CPU, the backward of `F.grid_sample` with border or
 reflection padding reads its grid once more, and a non-finite grid is
-refused instead of ending the worker. `test_corpus.py` runs the faulting
-inputs on both devices: refused on the CPU, run on CUDA.
+refused instead of ending the worker. Under reflection padding the check
+scales the grid once more (one copy of each coordinate). `test_corpus.py`
+runs the faulting inputs, including values that overflow when scaled, on
+both devices: refused on the CPU, run on CUDA.

@@ -576,15 +576,30 @@ def grid_sampler_backward_runtime(node, a):
     # which keep NaN; on x86 NaN then converts to INT_MIN, and with border or
     # reflection padding (which skip the bounds mask) the kernel adds into
     # grad_input at that wrapped offset: an out-of-bounds write. Reflection
-    # turns +-inf into NaN. CUDA bounds-checks every write, so it is not
-    # checked there (has_runtime). Nearest and bicubic clip NaN to 0 today;
-    # every interpolation mode is checked so that does not have to hold.
+    # turns +-inf into NaN, so reflection checks the coordinates the kernel
+    # reflects: a finite grid value can overflow to inf when scaled to the
+    # input size. CUDA bounds-checks every write, so it is not checked there
+    # (has_runtime). Nearest and bicubic clip NaN to 0 today; every
+    # interpolation mode is checked so that does not have to hold.
     g = a["grid"]
     if g.device.type != "cpu" or a["padding_mode"] == 0 or not g.numel():
         return
-    if not bool(torch.isfinite(g).all()):
-        raise ReflopError(cpb.ERROR_RUNTIME_CHECK, f"{node.op.name}: the grid has NaN or infinite values, which "
-                          "border and reflection padding cannot sample", R, node.index, node.op.id)
+    if a["padding_mode"] == 1:
+        bad = not bool(torch.isfinite(g).all())
+    else:
+        # The kernel's unnormalize, in its compute type (float32 for the
+        # reduced float types): x scales by the input's width, y by its height.
+        ct = g.dtype if g.dtype in (torch.float32, torch.float64) else torch.float32
+        h, w = a["input"].shape[-2:]
+        bad = False
+        for k, size in ((0, w), (1, h)):
+            c = g[..., k].to(ct) + 1
+            u = c * ((size - 1) / 2) if a["align_corners"] else c * (size / 2) - 0.5
+            bad = bad or not bool(torch.isfinite(u).all())
+    if bad:
+        raise ReflopError(cpb.ERROR_RUNTIME_CHECK, f"{node.op.name}: the grid has NaN or infinite values (for "
+                          "reflection, after scaling to the input size), which border and reflection padding "
+                          "cannot sample", R, node.index, node.op.id)
 
 
 def attention_static(node, a):
