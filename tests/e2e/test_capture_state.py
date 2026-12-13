@@ -103,3 +103,15 @@ def test_arguments_on_another_session(dev, dev2):
     r = step(torch.ones(2).to(dev2))
     assert r.device == torch.device(dev2)
     torch.testing.assert_close(r.cpu(), torch.full((2,), 2.0))
+
+
+@pytest.mark.parametrize("wrap", [reflop.capture, reflop.gcapture])
+def test_a_cpu_inference_tensor_argument_runs_eagerly(dev, wrap):
+    step = wrap(lambda x: x.to(dev) * 2)
+    with torch.no_grad():
+        for _ in range(3):
+            step(torch.ones(4))
+    with torch.inference_mode():
+        x = torch.full((4,), 3.0)
+        got = step(x)
+    torch.testing.assert_close(got.cpu(), x * 2)

@@ -57,6 +57,7 @@ VIEWS = {
     "unfold": lambda x: x.unfold(1, 2, 2),
     "slice-unfold": lambda x: x[1:].unfold(1, 3, 3),
     "slice-as_strided": lambda x: x[1:].as_strided((2, 2), (12, 2), 7),
+    "interleaved-as_strided": lambda x: x.as_strided((3, 2), (2, 3)),  # offsets 0, 2, 3, 4, 5, 7
 }
 
 
@@ -67,6 +68,25 @@ def test_write_through_a_view(dev, name):
     got = want.to(dev)
     view(want).mul_(-1)
     view(got).mul_(-1)
+    torch.testing.assert_close(got.cpu(), want)
+
+
+COMPLEX_VIEWS = {
+    # Steps that change the element units or the values (view_as_real,
+    # conj) stop the storage scatter: it scatters into their output and
+    # inverts them.
+    "view_as_real": (lambda x: torch.view_as_real(x)[:2].t().unfold(1, 2, 2), 1.0),
+    "conj": (lambda x: x.view(2, 4).conj().t().unfold(1, 2, 2), 1j),
+}
+
+
+@pytest.mark.parametrize("name", COMPLEX_VIEWS)
+def test_write_through_a_view_of_a_complex_tensor(dev, name):
+    view, inc = COMPLEX_VIEWS[name]
+    want = torch.full((8,), 2j, dtype=torch.complex64)
+    got = want.to(dev)
+    view(want).add_(inc)
+    view(got).add_(inc)
     torch.testing.assert_close(got.cpu(), want)
 
 
@@ -87,6 +107,13 @@ def test_autocast_promotes_mixed_inputs(dev, dtype):
         same = torch.dot(b.to(dev), b.to(dev))
     assert got.dtype == torch.float32 and same.dtype == dtype
     torch.testing.assert_close(got.cpu(), torch.dot(a, b.float()))
+
+
+def test_autocast_promote_ignores_cpu_tensors(dev):
+    a = torch.randn(8).to(torch.bfloat16)
+    with torch.autocast("reflop", dtype=torch.bfloat16):
+        got = torch.atan2(a.to(dev), torch.tensor(0.5))
+    assert got.dtype == torch.bfloat16
 
 
 def test_batch_norm_with_update(dev):

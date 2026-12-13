@@ -9,7 +9,8 @@
 - `reflop.capture` and `reflop.gcapture` record again when an argument's
   `requires_grad` or reFLOP device changes, or when grad mode,
   `torch.inference_mode()` or `torch.autocast("reflop")` changes. They
-  replayed the old plan before (GH#265).
+  replayed the old plan before (GH#265). A call with a CPU argument made
+  under `torch.inference_mode()` runs eagerly.
 
 - `pack_padded_sequence` of reFLOP tensors keeps `batch_sizes` on the CPU,
   as PyTorch does, so `pad_packed_sequence` and packed RNNs work (GH#266).

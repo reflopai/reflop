@@ -100,6 +100,8 @@ COMPLEX_FALLBACKS = {
 def test_complex_ops_on_the_client_cpu_keep_the_conjugation(dev, name):
     """GH#264: the fallback ran under __torch_dispatch__'s excluded Conjugate
     key, so kernels that use .mH internally dropped the conjugation."""
+    if not hasattr(torch.linalg, name):
+        pytest.skip(f"torch.linalg.{name} needs a newer PyTorch")
     f = COMPLEX_FALLBACKS[name]
     want = f(C)
     got = f(C.to(dev))

@@ -844,7 +844,10 @@ def _inverse(sess, func, rest, k, base_meta, base_val: Value, new_val: Value, vi
         _refuse_overlap(view_meta)
         return scatter(aten.as_strided_scatter.default,
                        [list(view_meta.shape), list(view_meta.stride()), view_meta.storage_offset()])
-    return None  # write() scatters into the root storage instead
+    return None  # write() scatters into an ancestor's storage instead
+
+
+_OVERLAP_ENUMERATE = 1 << 22  # elements; larger views of an unusual layout are refused
 
 
 def _refuse_overlap(m) -> None:
@@ -854,20 +857,56 @@ def _refuse_overlap(m) -> None:
     reach = 0
     for s, n in sorted((s, n) for n, s in zip(m.shape, m.stride()) if n > 1):
         if s <= reach:
-            raise RuntimeError("unsupported operation: more than one element of the written-to tensor refers to a "
-                               "single memory location. Please clone() the tensor before performing the operation.")
+            break
         reach += (n - 1) * s
+    else:
+        return
+    if 0 < m.numel() <= _OVERLAP_ENUMERATE and 0 not in [s for n, s in zip(m.shape, m.stride()) if n > 1]:
+        # Strides that interleave (shape (3, 2), strides (2, 3)): count the
+        # distinct offsets.
+        off = torch.zeros((), dtype=torch.int64)
+        for n, s in zip(m.shape, m.stride()):
+            off = off.unsqueeze(-1) + torch.arange(n, dtype=torch.int64) * s
+        if off.unique().numel() == m.numel():
+            return
+    raise RuntimeError("unsupported operation: more than one element of the written-to tensor refers to a "
+                       "single memory location. Please clone() the tensor before performing the operation.")
 
 
-def _root_scatter(sess, root_val: Value, root_meta, new_val: Value, view_meta, name: str) -> Value:
-    """The generic inverse relative to the root storage: view_meta's size,
-    stride and offset address the root's storage (GH#267)."""
-    if not (root_meta.is_contiguous() and root_meta.storage_offset() == 0 and same_layout(root_val.meta, root_meta)
-            and _storage_numel(view_meta) <= root_meta.numel()):
+# Chain steps whose output is a view of their input's storage with the same
+# dtype and values, so a later view's size, stride and offset address that
+# input's storage. Not conj_physical (its own storage, conjugated values),
+# view_as_real/view_as_complex (other element units), or a reshape, which
+# can copy.
+_SAME_STORAGE = frozenset({
+    "aten.alias.default", "aten.detach.default", "aten.lift_fresh.default", "aten.view.default",
+    "aten._unsafe_view.default", "aten._reshape_alias.default", "aten.squeeze.dim", "aten.squeeze.dims",
+    "aten.squeeze.default", "aten.unsqueeze.default", "aten.t.default", "aten.transpose.int",
+    "aten.permute.default", "aten.slice.Tensor", "aten.select.int", "aten.diagonal.default",
+    "aten.split_with_sizes.default", "aten.split.Tensor", "aten.unbind.int", "aten.expand.default",
+    "aten.unfold.default", "aten.as_strided.default",
+})
+
+
+def _ancestor(chain, i: int) -> int | None:
+    """The chain position whose input storage step i's output addresses:
+    the first of the same-storage steps that end at i (GH#267)."""
+    if _op_name(chain[i][0]) not in _SAME_STORAGE:
+        return None
+    while i > 0 and _op_name(chain[i - 1][0]) in _SAME_STORAGE:
+        i -= 1
+    return i
+
+
+def _storage_scatter(sess, base_val: Value, base_meta, new_val: Value, view_meta, name: str) -> Value:
+    """The generic inverse relative to an ancestor's storage: view_meta's
+    size, stride and offset address it (GH#267)."""
+    if not (base_meta.is_contiguous() and base_meta.storage_offset() == 0 and same_layout(base_val.meta, base_meta)
+            and view_meta.dtype == base_meta.dtype and _storage_numel(view_meta) <= base_meta.numel()):
         raise UnsupportedOperatorError(f"cannot write through a view created by {name}")
     _refuse_overlap(view_meta)
     return _rec(sess, aten.as_strided_scatter.default,
-                [root_val, new_val, list(view_meta.shape), list(view_meta.stride()), view_meta.storage_offset()])
+                [base_val, new_val, list(view_meta.shape), list(view_meta.stride()), view_meta.storage_offset()])
 
 
 def write(t: RemoteTensor, new_val: Value, new_meta: torch.Tensor | None = None) -> None:
@@ -909,13 +948,20 @@ def write(t: RemoteTensor, new_val: Value, new_meta: torch.Tensor | None = None)
         metas.append(cm)
     v = new_val
     view_meta = tm
-    for (func, rest, k), bv, bm in zip(reversed(t._rf_chain), reversed(vals), reversed(metas)):
-        nv = _inverse(sess, func, rest, k, bm, bv, v, view_meta)
+    chain = t._rf_chain
+    i = len(chain) - 1
+    while i >= 0:
+        func, rest, k = chain[i]
+        nv = _inverse(sess, func, rest, k, metas[i], vals[i], v, view_meta)
         if nv is None:
-            v = _root_scatter(sess, vals[0], metas[0], v, view_meta, _op_name(func))
-            break
+            j = _ancestor(chain, i)
+            if j is None:
+                raise UnsupportedOperatorError(f"cannot write through a view created by {_op_name(func)}")
+            nv = _storage_scatter(sess, vals[j], metas[j], v, view_meta, _op_name(func))
+            i = j
         v = nv
-        view_meta = bm
+        view_meta = metas[i]
+        i -= 1
     st.set(relayout(sess, v, st.meta))
 
 

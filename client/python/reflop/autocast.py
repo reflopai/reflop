@@ -55,9 +55,10 @@ def _cast(x, dtype):
 
 
 def _widest(x, current):
-    """at::autocast::prioritize: float32 wins over the autocast dtype, and
-    float64 inputs are left out."""
-    if isinstance(x, torch.Tensor) and x.is_floating_point() and x.dtype != torch.float64:
+    """at::autocast::prioritize: float32 wins over the autocast dtype; float64
+    inputs and tensors on another device (a CPU scalar) are left out."""
+    if (isinstance(x, torch.Tensor) and x.device.type == "reflop" and x.is_floating_point()
+            and x.dtype != torch.float64):
         if torch.float32 in (current, x.dtype):
             return torch.float32
         if x.dtype != current:

@@ -7152,17 +7152,28 @@ its session. Tests: `TestResumeOnClosedConnLeavesSessionDetached`,
 - The capture key adds grad mode, inference mode, reflop autocast and its
   dtype, and per tensor `requires_grad` and the session. `train()` and
   `eval()` stay out: the key cannot see module state, and the guide says
-  to capture one step per mode.
+  to capture one step per mode. A call with a CPU argument made under
+  `torch.inference_mode()` runs eagerly: recording reads version
+  counters, which such tensors lack. A gcapture rerun after a failed
+  guard restores the call's inference mode and autocast dtype, and is
+  charged to the plan the call replayed.
 - `_CPU_OUTPUTS` lists outputs that stay on the CPU after a client CPU
   kernel: `batch_sizes` of the two packed-sequence ops.
-- A write through a view of a non-contiguous base scatters into the root
-  storage (`as_strided_scatter`) when the root is contiguous at offset 0.
+- A write through a view of a non-contiguous base scatters
+  (`as_strided_scatter`) into the storage the view's offsets address: the
+  input of the first of the chain's same-storage steps (slice, transpose,
+  unfold and the like) that lead to it, when that input is contiguous at
+  offset 0 and has the view's dtype. Inversion then goes on from there,
+  so a `conj()` or `view_as_real` step before it is inverted as usual.
   A write through a view whose elements overlap (unfold with a step below
   its size) raises PyTorch's "single memory location" error in both
   scatter paths: PyTorch's own result depends on kernel order, and a
-  scatter would give a different one.
+  scatter would give a different one. Strides that interleave without
+  overlapping pass; up to 4M elements the check counts distinct offsets,
+  and a larger view of such a layout is refused.
 - Autocast registers the CUDA promote list (`AT_FORALL_PROMOTE`): mixed
-  floating inputs run in float32, float64 inputs are left alone.
+  floating inputs on the reflop device run in float32; float64 inputs and
+  CPU tensors do not count, as in `at::autocast::prioritize`.
 - `_batch_norm_with_update` records as training batch norm and returns an
   empty uint8 reserve, as the CPU kernel does.
 - `session.of_device` resolves an index, a string or a `torch.device`,
