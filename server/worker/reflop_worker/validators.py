@@ -587,14 +587,21 @@ def grid_sampler_backward_runtime(node, a):
     if a["padding_mode"] == 1:
         bad = not bool(torch.isfinite(g).all())
     else:
-        # The kernel's unnormalize, in its compute type (float32 for the
-        # reduced float types): x scales by the input's width, y by its height.
-        ct = g.dtype if g.dtype in (torch.float32, torch.float64) else torch.float32
+        # The kernel's unnormalize: x scales by the input's width, y by its
+        # height. float16 and bfloat16 run it in the grid dtype, rounding the
+        # scale and every step to that dtype, so it is mirrored step by step.
         h, w = a["input"].shape[-2:]
         bad = False
         for k, size in ((0, w), (1, h)):
-            c = g[..., k].to(ct) + 1
-            u = c * ((size - 1) / 2) if a["align_corners"] else c * (size / 2) - 0.5
+            if g.dtype in (torch.float32, torch.float64):
+                c = g[..., k] + 1
+                u = c * ((size - 1) / 2) if a["align_corners"] else c * (size / 2) - 0.5
+            else:
+                c = g[..., k] + torch.ones((), dtype=g.dtype)
+                n = size - 1 if a["align_corners"] else size
+                u = c * (torch.tensor(n, dtype=g.dtype) / 2)
+                if not a["align_corners"]:
+                    u = u - torch.tensor(0.5, dtype=g.dtype)
             bad = bad or not bool(torch.isfinite(u).all())
     if bad:
         raise ReflopError(cpb.ERROR_RUNTIME_CHECK, f"{node.op.name}: the grid has NaN or infinite values (for "

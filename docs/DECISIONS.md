@@ -6849,8 +6849,8 @@ on the CPU would then cost CUDA sessions.
 with `ERROR_RUNTIME_CHECK`, a CPU grid with any NaN or infinite value under
 border padding, and under reflection padding any coordinate that is NaN or
 infinite once scaled to the input size as the kernel does it (its formula
-for each `align_corners`, in the kernel's compute type: the grid's dtype,
-float32 for float16 and bfloat16). This covers every interpolation mode.
+for each `align_corners`, in the grid's dtype: float16 and bfloat16 round
+the scale and each step to that dtype, as the kernel does). This covers every interpolation mode.
 Zeros padding and empty grids are not read. A large finite value that
 stays finite once scaled is clipped safely and runs. `validators.CPU_ONLY` lists
 runtime validators that guard only a CPU kernel. `has_runtime(op, device)`

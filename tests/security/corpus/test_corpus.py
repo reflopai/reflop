@@ -579,11 +579,24 @@ def test_grid_sampler_backward_reflection_overflow(sess, align, fill):
     ok_after(sess)
 
 
+# The float16 kernel unnormalizes in float16: 60000 scaled to a width of 5
+# passes 65504 and becomes inf, though it fits in float32.
+@pytest.mark.parametrize("align", [False, True])
+def test_grid_sampler_backward_reflection_overflow_float16(sess, align):
+    r = _grid_sampler_backward(sess, _grid(60000.0, "one").half(), 0, 2, align)
+    if sess.device.type == "cuda":
+        assert isinstance(r, cpb.ExecuteResult), r
+        return
+    expect(r, E.ERROR_RUNTIME_CHECK, E.STAGE_E2_RUNTIME)
+    assert "NaN or infinite" in r.message
+    ok_after(sess)
+
+
 # Coordinates that stay finite once scaled are clipped safely, and border
 # padding clips an overflowed coordinate.
 @pytest.mark.parametrize("align", [False, True])
 @pytest.mark.parametrize("padding,fill,dtype", [(2, 1e37, torch.float32), (2, 3e38, torch.float64),
-                                                (1, 3e38, torch.float32)])
+                                                (1, 3e38, torch.float32), (2, 2000.0, torch.float16)])
 def test_grid_sampler_backward_large_finite_grid_runs(sess, align, padding, fill, dtype):
     r = _grid_sampler_backward(sess, _grid(fill, "one").to(dtype), 0, padding, align)
     assert isinstance(r, cpb.ExecuteResult), r
