@@ -48,14 +48,16 @@ def process(api, event_name, event, config, owned):
         raise ValueError("Invalid issue or pull request number")
 
     item = api.repo("GET", f"/{'pulls' if kind == 'pull' else 'issues'}/{number}")
+    if (
+        item["state"] != "open"
+        and kind == "pull"
+        and command == "allow"
+        and subject.get("state") == "open"
+        and item["base"]["ref"] == config["base_branch"]
+        and gate.recover_allow(api, item, event["comment"]["id"])
+    ):
+        item = api.repo("GET", f"/pulls/{number}")
     if item["state"] != "open":
-        if (
-            kind == "pull"
-            and command == "allow"
-            and subject.get("state") == "open"
-            and item["base"]["ref"] == config["base_branch"]
-        ):
-            gate.recover_allow(api, item, event["comment"]["id"])
         return
     paths = set()
     if kind == "pull":

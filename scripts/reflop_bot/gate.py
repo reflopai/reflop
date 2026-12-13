@@ -65,16 +65,18 @@ def reopen(api, number):
     clear_notice(api, number)
 
 
-def recover_allow(api, pull, comment_id):
+def recover_allow(api, pull, comment_id) -> bool:
     number = pull["number"]
     current, _ = next(api.closing_issues(number))
     closure = app_closure(api, current)
     if not closure or current["baseRefName"] != pull["base"]["ref"]:
-        return
+        return False
     comments = list(api.pages(f"/issues/{number}/comments"))
     command = (comment for comment in comments if comment["id"] == comment_id)
-    if has_allow(api, command, closure["createdAt"]):
-        reopen(api, number)
+    if not has_allow(api, command, closure["createdAt"]):
+        return False
+    reopen(api, number)
+    return True
 
 
 def verify_close(api, number, before, saw_draft, opened_ready):

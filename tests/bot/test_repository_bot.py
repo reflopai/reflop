@@ -76,7 +76,7 @@ class RepositoryBotTests(unittest.TestCase):
                 if data["state"] == "closed":
                     latest["closedAt"] = CLOSED_AT
                     latest["latestClosure"] = {"nodes": [closure(api.bot_login)]}
-            return deepcopy(item)
+            return deepcopy(item) | {"state": latest.get("state", item["state"]).lower()}
 
         def closing_issues(number):
             pages = [history(issue_link())] if links is None else links
@@ -283,8 +283,13 @@ class RepositoryBotTests(unittest.TestCase):
         ):
             with self.subTest(closer=closer, command_time=command_time):
                 live_allow = allow | {"updated_at": command_time}
-                api = self.api(pr, comments=[live_allow], links=[history(closed_by=closer)])
-                process(api, "issue_comment", queued, CONFIG, OWNED)
+                api = self.api(pr, [{"filename": "README.md"}], comments=[live_allow], links=[history(closed_by=closer)])
+                with patch.object(duplicates, "reconcile") as advise:
+                    process(api, "issue_comment", queued, CONFIG, OWNED)
+                    if expected:
+                        advise.assert_called_once_with(api, pr | {"state": "open"}, [live_allow], CONFIG["duplicates"])
+                    else:
+                        advise.assert_not_called()
                 updates = [call for call in api.repo.call_args_list if call.args[0] == "PATCH"]
                 self.assertEqual(updates, [call("PATCH", "/pulls/9", {"state": "open"})] if expected else [])
 
