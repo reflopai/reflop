@@ -96,7 +96,6 @@ DELIBERATE = {
     # total_weight in another dtype runs only with reduction="none".
     "aten.nll_loss_backward.default": _NLL_REDUCTION + _NLL_WEIGHT + ("expected one dtype",),
     "aten.nll_loss_forward.default": _NLL_REDUCTION,
-    "aten.smooth_l1_loss_backward.default": _REDUCTION,
     "aten.soft_margin_loss.default": _REDUCTION,
     "aten.soft_margin_loss_backward.default": _REDUCTION,
 }

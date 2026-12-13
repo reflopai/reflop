@@ -301,6 +301,19 @@ def test_a_value_passed_through_as_itself_is_not_written(sess):
     _not_written(sess, old, torch.ones(4))
 
 
+def test_conj_physical_of_a_real_handle_is_not_written(sess):
+    # conj_physical returns a real argument itself, though its schema
+    # declares no alias (GH#261): mul's twin wrote H1, and H2 became H1.
+    old = _store(sess, H1, torch.ones(4))
+    g = graph(sess, [(F32, (4,))], [("aten.conj_physical.default", [tin(0)]), ("aten.mul.Scalar", [tnode(0), F(2.0)])],
+              [(F32, (4,))])
+    e = _execute(sess, g, [H1], [(STORE, H2)])
+    assert e.WhichOneof("body") == "execute_result", e
+    assert sess.handles.t[H1] is old and sess.handles.t[H2] is not old
+    _not_written(sess, old, torch.ones(4))
+    assert torch.equal(sess.handles.t[H2].cpu(), torch.full((4,), 2.0))
+
+
 def test_an_intermediate_passed_through_as_itself_is_not_written(sess):
     # y = x * 2; z = contiguous(y) (y itself); w = y + 1 (y's last use) must
     # not write the buffer z, a graph output, still is.

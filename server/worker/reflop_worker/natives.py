@@ -358,7 +358,11 @@ def sdpa_backward(grad_out, query, key, value, is_causal=False, scale=None, raw=
     dp = torch.matmul(g, v.transpose(-2, -1))
     dv = torch.matmul(p.transpose(-2, -1), g)
     ds = aten._softmax_backward_data(dp, p, -1, p.dtype)
-    dq = torch.matmul(ds, kt.transpose(-2, -1)) * qf
+    dq = torch.matmul(ds, kt.transpose(-2, -1))
+    if key.shape[-2]:
+        # With no keys dq is zeros, and an inf or NaN scale would make them
+        # NaN (GH#263); PyTorch returns zeros.
+        dq = dq * qf
     dk = (torch.matmul(qs.transpose(-2, -1), ds) * kf).transpose(-2, -1)
     dt = query.dtype
     return dq.to(dt).contiguous(), dk.to(dt).contiguous(), dv.to(dt).contiguous()

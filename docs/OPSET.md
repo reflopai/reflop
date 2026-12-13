@@ -610,8 +610,8 @@ Pinned PyTorch: 2.15.0. 606 operators. Flags are explained in [PLAN.md §8.3](PL
 | 567 | `aten._ctc_loss_backward.default` | IDX RESTRICTED | ctc | ctc |  |
 | 568 | `aten._ctc_loss.Tensor` | IDX RESTRICTED | ctc | ctc |  |
 | 569 | `aten._ctc_loss_backward.Tensor` | IDX RESTRICTED | ctc | ctc |  |
-| 570 | `aten._cdist_backward.default` |  |  | cdist_backward |  |
-| 571 | `aten._pdist_backward.default` |  |  | cdist_backward |  |
+| 570 | `aten._cdist_backward.default` |  | cdist | cdist_backward |  |
+| 571 | `aten._pdist_backward.default` |  | cdist | cdist_backward |  |
 | 585 | `reflop.lstm.default` | FUNC RESTRICTED | rnn_sequence | rnn_sequence |  |
 | 586 | `reflop.lstm_backward.default` | FUNC RESTRICTED | rnn_sequence | rnn_sequence |  |
 | 587 | `reflop.gru.default` | FUNC RESTRICTED | rnn_sequence | rnn_sequence |  |

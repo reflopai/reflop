@@ -590,6 +590,9 @@ def REFUSED():
                          0.0, False, None, None])]
     return flash + shifts + [Call("aten.threshold_backward.default", [yes, yes, 0]),
                      Call("aten.min.dim", [torch.zeros(2, 0), 1, False]),
+                     Call("aten.smooth_l1_loss.default", [torch.arange(4), torch.arange(4).flip(0), 1, 0.5]),
+                     Call("aten.huber_loss.default", [torch.arange(4), torch.arange(4).flip(0), 1, 0.5]),
+                     Call("aten.smooth_l1_loss_backward.default", [torch.arange(4), torch.arange(4), torch.arange(4).flip(0), 0, 0.5]),
                      Call("aten._embedding_bag_backward.default", [torch.ones_like(eb), ib, ob, o2b, per_offset, mi, 6,
                                                                    False, 2, False, None, -1]),
                      Call("aten._embedding_bag_dense_backward.default", [torch.ones_like(eb), ib, o2b, per_offset, mi, 6,

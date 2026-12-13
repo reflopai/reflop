@@ -96,6 +96,19 @@ def test_cpu_flash_left_out_where_it_fails(nondeterministic, shape):
 
 
 @pytest.mark.parametrize("causal", [False, True])
+@pytest.mark.parametrize("scale", [float("inf"), float("nan"), 0.3])
+def test_math_path_without_keys_gives_zero_query_gradients(deterministic, causal, scale):
+    # GH#263: the empty product times an inf or NaN scale made dq NaN.
+    q, k, v, g = _inputs(torch.float32, 2, 0, 4, 4)
+    assert natives.kernel(q, k, v, causal, "cpu") == "math"
+    want = _native_math(q, k, v, g, causal, scale)
+    got = (natives.sdpa(q, k, v, causal, scale), *natives.sdpa_backward(g, q, k, v, causal, scale))
+    for w, x, what in zip(want, got, ("out", "dq", "dk", "dv")):
+        assert torch.equal(w, x), what
+    assert torch.equal(got[1], torch.zeros_like(q))
+
+
+@pytest.mark.parametrize("causal", [False, True])
 def test_cuda_rule_takes_efficient_only_for_probed_dtypes(nondeterministic, monkeypatch, causal):
     """A T4 (sm_75) has the efficient kernel for float32 and float16 but not
     bfloat16, and no flash: bfloat16 takes math there, not a kernel that

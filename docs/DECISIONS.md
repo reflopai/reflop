@@ -6991,3 +6991,60 @@ runs the new binary and runtime when it returns. Tests:
 `TestServeChoiceUsesConfiguredGPUs`, `TestRootAcceptsTheSystemServiceAccount`,
 `TestHasFlag`, `TestRuntimePruneKeepsARuntimeMarkedInUse`,
 `TestOpenRefusesAPartialAuditRebuild` and `TestPruneRecovered`.
+
+## ADR-140: Worker checks for integer losses, copying views and passed-through arguments
+
+**Context.** A review of the worker found three places where the
+worker's view of an op differs from what its kernel does:
+
+- The CPU `smooth_l1_loss` and `huber_loss` kernels and their backwards
+  compute in the promoted dtype of their tensors and cast `beta` or
+  `delta` to it. The meta kernels accept integer tensors. With integer
+  tensors, a `beta` below 1 truncates to 0, and the vectorized
+  `smooth_l1_loss_backward` then divides by it: SIGFPE, and the session's
+  worker is gone.
+- `reshape`, `flatten` and `contiguous` are views by schema
+  (`is_view`), so V5 counted their outputs as free. Given an input they
+  cannot view, such as a transpose, they copy it. A chain of them could
+  allocate many times what V5 had counted.
+- `conj_physical` of a real tensor returns its argument itself, although
+  its schema declares no alias. Buffer donation (ADR-120) and clone
+  elision (ADR-122) take an op without an aliasing return to give new
+  tensors, so they could write a tensor a handle still held (GH#261).
+
+**Decision.**
+
+- `prechecks.py` refuses the four loss ops at V4 unless the promoted
+  dtype of their tensors is floating point. A floating input with an
+  integer target still runs, in floating point, as in PyTorch.
+- V5 takes a view-by-schema node as a view only when every output's meta
+  tensor shares a storage with one of its tensor inputs
+  (`cost.views`). Otherwise it counts the outputs as new memory and does
+  not keep the inputs alive for them (`alias_last_use`). No view op in the
+  opset has a meta override, so the meta storages are PyTorch's own.
+- `execute.RETURNS_ARGUMENT` lists the ops whose kernel can return an
+  argument though their schema says otherwise; `_fresh` treats them as
+  aliasing, so they join their arguments' alias class. A scan of the
+  parity corpus found only `conj_physical` (and `native_dropout` on an
+  empty tensor, which holds no memory to write).
+
+**Alternatives.**
+
+- Run integer losses in float: PyTorch's own CPU forward kernels refuse
+  integer inputs, so nothing a program sends needs them.
+- Count every view-by-schema output as a copy: correct, but it overcounts
+  every real reshape and would refuse programs that fit.
+- Give `conj_physical` a kernel that copies a real input: a copy per call
+  for an op whose result is the input; joining the alias class costs
+  nothing at run time.
+
+**Consequences.** A program that took integer loss inputs, which the
+CPU kernels either refused or crashed on, is refused at V4. A program
+whose reshapes copy now needs the memory they use, and may be refused by
+a quota it used to pass. `conj_physical` of a real handle is no longer
+written in place. A new op that returns an argument without saying so in
+its schema needs an entry in `RETURNS_ARGUMENT`. Tests:
+`test_integer_losses_are_refused`,
+`test_a_floating_loss_with_an_integer_target_still_runs`,
+`test_views_that_copy_count_their_output` and
+`test_conj_physical_of_a_real_handle_is_not_written`.
