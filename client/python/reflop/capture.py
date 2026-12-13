@@ -840,8 +840,10 @@ class _Pending:
         old = torch.get_autocast_dtype("reflop")
         torch.set_autocast_dtype("reflop", dtype)
         try:
-            with (torch._C._ForceDispatchKeyGuard(inc, exc), torch.set_grad_enabled(grad),
-                  torch.inference_mode(inference)):
+            # inference_mode(False) turns grad mode on: enter it first, so
+            # the call's dispatch sets and grad mode are the ones left.
+            with (torch.inference_mode(inference), torch._C._ForceDispatchKeyGuard(inc, exc),
+                  torch.set_grad_enabled(grad)):
                 self.obj._redo(self, eager)
         finally:
             torch.set_autocast_dtype("reflop", old)

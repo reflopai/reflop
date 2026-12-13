@@ -98,6 +98,12 @@ def test_write_through_an_overlapping_view_raises_like_pytorch(dev, contiguous):
         base.unfold(0, 2, 1).mul_(-1)
 
 
+def test_write_through_an_empty_overlapping_view(dev):
+    x = torch.empty((0, 3)).to(dev)
+    x.unfold(1, 2, 1).add_(1)
+    assert x.cpu().shape == (0, 3)
+
+
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_autocast_promotes_mixed_inputs(dev, dtype):
     a = torch.randn(8)
@@ -114,6 +120,24 @@ def test_autocast_promote_ignores_cpu_tensors(dev):
     with torch.autocast("reflop", dtype=torch.bfloat16):
         got = torch.atan2(a.to(dev), torch.tensor(0.5))
     assert got.dtype == torch.bfloat16
+
+
+def test_autocast_promote_leaves_cpu_tensors_uncast(dev):
+    a = torch.tensor([65504.0, 1.0], dtype=torch.float16)
+    b = torch.tensor([65520.0, 1.0])  # 65520 is inf in float16
+    with torch.autocast("reflop", dtype=torch.float16):
+        got = torch.atan2(a.to(dev), b)
+    torch.testing.assert_close(got.cpu(), torch.atan2(a, b))
+
+
+@pytest.mark.parametrize("order", ["float16-first", "float32-first"])
+def test_autocast_promote_does_not_depend_on_argument_order(dev, order):
+    a, b = torch.randn(8).half(), torch.randn(8)
+    args = (a, b) if order == "float16-first" else (b, a)
+    with torch.autocast("reflop", dtype=torch.bfloat16):
+        got = torch.dot(*(t.to(dev) for t in args))
+    assert got.dtype == torch.float32
+    torch.testing.assert_close(got.cpu(), torch.dot(a.float(), b))
 
 
 def test_batch_norm_with_update(dev):

@@ -20,7 +20,8 @@
   `unfold` or `as_strided` views of a slice; views of a conjugate result
   such as `lu_solve(adjoint=True)`; `_batch_norm_with_update`; and
   `torch.autocast("reflop")` now promotes mixed inputs of `dot`,
-  `addcmul`, `atan2` and the rest of CUDA's promote list. A write through
+  `addcmul`, `atan2` and the rest of CUDA's promote list, in any argument
+  order, leaving CPU tensors uncast. A write through
   a view whose elements overlap raises PyTorch's "single memory location"
   error instead of giving a wrong value.
 

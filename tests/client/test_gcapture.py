@@ -226,3 +226,23 @@ def test_a_failed_guard_reruns_under_the_calls_autocast(dev, sess):
     got = y.cpu()
     assert got.dtype == torch.bfloat16 and torch.equal(got, want)
     assert len(step.plans) == 1 and next(iter(step.plans.values()))["fails"] == 1
+
+
+def test_a_failed_guard_reruns_under_the_calls_no_grad(dev, sess):
+    """A call made under torch.no_grad() whose guard failed runs again with
+    grad mode off, also when the guard is confirmed outside the block."""
+    import reflop
+
+    def f(x, mask):
+        y = x if bool(mask.all()) else x * 2
+        return y + (2 if torch.is_grad_enabled() else 3)
+
+    step = reflop.gcapture(f)
+    x = torch.randn(8, 4)
+    with torch.no_grad():
+        for _ in range(3):
+            step(x.to(dev), torch.ones(8, 4).to(dev))
+        sess.confirm_guards()
+        y = step(x.to(dev), torch.zeros(8, 4).to(dev))  # replays, and its guard fails
+    assert step.last == "replay"
+    assert torch.equal(y.cpu(), x * 2 + 3)

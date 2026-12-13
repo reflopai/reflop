@@ -46,37 +46,48 @@ KEY = "AutocastPrivateUse1"
 _EXCLUDE = None
 
 
-def _cast(x, dtype):
-    if isinstance(x, torch.Tensor) and x.is_floating_point() and x.dtype != torch.float64:
+def _cast(x, dtype, reflop_only=False):
+    if (isinstance(x, torch.Tensor) and x.is_floating_point() and x.dtype != torch.float64
+            and not (reflop_only and x.device.type != "reflop")):
         return x.to(dtype)
     if isinstance(x, (list, tuple)):
-        return type(x)(_cast(y, dtype) for y in x)
+        return type(x)(_cast(y, dtype, reflop_only) for y in x)
     return x
 
 
-def _widest(x, current):
-    """at::autocast::prioritize: float32 wins over the autocast dtype; float64
-    inputs and tensors on another device (a CPU scalar) are left out."""
+def _floats(x, out):
     if (isinstance(x, torch.Tensor) and x.device.type == "reflop" and x.is_floating_point()
             and x.dtype != torch.float64):
-        if torch.float32 in (current, x.dtype):
-            return torch.float32
-        if x.dtype != current:
-            raise RuntimeError("Unexpected floating ScalarType in at::autocast::prioritize")
+        out.add(x.dtype)
     elif isinstance(x, (list, tuple)):
         for y in x:
-            current = _widest(y, current)
+            _floats(y, out)
+    return out
+
+
+def _widest(x, current):
+    """at::autocast::prioritize: float32 wins over the autocast dtype, in any
+    argument order; float64 inputs and tensors on another device (a CPU
+    scalar) are left out."""
+    found = _floats(x, set())
+    if torch.float32 in found:
+        return torch.float32
+    if found - {current}:
+        raise RuntimeError("Unexpected floating ScalarType in at::autocast::prioritize")
     return current
 
 
 def _kernel(op, mode):
     def k(*args, **kwargs):
-        if mode == "promote":
+        promote = mode == "promote"
+        if promote:
             dtype = _widest([*args, *kwargs.values()], torch.get_autocast_dtype("reflop"))
         else:
             dtype = torch.get_autocast_dtype("reflop") if mode == "lower" else torch.float32
         with torch._C._ExcludeDispatchKeyGuard(_EXCLUDE):
-            return op(*_cast(args, dtype), **{n: _cast(v, dtype) for n, v in kwargs.items()})
+            # Promote casts only the tensors _widest looked at: a CPU scalar
+            # keeps its dtype and value, as CUDA autocast leaves it.
+            return op(*_cast(args, dtype, promote), **{n: _cast(v, dtype, promote) for n, v in kwargs.items()})
     return k
 
 

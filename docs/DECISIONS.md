@@ -7156,7 +7156,9 @@ its session. Tests: `TestResumeOnClosedConnLeavesSessionDetached`,
   `torch.inference_mode()` runs eagerly: recording reads version
   counters, which such tensors lack. A gcapture rerun after a failed
   guard restores the call's inference mode and autocast dtype, and is
-  charged to the plan the call replayed.
+  charged to the plan the call replayed. It enters inference mode first,
+  because `inference_mode(False)` turns grad mode on, and then restores
+  the call's dispatch sets and grad mode.
 - `_CPU_OUTPUTS` lists outputs that stay on the CPU after a client CPU
   kernel: `batch_sizes` of the two packed-sequence ops.
 - A write through a view of a non-contiguous base scatters
@@ -7170,10 +7172,14 @@ its session. Tests: `TestResumeOnClosedConnLeavesSessionDetached`,
   scatter paths: PyTorch's own result depends on kernel order, and a
   scatter would give a different one. Strides that interleave without
   overlapping pass; up to 4M elements the check counts distinct offsets,
-  and a larger view of such a layout is refused.
+  and a larger view of such a layout is refused. An empty view always
+  passes.
 - Autocast registers the CUDA promote list (`AT_FORALL_PROMOTE`): mixed
-  floating inputs on the reflop device run in float32; float64 inputs and
-  CPU tensors do not count, as in `at::autocast::prioritize`.
+  floating inputs on the reflop device run in float32, whatever their
+  order; float64 inputs and CPU tensors do not count, as in
+  `at::autocast::prioritize`, and are not cast. PyTorch raises for a
+  float16 input before a float32 one under bfloat16 autocast; reFLOP
+  runs both orders in float32.
 - `_batch_norm_with_update` records as training batch norm and returns an
   empty uint8 reserve, as the CPU kernel does.
 - `session.of_device` resolves an index, a string or a `torch.device`,

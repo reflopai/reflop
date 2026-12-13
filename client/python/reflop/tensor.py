@@ -854,6 +854,8 @@ def _refuse_overlap(m) -> None:
     """A write through a view whose elements share memory (unfold with a
     step below its size): PyTorch's result depends on the kernel's order, a
     scatter's would not match it."""
+    if m.numel() == 0:
+        return
     reach = 0
     for s, n in sorted((s, n) for n, s in zip(m.shape, m.stride()) if n > 1):
         if s <= reach:
@@ -861,7 +863,7 @@ def _refuse_overlap(m) -> None:
         reach += (n - 1) * s
     else:
         return
-    if 0 < m.numel() <= _OVERLAP_ENUMERATE and 0 not in [s for n, s in zip(m.shape, m.stride()) if n > 1]:
+    if m.numel() <= _OVERLAP_ENUMERATE and 0 not in [s for n, s in zip(m.shape, m.stride()) if n > 1]:
         # Strides that interleave (shape (3, 2), strides (2, 3)): count the
         # distinct offsets.
         off = torch.zeros((), dtype=torch.int64)
