@@ -173,6 +173,29 @@ class RepositoryBotTests(unittest.TestCase):
                     api.reconcile_comment.assert_any_call(9, [], "gate", None if linked else gate.LINK_NOTICE)
                     self.assertEqual(writes(api), [])
 
+    def test_notice_matches_whether_the_unlinked_pr_is_or_will_be_a_draft(self):
+        self.assertIn("✅ Please convert this pull request to a draft until the issue is linked.",
+                      gate.LINK_NOTICE_READY.split("\n\n"))
+        self.assertEqual(gate.LINK_NOTICE.split("\n\n")[::3], gate.LINK_NOTICE_READY.split("\n\n")[::3])
+        cases = {
+            # (REST draft, GraphQL snapshot, event): notice
+            "opened ready, about to be drafted": (False, history(draft=False), "opened", gate.LINK_NOTICE),
+            "already a draft": (True, history(draft=True, converted=True), "synchronize", gate.LINK_NOTICE),
+            "marked ready before linking": (False, history(draft=False, was_ready=True), "ready_for_review",
+                                            gate.LINK_NOTICE_READY),
+            "ready, timeline not caught up": (False, history(draft=True, converted=True), "ready_for_review",
+                                              gate.LINK_NOTICE_READY),
+            "drafted again by the author": (True, history(draft=True, was_ready=True), "converted_to_draft",
+                                            gate.LINK_NOTICE),
+        }
+        for name, (rest_draft, snapshot, action, notice) in cases.items():
+            with self.subTest(name):
+                pr = pull(draft=rest_draft)
+                api = self.api(pr, [{"filename": "README.md"}], links=[snapshot])
+                process(api, "pull_request_target", event(action, pr=pr), CONFIG, OWNED)
+                api.reconcile_comment.assert_any_call(9, [], "gate", notice)
+                self.assertEqual(writes(api), [])
+
     def test_unlinked_pr_with_a_prior_draft_does_not_get_converted_again(self):
         pr = pull(draft=False)
         links = [history(draft=False, converted=True)]

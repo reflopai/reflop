@@ -7312,4 +7312,5 @@ would make the bot undo the contributor's action each time.
 
 **Consequences.** A draft on an external PR now signals a missing issue
 link. A contributor who marks an unlinked PR ready before linking keeps it
-ready, and the comment stays until a link appears.
+ready. The comment then asks them to convert it back to a draft until the
+issue is linked, and switches back to the draft wording if they do.
