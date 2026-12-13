@@ -7278,7 +7278,7 @@ issue link, the bot posts one editable comment. It asks whether an issue
 exists, explains how to link it, and asks the contributor to open an issue
 first if there is none. The bot removes the comment once GitHub reports a
 link. External PRs that open as ready are drafted whether or not they are
-linked. Labels come from changed paths only: component prefixes, plus
+linked (changed by ADR-146: only unlinked PRs are drafted). Labels come from changed paths only: component prefixes, plus
 `documentation` and `dependencies` from their path lists. Titles and
 descriptions add no labels, and issues get no automatic labels.
 
@@ -7293,3 +7293,28 @@ review, keeps unreviewed work from moving forward. The bot no longer reads
 close or reopen history. A link added through the Development sidebar
 fires no PR event, so the comment clears on the next push, edit or
 `/reflop-bot recheck`. Maintainers label issues themselves.
+
+## ADR-146: Draft only external PRs without an issue link
+
+**Context.** ADR-145 drafted every external PR that opened as ready,
+linked or not. A contributor who had already linked an issue still had to
+mark the PR ready again, although nothing remained for them to fix.
+
+**Decision.** The bot requests draft conversion only for an external PR
+with no open issue link in this repository. The draft job checks the link
+again just before converting, so a link present at that check keeps the PR
+as its author left it. A link added between that check and the conversion
+still leaves a draft, which the contributor marks ready as the comment
+says. The issue-link comment says the PR stays a draft until an
+issue is linked and tells the contributor to click **Ready for review**
+afterwards. As before, the bot drafts a PR at most once.
+
+**Alternatives.** Drafting again whenever an unlinked PR is marked ready
+would make the bot undo the contributor's action each time.
+
+**Consequences.** A draft on an external PR often means a missing issue
+link, but not always: authors can open linked PRs as drafts, and a PR the
+bot drafted stays a draft after linking until its author marks it ready.
+A contributor who marks an unlinked PR ready before linking keeps it
+ready. The comment then asks them to convert it back to a draft until the
+issue is linked, and switches back to the draft wording if they do.

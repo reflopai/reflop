@@ -93,8 +93,15 @@ class RepositoryBotTests(unittest.TestCase):
         api.closing_issues.assert_called_once_with(9)
 
     def test_link_notice_asks_for_an_issue_and_never_closes(self):
-        self.assertIn("Is there an issue for this pull request?", gate.LINK_NOTICE)
-        self.assertIn("open an issue first", gate.LINK_NOTICE)
+        self.assertEqual(gate.LINK_NOTICE.split("\n\n"), [
+            "🔗 **If there is an issue for this pull request**, please link it through the Development sidebar "
+            "or with a keyword such as `Closes #N`.",
+            "📝 **If there isn't one**, please open an issue first so maintainers can discuss the change.",
+            "✅ This pull request stays a draft until then. Once the issue is linked, click **Ready for review** "
+            "at the bottom of the pull request.",
+            "ℹ️ This comment goes away on your next push or description edit once the issue is linked. See the "
+            "[contribution guide](https://github.com/reflopai/reflop/blob/main/CONTRIBUTING.md#pull-requests).",
+        ])
         pr = pull()
         for action in ("opened", "edited", "reopened", "synchronize", "ready_for_review", "converted_to_draft"):
             with self.subTest(action=action):
@@ -149,24 +156,49 @@ class RepositoryBotTests(unittest.TestCase):
 
     def test_ready_event_supplies_draft_evidence_before_timeline_catches_up(self):
         pr = pull(draft=False)
-        api = self.api(pr, [{"filename": "README.md"}], links=[history(issue_link(), draft=False)])
+        api = self.api(pr, [{"filename": "README.md"}], links=[history(draft=False)])
         draft_pr = process(api, "pull_request_target", event("ready_for_review", pr=pr), CONFIG, OWNED)
         self.assertTrue(all(call.args[0] == "GET" for call in api.repo.call_args_list))
         self.assertIsNone(draft_pr)
 
-    def test_ready_pr_with_an_issue_requests_conversion_and_stays_open(self):
+    def test_only_an_unlinked_ready_pr_is_drafted(self):
         pr = pull(draft=False)
         for action in ("opened", "edited"):
-            with self.subTest(action=action):
-                links = [history(issue_link(), draft=False)]
-                api = self.api(pr, [{"filename": "README.md"}], links=links)
-                draft_pr = process(api, "pull_request_target", event(action, pr=pr), CONFIG, OWNED)
-                self.assertEqual(draft_pr, 9)
-                self.assertTrue(all(call.args[0] == "GET" for call in api.repo.call_args_list))
+            for linked in (True, False):
+                with self.subTest(action=action, linked=linked):
+                    links = [history(issue_link(), draft=False) if linked else history(draft=False)]
+                    api = self.api(pr, [{"filename": "README.md"}], links=links)
+                    draft_pr = process(api, "pull_request_target", event(action, pr=pr), CONFIG, OWNED)
+                    self.assertEqual(draft_pr, None if linked else 9)
+                    api.reconcile_comment.assert_any_call(9, [], "gate", None if linked else gate.LINK_NOTICE)
+                    self.assertEqual(writes(api), [])
 
-    def test_ready_pr_with_a_prior_draft_does_not_get_converted_again(self):
+    def test_notice_matches_whether_the_unlinked_pr_is_or_will_be_a_draft(self):
+        self.assertIn("✅ Please convert this pull request to a draft until the issue is linked.",
+                      gate.LINK_NOTICE_READY.split("\n\n"))
+        self.assertEqual(gate.LINK_NOTICE.split("\n\n")[::3], gate.LINK_NOTICE_READY.split("\n\n")[::3])
+        cases = {
+            # (REST draft, GraphQL snapshot, event): notice
+            "opened ready, about to be drafted": (False, history(draft=False), "opened", gate.LINK_NOTICE),
+            "already a draft": (True, history(draft=True, converted=True), "synchronize", gate.LINK_NOTICE),
+            "marked ready before linking": (False, history(draft=False, was_ready=True), "ready_for_review",
+                                            gate.LINK_NOTICE_READY),
+            "ready, timeline not caught up": (False, history(draft=True, converted=True), "ready_for_review",
+                                              gate.LINK_NOTICE_READY),
+            "drafted again by the author": (True, history(draft=True, was_ready=True), "converted_to_draft",
+                                            gate.LINK_NOTICE),
+        }
+        for name, (rest_draft, snapshot, action, notice) in cases.items():
+            with self.subTest(name):
+                pr = pull(draft=rest_draft)
+                api = self.api(pr, [{"filename": "README.md"}], links=[snapshot])
+                process(api, "pull_request_target", event(action, pr=pr), CONFIG, OWNED)
+                api.reconcile_comment.assert_any_call(9, [], "gate", notice)
+                self.assertEqual(writes(api), [])
+
+    def test_unlinked_pr_with_a_prior_draft_does_not_get_converted_again(self):
         pr = pull(draft=False)
-        links = [history(issue_link(), draft=False, converted=True)]
+        links = [history(draft=False, converted=True)]
         api = self.api(pr, [{"filename": "README.md"}], links=links)
         draft_pr = process(api, "pull_request_target", event("opened", pr=pr), CONFIG, OWNED)
         self.assertIsNone(draft_pr)
