@@ -212,13 +212,16 @@ class _Decoder:
 def read_cut(path: str) -> tuple[dict, dict]:
     from safetensors import safe_open
 
-    with safe_open(path, framework="pt") as f:
-        md = f.metadata() or {}
-        tensors = {k: f.get_tensor(k) for k in f.keys()}
-    raw = md.get(_META_KEY)
+    try:
+        with safe_open(path, framework="pt") as f:
+            md = f.metadata() or {}
+            tensors = {k: f.get_tensor(k) for k in f.keys()}
+        raw = md.get(_META_KEY)
+        meta = json.loads(raw) if raw is not None else None
+    except Exception as e:  # noqa: BLE001 - safetensors raises its own error type for a damaged file
+        raise ReflopError(f"{path}: cannot read it ({e}); delete the directory to start again") from None
     if raw is None:
         raise ReflopError(f"{path}: not a reflop resume file")
-    meta = json.loads(raw)
     if not isinstance(meta, dict) or meta.get("version") != VERSION:
         raise ReflopError(f"{path}: written by another reflop version")
     return meta, tensors
@@ -489,33 +492,42 @@ def _take_over(sess, path, man, server, objs, rng):
         # finished, keep it however this session ends, and point the files
         # at it: a failure below (fixed by the Guest) can then be retried.
         sess.keep_checkpoint_on_close = True
-        write_manifest(path, server, sess.conn.session_id, objs)
-        for n in os.listdir(path):  # copies of checkpoints after this one: the server renumbers from it
-            if n.startswith("cut-") and n.endswith(".safetensors") and _is_number(n[4:-12]) \
-                    and int(n[4:-12]) > rec.generation:
-                os.remove(os.path.join(path, n))
-        if hasattr(sess.conn, "gdevice"):
-            sess.gdevice = sess.conn.gdevice
-        cut_path = os.path.join(path, _cut_name(rec.generation))
-        if not os.path.exists(cut_path):
+        try:
+            write_manifest(path, server, sess.conn.session_id, objs)
+            for n in os.listdir(path):  # copies of checkpoints after this one: the server renumbers from it
+                if n.startswith("cut-") and n.endswith(".safetensors") and _is_number(n[4:-12]) \
+                        and int(n[4:-12]) > rec.generation:
+                    os.remove(os.path.join(path, n))
+            if hasattr(sess.conn, "gdevice"):
+                sess.gdevice = sess.conn.gdevice
+            cut_path = os.path.join(path, _cut_name(rec.generation))
+            if not os.path.exists(cut_path):
+                raise ReflopError(
+                    f"the server is back at checkpoint {rec.generation} of the earlier run, but {path} has no copy of "
+                    f"the Guest-side state saved with it ({_cut_name(rec.generation)}), so the objects cannot be put "
+                    "back to match. Delete the directory to start again")
+            meta, tensors = read_cut(cut_path)
+            if meta.get("generation") != rec.generation:
+                raise ReflopError(f"{cut_path}: written for another checkpoint")
+            saved = meta.get("objects")
+            if not isinstance(saved, dict) or set(saved) != set(objs):
+                raise ReflopError(f"{path} holds the state of {sorted(saved or [])}; this process gave "
+                                  f"{sorted(objs)}. Give reflop.resume the same names")
+            binder = _Binder(sess, rec)
+            dec = _Decoder(tensors, binder)
+            trees = {}
+            try:
+                for name, obj in objs.items():
+                    trees[name] = dec.dec(saved[name], obj.state_dict(), name)
+                rng_state = dec.dec(meta["rng"], None, "rng") if meta.get("rng") is not None else None
+            except (KeyError, TypeError, ValueError) as e:
+                raise ReflopError(f"{cut_path}: not a valid resume file ({e}); delete {path} to start again") from None
+        except BaseException:
+            # This process's session is the recovered one now: whatever
+            # failed, its objects must not keep handles of the session
+            # the takeover closed (GH#270).
             _adopt_new(sess, rec, set())
-            raise ReflopError(
-                f"the server is back at checkpoint {rec.generation} of the earlier run, but {path} has no copy of "
-                f"the Guest-side state saved with it ({_cut_name(rec.generation)}), so the objects cannot be put "
-                "back to match. Delete the directory to start again")
-        meta, tensors = read_cut(cut_path)
-        if meta.get("generation") != rec.generation:
-            raise ReflopError(f"{cut_path}: written for another checkpoint")
-        saved = meta.get("objects")
-        if not isinstance(saved, dict) or set(saved) != set(objs):
-            raise ReflopError(f"{path} holds the state of {sorted(saved or [])}; this process gave "
-                              f"{sorted(objs)}. Give reflop.resume the same names")
-        binder = _Binder(sess, rec)
-        dec = _Decoder(tensors, binder)
-        trees = {}
-        for name, obj in objs.items():
-            trees[name] = dec.dec(saved[name], obj.state_dict(), name)
-        rng_state = dec.dec(meta["rng"], None, "rng") if meta.get("rng") is not None else None
+            raise
         _adopt_new(sess, rec, binder.bound)
     cut = checkpoints.Cut({name: (obj, trees[name]) for name, obj in objs.items()}, rng_state)
     ck.objects = objs

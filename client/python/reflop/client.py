@@ -590,6 +590,9 @@ class RemoteConnection(Connection):
         pings; _finished is set by close() and never cleared."""
         self._reopen = threading.RLock()
         self._resumable = False
+        # Set while a reconnect or recover() opens the session on a new
+        # connection: other threads must not send before that is done.
+        self._opening = False
         self._finished = False
         self._stop = threading.Event()
         self._pings: set[int] = set()
@@ -677,18 +680,51 @@ class RemoteConnection(Connection):
     def _new_session(self) -> None:
         if self._finished:
             raise SessionLostError(cpb.ERROR_SESSION_LOST, "connection is closed")
-        if self.closed:
-            self._open()
-            if self.entry.gpu_uuid:
-                kind = "cuda" if self.gdevice.kind == gpb.DEVICE_CUDA else "cpu"
+        self._opening = True
+        try:
+            if self.closed:
+                self._open()
                 try:
-                    self.caps.CopyFrom(self.auth.capabilities)
-                    self.gdevice = self._choose_device(kind)
-                except ReflopError:
+                    if self.entry.gpu_uuid:
+                        kind = "cuda" if self.gdevice.kind == gpb.DEVICE_CUDA else "cpu"
+                        self.caps.CopyFrom(self.auth.capabilities)
+                        self.gdevice = self._choose_device(kind)
+                    if self.session_id:
+                        self._end_detached(self.session_id)
+                except BaseException:
                     self.closed = True
                     self.fr.close()
                     raise
-        self.open_session()
+            self.open_session()
+        finally:
+            self._opening = False
+
+    def _end_detached(self, old: bytes) -> None:
+        """After a drop, reflopd keeps the old session waiting for its
+        client, and RecoverSession refuses a session that is still running:
+        resume it and end it, keeping its checkpoint, as reflop.resume's
+        takeover does (GH#268)."""
+        try:
+            r = self.call(cpb.Envelope(open_session=cpb.OpenSession(device=self.gdevice, resume_session_id=old)),
+                          timeout=60)
+        except ReflopRemoteError as e:
+            if "attached" in e.message:
+                raise ReflopError("the server has not noticed yet that the connection dropped: call "
+                                  "reflop.recover() again in a minute") from None
+            return  # it ended already; its checkpoint, if any, is on the Owner's disk
+        if r.session_opened.resumed:
+            self.call(cpb.Envelope(close_session=cpb.CloseSession(keep_checkpoint=True)), timeout=60)
+
+    def abandon_session(self, old: bytes) -> None:
+        """reflop.recover() failed after opening a new session: end that
+        session and name old again, so that recover() can be retried."""
+        with self._reopen:
+            if not self.closed and self.session_id and self.session_id != old:
+                try:
+                    self.call(cpb.Envelope(close_session=cpb.CloseSession()), timeout=60)
+                except Exception:  # noqa: BLE001 - the retry opens another one anyway
+                    pass
+            self.session_id = old
 
     def _read_loop(self, fr: Framer) -> None:
         try:
@@ -696,31 +732,36 @@ class RemoteConnection(Connection):
                 self._deliver(fr.read())
         except Exception as e:  # noqa: BLE001 - connection ended
             if fr is self.fr:
-                # Mark it closed first: diagnostics() may wait for ssh, and a
-                # request sent meanwhile must reconnect, not write to a dead pipe.
-                on_purpose, self.closed = self.closed, True
+                # Mark it closed before diagnostics(), which may wait for ssh:
+                # a request sent meanwhile must reconnect, not write to a dead
+                # pipe. _resumable is set first, so a request that sees
+                # closed also sees this drop's _resumable (GH#269).
+                on_purpose = self.closed
                 with self._lock:
                     # Only a drop with nothing in flight but keepalive pings
                     # may be resumed: a failed request leaves the session in
-                    # a state the program has not seen.
+                    # a state the program has not seen. Under the lock that
+                    # request() registers under: a request counted here or
+                    # one that sees closed.
                     busy = any(rid not in self._pings for rid in self._pending)
-                self._resumable = not (on_purpose or busy or self._finished)
+                    self._resumable = not (on_purpose or busy or self._finished)
+                    self.closed = True
                 why = "" if on_purpose else fr.diagnostics()
                 _debug.log(f"connection ended: {e}{why}")
                 self._fail_all(SessionLostError(cpb.ERROR_SESSION_LOST, f"connection to the server lost: {e}{why}"))
 
     def _send(self, env: cpb.Envelope) -> None:
-        if self.closed:
+        if self.closed or self._opening:
             self._ensure_open()
         self.fr.write(env)
 
     def _send_upload(self, rid: int, u: cpb.UploadTensor, part: memoryview) -> None:
-        if self.closed:
+        if self.closed or self._opening:
             self._ensure_open()
         self.fr.write_upload(upload_frame(rid, u, part), part)
 
     def _send_pack_chunk(self, rid: int, c: dpb.PackChunk, data) -> None:
-        if self.closed:
+        if self.closed or self._opening:
             self._ensure_open()
         self.fr.write_upload(pack_chunk_frame(rid, c, data), data)
 
@@ -732,7 +773,9 @@ class RemoteConnection(Connection):
             if self._finished:
                 raise SessionLostError(cpb.ERROR_SESSION_LOST, "connection is closed")
             if not self.closed:
-                return  # another thread reconnected meanwhile
+                # Another thread reconnected meanwhile, or this one is
+                # opening the session (_reopen is reentrant).
+                return
             if not self._resumable or not self.session_id:
                 raise SessionLostError(cpb.ERROR_SESSION_LOST,
                                        "the connection to the server was lost while requests were in flight")
@@ -741,8 +784,20 @@ class RemoteConnection(Connection):
     def _reconnect(self) -> None:
         """Re-attach to the same server session; called with _reopen held."""
         _debug.log("reconnecting to resume the session")
-        self._resumable = False  # one try per drop
-        self._open()
+        self._opening = True
+        try:
+            self._resume()
+        finally:
+            self._opening = False
+        _debug.log("session resumed")
+
+    def _resume(self) -> None:
+        try:
+            self._open()
+        except Exception as e:  # noqa: BLE001 - the dial failed: the next request tries again
+            raise SessionLostError(cpb.ERROR_SESSION_LOST, f"could not reconnect to the server to resume the "
+                                   f"session (the next request tries again): {e}") from e
+        self._resumable = False  # one resume per drop, counted once the dial worked
         try:
             r = self.call(cpb.Envelope(open_session=cpb.OpenSession(device=self.gdevice,
                                                                     resume_session_id=self.session_id)), timeout=60)
@@ -755,7 +810,6 @@ class RemoteConnection(Connection):
                 raise
             raise SessionLostError(cpb.ERROR_SESSION_LOST, f"the server session could not be resumed: {e}") from e
         self.numerics = r.session_opened.numerics
-        _debug.log("session resumed")
 
     def _keepalive(self) -> None:
         """Ping every 30 s for the connection's whole life, across

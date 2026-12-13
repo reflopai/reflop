@@ -137,6 +137,9 @@ to host memory (ADR-096).
   untrusted: the client keeps only its last 8 lines of 300 bytes, sanitizes
   them, and shows them in connection errors without parsing them (ADR-026).
 - Revocation takes effect on the next request: keys are dropped and sessions killed.
+  A session still being opened or resumed when the identity is revoked is
+  ended too: reflopd registers a session only while its identity is active,
+  and a connection closed meanwhile takes no session (ADR-141).
 
 ## Safety rails
 

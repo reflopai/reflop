@@ -748,10 +748,18 @@ func (s *Server) quotaByID(idHex string) config.Quota {
 
 // ---------------------------------------------------------------- registry
 
-func (s *Server) addSession(sess *Session) {
+// addSession registers sess unless its identity is no longer active.
+// Reload and Unpair revoke first and then end the identity's sessions under
+// s.mu, so a session added after that would escape them; this check, under
+// the same lock, refuses it instead.
+func (s *Server) addSession(sess *Session) bool {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ids != nil && !s.ids.IsActive(sess.Identity.ID) {
+		return false
+	}
 	s.sessions[sess.hex()] = sess
-	s.mu.Unlock()
+	return true
 }
 
 func (s *Server) removeSession(sess *Session) {

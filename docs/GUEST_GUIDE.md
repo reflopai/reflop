@@ -294,7 +294,11 @@ the drop came while the client was waiting for nothing, for example a Wi-Fi
 change during a long CPU phase, your next operation reconnects to the same
 session and carries on; your tensors are still there. When requests were in
 flight, they raise `reflop.SessionLostError`, and so does every later request
-of that session: your program has not seen what those requests did. The client
+of that session: your program has not seen what those requests did. If the
+network is still down when the client tries to reconnect, that operation raises
+`reflop.SessionLostError` too, and the next one tries again. With checkpoints,
+`reflop.recover()` after such a drop ends the session that waits on the server,
+keeping its checkpoint, and continues from that checkpoint in a new one. The client
 pings the server every 30 seconds, also after a reconnect, so idle NAT and SSH
 timeouts do not close the connection. The server also drops a connection that takes no data
 for 30 seconds while it is sending: a process stopped (Ctrl-Z, a debugger)

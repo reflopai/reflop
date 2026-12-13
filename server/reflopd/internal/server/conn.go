@@ -37,7 +37,9 @@ type clientConn struct {
 	sshID     string // SSH mode: identity id fixed by the forced command
 	nonce     []byte
 	identity  *auth.Identity
+	sessMu    sync.Mutex // guards session and closed: close runs on other goroutines (Reload)
 	session   *Session
+	closed    bool // close has run; no session may attach any more
 	closeOnce sync.Once
 	done      chan struct{}
 	bytesUp   atomic.Uint64
@@ -83,8 +85,12 @@ func (c *clientConn) close() {
 	c.closeOnce.Do(func() {
 		close(c.done)
 		c.rw.Close()
-		if c.session != nil {
-			c.session.detach(c)
+		c.sessMu.Lock()
+		c.closed = true
+		sess := c.session
+		c.sessMu.Unlock()
+		if sess != nil {
+			sess.detach(c)
 		}
 		if c.identity != nil {
 			c.srv.audit.Write(audit.Record{Identity: c.identity.Name, ID: c.identity.ID, Event: "disconnect",
@@ -92,6 +98,25 @@ func (c *clientConn) close() {
 			c.srv.usage.Transfer(c.identity.ID, c.identity.Name, c.bytesUp.Load(), c.bytesDown.Load())
 		}
 	})
+}
+
+// attach makes sess the connection's session, unless close has already
+// run: close detaches only the session it saw, so one attached later would
+// stay on a dead connection that the TTL reaper never ends.
+func (c *clientConn) attach(sess *Session) bool {
+	c.sessMu.Lock()
+	defer c.sessMu.Unlock()
+	if c.closed {
+		return false
+	}
+	c.session = sess
+	return true
+}
+
+func (c *clientConn) currentSession() *Session {
+	c.sessMu.Lock()
+	defer c.sessMu.Unlock()
+	return c.session
 }
 
 func (c *clientConn) send(env *pb.Envelope) error { return c.w.Write(env) }
@@ -319,7 +344,7 @@ func (c *clientConn) loop() {
 			c.srv.throttle(c.identity.ID, uint64(c.lastFrame), uint64(q.UploadBytesPerSec))
 		}
 		if err := c.route(env); err != nil {
-			if !errors.Is(err, errUnpaired) {
+			if !errors.Is(err, errUnpaired) && !errors.Is(err, errConnClosed) {
 				c.srv.logf("%s: %v", c.srv.shown(c.identity.Name), err)
 			}
 			return
@@ -344,16 +369,16 @@ func (c *clientConn) route(env *pb.Envelope) error {
 	case *pb.Envelope_OpenSession:
 		return c.openSession(rid, b.OpenSession)
 	case *pb.Envelope_CloseSession:
-		if c.session != nil {
+		if sess := c.currentSession(); sess != nil {
 			if b.CloseSession.KeepCheckpoint {
 				// Not on purpose: a new Guest process takes over from the
 				// checkpoint (ADR-075). The Guest could get the same by
 				// dropping the connection and waiting out the session TTL.
-				c.session.close("closed by client; checkpoint kept")
+				sess.close("closed by client; checkpoint kept")
 			} else {
-				c.session.closeFinal("closed by client")
+				sess.closeFinal("closed by client")
 			}
-			c.session = nil
+			c.attach(nil)
 		}
 		return c.send(&pb.Envelope{RequestId: rid, End: true, Body: &pb.Envelope_SessionClosed{SessionClosed: &pb.SessionClosed{}}})
 	case *pb.Envelope_PackBegin, *pb.Envelope_PackChunk, *pb.Envelope_PackCommit, *pb.Envelope_ListDatasets,
@@ -364,11 +389,12 @@ func (c *clientConn) route(env *pb.Envelope) error {
 	case *pb.Envelope_RegisterGraph, *pb.Envelope_Execute, *pb.Envelope_UploadTensor, *pb.Envelope_Fetch,
 		*pb.Envelope_Free, *pb.Envelope_Snapshot, *pb.Envelope_Restore, *pb.Envelope_Reseed,
 		*pb.Envelope_Checkpoint, *pb.Envelope_RecoverSession, *pb.Envelope_NativeBaseline, *pb.Envelope_ClearGuardFence:
-		if c.session == nil {
+		sess := c.currentSession()
+		if sess == nil {
 			c.sendErr(rid, pb.ErrorCode_ERROR_UNKNOWN_SESSION, "open a session first")
 			return nil
 		}
-		return c.session.forward(c, env)
+		return sess.forward(c, env)
 	default:
 		c.sendErr(rid, pb.ErrorCode_ERROR_PROTOCOL, "unexpected message")
 		return errors.New("unexpected client message")
@@ -380,6 +406,9 @@ const revokedMessage = "this identity was revoked; run `reflop unpair` to forget
 
 // errUnpaired ends the connection after a successful Unpair.
 var errUnpaired = errors.New("unpaired by the Guest")
+
+// errConnClosed ends the loop of a connection that close already ended.
+var errConnClosed = errors.New("connection closed")
 
 // unpair revokes the connection's own identity at the Guest's request
 // (`reflop unpair`, ADR-025), ends its sessions and closes the connection.
@@ -405,7 +434,7 @@ func (c *clientConn) unpair(rid uint64) error {
 func (c *clientConn) openSession(rid uint64, req *pb.OpenSession) error {
 	// A session whose worker died may be replaced on the same connection
 	// (the client then recovers it from its checkpoint).
-	if c.session != nil && !c.session.isClosed() {
+	if cur := c.currentSession(); cur != nil && !cur.isClosed() {
 		c.sendErr(rid, pb.ErrorCode_ERROR_PROTOCOL, "this connection already has a session")
 		return nil
 	}
@@ -415,7 +444,12 @@ func (c *clientConn) openSession(rid uint64, req *pb.OpenSession) error {
 			c.sendErr(rid, pb.ErrorCode_ERROR_UNKNOWN_SESSION, err.Error())
 			return nil
 		}
-		c.session = sess
+		if !c.attach(sess) {
+			// The connection closed while the session was being resumed:
+			// leave it detached, for the client to resume again or the TTL.
+			sess.detach(c)
+			return errConnClosed
+		}
 		return c.send(&pb.Envelope{RequestId: rid, End: true, Body: &pb.Envelope_SessionOpened{SessionOpened: &pb.SessionOpened{
 			SessionId: sess.ID[:], Resumed: true, Numerics: sess.numerics, Seed: sess.seed,
 			EnabledOpIds: c.srv.filterOps(sess.Device)}}})
@@ -430,7 +464,11 @@ func (c *clientConn) openSession(rid uint64, req *pb.OpenSession) error {
 		c.sendErr(rid, pb.ErrorCode_ERROR_INTERNAL, err.Error())
 		return nil
 	}
-	c.session = sess
+	if !c.attach(sess) {
+		// No client knows this session's id: end it now.
+		sess.closeFinal("the connection closed while the session opened")
+		return errConnClosed
+	}
 	return c.send(&pb.Envelope{RequestId: rid, End: true, Body: &pb.Envelope_SessionOpened{SessionOpened: &pb.SessionOpened{
 		SessionId: sess.ID[:], Numerics: sess.numerics, Seed: sess.seed, EnabledOpIds: c.srv.filterOps(sess.Device)}}})
 }

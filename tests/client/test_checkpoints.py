@@ -141,6 +141,35 @@ def test_recover_without_a_checkpoint(owner_interval):
         reflop.recover()
 
 
+# GH#268: a recover() that fails after opening its new session names the
+# old session again, so that recover() can be retried. It passed the new,
+# empty session's id the second time.
+def test_a_failed_recover_can_be_retried(owner_interval, monkeypatch):
+    owner_interval(1)
+    dev = reflop.device(local="cpu", checkpoint=True)
+    sess = S.current()
+    m, step, x, y = model_on(dev)
+    step(x, y)
+    reflop.checkpoint_tag({"step": 1})
+    take_checkpoint(sess)
+    old = sess.conn.session_id
+    sess.conn.kill_worker()
+    call = sess.conn.call
+    failed = []
+
+    def flaky(env, timeout=None):
+        if env.WhichOneof("body") == "recover_session" and not failed:
+            failed.append(True)
+            raise reflop.ReflopRemoteError(0, "the Owner's disk is full")
+        return call(env, timeout)
+
+    monkeypatch.setattr(sess.conn, "call", flaky)
+    with pytest.raises(reflop.ReflopError, match="cannot recover: the Owner's disk is full"):
+        reflop.recover()
+    assert sess.conn.session_id == old
+    assert reflop.recover() == {"step": 1}
+
+
 def test_save_and_load(owner_interval):
     owner_interval(0)
     dev = reflop.device(local="cpu")

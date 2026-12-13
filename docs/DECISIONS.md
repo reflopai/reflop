@@ -7048,3 +7048,76 @@ its schema needs an entry in `RETURNS_ARGUMENT`. Tests:
 `test_a_floating_loss_with_an_integer_target_still_runs`,
 `test_views_that_copy_count_their_output` and
 `test_conj_physical_of_a_real_handle_is_not_written`.
+
+## ADR-141: Session attach under the connection's lock; the client's drop, recover and resume paths
+
+**Context.** A review of how sessions attach to connections found one
+reflopd race and three client bugs around a dropped connection:
+
+- `clientConn.close` detached the session it saw in `c.session`, once.
+  The connection's loop sets `c.session` after `openSession` or
+  `resume` returns. When Reload closed a revoked identity's connection in
+  that window, the session stayed attached to the closed connection. The
+  TTL reaper ends only detached sessions, so nothing ended it, and its
+  worker kept its memory. A new session added to `srv.sessions` after
+  Reload or Unpair had collected the identity's sessions escaped the
+  revocation the same way. `c.session` was also read and written on two
+  goroutines without a lock.
+- `reflop.recover()` after a drop opened a new session and asked to
+  recover the old one, which reflopd still kept for its client: refused
+  ("still running"), and `conn.session_id` named the new, empty session,
+  so a second `recover()` could not work either (GH#268).
+- The client's reconnect spent its one resume on a dial that failed and
+  raised the wrong error; it let other threads send before the session
+  was resumed; and a request could see a drop before the client had
+  decided whether the drop could be resumed (GH#269).
+- A `reflop.resume` that failed after the takeover left the objects on
+  the closed session's handles, and a damaged copy raised a safetensors
+  error instead of `ReflopError` (GH#270).
+
+**Decision.**
+
+- `clientConn` guards `session` with a mutex and a `closed` flag. `close`
+  sets the flag and detaches the session under it; `attach` fails once
+  the flag is set. A resumed session that cannot attach is detached
+  again, for its client or the TTL; a new one is ended, since no client
+  knows its id.
+- `addSession` registers a session only if its identity is active,
+  checked under `s.mu`, the lock Reload holds while it collects the
+  revoked identity's sessions. `openSession` ends a refused session.
+- In the client, `new_session` after a drop resumes the waiting session
+  and closes it with `keep_checkpoint`, as `reflop.resume`'s takeover
+  does, before it opens the new one. A failed `recover()` ends the new
+  session and names the old one again (`abandon_session`).
+- A reconnect counts its resume only after the dial works; a failed dial
+  raises `SessionLostError` with its cause. While a reconnect or
+  `new_session` opens the session, `_opening` sends other threads'
+  requests to `_ensure_open`, where they wait for the reconnect lock.
+  The read loop sets `_resumable` and then `closed` under the lock that
+  requests register under.
+- `reflop.resume` calls `_adopt_new` on any failure after the takeover,
+  and turns errors from reading or decoding a copy into `ReflopError`.
+
+**Alternatives.**
+
+- Let reflopd's `RecoverSession` end a detached session of the same
+  identity: it would also fix GH#268, but only with a new reflopd, and it
+  would give RecoverSession a second job. The client already does the
+  same thing for `reflop.resume`.
+- Check the identity in `resume` as well as in `addSession`: the session
+  being resumed is already in `srv.sessions`, so Reload finds it.
+- Keep the resumed session attached and let the next request fail: the
+  connection is closed, so there is no next request.
+
+**Consequences.** A session can no longer outlive a closed connection or
+a revocation that raced its opening. `reflop.recover()` works after a
+dropped connection and can be retried after a failure. A request during
+a reconnect waits for it, instead of reaching the new connection before
+its session. Tests: `TestResumeOnClosedConnLeavesSessionDetached`,
+`TestCloseRacesResume`, `TestAddSessionRefusesRevokedIdentity`,
+`test_a_failed_dial_keeps_the_resume`,
+`test_requests_wait_until_the_session_is_resumed`,
+`test_a_drop_is_marked_with_its_resumability`,
+`test_a_new_session_after_a_drop_ends_the_waiting_one`,
+`test_a_failed_recover_can_be_retried` and
+`test_a_failed_resume_leaves_no_dead_handles`.

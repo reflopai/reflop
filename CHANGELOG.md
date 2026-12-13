@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- reflopd no longer leaves a session attached to a connection that was
+  closed while the session opened or resumed, where the TTL never ended
+  it. It also ends a session opened while its identity was being revoked
+  (ADR-141).
+
+- `reflop.recover()` works after a dropped connection: it ends the
+  session that waits on the server, keeping its checkpoint, and recovers
+  it into a new one. A failed `recover()` can be retried (GH#268).
+
+- After an idle drop, a reconnect that cannot reach the server raises
+  `reflop.SessionLostError` with the cause, and the next request tries
+  again. Requests from other threads wait until the session is resumed
+  (GH#269).
+
+- A `reflop.resume` that fails after taking over the earlier run leaves
+  no object on the closed session's handles, and a damaged copy in the
+  directory raises `ReflopError` (GH#270).
+
 - The worker refuses `F.smooth_l1_loss`, `F.huber_loss` and their
   backwards on integer inputs at validation. With integer inputs the CPU
   backward could end the session's worker (ADR-140). A floating input
