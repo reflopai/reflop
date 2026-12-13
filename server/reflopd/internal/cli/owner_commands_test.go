@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -173,9 +174,19 @@ func TestInviteAddresses(t *testing.T) {
 	if _, err = inviteAddresses(cfg, []string{"vpn.example"}, nil); err == nil {
 		t.Fatal("accepted an --address without a port")
 	}
+	if _, err = inviteAddresses(cfg, []string{"vpn.example:"}, nil); err == nil {
+		t.Fatal("accepted an --address with an empty port")
+	}
 	cfg.Advertise = []string{"lan.example"}
+	if got, err = inviteAddresses(cfg, []string{"vpn.example:7460"}, nil); err != nil || strings.Join(got, ",") != "vpn.example:7460" {
+		t.Fatalf("--address over a bad advertise entry: %v, %v", got, err)
+	}
 	if _, err = inviteAddresses(cfg, nil, nil); err == nil {
 		t.Fatal("accepted an advertise entry without a port")
+	}
+	cfg.Advertise = []string{"lan.example:"}
+	if _, err = inviteAddresses(cfg, nil, nil); err == nil {
+		t.Fatal("accepted an advertise entry with an empty port")
 	}
 	cfg.Advertise = nil
 	if _, err = inviteAddresses(cfg, nil, nil); err == nil {
@@ -187,7 +198,11 @@ func TestInviteAddresses(t *testing.T) {
 func TestInviteRefusesABadAddress(t *testing.T) {
 	l, run := ownerHome(t)
 	mustContain(t, run(ExitUsage, "invite", "--name", "alice", "--address", "gpu.example"), "host:port")
-	if b, _ := os.ReadFile(l.Identities()); strings.Contains(string(b), "alice") {
+	b, err := os.ReadFile(filepath.Join(l.Identities(), "identities.json"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "alice") {
 		t.Fatalf("an invite was created: %s", b)
 	}
 }

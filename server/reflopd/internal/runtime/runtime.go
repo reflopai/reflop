@@ -30,6 +30,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/reflopai/reflop/server"
 	"github.com/reflopai/reflop/server/reflopd/internal/download"
 	"github.com/reflopai/reflop/server/reflopd/internal/gpu"
@@ -445,6 +447,50 @@ func List(root string) []Installed {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Marker.Installed.After(out[j].Marker.Installed) })
 	return out
+}
+
+// inUseFile is the lock file a running reflopd holds shared for the
+// runtime it serves with. It sits next to the runtime, not in it (installed
+// runtimes are read-only), so every caller sees it whatever its socket
+// directory.
+func inUseFile(root, id string) string { return filepath.Join(root, "."+id+".inuse") }
+
+// Use marks runtime id as in use until the process exits: RemoveUnused
+// leaves it alone. Take it before Find, so a prune cannot remove the
+// runtime between the two.
+func Use(root, id string) error {
+	f, err := os.OpenFile(inUseFile(root, id), os.O_CREATE|os.O_RDONLY, 0o644)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil // no runtime directory: nothing installed to keep
+	}
+	if err != nil {
+		return fmt.Errorf("marking runtime %s in use: %w", id, err)
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_SH); err != nil {
+		f.Close()
+		return fmt.Errorf("marking runtime %s in use: %w", id, err)
+	}
+	inUse = append(inUse, f) // held for the life of the process
+	return nil
+}
+
+var inUse []*os.File
+
+// RemoveUnused removes an installed runtime unless a running reflopd uses
+// it (Use), and reports whether it did.
+func RemoveUnused(inst Installed) (bool, error) {
+	f, err := os.OpenFile(inUseFile(filepath.Dir(inst.Dir), inst.Marker.ID), os.O_CREATE|os.O_RDONLY, 0o644)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, Remove(inst.Dir)
 }
 
 // Remove deletes an installed runtime directory.

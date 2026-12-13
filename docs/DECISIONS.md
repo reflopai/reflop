@@ -6854,13 +6854,32 @@ writable.
   `quota set` stores an empty entry when the result is no quota but
   `reflopd.toml` has one, so the command takes effect. `quota clear` deletes
   what `quota set` stored and says when `reflopd.toml` still sets a quota.
-  `rails set` needs `--force` only for a value it lowers below a default; a
-  value that was already below it was confirmed when it was set.
+  `rails set` needs `--force` only for a value below the default and lower
+  than the value in force, compared as numbers; a value that was already
+  below the default was confirmed when it was set.
 - `--system update` stays root. It replaces
   `/usr/local/lib/reflop/reflopd`, compares versions against that binary,
   runs its `runtime install` as `reflop` (as `install --system` does), and
   restarts `reflopd.service`. Without root it refuses and names the sudo
-  command.
+  command. The runtime it installs is the one `serve` picks: over the GPUs
+  in `[devices] cuda` or the unit's `--gpu`, and `REFLOP_RUNTIME_VARIANT`
+  or `--variant`. The old binary is read before the swap; if the runtime
+  install or the restart fails, or `status` does not report the new version
+  within two minutes, the old binary goes back and is restarted. To ask
+  for that status, root accepts the `reflop` account behind the control
+  socket on the Level 1 layout only; every other client still accepts only
+  its own uid or root (root controls the `reflop` account anyway). The new
+  binary gets the unit's `--gpu` only if its `runtime install --help` lists
+  the flag, so a downgrade to a release without it still installs.
+- A reflopd holds a shared `flock` on `.<id>.inuse` next to the runtime it
+  serves, for its whole life. `runtime prune` removes a runtime only under
+  an exclusive non-blocking lock on that file, so it never removes one a
+  daemon runs, whatever that daemon's flags were.
+- An unreadable `usage.json` (GH#273) is moved aside only after the rebuild
+  from the audit log succeeded; a partial read of the log stops the start
+  and leaves the file. The copies keep per-Guest totals after
+  `users delete`, like the audit records ADR-101 keeps, and are deleted
+  after the same `[audit] retention_days`.
 
 **Alternatives.**
 
@@ -6876,5 +6895,8 @@ writable.
 that changes another one. A Level 1 update is one command, and the service
 runs the new binary and runtime when it returns. Tests:
 `TestSettingsCommandsKeepConfigFileValues`, `TestUpdateCheckComparesTheVersion`,
-`TestSystemUpdateNeedsRoot`, and `TestSystemRefusesRootWithoutTheReflopUser`
-(update stays root).
+`TestSystemUpdateNeedsRoot`, `TestSystemRefusesRootWithoutTheReflopUser`
+(update stays root), `TestFinishLevel1RestoresOnFailure`,
+`TestServeChoiceUsesConfiguredGPUs`, `TestRootAcceptsTheSystemServiceAccount`,
+`TestHasFlag`, `TestRuntimePruneKeepsARuntimeMarkedInUse`,
+`TestOpenRefusesAPartialAuditRebuild` and `TestPruneRecovered`.

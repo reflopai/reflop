@@ -164,6 +164,7 @@ func New(opts Options) (*Server, error) {
 	if logger == nil {
 		logger = log.New(os.Stderr, "reflopd: ", log.LstdFlags)
 	}
+	ul.RecoveredRetentionDays = cfg.Audit.RetentionDays
 	if ul.Recovered != "" {
 		logger.Printf("usage ledger was unreadable; moved it to %s and rebuilt usage from the audit log", ul.Recovered)
 	}
@@ -274,6 +275,9 @@ func (s *Server) Prepare(ctx context.Context) error {
 	}
 	arch, err := runtime.Arch()
 	if err != nil {
+		return err
+	}
+	if err := runtime.Use(s.layout.Runtime, lock.ID(choice.Variant, arch)); err != nil {
 		return err
 	}
 	inst, ok := runtime.Find(s.layout.Runtime, lock.ID(choice.Variant, arch))

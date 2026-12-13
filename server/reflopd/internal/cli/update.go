@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -21,6 +22,7 @@ import (
 	"github.com/reflopai/reflop/server/reflopd/internal/buildinfo"
 	"github.com/reflopai/reflop/server/reflopd/internal/paths"
 	"github.com/reflopai/reflop/server/reflopd/internal/selfupdate"
+	"github.com/reflopai/reflop/server/reflopd/internal/server"
 )
 
 func updateCmd() *cobra.Command {
@@ -120,6 +122,14 @@ restarts the service.`,
 			}
 			fmt.Fprintf(errw, "checksum verified")
 			fmt.Fprintln(errw)
+			var prev []byte
+			if level1 {
+				// Kept to put back if the service does not come up on the
+				// new binary, so a retry redoes the whole update.
+				if prev, err = os.ReadFile(exe); err != nil {
+					return err
+				}
+			}
 			if err := selfupdate.Install(exe, bin, want.String()); err != nil {
 				if errors.Is(err, selfupdate.ErrPermission) {
 					return fmt.Errorf("%v; reinstall into ~/.local/bin (no sudo) and remove %s:\n  %s\nor run `sudo reflopd update`", err, exe, selfupdate.InstallScript)
@@ -132,7 +142,7 @@ restarts the service.`,
 			}
 			fmt.Fprintf(out, "updated %s: reflopd %s → %s\n", exe, from, want)
 			if level1 {
-				return restartLevel1(out)
+				return finishLevel1(out, systemLevel1Steps(out, prev, current), want.String(), current)
 			}
 			fmt.Fprintln(errw, "next: reflopd runtime install && reflopd stop && reflopd up")
 			return nil
@@ -164,26 +174,105 @@ func binaryVersion(exe string) (string, error) {
 	return f[1], nil
 }
 
-// restartLevel1 installs the runtime the new Level 1 binary pins, as the
-// reflop user like `install --system` does, and restarts the service.
-func restartLevel1(out io.Writer) error {
-	u, err := user.Lookup(systemUser)
-	if err != nil {
-		return fmt.Errorf("the %s user does not exist: %w", systemUser, err)
-	}
-	uid, _ := strconv.Atoi(u.Uid)
-	gid, _ := strconv.Atoi(u.Gid)
+// hasFlag reports whether exe's subcommand help lists flag.
+func hasFlag(exe, flag string, sub ...string) bool {
+	b, err := exec.Command(exe, append(sub, "--help")...).Output()
+	return err == nil && slices.Contains(strings.Fields(string(b)), flag)
+}
+
+// level1Steps are the steps of a Level 1 update after the new binary is in
+// place; tests replace them.
+type level1Steps struct {
+	installRuntime func() error
+	restart        func() error
+	ready          func(version string) error // the service answers as version
+	restore        func() error               // puts the previous binary back
+}
+
+// finishLevel1 installs the runtime the new binary pins, restarts the
+// service and waits until it answers as the new version. If any of that
+// fails, the previous binary goes back (and the service restarts on it), so
+// the service keeps running and a plain retry redoes the whole update.
+func finishLevel1(out io.Writer, st level1Steps, want, prev string) error {
 	fmt.Fprintln(out, "installing the runtime the new release pins, as the reflop user")
-	c := exec.Command(systemBin, "runtime", "install")
-	c.Env = []string{"REFLOP_SYSTEM=1", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=" + paths.SystemRoot}
-	c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}}
-	c.Stdout, c.Stderr = out, out
-	if err := c.Run(); err != nil {
-		return fmt.Errorf("runtime install: %w; the service still runs the old binary until it restarts", err)
+	if err := st.installRuntime(); err != nil {
+		if rerr := st.restore(); rerr != nil {
+			return fmt.Errorf("runtime install: %w; putting reflopd %s back also failed: %v", err, prev, rerr)
+		}
+		return fmt.Errorf("runtime install: %w; put reflopd %s back, which the service still runs", err, prev)
 	}
-	if err := run(out, "systemctl", "restart", "reflopd.service"); err != nil {
-		return err
+	err := st.restart()
+	if err == nil {
+		err = st.ready(want)
 	}
-	fmt.Fprintln(out, "restarted reflopd.service")
-	return nil
+	if err == nil {
+		fmt.Fprintf(out, "restarted reflopd.service on %s\n", want)
+		return nil
+	}
+	if rerr := st.restore(); rerr != nil {
+		return fmt.Errorf("reflopd.service did not come up on %s: %w; putting reflopd %s back also failed: %v", want, err, prev, rerr)
+	}
+	rerr := st.restart()
+	if rerr == nil {
+		rerr = st.ready(prev)
+	}
+	if rerr != nil {
+		return fmt.Errorf("reflopd.service did not come up on %s: %w; put reflopd %s back, but the service did not come up on it either: %v", want, err, prev, rerr)
+	}
+	return fmt.Errorf("reflopd.service did not come up on %s: %w; put reflopd %s back and restarted the service on it", want, err, prev)
+}
+
+// systemLevel1Steps are the real steps: the runtime is installed by the new
+// binary as the reflop user, with the service's --gpu and --variant so it
+// is the runtime the service picks.
+func systemLevel1Steps(out io.Writer, prev []byte, prevVersion string) level1Steps {
+	return level1Steps{
+		installRuntime: func() error {
+			u, err := user.Lookup(systemUser)
+			if err != nil {
+				return fmt.Errorf("the %s user does not exist: %w", systemUser, err)
+			}
+			uid, _ := strconv.Atoi(u.Uid)
+			gid, _ := strconv.Atoi(u.Gid)
+			args := []string{"runtime", "install"}
+			if l, err := layout(); err == nil {
+				if gpus, variant, ok := unitServeFlags(l); ok {
+					// A release older than runtime install --gpu (a
+					// downgrade) picks over every GPU, as it always did.
+					if len(gpus) > 0 && hasFlag(systemBin, "--gpu", "runtime", "install") {
+						for _, g := range gpus {
+							args = append(args, "--gpu", g)
+						}
+					}
+					if variant != "" {
+						args = append(args, "--variant", variant)
+					}
+				}
+			}
+			c := exec.Command(systemBin, args...)
+			c.Env = []string{"REFLOP_SYSTEM=1", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=" + paths.SystemRoot}
+			c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}}
+			c.Stdout, c.Stderr = out, out
+			return c.Run()
+		},
+		restart: func() error { return run(out, "systemctl", "restart", "reflopd.service") },
+		ready:   func(v string) error { return waitServing(v, 2*time.Minute) },
+		restore: func() error { return selfupdate.Install(systemBin, prev, prevVersion) },
+	}
+}
+
+// waitServing waits until the running reflopd answers status as version.
+func waitServing(version string, timeout time.Duration) error {
+	want := strings.TrimPrefix(version, "v")
+	var last error
+	for end := time.Now().Add(timeout); time.Now().Before(end); time.Sleep(time.Second) {
+		var st server.StatusView
+		if last = control("status", nil, &st); last == nil {
+			if strings.TrimPrefix(st.Version, "v") == want {
+				return nil
+			}
+			last = fmt.Errorf("it reports version %s", st.Version)
+		}
+	}
+	return fmt.Errorf("not serving after %s (%v)", timeout, last)
 }

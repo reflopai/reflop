@@ -463,18 +463,24 @@ func (c Config) Validate() error {
 // BelowDefaults lists the rails set below DefaultRails (allowed, but
 // `reflopd rails set` asks for --force).
 func (r Rails) BelowDefaults() []string {
+	return r.LoweredBelowDefaults(DefaultRails())
+}
+
+// LoweredBelowDefaults lists the rails below DefaultRails that are also
+// lower than in was: what a change to was newly lowers below a default.
+func (r Rails) LoweredBelowDefaults(was Rails) []string {
 	d := DefaultRails()
 	var out []string
-	if r.DiskFreeFloorPercent < d.DiskFreeFloorPercent {
+	if r.DiskFreeFloorPercent < d.DiskFreeFloorPercent && r.DiskFreeFloorPercent < was.DiskFreeFloorPercent {
 		out = append(out, fmt.Sprintf("disk percent %d%% < default %d%%", r.DiskFreeFloorPercent, d.DiskFreeFloorPercent))
 	}
-	if r.DiskFreeFloorBytes < d.DiskFreeFloorBytes {
+	if r.DiskFreeFloorBytes < d.DiskFreeFloorBytes && r.DiskFreeFloorBytes < was.DiskFreeFloorBytes {
 		out = append(out, fmt.Sprintf("disk floor %s < default %s", r.DiskFreeFloorBytes, d.DiskFreeFloorBytes))
 	}
-	if r.HostRAMFloorBytes < d.HostRAMFloorBytes {
+	if r.HostRAMFloorBytes < d.HostRAMFloorBytes && r.HostRAMFloorBytes < was.HostRAMFloorBytes {
 		out = append(out, fmt.Sprintf("RAM floor %s < default %s", r.HostRAMFloorBytes, d.HostRAMFloorBytes))
 	}
-	if r.MaxPIDs < d.MaxPIDs {
+	if r.MaxPIDs < d.MaxPIDs && r.MaxPIDs < was.MaxPIDs {
 		out = append(out, fmt.Sprintf("max pids %d < default %d", r.MaxPIDs, d.MaxPIDs))
 	}
 	return out

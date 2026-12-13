@@ -75,21 +75,21 @@ func makeInvite(l paths.Layout, name string, ttl time.Duration, explicit, listen
 // inviteAddresses are the addresses an invite carries, checked before the
 // invite is created so a bad address does not use one up.
 func inviteAddresses(cfg config.Config, explicit, listen []string) ([]string, error) {
-	for _, a := range explicit {
-		if _, _, err := net.SplitHostPort(a); err != nil {
-			return nil, exitWith(ExitUsage, fmt.Errorf("--address %q: want host:port, e.g. gpu.example:7460", a))
-		}
-	}
-	for _, a := range cfg.Advertise {
-		if _, _, err := net.SplitHostPort(a); err != nil {
-			return nil, fmt.Errorf("reflopd.toml advertise %q: want host:port, e.g. gpu.example:7460", a)
-		}
-	}
 	var addrs []string
 	switch {
 	case len(explicit) > 0:
+		for _, a := range explicit {
+			if !hostPort(a) {
+				return nil, exitWith(ExitUsage, fmt.Errorf("--address %q: want host:port, e.g. gpu.example:7460", a))
+			}
+		}
 		addrs = advertised(explicit, nil)
 	case len(cfg.Advertise) > 0:
+		for _, a := range cfg.Advertise {
+			if !hostPort(a) {
+				return nil, fmt.Errorf("reflopd.toml advertise %q: want host:port, e.g. gpu.example:7460", a)
+			}
+		}
 		addrs = cfg.Advertise
 	default:
 		if len(listen) == 0 {
@@ -105,6 +105,13 @@ func inviteAddresses(cfg config.Config, explicit, listen []string) ([]string, er
 		return nil, errors.New("no address for Guests to dial: pass --address host:port, or set advertise in reflopd.toml")
 	}
 	return addrs, nil
+}
+
+// hostPort reports whether a is host:port with a non-empty port
+// (net.SplitHostPort accepts "host:").
+func hostPort(a string) bool {
+	_, port, err := net.SplitHostPort(a)
+	return err == nil && port != ""
 }
 
 // advertised turns listen addresses into addresses Guests can dial; a
@@ -957,14 +964,9 @@ needs --force.`,
 				if err := c.Validate(); err != nil {
 					return exitWith(ExitUsage, err)
 				}
-				// Only a value this command lowers needs --force; one already
-				// below the defaults was confirmed when it was set.
-				var low []string
-				for _, v := range r.BelowDefaults() {
-					if !slices.Contains(was.BelowDefaults(), v) {
-						low = append(low, v)
-					}
-				}
+				// Only a value this command lowers below a default needs
+				// --force; one already below was confirmed when it was set.
+				low := r.LoweredBelowDefaults(was)
 				if len(low) > 0 && !force {
 					return exitWith(ExitUsage, fmt.Errorf("below the defaults (%s); pass --force to confirm", strings.Join(low, ", ")))
 				}

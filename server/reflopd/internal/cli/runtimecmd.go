@@ -24,13 +24,16 @@ import (
 func runtimeCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "runtime", Short: "Manage the pinned compute runtime (Owner only)"}
 	var variant string
+	var gpus []string
 	install := &cobra.Command{
 		Use:     "install",
 		Aliases: []string{"upgrade"},
 		Short:   "Install (or upgrade to) the runtime pinned by this reflopd build",
 		Long: `Download the CPython and PyTorch build pinned by this reflopd release and
 verify every file's SHA-256. After ` + "`reflopd update`" + `, run this to move to the
-newly pinned runtime, then restart reflopd. Guests can never trigger it.`,
+newly pinned runtime, then restart reflopd. Guests can never trigger it.
+It picks the runtime as ` + "`reflopd serve`" + ` does: over the GPUs --gpu and
+[devices] cuda select, with --variant or REFLOP_RUNTIME_VARIANT.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			l, err := layout()
@@ -44,7 +47,11 @@ newly pinned runtime, then restart reflopd. Guests can never trigger it.`,
 			if err != nil {
 				return err
 			}
-			ch, err := lock.Choose(gpu.Detect(), variant)
+			cfg, err := config.Load(l.ConfigFile(), settingsPath(l))
+			if err != nil {
+				return err
+			}
+			ch, err := serveChoice(lock, gpu.Detect(), gpus, cfg.Devices.CUDA, variant)
 			if err != nil {
 				return err
 			}
@@ -60,6 +67,7 @@ newly pinned runtime, then restart reflopd. Guests can never trigger it.`,
 		},
 	}
 	install.Flags().StringVar(&variant, "variant", "", "force a variant (cu132, cu126, cpu)")
+	install.Flags().StringSliceVar(&gpus, "gpu", nil, "physical GPU index or UUID the service serves (repeatable)")
 	list := &cobra.Command{
 		Use:   "list",
 		Short: "List installed runtimes",
@@ -80,7 +88,7 @@ newly pinned runtime, then restart reflopd. Guests can never trigger it.`,
 	prune := &cobra.Command{
 		Use:   "prune",
 		Short: "Remove runtimes reflopd would not use, and the download cache",
-		Long: `Remove installed runtimes and the download cache. Kept: the runtime the
+		Long: `Remove installed runtimes and the download cache. Kept: every runtime a
 running reflopd uses, the one reflopd picks for this machine (with
 REFLOP_RUNTIME_VARIANT and [devices] cuda), and the one the installed
 service's --variant and --gpu pick. Removing every runtime needs --force.`,
@@ -106,10 +114,15 @@ service's --variant and --gpu pick. Removing every runtime needs --force.`,
 					"start until `reflopd runtime install`; pass --force to confirm"))
 			}
 			for _, r := range remove {
-				if err := runtime.Remove(r.Dir); err != nil {
+				removed, err := runtime.RemoveUnused(r)
+				if err != nil {
 					return err
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "removed %s\n", r.Marker.ID)
+				if removed {
+					fmt.Fprintf(cmd.OutOrStdout(), "removed %s\n", r.Marker.ID)
+				} else {
+					fmt.Fprintf(cmd.OutOrStdout(), "kept %s: a running reflopd uses it\n", r.Marker.ID)
+				}
 			}
 			os.RemoveAll(l.Runtime + "/downloads")
 			return nil
@@ -118,6 +131,20 @@ service's --variant and --gpu pick. Removing every runtime needs --force.`,
 	prune.Flags().BoolVar(&force, "force", false, "remove the runtimes even if none would be left")
 	cmd.AddCommand(install, list, prune)
 	return cmd
+}
+
+// serveChoice is the runtime `reflopd serve` picks with these --gpu
+// selectors and --variant: [devices] cuda applies, and an empty variant
+// falls back to REFLOP_RUNTIME_VARIANT, as in server.Prepare.
+func serveChoice(lock *runtime.Lock, inf gpu.Info, selectors []string, configured []int, variant string) (runtime.Choice, error) {
+	selected, err := gpu.Select(inf, selectors, configured)
+	if err != nil {
+		return runtime.Choice{}, err
+	}
+	if variant == "" {
+		variant = os.Getenv("REFLOP_RUNTIME_VARIANT")
+	}
+	return lock.Choose(selected, variant)
 }
 
 // keptRuntimes are the runtime IDs prune keeps (GH#276).
@@ -172,7 +199,7 @@ func unitServeFlags(l paths.Layout) (gpus []string, variant string, ok bool) {
 		if !found {
 			continue
 		}
-		args := strings.Fields(exec)
+		args := unitWords(exec)
 		for i, a := range args {
 			name, val, hasVal := strings.Cut(a, "=")
 			if !hasVal && i+1 < len(args) {
@@ -188,4 +215,51 @@ func unitServeFlags(l paths.Layout) (gpus []string, variant string, ok bool) {
 		return gpus, variant, true
 	}
 	return nil, "", false
+}
+
+// unitWords splits an ExecStart= value into words as systemd does: double
+// or single quotes group a word and are removed, and a backslash escapes
+// the next character, inside quotes too.
+func unitWords(s string) []string {
+	var words []string
+	var w strings.Builder
+	inWord := false
+	var quote rune
+	escaped := false
+	for _, r := range s {
+		switch {
+		case escaped:
+			switch r {
+			case 'n':
+				r = '\n'
+			case 't':
+				r = '\t'
+			}
+			w.WriteRune(r)
+			escaped = false
+		case r == '\\':
+			escaped, inWord = true, true
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				w.WriteRune(r)
+			}
+		case r == '"' || r == '\'':
+			quote, inWord = r, true
+		case r == ' ' || r == '\t':
+			if inWord {
+				words = append(words, w.String())
+				w.Reset()
+				inWord = false
+			}
+		default:
+			w.WriteRune(r)
+			inWord = true
+		}
+	}
+	if inWord {
+		words = append(words, w.String())
+	}
+	return words
 }

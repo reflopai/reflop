@@ -12,8 +12,10 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/user"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -83,10 +85,28 @@ func peerIsOwner(c net.Conn) bool {
 // daemonPeerUID is peerUID; tests replace it to play another user's daemon.
 var daemonPeerUID = peerUID
 
+// clientIsRoot and systemDaemonUID are replaced by tests.
+var (
+	clientIsRoot    = func() bool { return os.Geteuid() == 0 }
+	systemDaemonUID = func() (int, bool) {
+		u, err := user.Lookup(SystemUser)
+		if err != nil {
+			return 0, false
+		}
+		uid, err := strconv.Atoi(u.Uid)
+		return uid, err == nil
+	}
+)
+
+// SystemUser is the account the Level 1 service runs as.
+const SystemUser = "reflop"
+
 // daemonIsOwn checks SO_PEERCRED from the client side: the process behind
 // the control or bridge socket must run as this user (or root). Without it,
 // a local user who got hold of the run directory could answer as reflopd.
-func daemonIsOwn(c net.Conn) error {
+// Root, on the Level 1 layout (sudo reflopd --system update), also accepts
+// the service account: root controls that account anyway.
+func daemonIsOwn(c net.Conn, l paths.Layout) error {
 	uc, ok := c.(*net.UnixConn)
 	if !ok {
 		return errors.New("the reflopd socket is not a Unix socket")
@@ -94,6 +114,11 @@ func daemonIsOwn(c net.Conn) error {
 	uid, ok := daemonPeerUID(uc)
 	if !ok {
 		return errors.New("could not read the uid of the process behind the reflopd socket")
+	}
+	if l.System && clientIsRoot() {
+		if su, ok := systemDaemonUID(); ok && uid == su {
+			return nil
+		}
 	}
 	if uid != os.Geteuid() && uid != 0 {
 		return fmt.Errorf("the process behind the reflopd socket runs as uid %d, not as you (uid %d); "+
@@ -801,7 +826,7 @@ func ControlClient(layout paths.Layout, req ControlRequest, timeout time.Duratio
 		return ControlResponse{}, fmt.Errorf("reflopd is not running (%v)", err)
 	}
 	defer c.Close()
-	if err := daemonIsOwn(c); err != nil {
+	if err := daemonIsOwn(c, layout); err != nil {
 		return ControlResponse{}, err
 	}
 	c.SetDeadline(time.Now().Add(timeout))
@@ -824,7 +849,7 @@ func bridgeStdio(layout paths.Layout, identityID string, stdin io.Reader, stdout
 		return fmt.Errorf("reflopd is not running on this host: %v", err)
 	}
 	defer c.Close()
-	if err := daemonIsOwn(c); err != nil {
+	if err := daemonIsOwn(c, layout); err != nil {
 		return err
 	}
 	if _, err := fmt.Fprintf(c, "reflop-bridge 1 %s\n", identityID); err != nil {

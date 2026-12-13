@@ -83,7 +83,7 @@ reflopd invite --name alice --address gpu.tailnet.example:7460
 The code carries the address, the daemon's key fingerprint, the GPU UUID, and
 a one-time secret. The address is `--address` (host:port, repeatable), else
 `advertise` in `reflopd.toml`, else where reflopd listens. `invite` refuses an
-address without a port, and makes no invite when there is no address. The Guest runs `reflop pair <code>` and registers the key for
+address without a port or with an empty one, and makes no invite when there is no address. The Guest runs `reflop pair <code>` and registers the key for
 that pairing. Existing host-wide and CPU-only pairings continue to work.
 
 ### Sharing multiple GPUs
@@ -268,8 +268,8 @@ reflopd rails set --ram 2GiB --force     # below a default: needs --force
 ```
 
 `rails set` changes only the rails you pass and keeps the rest, including
-values set in `reflopd.toml`. Only a value it lowers below a default needs
-`--force`. No value turns a rail off. The minimums are 1% and 1 GiB of disk, 512 MiB of
+values set in `reflopd.toml`. Only a value that is below the default and lower
+than the current value needs `--force`. No value turns a rail off. The minimums are 1% and 1 GiB of disk, 512 MiB of
 RAM and 64 processes, and reflopd refuses to start with anything lower in
 `reflopd.toml` or `settings.json`. Every protocol limit in `[limits]` has a
 range, and 0 is outside all of them.
@@ -504,7 +504,12 @@ invited with the same name starts from zero. The first `reflopd` that has the
 ledger starts it from what the audit log still holds. `--since` recomputes
 from the audit log, so it only reaches back as far as the log's retention; it
 too lists only Guests that still exist, while `reflopd audit` keeps showing a
-deleted Guest's records. `reflopd usage alice` shows every GPU alice is
+deleted Guest's records. If `usage.json` cannot be read (a crash cut it
+short), reflopd moves it to `usage.json.unreadable-<time>`, rebuilds the
+totals from the audit log and logs where the copy went. If the audit log
+cannot be read in full either, reflopd does not start and leaves `usage.json`
+in place. The copies hold per-Guest totals, so reflopd deletes them after
+`[audit] retention_days`, as it does the audit log. `reflopd usage alice` shows every GPU alice is
 paired with, `reflopd usage alice@gpu0` one of them. In `--json`, identities
 are keyed by their id and carry their stored `name`.
 
@@ -628,14 +633,18 @@ reflopd stop && reflopd up
 reflopd runtime prune             # remove old runtimes and the download cache
 ```
 
-`runtime prune` keeps the runtime the running reflopd uses, and the ones it
+`runtime prune` keeps every runtime a running reflopd uses, and the ones it
 would pick at the next start (`REFLOP_RUNTIME_VARIANT`, `[devices] cuda`, and
 the installed service's `--variant` and `--gpu`). It removes every runtime only
 with `--force`.
 
 At Level 1, one command does all of it: `sudo reflopd --system update`
 replaces `/usr/local/lib/reflop/reflopd`, installs the runtime it pins as the
-`reflop` user, and restarts the service.
+`reflop` user, and restarts the service. It picks the runtime for the GPUs the
+service serves, as `serve` does. If the runtime install fails, or the new
+version is not serving within two minutes, it puts the old binary back and
+restarts it. `reflopd runtime install --gpu N` picks the runtime for the
+GPUs given, like `up --gpu`.
 
 Every release since 0.1.6 signs its `checksums.txt` with an offline key.
 `install.sh`, `reflopd update` and `reflop update` check that signature

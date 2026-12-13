@@ -16,6 +16,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -139,6 +141,9 @@ type Ledger struct {
 	gone map[string]bool
 	// Recovered is where Open moved an unreadable ledger, or "".
 	Recovered string
+	// RecoveredRetentionDays is how long Run keeps such copies; 0 keeps
+	// them. The daemon uses the audit log's retention.
+	RecoveredRetentionDays int
 }
 
 const ledgerVersion = 2
@@ -171,17 +176,25 @@ func load(path, auditDir string, ids []auth.Identity) (Report, bool, error) {
 	if err != nil {
 		return Report{}, false, err
 	}
+	// The version first: a newer reflopd's ledger may not decode into this
+	// schema, and must be refused, not treated as unreadable and replaced.
+	var v struct {
+		Version int `json:"version"`
+	}
+	if json.Unmarshal(b, &v) == nil && v.Version > ledgerVersion {
+		return Report{}, false, fmt.Errorf("%s: ledger version %d is newer than this reflopd (%d)", path, v.Version, ledgerVersion)
+	}
 	var f ledgerFile
 	if err := json.Unmarshal(b, &f); err != nil {
 		return Report{}, false, fmt.Errorf("%s: %w: %w", path, errUnreadable, err)
 	}
-	if f.Version > ledgerVersion {
-		return Report{}, false, fmt.Errorf("%s: ledger version %d is newer than this reflopd (%d)", path, f.Version, ledgerVersion)
-	}
 	rep := Report{Since: f.Since, Source: "ledger", Identities: f.Identities}
 	migrated := false
 	if f.Version < 2 {
-		rep.Identities = byID(f.Identities, auditDir, ids)
+		var err error
+		if rep.Identities, err = byID(f.Identities, auditDir, ids); err != nil {
+			return Report{}, false, err
+		}
 		migrated = true
 	}
 	if rep.Identities == nil {
@@ -196,7 +209,7 @@ func load(path, auditDir string, ids []auth.Identity) (Report, bool, error) {
 // totals start before the identity now holding it was created was used by
 // an earlier, deleted Guest too; the two cannot be told apart in the
 // ledger, so the new identity gets what the audit log recorded for its id.
-func byID(byName map[string]*Totals, auditDir string, ids []auth.Identity) map[string]*Totals {
+func byID(byName map[string]*Totals, auditDir string, ids []auth.Identity) (map[string]*Totals, error) {
 	owner := make(map[string]auth.Identity, len(ids))
 	for _, id := range ids {
 		owner[id.Name] = id
@@ -210,7 +223,10 @@ func byID(byName map[string]*Totals, auditDir string, ids []auth.Identity) map[s
 		}
 		if !t.First.IsZero() && t.First.Before(id.Created) {
 			if logged == nil {
-				r, _ := fromAudit(auditDir, time.Time{}, time.Now(), false)
+				r, err := fromAudit(auditDir, time.Time{}, time.Now(), false)
+				if err != nil {
+					return nil, fmt.Errorf("moving the usage ledger to identity ids: %w", err)
+				}
 				logged = &r
 			}
 			if lt := logged.Identities[id.ID]; lt != nil {
@@ -222,7 +238,7 @@ func byID(byName map[string]*Totals, auditDir string, ids []auth.Identity) map[s
 		t.Name = name
 		out[id.ID] = t
 	}
-	return out
+	return out, nil
 }
 
 // Open loads the ledger at path. The first time (no file yet), it starts from
@@ -237,22 +253,30 @@ func Open(path, auditDir string, members Members) (*Ledger, error) {
 	}
 	l := &Ledger{path: path, members: members, gone: map[string]bool{}}
 	rep, changed, err := load(path, auditDir, ids)
-	if errors.Is(err, errUnreadable) {
-		aside := fmt.Sprintf("%s.unreadable-%s", path, time.Now().UTC().Format("20060102T150405Z"))
-		if rerr := os.Rename(path, aside); rerr != nil {
-			return nil, fmt.Errorf("%w (moving it aside: %v)", err, rerr)
-		}
-		l.Recovered = aside
-		err = os.ErrNotExist
-	}
+	unreadable := errors.Is(err, errUnreadable)
 	switch {
 	case err == nil:
 		l.rep = rep
 		l.dirty = changed
-	case errors.Is(err, os.ErrNotExist):
+	case unreadable || errors.Is(err, os.ErrNotExist):
 		// Sessions the log never saw end belonged to a daemon that died;
-		// they no longer hold anything.
-		l.rep, _ = fromAudit(auditDir, time.Time{}, time.Now(), false)
+		// they no longer hold anything. A log that cannot be read in full
+		// stops the start: a ledger rebuilt from part of it would be saved
+		// and trusted as complete.
+		var aerr error
+		if l.rep, aerr = fromAudit(auditDir, time.Time{}, time.Now(), false); aerr != nil {
+			if unreadable {
+				return nil, fmt.Errorf("%w; rebuilding it from the audit log: %w", err, aerr)
+			}
+			return nil, fmt.Errorf("building the usage ledger from the audit log: %w", aerr)
+		}
+		if unreadable {
+			aside, merr := moveAside(path)
+			if merr != nil {
+				return nil, fmt.Errorf("%w (moving it aside: %v)", err, merr)
+			}
+			l.Recovered = aside
+		}
 		l.rep.Keep(ids)
 		if l.rep.Since.IsZero() {
 			l.rep.Since = time.Now().UTC()
@@ -266,6 +290,50 @@ func Open(path, auditDir string, members Members) (*Ledger, error) {
 		l.rep.Identities = map[string]*Totals{}
 	}
 	return l, nil
+}
+
+const asideMark = ".unreadable-"
+
+// moveAside renames an unreadable ledger to path.unreadable-<time>, with a
+// -N suffix when that name is taken, and never over an earlier copy.
+func moveAside(path string) (string, error) {
+	base := path + asideMark + time.Now().UTC().Format("20060102T150405Z")
+	for n := 0; ; n++ {
+		aside := base
+		if n > 0 {
+			aside = fmt.Sprintf("%s-%d", base, n)
+		}
+		// A hard link fails if the name exists, which a rename would replace.
+		err := os.Link(path, aside)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		return aside, os.Remove(path)
+	}
+}
+
+// PruneRecovered removes the copies Open moved aside once they are older
+// than retentionDays, as the audit log drops its records: they hold the
+// usage of Guests that may since have been deleted. 0 keeps them.
+func PruneRecovered(path string, retentionDays int) {
+	if retentionDays <= 0 {
+		return
+	}
+	cutoff := time.Now().UTC().AddDate(0, 0, -retentionDays)
+	ents, _ := os.ReadDir(filepath.Dir(path))
+	prefix := filepath.Base(path) + asideMark
+	for _, e := range ents {
+		stamp, ok := strings.CutPrefix(e.Name(), prefix)
+		if !ok || len(stamp) < 16 {
+			continue
+		}
+		if t, err := time.Parse("20060102T150405Z", stamp[:16]); err == nil && t.Before(cutoff) {
+			os.Remove(filepath.Join(filepath.Dir(path), e.Name()))
+		}
+	}
 }
 
 // Forget drops the usage of identities that no longer exist (the daemon
@@ -413,10 +481,17 @@ func writeLedger(path string, f ledgerFile) error {
 }
 
 // Run saves the ledger every interval until ctx is done, then once more.
+// Once a day it removes the copies Open moved aside that are older than
+// RecoveredRetentionDays.
 func (l *Ledger) Run(ctx context.Context, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
+	pruned := ""
 	for {
+		if day := time.Now().UTC().Format("2006-01-02"); day != pruned {
+			PruneRecovered(l.path, l.RecoveredRetentionDays)
+			pruned = day
+		}
 		select {
 		case <-ctx.Done():
 			l.Save()

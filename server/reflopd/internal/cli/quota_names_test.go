@@ -243,6 +243,11 @@ func TestSettingsCommandsKeepConfigFileValues(t *testing.T) {
 		t.Fatalf("rails set dropped reflopd.toml's values: %+v", r)
 	}
 	run(ExitUsage, "rails", "set", "--ram", "1GiB")
+	// Raising a floor that is still below its default needs no --force;
+	// lowering it further does.
+	run(ExitOK, "rails", "set", "--ram", "1GiB", "--force")
+	run(ExitOK, "rails", "set", "--ram", "2GiB")
+	run(ExitUsage, "rails", "set", "--ram", "1536MiB")
 
 	mustContain(t, run(ExitOK, "checkpoints"), "every 20m0s")
 	run(ExitOK, "checkpoints", "on")

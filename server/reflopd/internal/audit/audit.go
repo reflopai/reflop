@@ -8,6 +8,8 @@ package audit
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -123,7 +125,10 @@ func QueryFunc(dir string, match func(Record) bool, since time.Time, limit int) 
 	return out, nil
 }
 
-// Scan streams every record at or after since, oldest first.
+// Scan streams every record at or after since, oldest first. A day file
+// it cannot open or read to the end does not stop the scan, but is in the
+// error it returns, so a caller can tell a partial scan from a full one.
+// A file retention removes meanwhile is skipped.
 func Scan(dir string, since time.Time, fn func(Record)) error {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
@@ -136,9 +141,14 @@ func Scan(dir string, since time.Time, fn func(Record)) error {
 		}
 	}
 	sort.Strings(files)
+	var errs []error
 	for _, fn2 := range files {
 		f, err := os.Open(filepath.Join(dir, fn2))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		if err != nil {
+			errs = append(errs, err)
 			continue
 		}
 		sc := bufio.NewScanner(f)
@@ -150,7 +160,10 @@ func Scan(dir string, since time.Time, fn func(Record)) error {
 			}
 			fn(r)
 		}
+		if err := sc.Err(); err != nil {
+			errs = append(errs, fmt.Errorf("reading %s: %w", f.Name(), err))
+		}
 		f.Close()
 	}
-	return nil
+	return errors.Join(errs...)
 }
