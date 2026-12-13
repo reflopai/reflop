@@ -6879,3 +6879,48 @@ refused instead of ending the worker. Under reflection padding the check
 scales the grid once more (one copy of each coordinate). `test_corpus.py`
 runs the faulting inputs, including values that overflow when scaled, on
 both devices: refused on the CPU, run on CUDA.
+
+## ADR-139: CPU grid_sampler_2d in a wider dtype when its index cannot reach
+
+**Context.** PyTorch's vectorized CPU kernels for `grid_sampler_2d` and its
+backward (`GridSamplerKernel.cpp`) index the input with an integer the
+width of the input dtype: int16 for float16 and bfloat16. An input plane
+of more than 32768 elements wraps the offset, and so does gathering a
+strided grid whose width stride passes about 2000. PyTorch falls back to
+a scalar path for large offsets only for float32. Under border and
+reflection padding the kernels also clip each coordinate to `size - 1`
+rounded to the input dtype and then skip the bounds mask; where `size - 1`
+is not exact in the dtype it can round up to `size` (from width 260 in
+bfloat16, 2052 in float16, past 2^24 in float32). The forward then reads
+outside the input, and the backward adds outside `grad_input`: the worker
+returned wrong values or aborted with heap corruption. The 3-d CPU kernels
+are scalar with int64 offsets and check every index, and the CUDA kernels
+check bounds.
+
+**Decision.** On the CPU, `execute.KERNELS` runs both ops through
+`cost.grid_sampler_dtype`. When the kernel can index the input in its own
+dtype, the op runs unchanged. Otherwise the worker copies the tensor
+arguments to float32 (float64 for a float32 input), contiguous, runs the
+kernel there, and rounds the results back to the input dtype. float16 and
+bfloat16 qualify only when every input offset, `grid.stride(2)` times 63
+(wider than any vector of halves) and `H * W - 1` fit int16, and, under
+border or reflection padding, `H - 1` and `W - 1` are exact in the dtype.
+float32 qualifies when, under those paddings, they are exact in float32.
+`cost.WORKSPACE` charges the copies when the decision is to widen.
+
+**Alternatives.**
+
+- Refuse these inputs: a 260-wide bfloat16 image is ordinary, and the
+  program sampling it would fail.
+- Always run float16 and bfloat16 in float32: correct, but it copies
+  every call, including the inputs the kernel handles.
+- Call the 3-d kernel on a one-deep volume: it is scalar and slower, and
+  the backward's output shapes would need reshaping back.
+
+**Consequences.** Inputs the kernel can index run as before, with no copy
+and the same results. The others run at the speed of the wider dtype, with
+copies V5 counts, and their results are the wider computation rounded
+once, which can differ from what the native half kernel would give in
+range. CUDA is unchanged. `test_grid_sampler_bounds.py` runs each case
+that read or wrote out of bounds and compares it with the wider
+computation.

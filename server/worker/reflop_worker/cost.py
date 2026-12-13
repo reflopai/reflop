@@ -557,6 +557,57 @@ def _histc_workspace(node, ins, outs, device_type) -> int:
     return n
 
 
+# The CPU grid_sampler_2d kernels (GridSamplerKernel.cpp) index the input
+# with an integer as wide as the dtype, int16 for float16 and bfloat16, and
+# PyTorch's scalar fallback for offsets past it covers float32 only. Under
+# border and reflection padding they clip coordinates to dtype(size - 1)
+# and skip the bounds mask; once size - 1 is not exact in the dtype it can
+# round up to size. Either way the kernel reads past the input, and the
+# backward adds past grad_input. A strided grid is gathered with the same
+# integer, at most this many lanes wide (more than any Vectorized<Half>).
+_GATHER_LANES = 64
+
+
+def _rounds_up(n: int, dt: torch.dtype) -> bool:
+    return float(torch.tensor(n, dtype=torch.float64).to(dt)) > n
+
+
+def grid_sampler_dtype(inp, grid, padding_mode, device_type: str):
+    """The dtype the worker runs CPU grid_sampler_2d and its backward in
+    (execute.KERNELS), or None for the input's own: float32 for float16 and
+    bfloat16, float64 for float32, when the kernel in the input's dtype
+    could index past the input."""
+    if device_type != "cpu" or not isinstance(inp, torch.Tensor) or inp.dim() != 4:
+        return None
+    h, w = inp.shape[2], inp.shape[3]
+
+    def fits(dt):
+        if dt == torch.float64:
+            return True
+        if padding_mode != 0 and (_rounds_up(h - 1, dt) or _rounds_up(w - 1, dt)):
+            return False
+        if dt == torch.float32:
+            return True
+        reach = max((h - 1) * inp.stride(2) + (w - 1) * inp.stride(3), h * w - 1,
+                    grid.stride(2) * (_GATHER_LANES - 1))
+        return reach <= 32767
+
+    if inp.dtype not in (torch.float16, torch.bfloat16, torch.float32) or fits(inp.dtype):
+        return None
+    return torch.float32 if inp.dtype != torch.float32 and fits(torch.float32) else torch.float64
+
+
+def _grid_sampler_workspace(node, ins, outs, device_type) -> int:
+    """execute._grid_sampler_2d's copies, in grid_sampler_dtype, of every
+    tensor argument and every result."""
+    back = node.op.name == "aten.grid_sampler_2d_backward.default"
+    inp, grid, padding = (ins[1], ins[2], ins[4]) if back else (ins[0], ins[1], ins[3])
+    dt = grid_sampler_dtype(inp, grid, padding, device_type)
+    if dt is None:
+        return 0
+    return dt.itemsize * sum(t.numel() for t in (*ins, *outs) if isinstance(t, torch.Tensor))
+
+
 def _bincount_workspace(node, ins, outs, device_type) -> int:
     """natives.bincount_static: int64 copies of the values and float64
     copies of weights in another dtype."""
@@ -571,6 +622,8 @@ def _bincount_workspace(node, ins, outs, device_type) -> int:
 # where they are not bounded by the outputs' size.
 WORKSPACE = {"aten.affine_grid_generator.default": _affine_grid_workspace,
              "aten.histc.default": _histc_workspace, "reflop.bincount_static.default": _bincount_workspace,
+             "aten.grid_sampler_2d.default": _grid_sampler_workspace,
+             "aten.grid_sampler_2d_backward.default": _grid_sampler_workspace,
              **{f"reflop.fused_{o}.{ov}": _fused_optim_workspace for o in ("adam", "adamw", "sgd", "adagrad")
                 for ov in ("default", "tensor_lr")},
              "reflop.sdpa.default": _sdpa_workspace(False),
@@ -587,7 +640,9 @@ WORKSPACE = {"aten.affine_grid_generator.default": _affine_grid_workspace,
              **{name: _linalg_workspace(kind) for name, kind in LINALG.items()}}
 # Ops whose WORKSPACE entry already counts the copies they make of their inputs.
 COPIES_IN_WORKSPACE = frozenset(WORKSPACE) - {"aten.affine_grid_generator.default", "aten._pdist_backward.default",
-                                              "aten.histc.default", "reflop.bincount_static.default"} - set(LINALG)
+                                              "aten.histc.default", "reflop.bincount_static.default",
+                                              "aten.grid_sampler_2d.default",
+                                              "aten.grid_sampler_2d_backward.default"} - set(LINALG)
 
 
 def input_copy_bytes(ins) -> int:

@@ -439,11 +439,38 @@ def _histc(self, bins=100, lo=0, hi=0):
     return torch.ops.aten.histc.default(self, bins, lo, hi)
 
 
+def _grid_sampler_2d(input, grid, interpolation_mode, padding_mode, align_corners):
+    """Run in a wider dtype where the CPU kernel would index past the input
+    (cost.grid_sampler_dtype), and round back."""
+    dt = cost.grid_sampler_dtype(input, grid, padding_mode, input.device.type)
+    if dt is None:
+        return torch.ops.aten.grid_sampler_2d.default(input, grid, interpolation_mode, padding_mode, align_corners)
+    c = torch.contiguous_format
+    out = torch.ops.aten.grid_sampler_2d.default(input.to(dt, memory_format=c), grid.to(dt, memory_format=c),
+                                                 interpolation_mode, padding_mode, align_corners)
+    return out.to(input.dtype)
+
+
+def _grid_sampler_2d_backward(grad_output, input, grid, interpolation_mode, padding_mode, align_corners,
+                              output_mask):
+    dt = cost.grid_sampler_dtype(input, grid, padding_mode, input.device.type)
+    if dt is None:
+        return torch.ops.aten.grid_sampler_2d_backward.default(grad_output, input, grid, interpolation_mode,
+                                                               padding_mode, align_corners, output_mask)
+    c = torch.contiguous_format
+    gi, gg = torch.ops.aten.grid_sampler_2d_backward.default(
+        grad_output.to(dt, memory_format=c), input.to(dt, memory_format=c), grid.to(dt, memory_format=c),
+        interpolation_mode, padding_mode, align_corners, output_mask)
+    return (None if gi is None else gi.to(input.dtype)), gg.to(grid.dtype)
+
+
 # Kernels replaced by a function with the same arguments and results.
 KERNELS = {
     "aten._foreach_pow.ScalarAndTensor": _foreach_pow_scalar_and_tensor,
     "aten.aminmax.default": _aminmax,
     "aten.histc.default": _histc,
+    "aten.grid_sampler_2d.default": _grid_sampler_2d,
+    "aten.grid_sampler_2d_backward.default": _grid_sampler_2d_backward,
 }
 
 

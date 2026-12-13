@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `F.grid_sample` and its backward on the CPU run float16 and bfloat16
+  inputs in float32, and float32 inputs in float64, when PyTorch's 2-d
+  kernel cannot index them in their own dtype: a plane over 32768
+  elements, a strided grid, or, under border or reflection padding, a
+  width or height whose last index rounds up in the dtype (from 260 in
+  bfloat16). Those inputs gave wrong results or ended the session's
+  worker (ADR-139). Other inputs and CUDA are unchanged.
+
 - The backward of `F.grid_sample` with `padding_mode="border"` or
   `"reflection"` on a grid with NaN or infinite values is refused with a
   runtime-check error on the CPU instead of ending the session's worker
