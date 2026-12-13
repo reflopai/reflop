@@ -5,8 +5,6 @@ This document states what it defends, against whom, how each defense is
 enforced, how it is tested, and what remains possible. It expands
 [PLAN.md §2–§3](PLAN.md#2-threat-model).
 
-TEST BOT
-
 ## Actors and trust
 
 | Actor | Trust | Notes |
