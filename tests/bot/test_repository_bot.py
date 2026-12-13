@@ -116,9 +116,26 @@ class RepositoryBotTests(unittest.TestCase):
             with self.subTest(snapshot=snapshot[0]):
                 api = self.api(pull())
                 api.closing_issues.side_effect = [iter([snapshot])]
-                self.assertFalse(gate.enforce(api, pull(), [], False))
+                self.assertEqual(gate.enforce(api, pull(), [], False), (False, False))
                 api.reconcile_comment.assert_not_called()
                 api.repo.assert_not_called()
+
+                pr = pull(draft=False)
+                api = self.api(pr, [{"filename": "README.md"}], links=[snapshot])
+                with patch.object(duplicates, "reconcile") as advise:
+                    draft_pr = process(api, "pull_request_target", event("opened", pr=pr), CONFIG, OWNED)
+                    advise.assert_not_called()
+                self.assertIsNone(draft_pr)
+                api.reconcile_comment.assert_not_called()
+
+    def test_eligible_open_prs_keep_duplicate_suggestions(self):
+        for links in ([history(issue_link())], [history()]):
+            with self.subTest(linked=bool(links[0][1])):
+                pr = pull()
+                api = self.api(pr, [{"filename": "README.md"}], links=links)
+                with patch.object(duplicates, "reconcile") as advise:
+                    process(api, "pull_request_target", event("opened", pr=pr), CONFIG, OWNED)
+                    advise.assert_called_once_with(api, pr, [], CONFIG["duplicates"])
 
     def test_ready_pr_can_prove_prior_draft_and_link_later_in_connection(self):
         pr = pull(title="Clarify the README", draft=False)

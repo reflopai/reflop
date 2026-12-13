@@ -70,6 +70,7 @@ def process(api, event_name, event, config, owned):
     if ignore_duplicates:
         api.reconcile_comment(number, comments, "duplicates", None)
 
+    eligible = True
     draft = False
     if kind == "pull" and external:
         if "allow" in overrides:
@@ -79,10 +80,11 @@ def process(api, event_name, event, config, owned):
                 event_name == "pull_request_target"
                 and (action == "ready_for_review" or subject.get("draft") is True)
             )
-            draft = gate.enforce(api, item, comments, saw_draft)
+            eligible, draft = gate.enforce(api, item, comments, saw_draft)
 
     # Synchronizing changes files but not the duplicate search text.
-    if not ignore_duplicates and action in {"opened", "edited", "reopened", "created"}:
+    # Skip a PR the gate found closed or retargeted since this run read it.
+    if eligible and not ignore_duplicates and action in {"opened", "edited", "reopened", "created"}:
         duplicates.reconcile(api, item, comments, config["duplicates"])
     return number if draft else None
 

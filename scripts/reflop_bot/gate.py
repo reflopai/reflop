@@ -24,12 +24,15 @@ def needs_draft(pull, saw_draft):
     return not (saw_draft or pull["isDraft"] or pull["draftHistory"]["nodes"])
 
 
-def enforce(api, pull, comments, saw_draft) -> bool:
-    """Post or clear the issue-link notice. Return whether to request draft conversion."""
+def enforce(api, pull, comments, saw_draft) -> tuple[bool, bool]:
+    """Post or clear the issue-link notice.
+
+    Return whether the PR is still open on the same base, and whether to request draft conversion.
+    """
     number = pull["number"]
     current, linked = check(api, number)
     if current["state"] != "OPEN" or current["baseRefName"] != pull["base"]["ref"]:
-        return False
+        return False, False
     # The bot never closes a PR over a missing link; it only asks for one.
     api.reconcile_comment(number, comments, "gate", None if linked else LINK_NOTICE)
-    return needs_draft(current, saw_draft)
+    return True, needs_draft(current, saw_draft)
