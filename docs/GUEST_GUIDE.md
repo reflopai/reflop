@@ -1169,9 +1169,13 @@ With reflop and reflopd 0.4.7 or later, `F.scaled_dot_product_attention` on
 reFLOP tensors is sent to the server as one operation (one more for its
 backward), and the server picks the kernel. Older daemons keep PyTorch's math
 decomposition.
-It applies when the call has no `attn_mask`, `dropout_p` is 0, `enable_gqa` is
-off, and query, key and value are 4-D (batch, heads, sequence, head dim) with
-the same batch and heads and one floating dtype. Other calls, and calls under
+It applies when the call has no `attn_mask`, `dropout_p` is 0, and query,
+key and value are 4-D (batch, heads, sequence, head dim) with the same batch
+and heads and one floating dtype. With `enable_gqa=True` (grouped-query
+attention, as transformers passes for Qwen2.5 and Llama 3), key and value may
+have fewer heads; they are repeated to the query's heads first, as PyTorch
+does. That needs torch 2.13 or later on the Guest; before it, GQA calls keep
+the decomposition. Other calls, and calls under
 `torch.nn.attention.sdpa_kernel(SDPBackend.MATH)`, run PyTorch's math
 decomposition as before.
 

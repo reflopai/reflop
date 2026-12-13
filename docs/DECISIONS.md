@@ -2713,7 +2713,7 @@ stage 1 adds no kernel.
 - Security: no new kernel. CPU flash was already enabled and Guest-
   reachable through raw graphs; the op calls it only on the shapes above,
   so the SIGFPE of BUGS.md #37 cannot be reached through it.
-- Not covered by the op, so still decomposed: masks, dropout, GQA, other
+- Not covered by the op, so still decomposed: masks, dropout, GQA (until ADR-136), other
   ranks and broadcast batch dims.
 - Tests: `tests/security/corpus/test_sdpa_native.py` (both kernels against
   PyTorch's math, the kernel choice, V3/V4 rejections, V5 workspace, FLOPs,
@@ -2831,7 +2831,7 @@ the rule should not depend on it. cuDNN attention: still not sizable.
   CUDA. CI has no GPU: the CUDA tests (`test_sdpa_cuda.py`) and the CUDA
   fuzz run must be repeated locally on every PyTorch bump, as for the
   other CUDA seeds.
-- Not covered, so decomposed: masks, dropout, GQA, other ranks and
+- Not covered, so decomposed: masks, dropout, GQA (until ADR-136), other ranks and
   broadcast batch dims; inside `reflop.capture` also deterministic
   sessions, calls no fused kernel takes, and the short sequences above.
   The thresholds come from one GPU (RTX 5070) and one CPU; other hardware
@@ -6695,7 +6695,7 @@ need more. `bincount`'s output length is the largest value plus one, which
 only the data knows. `histc` computes each element's bin from its value,
 and PyTorch's CPU kernel does that in the input dtype and clamps only the
 bin that equals `bins`. In float16 and bfloat16 the bin index rounds, and
-with enough bins (from 257 in bfloat16) it lands past the end: the kernel
+with enough bins (from 259 in bfloat16) it lands past the end: the kernel
 writes outside its histogram. A range that is too wide for
 the dtype overflows the width to infinity, and one that rounds to a single
 value makes the width zero; both give NaN or out-of-range bins, which C++
@@ -6760,3 +6760,76 @@ bfloat16 and float16 1024-bin case and a constant input past 2^24 on CPU
 and CUDA; a test lowers the CUDA threshold and checks the bincount kernel does
 not run past it; `test_bincount_e2e.py` checks the single read and the fallback
 on a server without the natives.
+
+## ADR-136: LoRA training at native VRAM: unread outputs freed, GQA on reflop.sdpa, `__torch_function__` in backward (GH#254)
+
+**Context.** Qwen2.5-0.5B LoRA training (`benchmark/llm-lora`) peaked
+420–485 MiB above native PyTorch on the same GPU, eager and captured. Two
+causes, found from CUDA memory snapshots of a local session:
+
+- The executor freed a slot after its last reader, but an output that no
+  node reads and the graph does not return stayed in the session's slot
+  table until the execute ended. Under activation checkpointing,
+  `native_dropout`'s bool mask is such an output: the forward runs under
+  `no_grad`, so nothing reads it, and 24 layers' masks accumulated
+  (144 × 1.75 MiB and 24 × 9.5 MiB at batch 4). `cost.analyze` already
+  counts these outputs as freed at once, so the real peak was above the
+  one V5 planned.
+- transformers 5 passes `enable_gqa=True` to SDPA for grouped-query models
+  (Qwen2.5: 14 query heads, 2 key/value heads). ADR-070 left GQA to PyTorch's
+  math decomposition, which keeps the (B, H, L, S) scores: 24 × 14 MiB
+  without checkpointing at batch 1.
+
+Moving GQA onto `reflop.sdpa` exposed a third problem. With non-reentrant
+activation checkpointing, the backward reran the block on PyTorch's autograd
+thread and `torch.utils.checkpoint` refused it: the recompute saved the
+decomposition's tensors, the forward had saved `reflop.sdpa`'s. A reFLOP
+backward ran through `_disabled_torch_function_impl`, and the autograd engine
+copies that thread-local state to its thread, so Python code there skipped
+`RemoteTensor.__torch_function__` and every path that lives in it. Models
+without GQA already failed this way under non-reentrant checkpointing.
+
+**Decision.**
+
+- `Executor.compile` adds each node's unread outputs to the slots it frees
+  after the node runs, as `cost.analyze` charges them. Fewer live references
+  can only let more buffer donations (ADR-120) through; the dropped output is
+  never read, so that is safe.
+- `enable_gqa=True` runs on `reflop.sdpa`: key and value are repeated to
+  the query's heads with `expand` and `reshape`, which is `repeat_interleave`
+  on dim 1, PyTorch's own GQA. The client records it; the wire, the
+  worker and the opset do not change. Query heads must be a multiple of the
+  key/value heads, as PyTorch requires.
+- On torch 2.13 and later, `backward()` and `autograd.grad()` on reFLOP
+  tensors skip one `__torch_function__` hop
+  (`torch._C._skip_one_hop_torch_function`) instead of disabling it, so the
+  autograd thread keeps it. `Tensor.backward` is mapped to
+  `torch.autograd.backward` first, since its body is a second hop. On older
+  torch the backward runs as before, and GQA keeps the decomposition there.
+
+**Alternatives.**
+
+- Free unread outputs in the kernel wrappers, or not store them: more
+  paths to change (SIMPLE, SIMPLE_MULTI, FULL, write-backs), for the same
+  result.
+- GQA as a worker-side option of `reflop.sdpa`: new op arguments and
+  validators for something the client can express with two views.
+- Decompose SDPA whenever saved-tensor hooks are active (inside a
+  checkpoint): consistent, but every checkpointed model would lose
+  `reflop.sdpa`, and the other `__torch_function__` paths (RNNs,
+  determinism) would still differ in a recompute.
+- Rebuild the body of `torch.autograd.backward`/`grad` around the private
+  `_engine_run_backward` to support torch before 2.13: fragile across
+  releases.
+
+**Consequences.** LoRA on Qwen2.5-0.5B (RTX 5070, local session, LoRA
+dropout 0.05) peaks at native VRAM: 4707 MiB at batch 4 with gradient
+checkpointing, eager and captured (native 4707), and 3038 MiB at batch 1
+without (native 3037; captured 3071, the known batch-1 capture overhead).
+Steps are faster: batch 4 captured 352 → 266 ms, eager about 1015 → 880 ms.
+Inside `reflop.capture`, a GQA call is now an attention signature, so the
+ADR-072 trial times it once. Custom Function backwards, hooks and checkpoint
+recomputes on the autograd thread now go through `__torch_function__`, as
+their forward did. Tests: `test_executor_plans.py` (unread outputs freed),
+`test_sdpa.py` (GQA on one node, non-reentrant checkpoint with and without
+GQA).

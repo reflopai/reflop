@@ -20,6 +20,7 @@ PyTorch's device guard.
 from __future__ import annotations
 
 import contextlib
+import inspect
 import threading
 
 import torch
@@ -93,13 +94,39 @@ def claim() -> BaseException | None:
     return None
 
 
+# torch >= 2.13. Without it, backward runs under _disabled_torch_function_impl,
+# and the autograd engine copies that state to its thread: Python code there
+# (torch.utils.checkpoint's recompute, custom Function backwards, hooks) then
+# skips RemoteTensor.__torch_function__ and its forward-only paths
+# (reflop.sdpa, ...), so a recompute saves other tensors than the forward did
+# (GH#254).
+_skip_one_hop = getattr(torch._C, "_skip_one_hop_torch_function", None)
+TORCH_FUNCTION_IN_BACKWARD = _skip_one_hop is not None
+
+
+def _call(func, types, args, kwargs):
+    """func(*args, **kwargs) past reFLOP's __torch_function__, which stays
+    enabled for what it calls, autograd thread included."""
+    if _skip_one_hop is None:
+        return torch._C._disabled_torch_function_impl(func, types, args, kwargs)
+    kwargs = kwargs or {}
+    if func is torch.Tensor.backward:
+        # Its body calls torch.autograd.backward, a second hop: call it here.
+        a = inspect.signature(torch.Tensor.backward).bind(*args, **kwargs)
+        a.apply_defaults()
+        v = a.arguments
+        func = torch.autograd.backward
+        args, kwargs = (v["self"], v["gradient"], v["retain_graph"], v["create_graph"]), {"inputs": v["inputs"]}
+    return _skip_one_hop(func, types, tuple(args), kwargs)
+
+
 def run(func, types, args, kwargs, sess):
     """Run backward() or autograd.grad() for a reflop root in session sess."""
     from . import _placement
 
     with carried(_placement.mode(), sess):
         try:
-            out = torch._C._disabled_torch_function_impl(func, types, args, kwargs)
+            out = _call(func, types, args, kwargs)
         except Exception as raised:
             e = claim()
             if e is not None:

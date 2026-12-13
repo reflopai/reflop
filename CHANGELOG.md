@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- LoRA training uses the same GPU memory as native PyTorch (GH#254,
+  ADR-136). Qwen2.5-0.5B LoRA peaked 420–485 MiB above native; it now
+  matches (4707 MiB at batch 4 with gradient checkpointing, eager and
+  captured) and steps are faster (captured 352 → 266 ms). The worker frees
+  an output nobody reads (dropout masks under activation checkpointing)
+  as soon as its node has run. `F.scaled_dot_product_attention` with
+  `enable_gqa=True` runs on the server's attention op instead of PyTorch's
+  math decomposition. With torch 2.13 or later, non-reentrant activation
+  checkpointing (`torch.utils.checkpoint(..., use_reentrant=False)`, the
+  transformers default) works with attention: the recompute in the
+  backward used to take another path than the forward and failed.
+
 - New ops (GH#240, ADR-135): `torch.sort(..., stable=True)`,
   `torch.bincount` and `torch.histc` run on the server. `bincount` reads
   its output length from the server first, one round trip, as `nonzero`

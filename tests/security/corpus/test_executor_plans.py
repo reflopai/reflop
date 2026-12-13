@@ -106,6 +106,16 @@ def test_only_simple_nodes_take_the_short_path(sess):
     assert ps[4][14] and ps[5][14] and ps[6][8]
 
 
+def test_outputs_nobody_reads_are_freed_after_their_node(sess):
+    # GH#254: unbind's middle output (node 9) is neither read nor returned.
+    # It goes when the node has run, not at the end of the execute.
+    g = mixed(sess)
+    assert isinstance(run(sess, g, mixed_inputs()), cpb.ExecuteResult)
+    _, _, _, _, _, _, _, outs, free, _ = plans(sess, g)[9]
+    assert [o[3] for o in outs] == [True, False, True]
+    assert outs[1][0] in free and outs[0][0] not in free and outs[2][0] not in free
+
+
 def test_scalar_inputs_on_the_short_path(sess):
     # A scalar input as a positional (mul) and as a keyword argument (alpha).
     g = gpb.Graph(opset_version=1, device=sess.gdevice)

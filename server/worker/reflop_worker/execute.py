@@ -977,7 +977,10 @@ class Executor:
             native, check = natives.is_native(node.op), validators.has_runtime(node.op)
             uninit, wplan = bool(node.op.flags & FLAG_UNINIT), writes.plan(node.op)
             pre, post = PRE.get(node.op.name), POST.get(node.op.name)
-            free = tuple(expiring.get(node.index, ()))
+            # Outputs nobody reads (native_dropout's mask under activation
+            # checkpointing) go as soon as their node has run, as cost.analyze
+            # charges them (GH#254).
+            free = tuple(expiring.get(node.index, ())) + tuple(o[0] for o in outs if not o[3])
             if node.index == prog.last_guard:
                 post = self._guards_held
             fn = node.op.fn._op if isinstance(node.op.fn, torch._ops.OpOverload) else node.op.fn
