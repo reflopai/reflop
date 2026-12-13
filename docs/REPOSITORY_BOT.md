@@ -76,7 +76,9 @@ explicit bypasses administered there. The command code is in
 4. In CodeRabbit's repository review settings, set **Configuration source**
    to **Default branch** so existing fork PRs use the merged
    [configuration](../.coderabbit.yaml) too. That file disables opening and
-   push reviews and enables reviews requested by the CI approval label.
+   push reviews and enables reviews requested by the CI approval label. It
+   also turns off CodeRabbit's review status messages, such as the notice
+   that a review was skipped.
    See [CodeRabbit's configuration branch settings](https://docs.coderabbit.ai/configuration/branch).
 
 After deployment, open a ready fork PR linked to an open issue. Confirm that
