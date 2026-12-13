@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.3 (2026-12-13)
 
 - Complex ops that run on the client CPU (such as `torch.polar` and the
   fallbacks) read conjugate views correctly. They read the memory without
