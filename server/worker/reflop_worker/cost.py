@@ -716,7 +716,7 @@ def analyze(prog: Program, input_bytes: int = 0) -> None:
                 ins.append(a)
         outs = [metas[Ref(node.index, k)] for k in range(node.outputs)]
         flops += node_flops(node, ins, outs)
-        is_view = getattr(node.op.fn, "is_view", False)
+        is_view = views(node, metas)
         for k, m in enumerate(outs):
             b = 0 if is_view else _bytes(m)
             out_bytes[Ref(node.index, k)] = b
@@ -726,7 +726,8 @@ def analyze(prog: Program, input_bytes: int = 0) -> None:
         live += written_bytes(node, metas, pre.get(node.index, ()))
         w = WORKSPACE.get(node.op.name)
         ws = w(node, ins, outs, device_type) if w else 0
-        if not is_view and node.op.name not in COPIES_IN_WORKSPACE:
+        # A copying view's copy is its output, counted above.
+        if not getattr(node.op.fn, "is_view", False) and node.op.name not in COPIES_IN_WORKSPACE:
             ws += input_copy_bytes(ins)
         if device_type == "cuda" and node.op.name in CUBLAS:
             ws += GEMM_WORKSPACE
@@ -781,13 +782,25 @@ def written_bytes(node, metas, precopied: tuple = ()) -> int:
     return n
 
 
+def views(node, metas) -> bool:
+    """Whether node's outputs share an input's memory. reshape, flatten and
+    contiguous are views by schema but copy an input they cannot view (a
+    transpose): their meta output then has a storage of its own, and the
+    kernel allocates it."""
+    if not getattr(node.op.fn, "is_view", False):
+        return False
+    bases = {metas[b].untyped_storage()._cdata for a in node.args for b in (a if isinstance(a, list) else [a])
+             if isinstance(b, Ref) and isinstance(metas.get(b), torch.Tensor)}
+    return all(metas[Ref(node.index, k)].untyped_storage()._cdata in bases for k in range(node.outputs))
+
+
 def alias_last_use(prog: Program) -> dict:
     """prog.last_use with each view's base kept until the view's own last
     use: the view shares the base's memory (GH#4). Walk backwards so chains
     of views extend their first base."""
     last = dict(prog.last_use)
     for node in reversed(prog.nodes):
-        if not getattr(node.op.fn, "is_view", False):
+        if not views(node, prog.metas):
             continue
         ends = [last[r] for k in range(node.outputs) if (r := Ref(node.index, k)) in last]
         if not ends:

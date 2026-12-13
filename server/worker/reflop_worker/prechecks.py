@@ -75,6 +75,22 @@ def _same(*names):
     return check
 
 
+def _floating(*names):
+    # The CPU smooth_l1_loss and huber_loss kernels compute in the promoted
+    # dtype and cast beta or delta to it; an integer beta of 0 divides by
+    # zero (SIGFPE) in the vectorized backward.
+    def check(a, cuda):
+        dt = None
+        for n in names:
+            if a.get(n) is not None:
+                d = _dtype(a[n])
+                dt = d if dt is None else torch.promote_types(dt, d)
+        if dt is not None and not dt.is_floating_point:
+            _fail(f"expected floating-point inputs, got {dt}")
+
+    return check
+
+
 def _all(*checks):
     def check(a, cuda):
         for c in checks:
@@ -1209,7 +1225,11 @@ CHECKS = {
     "aten.complex.default": _same("real", "imag"),
     "aten._prelu_kernel.default": _same("self", "weight"),
     "aten._prelu_kernel_backward.default": _same("grad_output", "self", "weight"),
-    "aten.huber_loss_backward.default": _same("grad_output", "self", "target"),
+    "aten.huber_loss.default": _floating("self", "target"),
+    "aten.huber_loss_backward.default": _all(_same("grad_output", "self", "target"),
+                                             _floating("grad_output", "self", "target")),
+    "aten.smooth_l1_loss.default": _floating("self", "target"),
+    "aten.smooth_l1_loss_backward.default": _floating("grad_output", "self", "target"),
     "aten.grid_sampler_2d.default": _grid_sampler,
     "aten.grid_sampler_3d.default": _grid_sampler,
     "aten.grid_sampler_2d_backward.default": _grid_sampler,

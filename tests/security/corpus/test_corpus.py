@@ -795,6 +795,69 @@ def test_pdist_p_from_scalar_input_is_checked(sess, p):
     assert torch.allclose(decode(r.returned[0]), torch.pdist(x, 3.0), atol=1e-5)
 
 
+def _distance_backward_p(sess, op, p):
+    """(graph, tensors) for op's backward with p a literal, or the last graph
+    input when p is None."""
+    f = torch.float32
+    x1, x2 = torch.randn(4, 3), torch.randn(5, 3)
+    if op == "cdist":
+        ts = [torch.ones(4, 5), x1, x2, torch.cdist(x1, x2)]
+        args = lambda q: [tin(0), tin(1), tin(2), q, tin(3)]  # noqa: E731
+    else:
+        ts = [torch.ones(6), x1, torch.pdist(x1)]
+        args = lambda q: [tin(0), tin(1), q, tin(2)]  # noqa: E731
+    kinds = [(f, tuple(t.shape)) for t in ts]
+    nodes = [(f"aten._{op}_backward.default", args(F(p) if p is not None else tin(len(ts))))]
+    if p is None:
+        return _scalar_graph(sess, [*kinds, "float"], nodes, [(f, (4, 3))]), ts
+    return graph(sess, kinds, nodes, [(f, (4, 3))]), ts
+
+
+@pytest.mark.parametrize("op", ["cdist", "pdist"])
+@pytest.mark.parametrize("p", [-1.0, -3.5, float("nan")])
+def test_distance_backward_p_is_checked(sess, op, p):
+    # GH#262: neither backward had a validator, so p = -1 or NaN computed
+    # wrong or NaN gradients, as a literal (pdist) or a scalar input (both).
+    g, _ = _distance_backward_p(sess, op, p)
+    err = register(sess, g).error
+    expect(err, E.ERROR_INVALID_GRAPH)
+    assert "p must be non-negative" in err.message
+    g, ts = _distance_backward_p(sess, op, None)
+    err = _execute_scalar(sess, g, ts, p)
+    expect(err, E.ERROR_RUNTIME_CHECK, E.STAGE_E2_RUNTIME)
+    assert "p must be non-negative" in err.message
+    r = _execute_scalar(sess, g, ts, 2.0)
+    assert isinstance(r, cpb.ExecuteResult), r
+    ok_after(sess)
+
+
+@pytest.mark.parametrize("dt", [torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64])
+@pytest.mark.parametrize("op", ["smooth_l1_loss", "huber_loss", "smooth_l1_loss_backward", "huber_loss_backward"])
+def test_integer_losses_are_refused(sess, op, dt):
+    # An integer beta below 1 truncates to 0 in the CPU kernels, and the
+    # vectorized smooth_l1_loss_backward then divides by zero: SIGFPE, the
+    # worker gone. The losses take floating-point inputs only.
+    x = (torch.arange(64) % 7).to(dt)
+    ins = [x, x.flip(0)] if op.endswith("loss") else [x, x, x.flip(0)]
+    k = len(ins)
+    nodes = [(f"aten.{op}.default", [tin(i) for i in range(k)] + [I(0), F(0.5)])]
+    g = graph(sess, [(dt, (64,))] * k, nodes, [(dt, (64,))])
+    err = register(sess, g).error
+    expect(err, E.ERROR_SHAPE_MISMATCH, E.STAGE_V4_META)
+    assert "floating-point" in err.message
+    ok_after(sess)
+
+
+def test_a_floating_loss_with_an_integer_target_still_runs(sess):
+    x, t = torch.randn(64), torch.arange(64) % 3
+    f = torch.float32
+    g = graph(sess, [(f, (64,)), (torch.int64, (64,))],
+              [("aten.smooth_l1_loss.default", [tin(0), tin(1), I(0), F(0.5)])], [(f, (64,))])
+    r = run(sess, g, [x, t])
+    assert torch.allclose(decode(r.returned[0]), torch.nn.functional.smooth_l1_loss(
+        x, t.float(), beta=0.5, reduction="none"))
+
+
 def test_fused_tensor_lr_refuses_a_scalar_input(sess):
     # GH#190: the .tensor_lr kernels read lr as one float32 tensor; a scalar
     # input reaches them as a Python number, so V4 refuses it.
@@ -1014,6 +1077,36 @@ def test_expanded_inputs_count_their_copies(dev, case):
               [(torch.float32, (64, 64))])
     gemm = cost.GEMM_WORKSPACE if dev == "cuda" else 0
     assert register(s, g).graph_registered.peak_memory_bytes == (2 * 64 * 256 + 64 * 64) * 4 + gemm
+
+
+_COPYING_VIEWS = {
+    "reshape": ("aten.reshape.default", [INTS(-1)]),
+    "flatten": ("aten.flatten.using_ints", [I(0), I(1)]),
+    "contiguous": ("aten.contiguous.default", [gpb.Arg(memory_format=gpb.MEMORY_FORMAT_CONTIGUOUS)]),
+}
+
+
+@pytest.mark.parametrize("dev", ["cpu", "cuda"])
+@pytest.mark.parametrize("case", list(_COPYING_VIEWS))
+def test_views_that_copy_count_their_output(dev, case):
+    """reshape, flatten and contiguous are views by schema, and V5 charged
+    them nothing, but they copy an input they cannot view: eight of them on
+    one transposed 4 MiB input allocated 32 MiB more than V5 counted."""
+    if dev == "cuda" and not torch.cuda.is_available():
+        pytest.skip("no CUDA")
+    s = make_session(dev)
+    s.init.device_memory_quota_bytes = 16 * MiB
+    op, extra = _COPYING_VIEWS[case]
+    shape = (1024, 1024) if case == "contiguous" else (1024 * 1024,)
+    x = (torch.float32, (1024, 1024))
+    nodes = [("aten.t.default", [tin(0)])] + [(op, [tnode(0), *extra])] * 8
+    g = graph(s, [x], nodes, [(torch.float32, shape)] * 8, outputs=[(k, 0) for k in range(1, 9)])
+    err = register(s, g).error
+    expect(err, E.ERROR_QUOTA, E.STAGE_V5_SAFETY)
+    # Of a contiguous input they are views and cost nothing.
+    g = graph(s, [x], [(op, [tin(0), *extra])] * 8, [(torch.float32, shape)] * 8,
+              outputs=[(k, 0) for k in range(8)])
+    assert register(s, g).graph_registered.peak_memory_bytes == 4 * MiB
 
 
 def _distance_backward(r1, r2, m):

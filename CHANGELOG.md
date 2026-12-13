@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- The worker refuses `F.smooth_l1_loss`, `F.huber_loss` and their
+  backwards on integer inputs at validation. With integer inputs the CPU
+  backward could end the session's worker (ADR-140). A floating input
+  with an integer target still runs.
+
+- Memory estimates count `reshape`, `flatten` and `contiguous` as copies
+  when their input cannot be viewed (a transpose), as the kernels do. A
+  program that relied on the lower estimate may now hit its memory quota
+  (ADR-140).
+
+- `torch.conj_physical` of a real tensor no longer lets a later in-place
+  update write the tensor's handle (GH#261, ADR-140).
+
+- The backwards of `torch.cdist` and `torch.pdist` refuse a negative or
+  NaN `p`, as the forwards do, including a `p` bound from a scalar input
+  (GH#262).
+
+- The attention backward on the math path returns zero query gradients
+  when there are no keys, with any scale, as PyTorch does. An infinite or
+  NaN scale gave NaN (GH#263).
+
 - `F.grid_sample` and its backward on the CPU run float16 and bfloat16
   inputs in float32, and float32 inputs in float64, when PyTorch's 2-d
   kernel cannot index them in their own dtype: a plane over 32768

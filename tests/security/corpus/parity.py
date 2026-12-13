@@ -476,6 +476,9 @@ STRICT = {
     # GH#107: one bidirectional layer's shapes as above, two directions.
     "reflop.lstm_bidir.default", "reflop.lstm_bidir_backward.default", "reflop.gru_bidir.default",
     "reflop.gru_bidir_backward.default",
+    # An integer beta below 1 truncates to 0: a SIGFPE in the vectorized CPU
+    # kernel. The worker takes floating-point losses only.
+    "aten.smooth_l1_loss_backward.default",
     # An empty head count or sequence is a SIGFPE in the CPU flash forward.
     "aten._scaled_dot_product_flash_attention_for_cpu.default",
     "aten._scaled_dot_product_flash_attention_for_cpu_backward.default",

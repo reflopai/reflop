@@ -14072,6 +14072,7 @@ ops:
   tier: 2
   category: cdist
   capability: cdist_backward
+  validator: cdist
   devices:
   - cuda
   - cpu
@@ -14097,6 +14098,7 @@ ops:
   tier: 2
   category: cdist
   capability: cdist_backward
+  validator: cdist
   devices:
   - cuda
   - cpu

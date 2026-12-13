@@ -597,10 +597,18 @@ def _refs(a):
                 yield x
 
 
+# Ops whose schema declares no alias but whose kernel returns an argument
+# itself: conj_physical of a real tensor (GH#261). A scan of the parity
+# corpus found no other (an empty native_dropout aside, which holds nothing).
+RETURNS_ARGUMENT = frozenset({"aten.conj_physical.default"})
+
+
 def _fresh(op) -> bool:
-    """The op returns new tensors only: an OpOverload with no alias in its returns."""
+    """The op returns new tensors only: an OpOverload with no alias in its
+    returns, and not in RETURNS_ARGUMENT."""
     fn = op.fn
-    return isinstance(fn, torch._ops.OpOverload) and not any(r.alias_info is not None for r in fn._schema.returns)
+    return (isinstance(fn, torch._ops.OpOverload) and op.name not in RETURNS_ARGUMENT
+            and not any(r.alias_info is not None for r in fn._schema.returns))
 
 
 # A value whose alias class is larger is never donated: each donation compares
