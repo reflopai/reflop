@@ -106,12 +106,13 @@ and link an open issue in this repository when you open the PR. Use the
 Development sidebar or put a closing reference such as `Closes #123` in
 the description.
 
-The repository bot converts linked PRs that open as ready to drafts. If
-yours stays ready, use **Convert to draft** in the sidebar. Mark it ready
-once the change is ready for review.
+The repository bot converts PRs that open as ready to drafts. If yours
+stays ready, use **Convert to draft** in the sidebar. Mark it ready once
+the change is ready for review.
 
-If the bot closes your PR for a missing or invalid issue link, add a valid
-link and reopen the PR. If GitHub prevents reopening it, ask a maintainer. See the
+If your PR has no valid issue link, the bot leaves a comment asking about
+one. Link the issue if it exists; otherwise open an issue first so the
+change can be discussed. The bot does not close the PR. See the
 [repository bot guide](docs/REPOSITORY_BOT.md) for maintainer exemptions.
 
 A maintainer approves CI for fork PRs. CodeRabbit starts when GitHub starts

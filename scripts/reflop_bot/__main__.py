@@ -48,15 +48,6 @@ def process(api, event_name, event, config, owned):
         raise ValueError("Invalid issue or pull request number")
 
     item = api.repo("GET", f"/{'pulls' if kind == 'pull' else 'issues'}/{number}")
-    if (
-        item["state"] != "open"
-        and kind == "pull"
-        and command == "allow"
-        and subject.get("state") == "open"
-        and item["base"]["ref"] == config["base_branch"]
-        and gate.recover_allow(api, item, event["comment"]["id"])
-    ):
-        item = api.repo("GET", f"/pulls/{number}")
     if item["state"] != "open":
         return
     paths = set()
@@ -71,15 +62,14 @@ def process(api, event_name, event, config, owned):
     external = author_role is not None and author_role not in TRUSTED_AUTHORS
     comments = list(api.pages(f"/issues/{number}/comments"))
     overrides = commands.active_overrides(comments, user_role)
-    if external and "skip-labels" not in overrides:
+    if kind == "pull" and external and "skip-labels" not in overrides:
         labels = {label["name"] for label in item["labels"]}
-        api.update_labels(number, labels, labeler.classify(item, kind, paths, config), config["new_labels"])
+        api.update_labels(number, labels, labeler.classify(item, paths, config), config["new_labels"])
 
     ignore_duplicates = "ignore-duplicates" in overrides
     if ignore_duplicates:
         api.reconcile_comment(number, comments, "duplicates", None)
 
-    closed = False
     draft = False
     if kind == "pull" and external:
         if "allow" in overrides:
@@ -89,10 +79,10 @@ def process(api, event_name, event, config, owned):
                 event_name == "pull_request_target"
                 and (action == "ready_for_review" or subject.get("draft") is True)
             )
-            closed, draft = gate.enforce(api, item, comments, saw_draft)
+            draft = gate.enforce(api, item, comments, saw_draft)
 
     # Synchronizing changes files but not the duplicate search text.
-    if not (closed or ignore_duplicates) and action in {"opened", "edited", "reopened", "created"}:
+    if not ignore_duplicates and action in {"opened", "edited", "reopened", "created"}:
         duplicates.reconcile(api, item, comments, config["duplicates"])
     return number if draft else None
 

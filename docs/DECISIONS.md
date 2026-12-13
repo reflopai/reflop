@@ -7231,17 +7231,17 @@ isolated runners. See [the maintainer guide](REPOSITORY_BOT.md) for setup and
 overrides.
 
 The credentialed Python step loads the bot package by filename in isolated
-mode. The gate rechecks PR state before closing and verifies the result
-afterwards. It reopens a stale closure only when GitHub attributes it to
-this App.
+mode. (Superseded by ADR-145: the gate comments instead of closing, and
+labels come from changed paths only.)
 
 ## ADR-144: Draft external PRs and start CodeRabbit when CI starts
 
 **Context.** A fork PR can open as ready. GitHub's fork workflow approval
 gates Actions runs, while CodeRabbit receives PR events independently.
 
-**Decision.** The bot closes external PRs without an open issue link. For
-linked PRs that have never been drafts, a separate job handles conversion
+**Decision.** The bot closes external PRs without an open issue link
+(superseded by ADR-145: it comments instead). For linked PRs that have
+never been drafts, a separate job handles conversion
 using a short-lived GitHub job token. GitHub requires contents write access
 for the mutation. The job runs without a checkout or the App key and checks
 the current PR state and any maintainer exemption before converting.
@@ -7261,3 +7261,35 @@ handled by the trusted bot workflow. CodeRabbit reviews the PR head it
 sees when it processes the label. Its automatic reviews of later pushes
 are disabled so the bot can request another review when CI starts for
 the new head.
+
+## ADR-145: Ask for an issue link instead of closing, and label by path only
+
+**Context.** ADR-143 and ADR-144 closed external PRs that lacked an open
+issue link. A newcomer's one-line fix was closed like a large change, and
+keeping the close safe took most of the bot's state handling: rechecking
+after the close, reopening a stale close, and recovering a maintainer
+exemption that arrived after it. The auto-labeler also guessed component
+and type labels from title and description words. Broad terms such as
+"add", "support" and "error" made those guesses wrong often enough that
+maintainers had to correct them by hand.
+
+**Decision.** The gate never closes a PR. When an external PR has no open
+issue link, the bot posts one editable comment. It asks whether an issue
+exists, explains how to link it, and asks the contributor to open an issue
+first if there is none. The bot removes the comment once GitHub reports a
+link. External PRs that open as ready are drafted whether or not they are
+linked. Labels come from changed paths only: component prefixes, plus
+`documentation` and `dependencies` from their path lists. Titles and
+descriptions add no labels, and issues get no automatic labels.
+
+**Alternatives.** Keeping the close, with an exemption for small or
+documentation-only changes, would keep the reopen logic and still close
+valid work. A keyword list narrowed to fewer terms would still mislabel
+free text.
+
+**Consequences.** PRs without a link stay open until a maintainer acts.
+The comment, together with CI approval, CodeRabbit's label and code owner
+review, keeps unreviewed work from moving forward. The bot no longer reads
+close or reopen history. A link added through the Development sidebar
+fires no PR event, so the comment clears on the next push, edit or
+`/reflop-bot recheck`. Maintainers label issues themselves.
