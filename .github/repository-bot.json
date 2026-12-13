@@ -15,54 +15,21 @@
     "coderabbit: ci approved": ["0e8a16", "GitHub started CI for this pull request revision"]
   },
   "components": {
-    "area: client": {
-      "paths": ["client/python/"],
-      "terms": ["client", "guest", "RemoteTensor", "reflop capture", "gcapture"]
-    },
-    "area: reflopd": {
-      "paths": ["server/reflopd/"],
-      "terms": ["reflopd", "daemon", "owner", "pairing", "sandbox"]
-    },
-    "area: worker": {
-      "paths": ["server/worker/"],
-      "terms": ["reflop worker", "worker", "kernel", "executor"]
-    },
-    "area: protocol": {
-      "paths": ["proto/", "opset/", "codegen/", "pkg/wire/", "pkg/reflopv1/", "pkg/opset/"],
-      "terms": ["opset", "protocol", "protobuf", "FlopIR", "operator whitelist"]
-    },
-    "area: libreflop": {
-      "paths": ["clib/"],
-      "terms": ["libreflop", "C API", "C++"]
-    },
-    "area: packaging": {
-      "paths": ["install.sh", ".goreleaser.yaml", "scripts/sign-release.sh", "scripts/verify-release.sh",
-                "scripts/release-build-requirements.txt", ".github/workflows/release.yml",
-                ".github/workflows/pypi.yml", "client/python/pyproject.toml", "client/python/reflop/update.py"],
-      "terms": ["install", "installer", "release", "upgrade", "PyPI", "wheel"]
-    },
-    "area: testing": {
-      "paths": ["tests/", "benchmark/"],
-      "terms": ["benchmark", "test suite", "conformance", "fuzzer", "Modal"]
-    },
-    "github_actions": {
-      "paths": [".github/", "scripts/reflop_bot/"],
-      "terms": ["GitHub Actions", "repository bot", "CI workflow"]
-    }
+    "area: client": ["client/python/"],
+    "area: reflopd": ["server/reflopd/"],
+    "area: worker": ["server/worker/"],
+    "area: protocol": ["proto/", "opset/", "codegen/", "pkg/wire/", "pkg/reflopv1/", "pkg/opset/"],
+    "area: libreflop": ["clib/"],
+    "area: packaging": ["install.sh", ".goreleaser.yaml", "scripts/sign-release.sh", "scripts/verify-release.sh",
+                        "scripts/release-build-requirements.txt", ".github/workflows/release.yml",
+                        ".github/workflows/pypi.yml", "client/python/pyproject.toml", "client/python/reflop/update.py"],
+    "area: testing": ["tests/", "benchmark/"],
+    "github_actions": [".github/", "scripts/reflop_bot/"]
   },
-  "types": {
-    "bug": ["bug", "crash", "crashes", "error", "fail", "fails", "incorrect", "regression", "panic",
-            "wrong results", "hang", "broken", "OOM"],
-    "performance": ["performance", "slow", "speed", "latency", "throughput", "overhead", "memory usage", "VRAM"],
-    "documentation": ["docs", "documentation", "README", "guide", "typo"],
-    "enhancement": ["enhancement", "feature request", "support", "add", "allow", "implement"],
-    "question": ["question", "how do", "how can", "is it possible"],
-    "dependencies": ["dependency", "dependencies", "dependabot"]
-  },
+  "type_labels": ["bug", "performance", "documentation", "enhancement", "question", "dependencies"],
   "documentation_paths": ["docs/", "README.md", "CONTRIBUTING.md", "CHANGELOG.md", "SECURITY.md",
                           "client/python/README.md", "benchmark/README.md"],
   "dependency_paths": ["go.mod", "go.sum", "scripts/release-build-requirements.txt", "benchmark/requirements.txt"],
-  "default_types": {"issue": "question", "pull": "enhancement"},
   "duplicates": {
     "candidate_limit": 300,
     "result_limit": 3,

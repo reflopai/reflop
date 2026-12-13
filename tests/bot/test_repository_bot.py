@@ -17,8 +17,6 @@ REPO = CONFIG["repository"]
 CONTRIBUTOR = {"login": "guest", "type": "User"}
 MAINTAINER = {"login": "maintainer", "type": "User"}
 BOT = {"login": "reflop[bot]", "type": "Bot"}
-CLOSED_AT = "2026-12-13T12:00:00Z"
-BEFORE_CLOSE = "2026-12-13T11:59:00Z"
 
 
 def entry(title="Worker crashes in sandbox", body="", **fields):
@@ -33,23 +31,15 @@ def issue_link(repository=REPO, state="OPEN"):
     return {"state": state, "repository": {"nameWithOwner": repository}}
 
 
-def closure(login):
-    return {"id": "close-1", "createdAt": CLOSED_AT, "actor": {"login": login}}
-
-
-def history(*links, draft=True, was_ready=False, converted=None, reopened=None, base="main", closed_by=None):
+def history(*links, draft=True, was_ready=False, converted=False, base="main", state="OPEN"):
     nodes = [{"__typename": "ReadyForReviewEvent"}] if was_ready else []
     if converted:
-        nodes = [{"__typename": "ConvertToDraftEvent", "createdAt": converted}]
-    return {
-        "state": "CLOSED" if closed_by else "OPEN",
-        "baseRefName": base,
-        "closedAt": CLOSED_AT if closed_by else None,
-        "isDraft": draft,
-        "draftHistory": {"nodes": nodes},
-        "reopenHistory": {"nodes": [{"id": "reopen-1", "createdAt": reopened}] if reopened else []},
-        "latestClosure": {"nodes": [closure(closed_by)] if closed_by else []},
-    }, list(links)
+        nodes = [{"__typename": "ConvertToDraftEvent"}]
+    return {"state": state, "baseRefName": base, "isDraft": draft, "draftHistory": {"nodes": nodes}}, list(links)
+
+
+def writes(api):
+    return [item for item in api.repo.call_args_list if item.args[0] != "GET"]
 
 
 def event(action, *, pr=None, issue=None, sender=CONTRIBUTOR, body=""):
@@ -68,49 +58,84 @@ class RepositoryBotTests(unittest.TestCase):
         api = Mock(spec=GitHub)
         api.repository = REPO
         api.bot_login = BOT["login"]
-        latest = {}
-
-        def repo(method, path, data=None):
-            if method == "PATCH" and path == f"/pulls/{item['number']}":
-                latest["state"] = data["state"].upper()
-                if data["state"] == "closed":
-                    latest["closedAt"] = CLOSED_AT
-                    latest["latestClosure"] = {"nodes": [closure(api.bot_login)]}
-            return deepcopy(item) | {"state": latest.get("state", item["state"]).lower()}
 
         def closing_issues(number):
-            pages = [history(issue_link())] if links is None else links
-            return ((snapshot | latest, issues) for snapshot, issues in pages)
+            return iter([history(issue_link())] if links is None else links)
 
         api.role.side_effect = lambda login: "maintain" if login == MAINTAINER["login"] else role
-        api.repo.side_effect = repo
+        api.repo.side_effect = lambda method, path, data=None: deepcopy(item)
         api.pages.side_effect = lambda path, **kwargs: iter(
             files if path.endswith("/files") else comments if path.endswith("/comments") else []
         )
         api.closing_issues.side_effect = closing_issues
         return api
 
-    def test_external_issue_labels_without_closing(self):
-        issue = entry()
+    def test_external_issue_gets_no_keyword_labels(self):
+        issue = entry("Worker crashes in sandbox", "reflopd reports an error in the kernel")
         api = self.api(issue)
-        process(api, "issues", event("opened", issue=issue), CONFIG, OWNED)
-        api.update_labels.assert_called_once()
-        self.assertEqual(api.update_labels.call_args.args[2], {"area: worker", "area: reflopd", "bug"})
-        self.assertTrue(all(call.args[0] == "GET" for call in api.repo.call_args_list))
+        with patch.object(duplicates, "reconcile") as advise:
+            process(api, "issues", event("opened", issue=issue), CONFIG, OWNED)
+            advise.assert_called_once()
+        api.update_labels.assert_not_called()
+        self.assertEqual(writes(api), [])
 
-    def test_rejects_non_draft_without_valid_link_and_leaves_security_flag(self):
+    def test_unlinked_pr_stays_open_with_a_notice_and_keeps_security_flag(self):
         pr = pull(draft=False)
         api = self.api(pr, [{"filename": "server/worker/reflop_worker/validate.py"}], links=[
             history(issue_link("fork/reflop"), issue_link(state="CLOSED"), draft=False),
         ])
         draft_pr = process(api, "pull_request_target", event("opened", pr=pr), CONFIG, OWNED)
         self.assertEqual(api.update_labels.call_args_list[0].args[2], {"security review"})
-        note = api.reconcile_comment.call_args_list[0].args
-        self.assertEqual(note[2], "gate")
-        self.assertIn(gate.LINK_REQUIRED, note[3])
-        self.assertIsNone(draft_pr)
-        api.repo.assert_any_call("PATCH", "/pulls/9", {"state": "closed"})
-        self.assertEqual(api.closing_issues.call_count, 3)
+        api.reconcile_comment.assert_any_call(9, [], "gate", gate.LINK_NOTICE)
+        # An unlinked PR that opened as ready is drafted like a linked one.
+        self.assertEqual(draft_pr, 9)
+        self.assertEqual(writes(api), [])
+        api.closing_issues.assert_called_once_with(9)
+
+    def test_link_notice_asks_for_an_issue_and_never_closes(self):
+        self.assertIn("Is there an issue for this pull request?", gate.LINK_NOTICE)
+        self.assertIn("open an issue first", gate.LINK_NOTICE)
+        pr = pull()
+        for action in ("opened", "edited", "reopened", "synchronize", "ready_for_review", "converted_to_draft"):
+            with self.subTest(action=action):
+                api = self.api(pr, [{"filename": "README.md"}], links=[history()])
+                process(api, "pull_request_target", event(action, pr=pr), CONFIG, OWNED)
+                api.reconcile_comment.assert_any_call(9, [], "gate", gate.LINK_NOTICE)
+                self.assertEqual(writes(api), [])
+
+    def test_a_new_link_clears_the_notice(self):
+        pr = pull()
+        notice = {"body": f"<!-- reflop-bot:gate -->\n{gate.LINK_NOTICE}", "user": BOT}
+        api = self.api(pr, [{"filename": "README.md"}], comments=[notice], links=[history(issue_link())])
+        process(api, "pull_request_target", event("edited", pr=pr), CONFIG, OWNED)
+        api.reconcile_comment.assert_any_call(9, [notice], "gate", None)
+        self.assertEqual(writes(api), [])
+
+    def test_gate_skips_a_pr_closed_or_retargeted_since_the_event(self):
+        for snapshot in (history(state="CLOSED"), history(base="other")):
+            with self.subTest(snapshot=snapshot[0]):
+                api = self.api(pull())
+                api.closing_issues.side_effect = [iter([snapshot])]
+                self.assertEqual(gate.enforce(api, pull(), [], False), (False, False))
+                api.reconcile_comment.assert_not_called()
+                api.repo.assert_not_called()
+
+                pr = pull(draft=False)
+                api = self.api(pr, [{"filename": "README.md"}], links=[snapshot])
+                with patch.object(duplicates, "reconcile") as advise:
+                    draft_pr = process(api, "pull_request_target", event("opened", pr=pr), CONFIG, OWNED)
+                    advise.assert_not_called()
+                self.assertIsNone(draft_pr)
+                api.reconcile_comment.assert_not_called()
+
+    def test_eligible_open_prs_keep_duplicate_suggestions(self):
+        for links in ([history(issue_link())], [history()]):
+            with self.subTest(linked=bool(links[0][1])):
+                pr = pull()
+                api = self.api(pr, [{"filename": "README.md"}], links=links)
+                with patch.object(duplicates, "reconcile") as advise:
+                    process(api, "pull_request_target", event("opened", pr=pr), CONFIG, OWNED)
+                    advise.assert_called_once_with(api, pr, [], CONFIG["duplicates"])
 
     def test_ready_pr_can_prove_prior_draft_and_link_later_in_connection(self):
         pr = pull(title="Clarify the README", draft=False)
@@ -129,71 +154,6 @@ class RepositoryBotTests(unittest.TestCase):
         self.assertTrue(all(call.args[0] == "GET" for call in api.repo.call_args_list))
         self.assertIsNone(draft_pr)
 
-    def test_fresh_links_can_prevent_closure(self):
-        pr = pull()
-        api = self.api(pr)
-        trace = Mock()
-        trace.attach_mock(api.closing_issues, "check")
-        trace.attach_mock(api.reconcile_comment, "notice")
-        api.closing_issues.side_effect = [iter([history()]), iter([history(issue_link())])]
-        self.assertEqual(gate.enforce(api, pr, [], True), (False, False))
-        api.repo.assert_not_called()
-        self.assertEqual([item[0] for item in trace.mock_calls], ["check", "notice", "check", "notice"])
-        api.reconcile_comment.assert_called_with(9, [], "gate", None)
-
-    def test_link_fixed_during_gate_requests_a_draft_for_a_ready_pr(self):
-        pr = pull(draft=False)
-        api = self.api(pr)
-        api.closing_issues.side_effect = [iter([history(draft=False)]), iter([history(issue_link(), draft=False)])]
-        self.assertEqual(gate.enforce(api, pr, [], False), (False, True))
-        api.repo.assert_not_called()
-
-    def test_gate_recovers_its_own_close_after_a_concurrent_change(self):
-        changes = {
-            "linked an issue": (history(issue_link(), closed_by=BOT["login"]), False),
-            "retargeted": (history(base="other", closed_by=BOT["login"]), True),
-            "reopened": (history(reopened=BEFORE_CLOSE, closed_by=BOT["login"]), False),
-        }
-        for change, (after, out_of_scope) in changes.items():
-            with self.subTest(change=change):
-                pr = pull()
-                api = self.api(pr)
-                api.closing_issues.side_effect = [iter([history()]), iter([history()]), iter([after])]
-                self.assertEqual(gate.enforce(api, pr, [], True), (out_of_scope, False))
-                self.assertEqual(api.repo.call_args_list, [
-                    call("PATCH", "/pulls/9", {"state": "closed"}),
-                    call("PATCH", "/pulls/9", {"state": "open"}),
-                ])
-                api.reconcile_comment.assert_called_with(9, [], "gate", None)
-
-    def test_gate_does_not_reopen_a_maintainer_close(self):
-        pr = pull()
-        api = self.api(pr)
-        api.closing_issues.side_effect = [
-            iter([history()]), iter([history()]), iter([history(issue_link(), closed_by=MAINTAINER["login"])]),
-        ]
-        self.assertEqual(gate.enforce(api, pr, [], True), (True, False))
-        api.repo.assert_called_once_with("PATCH", "/pulls/9", {"state": "closed"})
-
-    def test_gate_keeps_its_notice_when_the_read_after_closing_still_shows_open(self):
-        pr = pull()
-        api = self.api(pr)
-        api.closing_issues.side_effect = [iter([history()]) for _ in range(3)]
-        self.assertEqual(gate.enforce(api, pr, [], True), (True, False))
-        api.reconcile_comment.assert_called_once()
-        api.repo.assert_called_once_with("PATCH", "/pulls/9", {"state": "closed"})
-
-    def test_gate_recovers_a_close_even_when_the_response_times_out(self):
-        pr = pull()
-        api = self.api(pr)
-        api.closing_issues.side_effect = [
-            iter([history()]), iter([history()]), iter([history(issue_link(), closed_by=BOT["login"])]),
-        ]
-        api.repo.side_effect = [ApiError("close timed out"), pr]
-        with self.assertRaisesRegex(ApiError, "close timed out"):
-            gate.enforce(api, pr, [], True)
-        api.repo.assert_called_with("PATCH", "/pulls/9", {"state": "open"})
-
     def test_ready_pr_with_an_issue_requests_conversion_and_stays_open(self):
         pr = pull(draft=False)
         for action in ("opened", "edited"):
@@ -206,57 +166,31 @@ class RepositoryBotTests(unittest.TestCase):
 
     def test_ready_pr_with_a_prior_draft_does_not_get_converted_again(self):
         pr = pull(draft=False)
-        links = [history(issue_link(), draft=False, converted=BEFORE_CLOSE)]
+        links = [history(issue_link(), draft=False, converted=True)]
         api = self.api(pr, [{"filename": "README.md"}], links=links)
         draft_pr = process(api, "pull_request_target", event("opened", pr=pr), CONFIG, OWNED)
         self.assertIsNone(draft_pr)
         self.assertTrue(all(call.args[0] == "GET" for call in api.repo.call_args_list))
 
-    def test_live_maintainer_allow_wins_before_and_after_the_close(self):
-        pr = pull()
-        allow = {"id": 17, "body": "/reflop-bot allow", "user": MAINTAINER, "updated_at": BEFORE_CLOSE}
-        for first_visible in (2, 3):
-            with self.subTest(first_visible=first_visible):
-                api = self.api(pr, [{"filename": "README.md"}], links=[history()])
-                comment_reads = 0
+    def test_maintainer_allow_removes_the_notice_and_skips_drafting(self):
+        pr = pull(draft=False)
+        allow = {"id": 17, "body": "/reflop-bot allow", "user": MAINTAINER}
+        api = self.api(pr, [{"filename": "README.md"}], comments=[allow], links=[history(draft=False)])
+        draft_pr = process(api, "pull_request_target", event("opened", pr=pr), CONFIG, OWNED)
+        self.assertIsNone(draft_pr)
+        api.closing_issues.assert_not_called()
+        api.reconcile_comment.assert_any_call(9, [allow], "gate", None)
+        self.assertEqual(writes(api), [])
 
-                def pages(path, *, first_visible=first_visible, **kwargs):
-                    nonlocal comment_reads
-                    if path.endswith("/comments"):
-                        comment_reads += 1
-                        return iter([allow] if comment_reads >= first_visible else [])
-                    if path.endswith("/files"):
-                        return iter([{"filename": "README.md"}])
-                    return iter([])
-
-                api.pages.side_effect = pages
-                process(api, "pull_request_target", event("opened", pr=pr), CONFIG, OWNED)
-                updates = [call for call in api.repo.call_args_list if call.args[0] == "PATCH"]
-                states = [{"state": "closed"}, {"state": "open"}] if first_visible == 3 else []
-                self.assertEqual(updates, [call("PATCH", "/pulls/9", data) for data in states])
-                api.reconcile_comment.assert_any_call(9, [allow], "gate", None)
-
-    def test_queued_allow_restores_only_a_bot_close_after_the_command(self):
+    def test_allow_on_a_closed_pr_does_not_reopen_it(self):
         pr = pull(state="closed")
         issue = {"number": pr["number"], "state": "open", "pull_request": {}}
-        allow = {"id": 17, "body": "/reflop-bot allow", "user": MAINTAINER, "updated_at": BEFORE_CLOSE}
+        allow = {"id": 17, "body": "/reflop-bot allow", "user": MAINTAINER}
         queued = event("created", issue=issue, sender=MAINTAINER) | {"comment": allow}
-        for closer, command_time, expected in (
-            (BOT["login"], BEFORE_CLOSE, True),
-            (MAINTAINER["login"], BEFORE_CLOSE, False),
-            (BOT["login"], "2026-12-13T12:01:00Z", False),
-        ):
-            with self.subTest(closer=closer, command_time=command_time):
-                live_allow = allow | {"updated_at": command_time}
-                api = self.api(pr, [{"filename": "README.md"}], comments=[live_allow], links=[history(closed_by=closer)])
-                with patch.object(duplicates, "reconcile") as advise:
-                    process(api, "issue_comment", queued, CONFIG, OWNED)
-                    if expected:
-                        advise.assert_called_once_with(api, pr | {"state": "open"}, [live_allow], CONFIG["duplicates"])
-                    else:
-                        advise.assert_not_called()
-                updates = [call for call in api.repo.call_args_list if call.args[0] == "PATCH"]
-                self.assertEqual(updates, [call("PATCH", "/pulls/9", {"state": "open"})] if expected else [])
+        api = self.api(pr, [{"filename": "README.md"}], comments=[allow])
+        process(api, "issue_comment", queued, CONFIG, OWNED)
+        self.assertEqual(writes(api), [])
+        api.reconcile_comment.assert_not_called()
 
     def test_api_errors_never_close_pr(self):
         pr = pull()
@@ -322,7 +256,7 @@ class RepositoryBotTests(unittest.TestCase):
         fake = {"body": "/reflop-bot allow", "user": CONTRIBUTOR, "author_association": "OWNER"}
         api = self.api(pr, [{"filename": "README.md"}], comments=[fake], links=[history(draft=False)])
         process(api, "pull_request_target", event("opened", pr=pr), CONFIG, OWNED)
-        api.repo.assert_any_call("PATCH", "/pulls/9", {"state": "closed"})
+        api.reconcile_comment.assert_any_call(9, [fake], "gate", gate.LINK_NOTICE)
 
         override = fake | {"user": MAINTAINER}
         api = self.api(pr, [{"filename": "README.md"}], comments=[fake, override])
@@ -487,10 +421,18 @@ class RepositoryBotTests(unittest.TestCase):
                 else:
                     api.update_labels.assert_called_once_with(9, {label}, set(), CONFIG["new_labels"], managed={label})
 
-    def test_type_labels_preserve_maintainer_triage(self):
-        issue = entry(labels=[{"name": "enhancement"}, {"name": "blocked"}])
-        self.assertEqual(labeler.classify(issue, "issue", set(), CONFIG), {"area: reflopd", "area: worker"})
-        self.assertEqual(labeler.classify(entry("Refresh dependencies"), "pull", {"go.sum"}, CONFIG), {"dependencies"})
+    def test_labels_come_from_changed_paths_only(self):
+        # Titles and descriptions full of component and type terms add nothing.
+        wordy = entry("Fix reflopd worker crash in the client", "Add a protobuf test for this error")
+        self.assertEqual(labeler.classify(wordy, set(), CONFIG), set())
+        self.assertEqual(labeler.classify(wordy, {"server/worker/policy.py", "tests/bot/x.py"}, CONFIG),
+                         {"area: worker", "area: testing"})
+        self.assertEqual(labeler.classify(entry("Refresh"), {"go.sum"}, CONFIG), {"dependencies"})
+        self.assertEqual(labeler.classify(entry("Typo"), {"docs/OPSET.md"}, CONFIG), {"documentation"})
+        triaged = entry(labels=[{"name": "enhancement"}, {"name": "blocked"}])
+        self.assertEqual(labeler.classify(triaged, {"docs/OPSET.md"}, CONFIG), set())
+        self.assertNotIn("types", CONFIG)
+        self.assertTrue(all(isinstance(prefixes, list) for prefixes in CONFIG["components"].values()))
 
     def test_watchdog_exact_paths_and_renames(self):
         paths = watchdog.changed_paths([{"filename": "docs/worker.md", "previous_filename": "server/worker/policy.py"}])

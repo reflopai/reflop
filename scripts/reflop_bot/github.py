@@ -152,16 +152,9 @@ query ($owner: String!, $name: String!, $number: Int!, $cursor: String) {
     pullRequest(number: $number) {
       state
       baseRefName
-      closedAt
       isDraft
       draftHistory: timelineItems(first: 1, itemTypes: [CONVERT_TO_DRAFT_EVENT, READY_FOR_REVIEW_EVENT]) {
         nodes { __typename }
-      }
-      reopenHistory: timelineItems(last: 1, itemTypes: [REOPENED_EVENT]) {
-        nodes { ... on ReopenedEvent { id } }
-      }
-      latestClosure: timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) {
-        nodes { ... on ClosedEvent { id createdAt actor { login } } }
       }
       closingIssuesReferences(first: 50, after: $cursor) {
         nodes { state repository { nameWithOwner } }

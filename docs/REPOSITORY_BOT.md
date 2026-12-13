@@ -8,16 +8,16 @@ Actions supplies the events, so the App can keep webhooks disabled.
 
 | Feature | Behavior |
 |---|---|
-| Auto-labeler | Adds component and type labels to external issues and PRs. PR labels use changed paths and title terms. Issue labels use the title and description. An existing type label takes precedence. Suggested component labels are additive, so maintainers can keep their own labels. |
-| Contribution gate | Closes external PRs targeting `main` that lack an open issue in this repository and explains how to fix the link. GitHub must recognize the link through a closing keyword or the Development sidebar. A separate job converts linked PRs that open as ready to drafts. Contributors can mark their PRs ready later. |
+| Auto-labeler | Adds component labels to external PRs from their changed paths, plus `documentation` when every changed file is documentation and `dependencies` when a dependency file changes. It ignores titles and descriptions, and it does not label issues. An existing type label takes precedence. Suggested labels are additive, so maintainers can keep their own labels. |
+| Contribution gate | Comments on external PRs targeting `main` that lack an open issue in this repository. The comment asks whether an issue exists, explains how to link it, and asks the contributor to open one first if there is none. The bot never closes the PR, and it removes the comment once GitHub recognizes a link through a closing keyword or the Development sidebar. A separate job converts external PRs that open as ready to drafts. Contributors can mark their PRs ready later. |
 | Security watchdog | Labels PRs from any author, including bots and maintainers, when a changed path matches [CODEOWNERS](../.github/CODEOWNERS). It checks both sides of renames and adds the `security review` label if GitHub returns an incomplete file list. GitHub requests code owner review when a PR is ready. The required review rule in Settings enforces approval. |
 | Duplicate detector | Ranks earlier issues and PRs, including closed ones, by weighted title and body terms with project-specific synonyms. It checks the newest 300 repository entries and links up to three matches in one editable comment. A maintainer decides whether the items are duplicates. |
 | CodeRabbit trigger | Adds the `coderabbit: ci approved` label when GitHub starts the PR's CI workflow. The bot checks that the CI run matches the current PR head before applying the label. The label starts a hosted review, including on a draft PR. One editable comment names the approved commit, such as "GitHub started CI for `ff7c0a7`", and holds its full SHA in a hidden line. |
 
 The bot checks live repository permissions. Human authors with write,
 maintain, or admin access are exempt from the external contribution rules.
-GitHub bot accounts are also exempt. For permissions or links that GitHub
-cannot verify, the bot leaves the PR open.
+GitHub bot accounts are also exempt. If GitHub cannot verify permissions
+or links, the bot stops without commenting or drafting.
 
 Issue creation, edits, and reopening run triage. PR creation, edits,
 reopening, pushes, and draft transitions run the gate and watchdog.
@@ -28,10 +28,10 @@ PR check uses the issue's current state.
 The bot uses GitHub's first recorded draft transition to avoid converting
 a previously drafted PR back to draft when a contributor marks it ready.
 
-The gate checks eligibility again after posting its explanation. If GitHub
-records the bot's close after a concurrent link fix, retarget, reopening,
-or maintainer exemption made that decision stale, the bot can reopen the PR
-and clear the notice.
+Linking an issue in the description fires an edit event, so the notice
+clears right away. Linking through the Development sidebar fires no PR
+event. The notice then clears on the next push or edit, or after
+`/reflop-bot recheck`.
 
 ## Maintainer commands
 
@@ -40,8 +40,8 @@ Commands require maintain or admin access. An @-mention has no command effect.
 
 | Command | Effect |
 |---|---|
-| `/reflop-bot allow` | Exempts a PR from automatic drafting and the linked-issue gate. If the PR was already closed when you posted the command, reopen it. |
-| `/reflop-bot skip-labels` | Pauses automatic type and component labels. Edit existing labels in GitHub to correct them. |
+| `/reflop-bot allow` | Exempts a PR from automatic drafting and the issue-link notice, and removes the notice. |
+| `/reflop-bot skip-labels` | Pauses automatic path-based labels. Edit existing labels in GitHub to correct them. |
 | `/reflop-bot ignore-duplicates` | Removes the bot's duplicate suggestion and suppresses future suggestions on this item. |
 | `/reflop-bot recheck` | Re-runs the applicable checks against the current open issue or PR. |
 
@@ -85,7 +85,8 @@ After deployment, open a ready fork PR linked to an open issue. Confirm that
 the draft job converts it to draft and CodeRabbit waits. Approve CI from a
 maintainer account and confirm that CI starts, the label appears, and
 CodeRabbit starts a review. Open another fork PR without a link and confirm
-that it receives an explanation and closes before CI approval. For a PR
+that it receives the issue-link comment and stays open. Link an issue in its
+description and confirm the comment goes away. For a PR
 touching an owned path, confirm GitHub blocks merging until review. Check
 the Actions run for any policy or token errors.
 
@@ -96,12 +97,13 @@ GitHub's event JSON, loads policy from the trusted checkout, and routes
 each event to the applicable modules. The GitHub adapter reads live state,
 paginates results, and reconciles labels and App-authored comments. Actions
 queues runs for each issue or PR, and the bot checks current state on each
-run. Its label and close events are outside the trigger list, and its
+run. Its label events are outside the trigger list, and its
 comments cannot trigger the command handler.
 
 [Bot configuration](../.github/repository-bot.json) defines component
-path prefixes and terms, type hints and defaults, new label definitions,
-and duplicate search limits and synonyms. The bot creates new labels on
+path prefixes, the documentation and dependency paths, the type labels
+that block those two suggestions, new label definitions, and duplicate
+search limits and synonyms. The bot creates new labels on
 first use. Pre-existing GitHub labels keep their names and descriptions.
 Edit [CODEOWNERS](../.github/CODEOWNERS) to change security coverage. Use
 root-anchored literal files or directories with a trailing slash so both
