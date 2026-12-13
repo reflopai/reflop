@@ -28,8 +28,9 @@ def process(api, event_name, event, config, owned):
         return api.role(login)
 
     def user_role(user):
-        return role(user["login"]) if user and user.get("type") == "User" else None
+        return commands.user_role(user, role)
 
+    command = None
     if event_name == "issue_comment":
         command = commands.parse(event["comment"].get("body") or "")
         if action != "created" or not command or user_role(sender) not in commands.MAINTAINERS:
@@ -48,6 +49,13 @@ def process(api, event_name, event, config, owned):
 
     item = api.repo("GET", f"/{'pulls' if kind == 'pull' else 'issues'}/{number}")
     if item["state"] != "open":
+        if (
+            kind == "pull"
+            and command == "allow"
+            and subject.get("state") == "open"
+            and item["base"]["ref"] == config["base_branch"]
+        ):
+            gate.recover_allow(api, item, event["comment"]["id"])
         return
     paths = set()
     if kind == "pull":

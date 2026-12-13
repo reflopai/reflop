@@ -18,6 +18,7 @@ CONTRIBUTOR = {"login": "guest", "type": "User"}
 MAINTAINER = {"login": "maintainer", "type": "User"}
 BOT = {"login": "reflop[bot]", "type": "Bot"}
 CLOSED_AT = "2026-12-13T12:00:00Z"
+BEFORE_CLOSE = "2026-12-13T11:59:00Z"
 
 
 def entry(title="Worker crashes in sandbox", body="", **fields):
@@ -36,15 +37,17 @@ def closure(login):
     return {"id": "close-1", "createdAt": CLOSED_AT, "actor": {"login": login}}
 
 
-def history(*links, draft=True, was_ready=False, reopened=False, base="main", closed_by=None):
+def history(*links, draft=True, was_ready=False, converted=None, reopened=None, base="main", closed_by=None):
     nodes = [{"__typename": "ReadyForReviewEvent"}] if was_ready else []
+    if converted:
+        nodes = [{"__typename": "ConvertToDraftEvent", "createdAt": converted}]
     return {
         "state": "CLOSED" if closed_by else "OPEN",
         "baseRefName": base,
         "closedAt": CLOSED_AT if closed_by else None,
         "isDraft": draft,
-        "timelineItems": {"nodes": nodes},
-        "reopenHistory": {"nodes": [{"id": "reopen-1"}] if reopened else []},
+        "draftHistory": {"nodes": nodes},
+        "reopenHistory": {"nodes": [{"id": "reopen-1", "createdAt": reopened}] if reopened else []},
         "latestClosure": {"nodes": [closure(closed_by)] if closed_by else []},
     }, list(links)
 
@@ -175,7 +178,7 @@ class RepositoryBotTests(unittest.TestCase):
         changes = {
             "linked an issue": (history(issue_link(), closed_by=BOT["login"]), False),
             "retargeted": (history(base="other", closed_by=BOT["login"]), True),
-            "reopened": (history(reopened=True, closed_by=BOT["login"]), False),
+            "reopened": (history(reopened=BEFORE_CLOSE, closed_by=BOT["login"]), False),
         }
         for change, (after, out_of_scope) in changes.items():
             with self.subTest(change=change):
@@ -224,9 +227,66 @@ class RepositoryBotTests(unittest.TestCase):
         process(api, "pull_request_target", opened, CONFIG, OWNED)
         api.repo.assert_any_call("PATCH", "/pulls/9", {"state": "closed"})
 
-        api = self.api(pr, [{"filename": "README.md"}], links=[history(issue_link(), reopened=True)])
+        api = self.api(pr, [{"filename": "README.md"}], links=[history(issue_link(), reopened=BEFORE_CLOSE)])
         process(api, "pull_request_target", opened, CONFIG, OWNED)
         self.assertTrue(all(call.args[0] == "GET" for call in api.repo.call_args_list))
+
+    def test_later_events_require_a_corrective_reopen_for_a_ready_opening(self):
+        pr = pull(draft=False)
+        converted = "2026-12-13T11:58:00Z"
+        for reopened in (None, "2026-12-13T11:57:00Z"):
+            with self.subTest(reopened=reopened):
+                links = [history(issue_link(), draft=False, converted=converted, reopened=reopened)]
+                api = self.api(pr, [{"filename": "README.md"}], links=links)
+                process(api, "pull_request_target", event("ready_for_review", pr=pr), CONFIG, OWNED)
+                api.repo.assert_any_call("PATCH", "/pulls/9", {"state": "closed"})
+                self.assertIn(gate.DRAFT_REQUIRED, api.reconcile_comment.call_args.args[3])
+
+        links = [history(issue_link(), draft=False, converted=converted, reopened=BEFORE_CLOSE)]
+        api = self.api(pr, [{"filename": "README.md"}], links=links)
+        process(api, "pull_request_target", event("edited", pr=pr), CONFIG, OWNED)
+        self.assertTrue(all(call.args[0] == "GET" for call in api.repo.call_args_list))
+
+    def test_live_maintainer_allow_wins_before_and_after_the_close(self):
+        pr = pull()
+        allow = {"id": 17, "body": "/reflop-bot allow", "user": MAINTAINER, "updated_at": BEFORE_CLOSE}
+        for first_visible in (2, 3):
+            with self.subTest(first_visible=first_visible):
+                api = self.api(pr, [{"filename": "README.md"}], links=[history()])
+                comment_reads = 0
+
+                def pages(path, *, first_visible=first_visible, **kwargs):
+                    nonlocal comment_reads
+                    if path.endswith("/comments"):
+                        comment_reads += 1
+                        return iter([allow] if comment_reads >= first_visible else [])
+                    if path.endswith("/files"):
+                        return iter([{"filename": "README.md"}])
+                    return iter([])
+
+                api.pages.side_effect = pages
+                process(api, "pull_request_target", event("opened", pr=pr), CONFIG, OWNED)
+                updates = [call for call in api.repo.call_args_list if call.args[0] == "PATCH"]
+                states = [{"state": "closed"}, {"state": "open"}] if first_visible == 3 else []
+                self.assertEqual(updates, [call("PATCH", "/pulls/9", data) for data in states])
+                api.reconcile_comment.assert_any_call(9, [allow], "gate", None)
+
+    def test_queued_allow_restores_only_a_bot_close_after_the_command(self):
+        pr = pull(state="closed")
+        issue = {"number": pr["number"], "state": "open", "pull_request": {}}
+        allow = {"id": 17, "body": "/reflop-bot allow", "user": MAINTAINER, "updated_at": BEFORE_CLOSE}
+        queued = event("created", issue=issue, sender=MAINTAINER) | {"comment": allow}
+        for closer, command_time, expected in (
+            (BOT["login"], BEFORE_CLOSE, True),
+            (MAINTAINER["login"], BEFORE_CLOSE, False),
+            (BOT["login"], "2026-12-13T12:01:00Z", False),
+        ):
+            with self.subTest(closer=closer, command_time=command_time):
+                live_allow = allow | {"updated_at": command_time}
+                api = self.api(pr, comments=[live_allow], links=[history(closed_by=closer)])
+                process(api, "issue_comment", queued, CONFIG, OWNED)
+                updates = [call for call in api.repo.call_args_list if call.args[0] == "PATCH"]
+                self.assertEqual(updates, [call("PATCH", "/pulls/9", {"state": "open"})] if expected else [])
 
     def test_api_errors_never_close_pr(self):
         pr = pull()

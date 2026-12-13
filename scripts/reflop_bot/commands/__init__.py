@@ -11,6 +11,10 @@ def parse(body):
     return body[len(prefix):] if body.startswith(prefix) and body[len(prefix):] in COMMANDS else None
 
 
+def user_role(user, lookup):
+    return lookup(user["login"]) if user and user.get("type") == "User" else None
+
+
 def active_overrides(comments, role):
     return {
         command

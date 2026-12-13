@@ -24,9 +24,14 @@ Duplicate suggestions refresh on opening, editing, reopening, or a
 maintainer recheck. If a linked issue closes without a PR event, the next
 PR check uses the issue's current state.
 
+The bot uses GitHub's first recorded draft transition to recover the PR's
+opening state on later checks. A PR opened ready needs a conversion to draft
+followed by a reopening, even if its opening check failed.
+
 The gate checks eligibility again after posting its explanation. If GitHub
-records the bot's close after a concurrent link fix, retarget, or reopening
-made that decision stale, the same run reopens the PR and clears the notice.
+records the bot's close after a concurrent link fix, retarget, reopening,
+or maintainer exemption made that decision stale, the bot can reopen the PR
+and clear the notice.
 
 ## Maintainer commands
 
@@ -35,7 +40,7 @@ The bot checks that the commenter currently has maintain or admin access.
 
 | Command | Effect |
 |---|---|
-| `/reflop-bot allow` | Exempts a PR from the draft and linked-issue gate. Reopen a closed PR after posting the command. |
+| `/reflop-bot allow` | Exempts a PR from the draft and linked-issue gate. If the PR was already closed when you posted the command, reopen it. |
 | `/reflop-bot skip-labels` | Pauses automatic type and component labels. Edit existing labels in GitHub to correct them. |
 | `/reflop-bot ignore-duplicates` | Removes the bot's duplicate suggestion and suppresses future suggestions on this item. |
 | `/reflop-bot recheck` | Re-runs the applicable checks against the current open issue or PR. |

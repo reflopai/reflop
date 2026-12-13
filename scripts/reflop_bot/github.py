@@ -154,11 +154,11 @@ query ($owner: String!, $name: String!, $number: Int!, $cursor: String) {
       baseRefName
       closedAt
       isDraft
-      timelineItems(first: 1, itemTypes: [READY_FOR_REVIEW_EVENT]) {
-        nodes { __typename }
+      draftHistory: timelineItems(first: 1, itemTypes: [CONVERT_TO_DRAFT_EVENT, READY_FOR_REVIEW_EVENT]) {
+        nodes { __typename ... on ConvertToDraftEvent { createdAt } }
       }
       reopenHistory: timelineItems(last: 1, itemTypes: [REOPENED_EVENT]) {
-        nodes { ... on ReopenedEvent { id } }
+        nodes { ... on ReopenedEvent { id createdAt } }
       }
       latestClosure: timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) {
         nodes { ... on ClosedEvent { id createdAt actor { login } } }
