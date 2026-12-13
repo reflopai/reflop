@@ -7204,3 +7204,28 @@ through an overlapping view raises where it gave a wrong value. Tests:
 `test_pack_padded_sequence_of_reflop_tensors`,
 `tests/e2e/test_capture_state.py` and
 `tests/e2e/test_client_recording.py`.
+
+## ADR-143: Repository triage through a GitHub App and Actions
+
+**Context.** reFLOP needs repository triage when contributors open issues
+and PRs. The installed GitHub App has webhooks disabled. External PRs must
+never run code where the App's credentials are available.
+
+**Decision.** GitHub Actions sends repository events to a Python bot checked
+out from `main`. The bot reads only GitHub metadata and uses a short-lived
+App token limited to issues and pull requests on this repository. GitHub's
+native issue links support the draft and linked-issue gate. CODEOWNERS
+defines the security-sensitive paths that the bot flags and GitHub uses for
+required review. Duplicate suggestions use local term scoring and a reFLOP
+synonym list.
+
+**Alternatives.** A webhook service would need a listener and its own
+credential handling. Running this job with normal PR CI would combine
+untrusted code and App credentials. A general-purpose embedding service
+would add a dependency and send issue and PR text to another service.
+
+**Consequences.** The branch ruleset must require code owner approval before
+GitHub can enforce security review. The privileged job handles metadata
+only. Separate workflows can later run correctness and performance tests on
+isolated runners. See [the maintainer guide](REPOSITORY_BOT.md) for setup and
+overrides.

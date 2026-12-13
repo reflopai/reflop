@@ -1,0 +1,103 @@
+# SPDX-License-Identifier: Apache-2.0
+import json
+import os
+from functools import cache
+from pathlib import Path
+
+from . import commands, duplicates, gate, labeler, watchdog
+from .github import ApiError, GitHub
+
+ITEM_EVENTS = {
+    "issues": {"opened", "edited", "reopened"},
+    "pull_request_target": {"opened", "edited", "reopened", "synchronize", "ready_for_review", "converted_to_draft"},
+}
+TRUSTED_AUTHORS = {"admin", "maintain", "write"}
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def process(api, event_name, event, config, owned):
+    if event["repository"]["full_name"].lower() != config["repository"].lower():
+        return
+    action = event["action"]
+    sender = event.get("sender") or {}
+    if sender.get("login") == api.bot_login:
+        return
+
+    @cache
+    def role(login):
+        return api.role(login)
+
+    def user_role(user):
+        return role(user["login"]) if user and user.get("type") == "User" else None
+
+    if event_name == "issue_comment":
+        command = commands.parse(event["comment"].get("body") or "")
+        if action != "created" or not command or user_role(sender) not in commands.MAINTAINERS:
+            return
+        subject = event["issue"]
+        kind = "pull" if "pull_request" in subject else "issue"
+    else:
+        if action not in ITEM_EVENTS.get(event_name, ()):
+            return
+        kind = "pull" if event_name == "pull_request_target" else "issue"
+        subject = event["pull_request" if kind == "pull" else "issue"]
+
+    number = subject["number"]
+    if type(number) is not int or number < 1:
+        raise ValueError("Invalid issue or pull request number")
+
+    item = api.repo("GET", f"/{'pulls' if kind == 'pull' else 'issues'}/{number}")
+    if item["state"] != "open":
+        return
+    paths = set()
+    if kind == "pull":
+        if item["base"]["ref"] != config["base_branch"]:
+            return
+        item, paths = watchdog.reconcile(api, item, owned, config)
+        if item["state"] != "open":
+            return
+
+    author_role = user_role(item.get("user"))
+    external = author_role is not None and author_role not in TRUSTED_AUTHORS
+    comments = list(api.pages(f"/issues/{number}/comments"))
+    overrides = commands.active_overrides(comments, user_role)
+    if external and "skip-labels" not in overrides:
+        labels = {label["name"] for label in item["labels"]}
+        api.update_labels(number, labels, labeler.classify(item, kind, paths, config), config["new_labels"])
+
+    ignore_duplicates = "ignore-duplicates" in overrides
+    if ignore_duplicates:
+        api.reconcile_comment(number, comments, "duplicates", None)
+
+    closed = False
+    if kind == "pull" and external:
+        if "allow" in overrides:
+            api.reconcile_comment(number, comments, "gate", None)
+        else:
+            saw_draft = item["draft"] or (
+                event_name == "pull_request_target"
+                and (action == "ready_for_review" or subject.get("draft") is True)
+            )
+            opened_ready = event_name == "pull_request_target" and action == "opened" and subject.get("draft") is False
+            closed = gate.enforce(api, item, comments, saw_draft, opened_ready)
+
+    # Synchronizing changes files but not the duplicate search text.
+    if not (closed or ignore_duplicates) and action in {"opened", "edited", "reopened", "created"}:
+        duplicates.reconcile(api, item, comments, config["duplicates"])
+
+
+def main():
+    config = json.loads((ROOT / ".github/repository-bot.json").read_text())
+    if os.environ["GITHUB_REPOSITORY"].lower() != config["repository"].lower():
+        return
+    owned = watchdog.owned_paths((ROOT / ".github/CODEOWNERS").read_text())
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    api = GitHub(config["repository"], os.environ["REFLOP_BOT_TOKEN"], os.environ["REFLOP_BOT_SLUG"])
+    try:
+        process(api, os.environ["GITHUB_EVENT_NAME"], event, config, owned)
+    except ApiError as error:
+        raise SystemExit(str(error)) from None
+
+
+if __name__ == "__main__":
+    main()

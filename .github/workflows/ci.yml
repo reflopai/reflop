@@ -58,7 +58,7 @@ jobs:
       - name: codegen is up to date (I10)
         run: .venv/bin/python codegen/gen.py --check
       - name: lint
-        run: .venv/bin/python -m ruff check client/python server/worker tests codegen spikes
+        run: .venv/bin/python -m ruff check client/python server/worker tests codegen spikes scripts/reflop_bot
       - name: tests
         run: REFLOP_TEST_DEVICE=cpu .venv/bin/python -m pytest -q tests
       - name: wheel and sdist (PyPI metadata)

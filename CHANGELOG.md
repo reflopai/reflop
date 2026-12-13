@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The reFLOP GitHub App labels external contributions, checks draft PRs
+  and linked issues, flags changes that need code owner review, and
+  suggests related issues and PRs.
+
 ## 0.8.3 (2026-12-13)
 
 - Complex ops that run on the client CPU (such as `torch.polar` and the

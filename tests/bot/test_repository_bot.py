@@ -1,0 +1,277 @@
+# SPDX-License-Identifier: Apache-2.0
+import json
+import unittest
+from copy import deepcopy
+from pathlib import Path
+from unittest.mock import Mock, patch
+from urllib.request import HTTPRedirectHandler
+
+from scripts.reflop_bot import commands, duplicates, gate, labeler, watchdog
+from scripts.reflop_bot.__main__ import process
+from scripts.reflop_bot.github import ApiError, GitHub
+
+ROOT = Path(__file__).resolve().parents[2]
+CONFIG = json.loads((ROOT / ".github/repository-bot.json").read_text())
+OWNED = watchdog.owned_paths((ROOT / ".github/CODEOWNERS").read_text())
+REPO = CONFIG["repository"]
+CONTRIBUTOR = {"login": "guest", "type": "User"}
+MAINTAINER = {"login": "maintainer", "type": "User"}
+BOT = {"login": "reflop[bot]", "type": "Bot"}
+
+
+def entry(title="Worker crashes in sandbox", body="", **fields):
+    return {"number": 9, "title": title, "body": body, "labels": [], "user": CONTRIBUTOR, "state": "open"} | fields
+
+
+def pull(**fields):
+    return entry(draft=True, head={"sha": "one"}, base={"sha": "base", "ref": "main"}, changed_files=1) | fields
+
+
+def issue_link(repository=REPO, state="OPEN"):
+    return {"state": state, "repository": {"nameWithOwner": repository}}
+
+
+def history(*links, draft=True, was_ready=False, reopened=False):
+    nodes = [{"__typename": "ReadyForReviewEvent"}] if was_ready else []
+    reopened_nodes = [{"__typename": "ReopenedEvent"}] if reopened else []
+    return {"isDraft": draft, "timelineItems": {"nodes": nodes}, "reopenHistory": {"nodes": reopened_nodes}}, list(links)
+
+
+def event(action, *, pr=None, issue=None, sender=CONTRIBUTOR, body=""):
+    return {
+        "action": action,
+        "repository": {"full_name": REPO},
+        "sender": sender,
+        "pull_request": pr,
+        "issue": issue,
+        "comment": {"body": body},
+    }
+
+
+class RepositoryBotTests(unittest.TestCase):
+    def api(self, item, files=(), comments=(), role="read", links=None):
+        api = Mock(spec=GitHub)
+        api.repository = REPO
+        api.bot_login = BOT["login"]
+        api.role.side_effect = lambda login: "maintain" if login == MAINTAINER["login"] else role
+        api.repo.side_effect = lambda *args: deepcopy(item)
+        api.pages.side_effect = lambda path, **kwargs: iter(
+            files if path.endswith("/files") else comments if path.endswith("/comments") else []
+        )
+        api.closing_issues.side_effect = lambda number: iter(links if links is not None else [history(issue_link())])
+        return api
+
+    def test_external_issue_labels_without_closing(self):
+        issue = entry()
+        api = self.api(issue)
+        process(api, "issues", event("opened", issue=issue), CONFIG, OWNED)
+        api.update_labels.assert_called_once()
+        self.assertEqual(api.update_labels.call_args.args[2], {"area: worker", "area: reflopd", "bug"})
+        self.assertTrue(all(call.args[0] == "GET" for call in api.repo.call_args_list))
+
+    def test_rejects_non_draft_without_valid_link_and_leaves_security_flag(self):
+        pr = pull(draft=False)
+        api = self.api(pr, [{"filename": "server/worker/reflop_worker/validate.py"}], links=[
+            history(issue_link("fork/reflop"), issue_link(state="CLOSED"), draft=False),
+        ])
+        process(api, "pull_request_target", event("opened", pr=pr), CONFIG, OWNED)
+        self.assertEqual(api.update_labels.call_args_list[0].args[2], {"security review"})
+        note = api.reconcile_comment.call_args_list[0].args
+        self.assertEqual(note[2], "gate")
+        self.assertIn(gate.DRAFT_REQUIRED, note[3])
+        self.assertIn(gate.LINK_REQUIRED, note[3])
+        api.repo.assert_any_call("PATCH", "/pulls/9", {"state": "closed"})
+        self.assertEqual(api.closing_issues.call_count, 2)
+
+    def test_ready_pr_can_prove_prior_draft_and_link_later_in_connection(self):
+        pr = pull(title="Clarify the README", draft=False)
+        api = self.api(pr, [{"filename": "README.md"}], links=[
+            history(issue_link("fork/reflop"), draft=False, was_ready=True),
+            history(issue_link(), draft=False, was_ready=True),
+        ])
+        process(api, "pull_request_target", event("edited", pr=pr), CONFIG, OWNED)
+        self.assertTrue(all(call.args[0] == "GET" for call in api.repo.call_args_list))
+        self.assertEqual(api.update_labels.call_args_list[1].args[2], {"documentation"})
+
+    def test_ready_event_supplies_draft_evidence_before_timeline_catches_up(self):
+        pr = pull(draft=False)
+        api = self.api(pr, [{"filename": "README.md"}], links=[history(issue_link(), draft=False)])
+        process(api, "pull_request_target", event("ready_for_review", pr=pr), CONFIG, OWNED)
+        self.assertTrue(all(call.args[0] == "GET" for call in api.repo.call_args_list))
+
+    def test_fresh_links_can_prevent_closure(self):
+        pr = pull()
+        api = self.api(pr)
+        api.closing_issues.side_effect = [iter([history()]), iter([history(issue_link())])]
+        self.assertFalse(gate.enforce(api, pr, [], True))
+        api.repo.assert_called_once_with("GET", "/pulls/9")
+        api.reconcile_comment.assert_called_once_with(9, [], "gate", None)
+
+    def test_original_opening_state_is_enforced_but_a_replay_respects_reopening(self):
+        pr = pull()
+        opened = event("opened", pr=pr | {"draft": False})
+        api = self.api(pr, [{"filename": "README.md"}])
+        process(api, "pull_request_target", opened, CONFIG, OWNED)
+        api.repo.assert_any_call("PATCH", "/pulls/9", {"state": "closed"})
+
+        api = self.api(pr, [{"filename": "README.md"}], links=[history(issue_link(), reopened=True)])
+        process(api, "pull_request_target", opened, CONFIG, OWNED)
+        self.assertTrue(all(call.args[0] == "GET" for call in api.repo.call_args_list))
+
+    def test_api_errors_never_close_pr(self):
+        pr = pull()
+        api = self.api(pr, [{"filename": "README.md"}])
+        api.closing_issues.side_effect = ApiError("cannot verify")
+        with self.assertRaises(ApiError):
+            process(api, "pull_request_target", event("opened", pr=pr), CONFIG, OWNED)
+        self.assertTrue(all(call.args[0] == "GET" for call in api.repo.call_args_list))
+
+    def test_missing_permission_does_not_close_or_classify(self):
+        pr = pull(draft=False)
+        api = self.api(pr, [{"filename": "README.md"}], role=None)
+        process(api, "pull_request_target", event("opened", pr=pr), CONFIG, OWNED)
+        api.closing_issues.assert_not_called()
+        api.update_labels.assert_called_once()  # Watchdog only.
+
+    def test_write_access_exempts_contribution_gate_but_not_watchdog(self):
+        pr = pull(draft=False)
+        api = self.api(pr, [{"filename": "notes.md", "previous_filename": "pkg/wire/wire.go"}], role="write")
+        process(api, "pull_request_target", event("opened", pr=pr), CONFIG, OWNED)
+        api.closing_issues.assert_not_called()
+        self.assertEqual(api.update_labels.call_args.args[2], {"security review"})
+
+    def test_duplicate_suggestions_apply_to_maintainer_issues(self):
+        issue = entry(user=MAINTAINER)
+        api = self.api(issue)
+        with patch.object(duplicates, "reconcile") as report:
+            process(api, "issues", event("opened", issue=issue, sender=MAINTAINER), CONFIG, OWNED)
+            report.assert_called_once_with(api, issue, [], CONFIG["duplicates"])
+        api.update_labels.assert_not_called()
+
+    def test_bot_authored_pr_still_gets_security_label(self):
+        pr = pull(user={"login": "dependabot[bot]", "type": "Bot"})
+        api = self.api(pr, [{"filename": "go.mod"}])
+        process(api, "pull_request_target", event("opened", pr=pr, sender=pr["user"]), CONFIG, OWNED)
+        self.assertEqual(api.update_labels.call_args.args[2], {"security review"})
+        api.role.assert_not_called()
+
+    def test_other_base_or_repository_does_not_process(self):
+        pr = pull(base={"sha": "base", "ref": "feature"})
+        api = self.api(pr)
+        process(api, "pull_request_target", event("edited", pr=pr), CONFIG, OWNED)
+        api.pages.assert_not_called()
+        foreign = event("edited", pr=pr) | {"repository": {"full_name": "fork/reflop"}}
+        api.reset_mock()
+        process(api, "pull_request_target", foreign, CONFIG, OWNED)
+        api.repo.assert_not_called()
+
+    def test_races_or_uninspected_files_do_not_clear_security_label(self):
+        pr = pull(changed_files=3001)
+        api = self.api(pr, [{"filename": "README.md"}])
+        watchdog.reconcile(api, pr, OWNED, CONFIG)
+        self.assertEqual(api.update_labels.call_args.args[2], {"security review"})
+        api.update_labels.reset_mock()
+        api.repo.side_effect = None
+        api.repo.return_value = pr | {"head": {"sha": "two"}}
+        with self.assertRaises(ApiError):
+            watchdog.reconcile(api, pr, OWNED, CONFIG)
+        api.update_labels.assert_not_called()
+
+    def test_command_only_authorizes_current_maintainers(self):
+        pr = pull(draft=False)
+        fake = {"body": "/reflop-bot allow", "user": CONTRIBUTOR, "author_association": "OWNER"}
+        api = self.api(pr, [{"filename": "README.md"}], comments=[fake], links=[history(draft=False)])
+        process(api, "pull_request_target", event("opened", pr=pr), CONFIG, OWNED)
+        api.repo.assert_any_call("PATCH", "/pulls/9", {"state": "closed"})
+
+        override = fake | {"user": MAINTAINER}
+        api = self.api(pr, [{"filename": "README.md"}], comments=[fake, override])
+        process(api, "pull_request_target", event("reopened", pr=pr), CONFIG, OWNED)
+        api.closing_issues.assert_not_called()
+        self.assertTrue(all(call.args[0] == "GET" for call in api.repo.call_args_list))
+
+        self.assertEqual(commands.active_overrides([override], lambda user: "write"), set())
+
+    def test_only_maintainer_commands_trigger_comment_and_bot_events_are_ignored(self):
+        pr = pull()
+        api = self.api(pr)
+        issue = {"number": pr["number"], "pull_request": {}}
+        process(api, "issue_comment", event("created", issue=issue, body="/reflop-bot allow"), CONFIG, OWNED)
+        process(api, "issue_comment", event("created", issue=issue, sender=BOT, body="/reflop-bot recheck"), CONFIG, OWNED)
+        process(api, "pull_request_target", event("closed", pr=pr), CONFIG, OWNED)
+        process(api, "pull_request_target", event("labeled", pr=pr), CONFIG, OWNED)
+        api.repo.assert_not_called()
+
+        process(api, "issue_comment", event("created", issue=issue, sender=MAINTAINER, body="/reflop-bot recheck"),
+                CONFIG, OWNED)
+        api.closing_issues.assert_called_once_with(pr["number"])
+
+    def test_triage_overrides_leave_watchdog_and_gate_enabled(self):
+        pr = pull()
+        comments = [
+            {"body": "/reflop-bot skip-labels", "user": MAINTAINER},
+            {"body": "/reflop-bot ignore-duplicates", "user": MAINTAINER},
+        ]
+        api = self.api(pr, [{"filename": "proto/reflop/v1/graph.proto"}], comments=comments)
+        process(api, "pull_request_target", event("opened", pr=pr), CONFIG, OWNED)
+        api.update_labels.assert_called_once()
+        self.assertEqual(api.update_labels.call_args.args[2], {"security review"})
+        api.reconcile_comment.assert_any_call(pr["number"], comments, "duplicates", None)
+        api.closing_issues.assert_called_once_with(pr["number"])
+
+    def test_type_labels_preserve_maintainer_triage(self):
+        issue = entry(labels=[{"name": "enhancement"}, {"name": "blocked"}])
+        self.assertEqual(labeler.classify(issue, "issue", set(), CONFIG), {"area: reflopd", "area: worker"})
+        self.assertEqual(labeler.classify(entry("Refresh dependencies"), "pull", {"go.sum"}, CONFIG), {"dependencies"})
+
+    def test_watchdog_exact_paths_and_renames(self):
+        paths = watchdog.changed_paths([{"filename": "docs/worker.md", "previous_filename": "server/worker/policy.py"}])
+        self.assertTrue(watchdog.needs_review(paths, OWNED))
+        self.assertTrue(watchdog.needs_review({".github/CODEOWNERS", "scripts/reflop_bot/commands/__init__.py"}, OWNED))
+        self.assertFalse(watchdog.needs_review({"docs/worker.md", "install.sh.backup", "server-examples/foo"}, OWNED))
+        with self.assertRaises(ValueError):
+            watchdog.owned_paths("/server/* @owner")
+
+    def test_duplicate_search_ranks_synonyms_filters_later_items_and_does_not_close(self):
+        issue = entry("Quantized attention CUDA out of memory", number=20)
+        api = self.api(issue)
+        api.pages.side_effect = lambda path, **params: iter([
+            entry("OOM with quantized attention", number=8, pull_request={}),
+            entry("Quantized attention CUDA out of memory", number=21),
+            entry("Out of memory installing Python", number=7),
+            entry("Sandbox rejects unknown devices", number=5),
+        ])
+        duplicates.reconcile(api, issue, [], CONFIG["duplicates"])
+        api.repo.assert_not_called()
+        note = api.reconcile_comment.call_args.args[3]
+        self.assertIn("#8", note)
+        self.assertNotIn("#21", note)
+        self.assertNotIn("#7", note)
+
+    def test_managed_comments_are_idempotent_and_cannot_be_spoofed(self):
+        api = GitHub(REPO, "test-only-token", "reflop")
+        body = "<!-- reflop-bot:duplicates -->\nPossible match #8"
+        forged = {"id": 1, "body": body, "user": CONTRIBUTOR}
+        real = {"id": 2, "body": body, "user": BOT}
+        with patch.object(api, "repo") as repo:
+            api.reconcile_comment(9, [forged, real], "duplicates", "Possible match #8")
+            repo.assert_not_called()
+            api.reconcile_comment(9, [forged, real], "duplicates", "Possible match #7")
+            repo.assert_called_once_with("PATCH", "/issues/comments/2", {"body": body.replace("#8", "#7")})
+            repo.reset_mock()
+            api.reconcile_comment(9, [forged, real], "duplicates", None)
+            repo.assert_called_once_with("DELETE", "/issues/comments/2")
+
+    def test_managed_labels_converge_without_replacing_other_labels(self):
+        api = GitHub(REPO, "test-only-token", "reflop")
+        current = {"bug", "blocked", "security review"}
+        with patch.object(api, "repo") as repo:
+            api.update_labels(9, current, {"security review"}, CONFIG["new_labels"], managed={"security review"})
+            repo.assert_not_called()
+            api.update_labels(9, current, set(), CONFIG["new_labels"], managed={"security review"})
+            repo.assert_called_once_with("DELETE", "/issues/9/labels/security%20review")
+
+    def test_transport_does_not_follow_redirects(self):
+        api = GitHub(REPO, "test-only-token", "reflop")
+        handler = next(handler for handler in api._opener.handlers if isinstance(handler, HTTPRedirectHandler))
+        self.assertIsNone(handler.redirect_request(None, None, 302, "", {}, "https://elsewhere.example"))

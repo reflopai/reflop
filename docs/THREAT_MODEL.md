@@ -95,6 +95,16 @@ also use the CUDA driver's checkpoint API on any CUDA process of the
 Owner's account: lock it, which stops its GPU work, or move its GPU memory
 to host memory (ADR-096).
 
+## Repository automation
+
+External pull requests can supply text and file paths to the
+[repository bot](REPOSITORY_BOT.md). The privileged workflow runs code
+and policy from `main` and reads those inputs through the GitHub API.
+It uses a repository-scoped App token for issue and PR operations and
+checks live repository permissions before accepting maintainer commands.
+GitHub's branch ruleset enforces code owner approval for sensitive paths.
+PR builds run in the separate CI workflow.
+
 ## Network and identity
 
 - Daemon mode: TLS 1.3. The client pins the SHA-256 of the server's

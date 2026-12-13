@@ -99,6 +99,18 @@ Use a short kebab-case name, e.g. `hotfix/uv-lock-update`, and open a pull
 request into `main`. Do not report an exploitable vulnerability in a public
 issue or pull request; follow [SECURITY.md](SECURITY.md) first.
 
+## Pull requests
+
+If you contribute from outside the maintainer team, open your pull request
+as a draft and link an open issue in this repository. Use the Development
+sidebar or put a closing reference such as `Closes #123` in the description.
+Once the change is ready for review, mark the pull request ready.
+
+The [repository bot](docs/REPOSITORY_BOT.md) explains and closes pull requests
+that fail either check. Fix the draft status or issue link, then reopen the
+pull request. If GitHub prevents reopening it, ask a maintainer. Changes to
+[security-sensitive paths](.github/CODEOWNERS) require code owner approval.
+
 ## Layout
 
 | Path | What |

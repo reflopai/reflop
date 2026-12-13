@@ -1,0 +1,108 @@
+# reFLOP repository bot
+
+[Repository bot](../.github/workflows/repository-bot.yml) runs on GitHub-hosted
+CPU runners. It uses the GitHub App installed on `reflopai/reflop`. GitHub
+Actions supplies the events, so the App can keep webhooks disabled.
+
+## What runs
+
+| Feature | Behavior |
+|---|---|
+| Auto-labeler | Adds component and type labels to external issues and PRs. PR labels use changed paths and title terms. Issue labels use the title and description. An existing type label takes precedence. Suggested component labels are additive, so maintainers can keep their own labels. |
+| Contribution gate | Checks that external PRs targeting `main` open as drafts and link an open issue in this repository. GitHub must recognize the link through a closing keyword or the Development sidebar. A PR can move to ready after being a draft. The bot explains failures and closes the PR. To correct an opening in ready state, convert the PR to draft before reopening it. |
+| Security watchdog | Labels PRs from any author, including bots and maintainers, when a changed path matches [CODEOWNERS](../.github/CODEOWNERS). It checks both sides of renames and adds the `security review` label if GitHub returns an incomplete file list. GitHub requests code owner review when a PR is ready. The required review rule in Settings enforces approval. |
+| Duplicate detector | Ranks earlier issues and PRs, including closed ones, by weighted title and body terms with project-specific synonyms. It checks the newest 300 repository entries and links up to three matches in one editable comment. A maintainer decides whether the items are duplicates. |
+
+The bot checks live repository permissions. Human authors with write,
+maintain, or admin access are exempt from the external contribution rules.
+GitHub bot accounts are also exempt. For permissions or links that GitHub
+cannot verify, the bot leaves the PR open.
+
+Issue creation, edits, and reopening run triage. PR creation, edits,
+reopening, pushes, and draft transitions run the gate and watchdog.
+Duplicate suggestions refresh on opening, editing, reopening, or a
+maintainer recheck. If a linked issue closes without a PR event, the next
+PR check uses the issue's current state.
+
+## Maintainer commands
+
+Post one exact command as the entire body of a regular issue or PR comment.
+The bot checks that the commenter currently has maintain or admin access.
+
+| Command | Effect |
+|---|---|
+| `/reflop-bot allow` | Exempts a PR from the draft and linked-issue gate. Reopen a closed PR after posting the command. |
+| `/reflop-bot skip-labels` | Pauses automatic type and component labels. Edit existing labels in GitHub to correct them. |
+| `/reflop-bot ignore-duplicates` | Removes the bot's duplicate suggestion and suppresses future suggestions on this item. |
+| `/reflop-bot recheck` | Re-runs the applicable checks against the current open issue or PR. |
+
+To remove an exemption, delete its command comment and post
+`/reflop-bot recheck`. These commands affect triage and the contribution
+gate. Security review follows the repository ruleset, including any
+explicit bypasses administered there. The command code is in
+[`scripts/reflop_bot/commands/`](../scripts/reflop_bot/commands/).
+
+## Enable in GitHub
+
+1. Check the App's repository permissions. Grant **Issues** and **Pull
+   requests** read/write. **Metadata** read is implicit. If permissions change,
+   approve the update on the installed App. The workflow reads the numeric
+   App ID from `REFLOP_BOT_APP_ID` and the private key from the repository
+   secret `REFLOP_BOT_PRIVATE_KEY`.
+2. Check the Actions event policy that applies to this repository. If it
+   blocks `pull_request_target`, explicitly allow that event for this
+   workflow, leaving existing policy restrictions in place. Review the
+   [GitHub Actions security guidance](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target).
+3. In a branch ruleset for `main`, require a pull request before merging,
+   require at least one approval and code owner review, and dismiss stale
+   approvals on new commits. The minimum approval also covers changes the
+   watchdog flags when the file list is incomplete. Review the bypass list
+   before enabling the rule. The checked-in file names the current
+   administrator, `@chaseungjoon`. Assign another maintainer with write access
+   or a visible team with write access so that a code owner can approve PRs
+   authored by the current administrator. See
+   [GitHub's code owner requirements](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners)
+   and [ruleset settings](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets).
+
+After deployment, check a draft fork PR linked to an open issue and a ready
+fork PR without a link. Confirm the first stays open and the second receives
+an explanation and closes. For a PR touching an owned path, confirm GitHub
+blocks merging until review. Check the Actions run for any policy or token
+errors.
+
+## Code and configuration
+
+The entry point in [`scripts/reflop_bot/`](../scripts/reflop_bot/) reads
+GitHub's event JSON, loads policy from the trusted checkout, and routes
+each event to the applicable modules. The GitHub adapter reads live state,
+paginates results, and reconciles labels and App-authored comments. Actions
+queues runs for each issue or PR, and the bot checks current state on each
+run. Its label and close events are outside the trigger list, and its
+comments cannot trigger the command handler.
+
+[Bot configuration](../.github/repository-bot.json) defines component
+path prefixes and terms, type hints and defaults, new label definitions,
+and duplicate search limits and synonyms. The bot creates new labels on
+first use. Pre-existing GitHub labels keep their names and descriptions.
+Edit [CODEOWNERS](../.github/CODEOWNERS) to change security coverage. Use
+root-anchored literal files or directories with a trailing slash so both
+GitHub and the watchdog apply the same rules.
+
+The privileged workflow checks out only `main`. It processes PR text,
+issue links, and filenames as data, uses a read-only checkout token with
+credential persistence disabled, and passes a repository-scoped App token
+only to the bot step. The token action revokes that token after the job.
+The API client sends requests only to `api.github.com` and rejects redirects.
+The existing PR CI workflow handles builds and their artifacts separately.
+
+Run the bot tests from the repository root with Python 3.10 or later.
+
+```sh
+python3 -m unittest discover -s tests/bot -v
+```
+
+Future correctness, performance, and Modal runs belong in separate workflows.
+Keep the App token and private key out of jobs that execute PR code. An
+integration can use a verified maintainer request to select an exact
+revision, then run the existing test or benchmark tools in an isolated
+runner with a separate approval and budget for paid capacity.

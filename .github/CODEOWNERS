@@ -1,0 +1,36 @@
+# Security-sensitive paths. The repository bot uses these same anchored paths.
+# Add any new code owners to each matching line, or replace the owner with a team.
+/.github/ @chaseungjoon
+/scripts/reflop_bot/ @chaseungjoon
+/scripts/sign-release.sh @chaseungjoon
+/scripts/verify-release.sh @chaseungjoon
+/scripts/release-build-requirements.txt @chaseungjoon
+/.goreleaser.yaml @chaseungjoon
+/install.sh @chaseungjoon
+/go.mod @chaseungjoon
+/go.sum @chaseungjoon
+/server/ @chaseungjoon
+/pkg/ @chaseungjoon
+/proto/ @chaseungjoon
+/opset/ @chaseungjoon
+/codegen/ @chaseungjoon
+/clib/ @chaseungjoon
+/client/python/pyproject.toml @chaseungjoon
+/client/python/reflop/_pb/ @chaseungjoon
+/client/python/reflop/_sshhost.py @chaseungjoon
+/client/python/reflop/connection.py @chaseungjoon
+/client/python/reflop/config.py @chaseungjoon
+/client/python/reflop/errors.py @chaseungjoon
+/client/python/reflop/keys.py @chaseungjoon
+/client/python/reflop/session.py @chaseungjoon
+/client/python/reflop/data/ @chaseungjoon
+/client/python/reflop/update.py @chaseungjoon
+/client/python/reflop/verify.py @chaseungjoon
+/tests/security/ @chaseungjoon
+/tests/bot/ @chaseungjoon
+/Makefile @chaseungjoon
+/SECURITY.md @chaseungjoon
+/CONTRIBUTING.md @chaseungjoon
+/docs/THREAT_MODEL.md @chaseungjoon
+/docs/PLAN.md @chaseungjoon
+/docs/REPOSITORY_BOT.md @chaseungjoon
