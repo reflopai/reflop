@@ -520,6 +520,10 @@ your Python function is not run. Rules (checked, not assumed):
   batch), must keep their shapes and dtypes; a change re-captures. The next two
   calls with the new shapes (a smaller last batch, say) run eagerly, and later
   ones replay again.
+- So does a change in an argument's `requires_grad` or reFLOP device, in
+  grad mode (`torch.no_grad()`, `torch.inference_mode()`) or in
+  `torch.autocast("reflop")` and its dtype. `model.train()` and
+  `model.eval()` are not checked: capture a separate step for each mode.
 - Anything that changes every step must be a tensor. With a plain Adam or AdamW,
   the bias correction is a Python number that changes each step: pass
   `capturable=True` (or `fused=True`). A Python learning-rate schedule has the

@@ -480,3 +480,28 @@ def test_bidir_captured_training_matches_eager(dev, cell):
     assert le == lc
     for a, b in zip(pe, pc):
         assert torch.equal(a, b)
+
+
+@pytest.mark.filterwarnings("ignore:.*running it on the client CPU")
+@pytest.mark.parametrize("enforce_sorted", [True, False])
+def test_pack_padded_sequence_of_reflop_tensors(dev, enforce_sorted):
+    """GH#266: batch_sizes stays on the CPU, as PyTorch requires."""
+    from torch.nn.utils.rnn import pad_packed_sequence
+
+    m, r = _pair("lstm")
+    r.to(dev)
+    x = torch.randn(6, 4, 5, dtype=torch.float64, requires_grad=True)
+    lengths = torch.tensor([6, 5, 3, 1] if enforce_sorted else [6, 3, 5, 1])
+
+    def run(module, inp):
+        y, n = pad_packed_sequence(module(pack_padded_sequence(inp, lengths, enforce_sorted=enforce_sorted))[0])
+        y.sum().backward()
+        g, x.grad = x.grad, None
+        return y, n, g
+
+    want, wn, wg = run(m, x)
+    got, gn, gg = run(r, x.to(dev))
+    assert gn.device.type == "cpu"
+    torch.testing.assert_close(got.cpu(), want.detach())
+    torch.testing.assert_close(gn, wn)
+    torch.testing.assert_close(gg, wg)

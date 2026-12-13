@@ -835,13 +835,80 @@ def _inverse(sess, func, rest, k, base_meta, base_val: Value, new_val: Value, vi
     if name == "aten.conj_physical.default":  # a conj() view, see _view
         return _rec(sess, aten.conj_physical.default, [new_val])
     if name == "aten.expand.default":
+        if view_meta.numel() == base_meta.numel():  # broadcasts nothing (GH#267)
+            return _rec(sess, aten.reshape.default, [new_val, list(base_meta.shape)])
         raise RuntimeError("unsupported operation: in-place write to an expanded tensor (more than one element "
                            "of the written-to tensor refers to a single memory location)")
     # Generic fallback: describe the view relative to its base's storage.
     if base_meta.is_contiguous() and base_meta.storage_offset() == 0:
+        _refuse_overlap(view_meta)
         return scatter(aten.as_strided_scatter.default,
                        [list(view_meta.shape), list(view_meta.stride()), view_meta.storage_offset()])
-    raise UnsupportedOperatorError(f"cannot write through a view created by {name}")
+    return None  # write() scatters into an ancestor's storage instead
+
+
+_OVERLAP_ENUMERATE = 1 << 22  # elements; larger views of an unusual layout are refused
+
+
+def _refuse_overlap(m) -> None:
+    """A write through a view whose elements share memory (unfold with a
+    step below its size): PyTorch's result depends on the kernel's order, a
+    scatter's would not match it."""
+    if m.numel() == 0:
+        return
+    reach = 0
+    for s, n in sorted((s, n) for n, s in zip(m.shape, m.stride()) if n > 1):
+        if s <= reach:
+            break
+        reach += (n - 1) * s
+    else:
+        return
+    if m.numel() <= _OVERLAP_ENUMERATE and 0 not in [s for n, s in zip(m.shape, m.stride()) if n > 1]:
+        # Strides that interleave (shape (3, 2), strides (2, 3)): count the
+        # distinct offsets.
+        off = torch.zeros((), dtype=torch.int64)
+        for n, s in zip(m.shape, m.stride()):
+            off = off.unsqueeze(-1) + torch.arange(n, dtype=torch.int64) * s
+        if off.unique().numel() == m.numel():
+            return
+    raise RuntimeError("unsupported operation: more than one element of the written-to tensor refers to a "
+                       "single memory location. Please clone() the tensor before performing the operation.")
+
+
+# Chain steps whose output is a view of their input's storage with the same
+# dtype and values, so a later view's size, stride and offset address that
+# input's storage. Not conj_physical (its own storage, conjugated values),
+# view_as_real/view_as_complex (other element units), or a reshape, which
+# can copy.
+_SAME_STORAGE = frozenset({
+    "aten.alias.default", "aten.detach.default", "aten.lift_fresh.default", "aten.view.default",
+    "aten._unsafe_view.default", "aten._reshape_alias.default", "aten.squeeze.dim", "aten.squeeze.dims",
+    "aten.squeeze.default", "aten.unsqueeze.default", "aten.t.default", "aten.transpose.int",
+    "aten.permute.default", "aten.slice.Tensor", "aten.select.int", "aten.diagonal.default",
+    "aten.split_with_sizes.default", "aten.split.Tensor", "aten.unbind.int", "aten.expand.default",
+    "aten.unfold.default", "aten.as_strided.default",
+})
+
+
+def _ancestor(chain, i: int) -> int | None:
+    """The chain position whose input storage step i's output addresses:
+    the first of the same-storage steps that end at i (GH#267)."""
+    if _op_name(chain[i][0]) not in _SAME_STORAGE:
+        return None
+    while i > 0 and _op_name(chain[i - 1][0]) in _SAME_STORAGE:
+        i -= 1
+    return i
+
+
+def _storage_scatter(sess, base_val: Value, base_meta, new_val: Value, view_meta, name: str) -> Value:
+    """The generic inverse relative to an ancestor's storage: view_meta's
+    size, stride and offset address it (GH#267)."""
+    if not (base_meta.is_contiguous() and base_meta.storage_offset() == 0 and same_layout(base_val.meta, base_meta)
+            and view_meta.dtype == base_meta.dtype and _storage_numel(view_meta) <= base_meta.numel()):
+        raise UnsupportedOperatorError(f"cannot write through a view created by {name}")
+    _refuse_overlap(view_meta)
+    return _rec(sess, aten.as_strided_scatter.default,
+                [base_val, new_val, list(view_meta.shape), list(view_meta.stride()), view_meta.storage_offset()])
 
 
 def write(t: RemoteTensor, new_val: Value, new_meta: torch.Tensor | None = None) -> None:
@@ -883,9 +950,20 @@ def write(t: RemoteTensor, new_val: Value, new_meta: torch.Tensor | None = None)
         metas.append(cm)
     v = new_val
     view_meta = tm
-    for (func, rest, k), bv, bm in zip(reversed(t._rf_chain), reversed(vals), reversed(metas)):
-        v = _inverse(sess, func, rest, k, bm, bv, v, view_meta)
-        view_meta = bm
+    chain = t._rf_chain
+    i = len(chain) - 1
+    while i >= 0:
+        func, rest, k = chain[i]
+        nv = _inverse(sess, func, rest, k, metas[i], vals[i], v, view_meta)
+        if nv is None:
+            j = _ancestor(chain, i)
+            if j is None:
+                raise UnsupportedOperatorError(f"cannot write through a view created by {_op_name(func)}")
+            nv = _storage_scatter(sess, vals[j], metas[j], v, view_meta, _op_name(func))
+            i = j
+        v = nv
+        view_meta = metas[i]
+        i -= 1
     st.set(relayout(sess, v, st.meta))
 
 
@@ -1276,7 +1354,19 @@ def _freeze(v):
     return v
 
 
+def _plain_meta(m):
+    """A non-view output's meta without the conj or neg bit: some meta
+    kernels set one (complex linalg_lu_solve(left=False, adjoint=True)), and
+    every later view would then refuse the tensor (GH#267). The server's
+    value is the logical one."""
+    if isinstance(m, torch.Tensor) and (m.is_conj() or m.is_neg()):
+        with torch._C._DisableTorchDispatch():
+            return torch.empty_strided(m.shape, m.stride(), dtype=m.dtype, device="meta")
+    return m
+
+
 def _wrap_outputs(sess, out_meta, values: list[Value]):
+    out_meta = tree_map(_plain_meta, out_meta)
     if isinstance(out_meta, torch.Tensor):
         (v,) = values
         return RemoteTensor(out_meta, Storage(sess, out_meta, v))
@@ -1345,13 +1435,31 @@ def _fallback(sess, func, args, kwargs):
                                    "local fallback with reflop.placement('auto').")
 
 
+_CPU_KERNEL_KEYS = (torch._C.DispatchKey.Conjugate, torch._C.DispatchKey.Negative, torch._C.DispatchKey.ZeroTensor)
+# Outputs PyTorch keeps on the CPU whatever the input's device (as its CUDA
+# kernels do): a client run leaves them there (GH#266).
+_CPU_OUTPUTS = {
+    "aten._pack_padded_sequence.default": (1,),  # batch_sizes
+    "aten._pad_packed_sequence.default": (1,),  # lengths
+}
+
+
 def _run_locally(sess, func, args, kwargs, keep_local=False):
     local = tree_map(lambda x: x._rf_storage.session.fetch(value_of(x), x._rf_meta) if isinstance(x, RemoteTensor) else
                      (torch.device("cpu") if isinstance(x, torch.device) and x.type == "reflop" else x), (args, kwargs))
     with torch._C._DisableTorchDispatch():
-        out = func(*local[0], **local[1])
+        # __torch_dispatch__ excludes these keys; a CPU kernel that builds a
+        # conjugate view internally (.mH @ ...) would lose the conjugation.
+        exc = torch._C._dispatch_tls_local_exclude_set()
+        for k in _CPU_KERNEL_KEYS:
+            exc = exc.remove(k)
+        with torch._C._ForceDispatchKeyGuard(torch._C._dispatch_tls_local_include_set(), exc):
+            out = func(*local[0], **local[1])
     if keep_local:
         return out
+    cpu = _CPU_OUTPUTS.get(_op_name(func))
+    if cpu is not None:
+        return tuple(x if i in cpu else sess.upload_tensor(x) for i, x in enumerate(out))
     return tree_map(lambda x: sess.upload_tensor(x) if isinstance(x, torch.Tensor) else x, out)
 
 
@@ -1435,6 +1543,14 @@ def _assign(sess, target, result) -> None:
 
 def _batch_norm_special(sess, func, args, kwargs):
     return _batch_norm(sess, func, normalize(func, args, kwargs))
+
+
+def _batch_norm_with_update(sess, func, args, kwargs):
+    """The newer batch norm entry point (GH#267): training mode, plus an
+    empty uint8 reserve that only cuDNN fills."""
+    inp, w, b, rm, rv, momentum, eps = normalize(func, args, kwargs)
+    out = _batch_norm(sess, func, (inp, w, b, rm, rv, True, momentum, eps))
+    return (*out, dispatch(sess, aten.new_empty.default, (inp, [0]), {"dtype": torch.uint8}))
 
 
 def _batch_norm_eval(sess, vals):
@@ -1729,6 +1845,10 @@ def _expand_bool_indices(sess, indices):
 def _masked_select(sess, func, args, kwargs):
     self_, mask = normalize(func, args, kwargs)
     shape = torch.broadcast_shapes(self_.shape, mask.shape)
+    if not shape:  # 0-dim: an index needs a dim to select from (GH#267)
+        self_ = dispatch(sess, aten.view.default, (self_, [1]), {})
+        mask = dispatch(sess, aten.view.default, (mask, [1]), {})
+        shape = (1,)
     s = dispatch(sess, aten.expand.default, (self_, list(shape)), {}) if tuple(self_.shape) != shape else self_
     m = dispatch(sess, aten.expand.default, (mask, list(shape)), {}) if tuple(mask.shape) != shape else mask
     return _index_tensor(sess, aten.index.Tensor, (s, [m]), {})
@@ -1762,6 +1882,7 @@ def _ctc_loss_backward_tensor(sess, func, args, kwargs):
 
 _SPECIALS = {
     **{name: _batch_norm_special for name in _BATCH_NORM},
+    "aten._batch_norm_with_update.default": _batch_norm_with_update,
     "aten._ctc_loss.Tensor": _ctc_loss_tensor,
     "aten._ctc_loss_backward.Tensor": _ctc_loss_backward_tensor,
     "aten._local_scalar_dense.default": _local_scalar,

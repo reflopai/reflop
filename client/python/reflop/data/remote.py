@@ -14,8 +14,7 @@ from ..trace import PB_TO_DTYPE
 
 class RemoteDataset:
     def __init__(self, name: str, device=None) -> None:
-        idx = device.index if isinstance(device, torch.device) and device.index is not None else 0
-        self.sess = _session.by_index(idx) if device is not None else _session.current()
+        self.sess = _session.current() if device is None else _session.of_device(device)
         lst = self.sess.conn.call(cpb.Envelope(list_datasets=dpb.ListDatasets()), timeout=60).dataset_list
         found = [d for d in lst.datasets if d.name == name]
         if not found:

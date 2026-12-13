@@ -125,10 +125,26 @@ _SYNC = ("reflop.capture: the step reads a tensor's value on the host partway th
          "chooses a branch and repeats (a mask check, a flag), reflop.gcapture checks it on the server instead.")
 
 
+def _unversioned(args) -> bool:
+    """A CPU argument made under torch.inference_mode() has no version
+    counter, which recording reads: such a call runs eagerly."""
+    from .tensor import RemoteTensor
+
+    return any(t.is_inference() and not isinstance(t, RemoteTensor) for t in _arg_tensors(args))
+
+
 def _sig(args):
+    """What a plan was recorded for: the arguments' structure, shapes, dtypes,
+    requires_grad and session, and the grad, inference and autocast modes it
+    ran under (GH#265). Module train()/eval() is not part of it."""
+    from .tensor import RemoteTensor
+
     leaves, spec = tree_flatten(args)
-    return (str(spec), *((tuple(a.shape), a.dtype, type(a).__name__) if isinstance(a, torch.Tensor)
-                         else ("py", repr(a)) for a in leaves))
+    return (str(spec), torch.is_grad_enabled(), torch.is_inference_mode_enabled(),
+            torch.is_autocast_enabled("reflop"), torch.get_autocast_dtype("reflop"),
+            *((tuple(a.shape), a.dtype, type(a).__name__, a.requires_grad,
+               id(a._rf_storage.session) if isinstance(a, RemoteTensor) else None) if isinstance(a, torch.Tensor)
+              else ("py", repr(a)) for a in leaves))
 
 
 def _bits(t: torch.Tensor) -> torch.Tensor:
@@ -525,6 +541,8 @@ class Captured:
         return out
 
     def _call(self, args):
+        if _unversioned(args):
+            return self.fn(*args)
         sig = _sig(args)
         if self.plan is not None and sig == self.sig and self._binds(args):
             if self.tune is not None:
@@ -801,7 +819,7 @@ class _Pending:
     """A reflop.gcapture replay sent, whose guards are not confirmed yet
     (Session.guarded): what it takes to run the call again."""
 
-    __slots__ = ("obj", "sess", "args", "out", "fut", "cpu", "grads", "result", "tls")
+    __slots__ = ("obj", "sess", "args", "out", "fut", "cpu", "grads", "result", "tls", "sig")
 
     def __init__(self, obj, sess, args, out, fut, cpu, grads) -> None:
         self.obj, self.sess, self.args, self.out, self.fut = obj, sess, args, out, fut
@@ -811,13 +829,24 @@ class _Pending:
         # The call's dispatch state: a failed guard can be noticed inside
         # __torch_dispatch__ (an upload, a factory op), below autograd, where
         # the rerun would otherwise record no backward graph.
+        # Inference mode and the autocast dtype are not dispatch keys; the
+        # rerun needs them too, and the plan entry the call was sent for.
         self.tls = (torch._C._dispatch_tls_local_include_set(), torch._C._dispatch_tls_local_exclude_set(),
-                    torch.is_grad_enabled())
+                    torch.is_grad_enabled(), torch.is_inference_mode_enabled(), torch.get_autocast_dtype("reflop"))
+        self.sig = obj.sig
 
     def redo(self, eager: bool) -> None:
-        inc, exc, grad = self.tls
-        with torch._C._ForceDispatchKeyGuard(inc, exc), torch.set_grad_enabled(grad):
-            self.obj._redo(self, eager)
+        inc, exc, grad, inference, dtype = self.tls
+        old = torch.get_autocast_dtype("reflop")
+        torch.set_autocast_dtype("reflop", dtype)
+        try:
+            # inference_mode(False) turns grad mode on: enter it first, so
+            # the call's dispatch sets and grad mode are the ones left.
+            with (torch.inference_mode(inference), torch._C._ForceDispatchKeyGuard(inc, exc),
+                  torch.set_grad_enabled(grad)):
+                self.obj._redo(self, eager)
+        finally:
+            torch.set_autocast_dtype("reflop", old)
 
     def lose(self, err: BaseException) -> None:
         """The call will not run again: the tensors it returned raise err."""
@@ -870,9 +899,11 @@ class GCaptured(Captured):
                     RuntimeWarning, stacklevel=4)
         return e
 
-    def _call(self, args, eager: bool = False):
+    def _call(self, args, eager: bool = False, sig=None):
+        if sig is None and _unversioned(args):
+            return self.fn(*args)
         saved = self.plan, self.out, self.sig
-        sig = self.sig = _sig(args)
+        sig = self.sig = _sig(args) if sig is None else sig
         e = self._entry(sig)
         try:
             if eager:
@@ -975,7 +1006,7 @@ class GCaptured(Captured):
                 prm = ref()
                 if prm is not None:
                     prm.grad = g
-        out = self._call(e.args, eager=eager)
+        out = self._call(e.args, eager=eager, sig=e.sig)
         e.sess.confirm_guards()
         e.result = out
         if not _patch(e.out, out):

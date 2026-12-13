@@ -95,21 +95,14 @@ def device(index: int = 0, *, server: str | None = None, kind: str = "auto", loc
     return dev
 
 
-def numerics(device: torch.device | int | None = None) -> dict:
+def numerics(device: torch.device | str | int | None = None) -> dict:
     """The numerics a reFLOP device's session runs with: tf32_matmul,
     tf32_cudnn, deterministic and cudnn_benchmark, as the server reports
     them. device: a reflop device or its index (default: the current one)."""
     from . import _numerics
     from .errors import ReflopError
 
-    if device is None:
-        sess = _session.current()
-    else:
-        i = device.index if isinstance(device, torch.device) else device
-        try:
-            sess = _session.by_index(operator.index(i or 0))
-        except KeyError:
-            raise ValueError(f"reFLOP device {i} is not open") from None
+    sess = _session.current() if device is None else _session.of_device(device)
     if sess.conn.numerics is None:
         raise ReflopError("the server did not report this session's numerics")
     return _numerics.as_dict(sess.conn.numerics)
