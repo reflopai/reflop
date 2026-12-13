@@ -50,6 +50,38 @@ def mask_count(mask):
     return mask.to(torch.bool).sum(dtype=torch.int64)
 
 
+def bincount_size(t, minlength=0):
+    """max(t) + 1, at least minlength: the length of aten.bincount's result,
+    which the client reads to record bincount_static (ADR-012). The values
+    were checked to be non-negative and below INT64_MAX (E2)."""
+    if t.numel() == 0:
+        return torch.tensor(minlength, dtype=torch.int64, device=t.device)
+    return (t.max().to(torch.int64) + 1).clamp_min(minlength)
+
+
+# PyTorch's CUDA bincount finds a value's bin as value * size / size in
+# int64, which overflows past this size and writes before the output.
+CUDA_BINCOUNT_MAX = 1 << 31
+
+
+def bincount_static(t, weights, size):
+    """aten.bincount with its length fixed in advance; every value is in
+    [0, size) (E2), so the result has exactly size elements. On the CPU,
+    weighted counts take scatter_add_, which was faster there than the
+    bincount kernel; elsewhere the kernel was faster or as fast. Above
+    CUDA_BINCOUNT_MAX, CUDA takes scatter_add_ too."""
+    if t.numel() == 0:
+        return torch.zeros(size, dtype=torch.int64, device=t.device)
+    cpu = t.device.type == "cpu"
+    if (weights is not None and cpu) or (not cpu and size > CUDA_BINCOUNT_MAX):
+        if weights is None:
+            w = torch.ones((), dtype=torch.int64, device=t.device).expand(t.numel())
+        else:
+            w = weights if weights.dtype == torch.float32 else weights.to(torch.float64)
+        return torch.zeros(size, dtype=w.dtype, device=t.device).scatter_add_(0, t.to(torch.int64), w)
+    return torch.bincount(t, weights, minlength=size)
+
+
 def randperm_seeded(n, seed, dtype=torch.int64, *, device=None):
     g = torch.Generator(device=device or "cpu")
     g.manual_seed(seed)
@@ -978,7 +1010,8 @@ IMPL = {
     "lstm_stack": lstm_stack, "lstm_stack_backward": lstm_stack_backward, "gru_stack": gru_stack,
     "gru_stack_backward": gru_stack_backward,
     "lstm_bidir": lstm_bidir, "lstm_bidir_backward": lstm_bidir_backward, "gru_bidir": gru_bidir,
-    "gru_bidir_backward": gru_bidir_backward, "guard": guard,
+    "gru_bidir_backward": gru_bidir_backward, "guard": guard, "bincount_size": bincount_size,
+    "bincount_static": bincount_static,
 }
 
 
@@ -1009,6 +1042,15 @@ def meta(name: str, pos, kw):
         return torch.empty_like(a[0], device="meta")
     if short in ("nonzero_count", "mask_count"):
         return torch.empty((), dtype=torch.int64, device="meta")
+    # Checked by validators.bincount_size_static and bincount_static first.
+    if short == "bincount_size":
+        return torch.empty((), dtype=torch.int64, device="meta")
+    if short == "bincount_static":
+        t, w, size = a
+        # aten.bincount: an empty input gives int64 counts even with weights.
+        dt = torch.int64 if w is None or t.numel() == 0 else \
+            torch.float32 if w.dtype == torch.float32 else torch.float64
+        return torch.empty((size,), dtype=dt, device="meta")
     if short == "randperm_seeded":
         n, _seed = a[0], a[1]
         dt = a[2] if len(a) > 2 else torch.int64

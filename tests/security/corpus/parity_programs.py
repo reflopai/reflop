@@ -291,6 +291,9 @@ PROGRAMS += [
     _bk(lambda x: (x.max(), x.min(), x.median(), x.nanmedian(), x.mean(), x.prod(), x.var(1, unbiased=False),
                    x.norm(2, dim=1)), (3, 4)),
     _fw(lambda x: ((x > 0).all(), (x > 0).any()), (3, 4)),
+    # sort.stable and histc (GH#240)
+    _fw(lambda x: (torch.sort(x, stable=True), torch.sort(x, dim=0, descending=True, stable=True),
+                   torch.histc(x, 10), torch.histc(x, 7, -1.0, 1.0)), (3, 4)),
     # foreach (optimizer building blocks)
     _foreach,
 ]
@@ -545,6 +548,9 @@ def DIRECT():
             Call("aten.view_as.default", [y, _g(2, 6, seed=1)]),
             Call("reflop.mask_count.default", [y]),
             Call("reflop.nonzero_count.default", [y]),
+            Call("reflop.bincount_size.default", [torch.tensor([1, 3, 3, 0]), 2]),
+            Call("reflop.bincount_static.default", [torch.tensor([1, 3, 3, 0]), None, 5]),
+            Call("reflop.bincount_static.default", [torch.tensor([1, 3, 3, 0], dtype=torch.uint8), _g(4), 4]),
             Call("reflop.guard.default", [y, y.clone()]),
             # mat2 column-major, as b.t() gives it; a CPU session has no fp8.
             Call("aten._scaled_mm.default", [_g(16, 32).to(torch.float8_e4m3fn),

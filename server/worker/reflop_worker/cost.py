@@ -545,9 +545,32 @@ def _fused_optim_workspace(node, ins, outs, device_type) -> int:
     return sum(_bytes(o) for o in outs[:len(node.args[0])])
 
 
+def _histc_workspace(node, ins, outs, device_type) -> int:
+    """execute._histc's float32 copy of a float16 or bfloat16 input and its
+    float32 result; on the CPU, PyTorch's linspace of bins + 1 edges and one
+    histogram per thread, summed at the end."""
+    x, bins = ins[0], outs[0].numel()
+    low = x.dtype in (torch.float16, torch.bfloat16)
+    n = (x.numel() + bins) * 4 if low else 0
+    if device_type == "cpu":
+        n += (torch.get_num_threads() * bins + bins + 1) * (4 if low else x.element_size())
+    return n
+
+
+def _bincount_workspace(node, ins, outs, device_type) -> int:
+    """natives.bincount_static: int64 copies of the values and float64
+    copies of weights in another dtype."""
+    t, w = ins[0], ins[1]
+    n = 0 if t.dtype == torch.int64 else t.numel() * 8
+    if isinstance(w, torch.Tensor) and w.dtype not in (torch.float32, torch.float64):
+        n += w.numel() * 8
+    return n
+
+
 # Bytes a kernel allocates for the call's duration besides its outputs,
 # where they are not bounded by the outputs' size.
 WORKSPACE = {"aten.affine_grid_generator.default": _affine_grid_workspace,
+             "aten.histc.default": _histc_workspace, "reflop.bincount_static.default": _bincount_workspace,
              **{f"reflop.fused_{o}.{ov}": _fused_optim_workspace for o in ("adam", "adamw", "sgd", "adagrad")
                 for ov in ("default", "tensor_lr")},
              "reflop.sdpa.default": _sdpa_workspace(False),
@@ -563,7 +586,8 @@ WORKSPACE = {"aten.affine_grid_generator.default": _affine_grid_workspace,
              "aten._pdist_backward.default": _pdist_backward_workspace,
              **{name: _linalg_workspace(kind) for name, kind in LINALG.items()}}
 # Ops whose WORKSPACE entry already counts the copies they make of their inputs.
-COPIES_IN_WORKSPACE = frozenset(WORKSPACE) - {"aten.affine_grid_generator.default", "aten._pdist_backward.default"} - set(LINALG)
+COPIES_IN_WORKSPACE = frozenset(WORKSPACE) - {"aten.affine_grid_generator.default", "aten._pdist_backward.default",
+                                              "aten.histc.default", "reflop.bincount_static.default"} - set(LINALG)
 
 
 def input_copy_bytes(ins) -> int:

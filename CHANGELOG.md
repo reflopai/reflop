@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- New ops (GH#240, ADR-135): `torch.sort(..., stable=True)`,
+  `torch.bincount` and `torch.histc` run on the server. `bincount` reads
+  its output length from the server first, one round trip, as `nonzero`
+  does. `histc` on float16 and bfloat16 counts in float32 and casts the
+  result back, so it can return counts that differ from PyTorch's CPU
+  kernel, which bins in the input dtype. The worker refuses a `histc`
+  range that is not finite, that rounds to an empty range in the input's
+  precision, or whose width times the bin count overflows, and more than
+  2^20 bins (2^40 for float64). Integer inputs to `histc` are refused.
+
 - The benchmarks were run again on 0.8.2 (RTX 5070): the README charts
   (training by model, Qwen2.5 LoRA, the latency projection),
   `benchmark/per-latency`, `benchmark/llm-lora`,

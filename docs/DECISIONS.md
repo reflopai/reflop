@@ -6686,3 +6686,77 @@ were within ±0.6 %, and on the captured CNN `release_overwritten` took
 small tensor is released after a long enough execute and kept after a
 shorter one, and kept while another handle, a view or any other reference
 holds it.
+
+## ADR-135: sort.stable, bincount and histc (GH#240)
+
+**Context.** `torch.sort(stable=True)`, `torch.bincount` and `torch.histc`
+fell back to the client CPU. `sort.stable` is a plain sort. The other two
+need more. `bincount`'s output length is the largest value plus one, which
+only the data knows. `histc` computes each element's bin from its value,
+and PyTorch's CPU kernel does that in the input dtype and clamps only the
+bin that equals `bins`. In float16 and bfloat16 the bin index rounds, and
+with enough bins (from 257 in bfloat16) it lands past the end: the kernel
+writes outside its histogram. A range that is too wide for
+the dtype overflows the width to infinity, and one that rounds to a single
+value makes the width zero; both give NaN or out-of-range bins, which C++
+casts to an int64 without a defined result. PyTorch's CUDA kernel refuses
+float16 and bfloat16. It widens a constant input's range by 1 in float32,
+which rounds back to the value past 2^24, and then bins with a zero width.
+
+**Decision.**
+
+- `aten.sort.stable` (602) is tier 0 with the sort cost.
+- `aten.bincount` (603) is `DDS` and `CLIENT`. The client sends two
+  natives. `reflop.bincount_size(t, minlength)` (605) returns
+  `max(t) + 1` clamped to at least `minlength`, after the E2 check that
+  every value lies in [0, INT64_MAX), and the client reads it, one round
+  trip as for `nonzero` (ADR-012). An empty input needs no read: the
+  length is `minlength`. `reflop.bincount_static(t, weights, size)` (606)
+  is `IDX` and `ALLOC`; E2 checks every value lies in [0, size) before it
+  runs. It is `torch.bincount` with `minlength=size`, except on the CPU
+  with weights, where `scatter_add_` is faster (4.0–8.6 ms against
+  5.3–11.2 at 10^7 values), and on CUDA past 2^31 bins. PyTorch's CUDA
+  kernel recomputes each bin as `value * size / size` in int64; past
+  about 3.04e9 bins that product overflows for values in range, and the
+  bin goes negative: an atomic add before the output. `scatter_add_`
+  indexes with the value itself. The values must be a 1-D integer tensor other
+  than bool; the output dtype follows PyTorch (int64 without weights, float32
+  for float32 weights, else float64; int64 for an empty input).
+- `aten.histc` (604) is `ALLOC` and `RESTRICTED`. Float16 and bfloat16
+  are binned in float32 and the counts cast back, on both devices. The
+  worker refuses integer and bool inputs, which CUDA would bin and CPU
+  refuses. For the arithmetic K the kernel uses (float32, or float64 for
+  float64 input), V4 refuses more than 2^20 bins (2^40 for float64), a
+  range that is not finite or not increasing in K, a width that is not a
+  normal number of K, and a width times bins above half of K's largest
+  value. Under those limits `(x - min) * bins / (max - min)` is less than
+  `bins + 1` for every x in the range, so the bin after the kernel's clamp
+  is in bounds (the proof is in `validators.py`). When `min == max`, E2
+  measures the data's range with `aminmax`, widens a constant input the
+  way the CPU kernel does (one ulp, or 1 if that is wider), and checks the
+  result the same way.
+
+**Alternatives.**
+
+- No size native: the client reads `max()` with an existing op and
+  sends `bincount_static`. The read then carries no check that the values
+  are non-negative, and an empty input needs its own path.
+- Keep `bincount` on the client CPU, as before.
+- Refuse more than 2^31 bins instead of the CUDA `scatter_add_` path:
+  simpler, but it refuses calls that run correctly another way.
+- histc on float16 and bfloat16 in the input dtype, refusing more than
+  256 or 2048 bins: matches PyTorch's CPU counts but keeps its rounding,
+  and CUDA refuses those dtypes anyway.
+- A clamp of the bin index inside our own histc kernel: a new kernel to
+  keep in step with both of PyTorch's, against limits on arguments only.
+
+**Consequences.** All three run on the server. `bincount` on a non-empty
+tensor costs a round trip. `histc` on float16 and bfloat16 can return
+counts that differ from PyTorch's CPU kernel at bin edges; they are the
+float32 counts. A `histc` call PyTorch runs with a range or a bin count past the
+limits is refused with a message that names the limit. The PyTorch bugs are
+tracked in an `external` issue. `test_histc_bincount.py` runs every refused case, the
+bfloat16 and float16 1024-bin case and a constant input past 2^24 on CPU
+and CUDA; a test lowers the CUDA threshold and checks the bincount kernel does
+not run past it; `test_bincount_e2e.py` checks the single read and the fallback
+on a server without the natives.

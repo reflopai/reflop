@@ -20,6 +20,8 @@ _TEXT = {
     "dataset_gather": "dataset_gather(Tensor dataset, Tensor indices) -> Tensor",
     "bounds_check": "bounds_check(Tensor index, int size, int? sentinel=None) -> Tensor",
     "nonzero_count": "nonzero_count(Tensor self) -> Tensor",
+    "bincount_size": "bincount_size(Tensor self, int minlength=0) -> Tensor",
+    "bincount_static": "bincount_static(Tensor self, Tensor? weights, int size) -> Tensor",
     "guard": "guard(Tensor self, Tensor expected) -> Tensor",
     "mask_count": "mask_count(Tensor mask) -> Tensor",
     "randperm_seeded": "randperm_seeded(int n, int seed, ScalarType dtype=long) -> Tensor",
@@ -110,8 +112,13 @@ def _meta_impl(name):
             return ds.new_empty((idx.shape[0], *ds.shape[1:]))
         if name in ("bounds_check", "guard"):
             return torch.empty_like(a[0])
-        if name in ("nonzero_count", "mask_count"):
+        if name in ("nonzero_count", "mask_count", "bincount_size"):
             return a[0].new_empty((), dtype=torch.int64)
+        if name == "bincount_static":
+            t, w, size = a
+            dt = torch.int64 if w is None or t.numel() == 0 else \
+                torch.float32 if w.dtype == torch.float32 else torch.float64
+            return t.new_empty((size,), dtype=dt)
         if name == "randperm_seeded":
             dt = a[2] if len(a) > 2 else k.get("dtype", torch.int64)
             return torch.empty((a[0],), dtype=dt, device="meta")
@@ -164,6 +171,15 @@ def _cpu_impl(name):
             return torch.count_nonzero(a[0]).to(torch.int64)
         if name == "mask_count":
             return a[0].to(torch.bool).sum(dtype=torch.int64)
+        if name == "bincount_size":
+            t, minlength = a[0], (a[1] if len(a) > 1 else k.get("minlength", 0))
+            return torch.tensor(max(int(t.max()) + 1 if t.numel() else 0, minlength), dtype=torch.int64)
+        if name == "bincount_static":
+            t, w, size = a
+            out = torch.bincount(t, w, minlength=size)
+            if out.shape[0] != size:
+                raise IndexError("bincount value out of bounds")
+            return out
         if name == "randperm_seeded":
             g = torch.Generator().manual_seed(a[1])
             return torch.randperm(a[0], generator=g, dtype=a[2] if len(a) > 2 else torch.int64)

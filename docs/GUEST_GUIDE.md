@@ -161,6 +161,7 @@ as one graph when a value has to leave the server:
 | `reflop.step_boundary()` | runs the pending work, fetches nothing |
 | `reflop.fetch_async(t)` | runs the pending work, starts fetching `t`, returns at once |
 | `torch.nonzero`, boolean-mask indexing | counts on the server first, then continues (two round trips) |
+| `torch.bincount` on a non-empty tensor | finds the output length on the server first, then continues (two round trips) |
 | every 20,000 recorded operations | runs the pending work |
 
 Execution is asynchronous: your loop keeps recording step N+1 while the server

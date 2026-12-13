@@ -15,6 +15,7 @@ caching a graph's validation never skips them (rule R7).
 from __future__ import annotations
 
 import math
+import struct
 
 import torch
 
@@ -923,6 +924,111 @@ def guard_runtime(node, a):
                           node.index, node.op.id)
 
 
+BINCOUNT_DTYPES = {torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64}
+INT64_MAX = 2**63 - 1
+
+
+def _bincount_input(node, x):
+    if not _is_t(x) or x.dim() != 1:
+        raise _bad(node, "self must be a 1-D tensor")
+    if x.dtype not in BINCOUNT_DTYPES:
+        raise _bad(node, f"self must be an integer tensor, got {x.dtype}")
+
+
+def bincount_size_static(node, a):
+    _bincount_input(node, a["self"])
+    if a["minlength"] < 0:
+        raise _bad(node, "minlength must be non-negative")
+
+
+def bincount_size_runtime(node, a):
+    # PyTorch's CPU kernel refuses a maximum of INT64_MAX (max + 1 overflows).
+    bounds(node, a["self"], 0, INT64_MAX, what="value")
+
+
+def bincount_static(node, a):
+    x, w, size = a["self"], a["weights"], a["size"]
+    _bincount_input(node, x)
+    if size < 0:
+        raise _bad(node, "size must be non-negative")
+    if w is not None:
+        if not _is_t(w) or w.dim() != 1 or w.shape[0] != x.shape[0]:
+            raise _bad(node, "weights must be a 1-D tensor as long as self")
+        if w.is_complex():
+            raise _bad(node, "weights must be real")
+
+
+def bincount_runtime(node, a):
+    bounds(node, a["self"], 0, a["size"], what="value")
+
+
+# histc bins an element x with L <= x <= R as (x - L) * bins / (R - L) in
+# the input's dtype (on CUDA its accumulate type) and clamps only bin ==
+# bins. The worker runs float16 and bfloat16 in float32 (execute._histc), so
+# K below is float32 or float64. With L = K(min), R = K(max) and D = K(R - L)
+# normal and D * bins finite, every rounding is monotonic and relative, so
+# the quotient is at most K(bins * (1 + u)) <= bins + ulp(bins) < bins + 1
+# while bins < 2**23 (float32) or 2**52 (float64): no element lands past the
+# last bin (GH#240). PyTorch checks none of this; float16 and bfloat16 bins
+# above 256 wrote past the histogram on the CPU.
+HISTC_DTYPES = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+HISTC_MAX_BINS = {torch.float32: 1 << 20, torch.float64: 1 << 40}
+_F32 = torch.finfo(torch.float32)
+_F64 = torch.finfo(torch.float64)
+
+
+def histc_kind(dtype):
+    return torch.float64 if dtype == torch.float64 else torch.float32
+
+
+def _fl32(x: float) -> float:
+    try:
+        return struct.unpack("f", struct.pack("f", x))[0]
+    except OverflowError:
+        return math.copysign(math.inf, x)
+
+
+def histc_range(lo, hi, bins: int, kind) -> str | None:
+    """Why histc over [lo, hi] with bins bins, computed in kind, could
+    place an element outside the histogram, or None when it cannot."""
+    cap = HISTC_MAX_BINS[kind]
+    if not 1 <= bins <= cap:
+        return f"bins must be in [1, {cap}], got {bins}"
+    for v in (lo, hi):
+        if isinstance(v, complex) or not isinstance(v, (int, float)):
+            return f"min and max must be real numbers, got {type(v).__name__}"
+    try:
+        lo, hi = float(lo), float(hi)
+    except OverflowError:
+        return "the range is not finite"
+    f, fi = (_fl32, _F32) if kind == torch.float32 else (float, _F64)
+    left, right = f(lo), f(hi)
+    if not (math.isfinite(left) and math.isfinite(right)):
+        return f"the range [{lo}, {hi}] is not finite in {kind}"
+    if not left < right:
+        return f"max must be larger than min in {kind}, got [{lo}, {hi}]"
+    # In double, the difference of two float32 values rounds to the float32 result.
+    width = f(right - left)
+    if not (math.isfinite(width) and width >= fi.smallest_normal and width * bins <= fi.max / 2):
+        return f"the range [{lo}, {hi}] with {bins} bins cannot be binned exactly in {kind}"
+    return None
+
+
+def histc_static(node, a):
+    x = a["self"]
+    if not _is_t(x) or x.dtype not in HISTC_DTYPES:
+        raise _bad(node, f"self must be a float16, bfloat16, float32 or float64 tensor, got "
+                         f"{getattr(x, 'dtype', type(x).__name__)}")
+    kind = histc_kind(x.dtype)
+    lo, hi, bins = a["min"], a["max"], a["bins"]
+    if isinstance(lo, (int, float)) and isinstance(hi, (int, float)) and lo == hi:
+        # The range comes from the data, at E2 (execute._histc_range).
+        lo, hi = 0.0, 1.0
+    why = histc_range(lo, hi, bins, kind)
+    if why is not None:
+        raise _bad(node, why)
+
+
 STATIC = {
     "dim_index": dim_index_static, "advanced_index": advanced_index_static, "embedding": embedding_static,
     "embedding_backward": embedding_backward_static, "embedding_bag": embedding_bag_static,
@@ -934,7 +1040,8 @@ STATIC = {
     "ctc": ctc_static, "foreach_lengths": foreach_lengths_static,
     "fused_optim": fused_optim_static, "dataset_gather": dataset_gather_static, "alloc": alloc_static,
     "sdpa": sdpa_static, "rnn_sequence": rnn_sequence_static, "rnn_stack": rnn_stack_static,
-    "rnn_bidir": rnn_bidir_static, "guard": guard_static,
+    "rnn_bidir": rnn_bidir_static, "guard": guard_static, "bincount_size": bincount_size_static,
+    "bincount": bincount_static, "histc": histc_static,
 }
 
 RUNTIME = {
@@ -947,6 +1054,7 @@ RUNTIME = {
     "multinomial": multinomial_runtime, "as_strided": as_strided_runtime, "ctc": ctc_runtime,
     "dataset_gather": dataset_gather_runtime, "bounds_check": bounds_check_runtime, "bce": bce_runtime,
     "probability": probability_runtime, "normal_std": normal_std_runtime, "guard": guard_runtime,
+    "bincount_size": bincount_size_runtime, "bincount": bincount_runtime,
 }
 
 # Every validator named in the opset must exist: checked below at import, and

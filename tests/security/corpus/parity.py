@@ -461,6 +461,9 @@ STRICT = {
     # lr with item(), its CUDA kernels one float32 without a size check.
     "reflop.fused_adam.tensor_lr", "reflop.fused_adamw.tensor_lr", "reflop.fused_sgd.tensor_lr",
     "reflop.fused_adagrad.tensor_lr",
+    # GH#240: every value must lie in [0, size); bincount itself would
+    # return a longer result than V4 inferred.
+    "reflop.bincount_size.default", "reflop.bincount_static.default",
     # ADR-070: one shape family for every kernel the worker may pick; the
     # math path would broadcast batch dims.
     "reflop.sdpa.default", "reflop.sdpa_backward.default",

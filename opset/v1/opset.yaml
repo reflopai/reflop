@@ -15298,3 +15298,135 @@ ops:
   impl: reflop
   cost: elementwise
   since: 1
+- id: 602
+  name: aten.sort.stable
+  tier: 0
+  category: sort
+  cost: sort
+  devices:
+  - cuda
+  - cpu
+  schema:
+    args:
+    - name: self
+      type: Tensor
+    - name: stable
+      type: bool?
+      kwarg_only: true
+    - name: dim
+      type: int
+      kwarg_only: true
+      default: -1
+    - name: descending
+      type: bool
+      kwarg_only: true
+      default: false
+    returns:
+    - type: Tensor
+    - type: Tensor
+    text: aten::sort.stable(Tensor self, *, bool? stable, int dim=-1, bool descending=False) -> (Tensor values, Tensor
+      indices)
+  since: 1
+- id: 603
+  name: aten.bincount.default
+  tier: 1
+  category: index
+  flags:
+  - DDS
+  - CLIENT
+  client_rewrite: reflop.bincount_size + reflop.bincount_static
+  devices:
+  - cuda
+  - cpu
+  schema:
+    args:
+    - name: self
+      type: Tensor
+    - name: weights
+      type: Tensor?
+      default: null
+    - name: minlength
+      type: SymInt
+      default: 0
+    returns:
+    - type: Tensor
+    text: aten::bincount(Tensor self, Tensor? weights=None, SymInt minlength=0) -> Tensor
+  cost: elementwise
+  since: 1
+- id: 604
+  name: aten.histc.default
+  tier: 1
+  category: reduction
+  flags:
+  - ALLOC
+  - RESTRICTED
+  validator: histc
+  devices:
+  - cuda
+  - cpu
+  schema:
+    args:
+    - name: self
+      type: Tensor
+    - name: bins
+      type: int
+      default: 100
+    - name: min
+      type: Scalar
+      default: 0
+    - name: max
+      type: Scalar
+      default: 0
+    returns:
+    - type: Tensor
+    text: aten::histc(Tensor self, int bins=100, Scalar min=0, Scalar max=0) -> Tensor
+  cost: elementwise
+  since: 1
+- id: 605
+  name: reflop.bincount_size.default
+  tier: 1
+  category: native
+  flags:
+  - RESTRICTED
+  validator: bincount_size
+  devices:
+  - cuda
+  - cpu
+  schema:
+    args:
+    - name: self
+      type: Tensor
+    - name: minlength
+      type: int
+      default: 0
+    returns:
+    - type: Tensor
+    text: reflop::bincount_size(Tensor self, int minlength=0) -> Tensor
+  impl: reflop
+  cost: elementwise
+  since: 1
+- id: 606
+  name: reflop.bincount_static.default
+  tier: 1
+  category: native
+  flags:
+  - IDX
+  - ALLOC
+  validator: bincount
+  devices:
+  - cuda
+  - cpu
+  schema:
+    args:
+    - name: self
+      type: Tensor
+    - name: weights
+      type: Tensor?
+    - name: size
+      type: int
+    returns:
+    - type: Tensor
+    text: reflop::bincount_static(Tensor self, Tensor? weights, int size) -> Tensor
+  impl: reflop
+  cost: elementwise
+  since: 1
