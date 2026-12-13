@@ -18,10 +18,11 @@ import (
 
 	"github.com/reflopai/reflop/server/reflopd/internal/gpu"
 	"github.com/reflopai/reflop/server/reflopd/internal/paths"
+	"github.com/reflopai/reflop/server/reflopd/internal/server"
 )
 
 const (
-	systemUser = "reflop"
+	systemUser = server.SystemUser
 	systemBin  = "/usr/local/lib/reflop/reflopd"
 	systemUnit = "/etc/systemd/system/reflopd.service"
 )

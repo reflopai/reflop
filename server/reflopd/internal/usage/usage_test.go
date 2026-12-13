@@ -316,3 +316,104 @@ func mustJSON(t *testing.T, v any) []byte {
 	}
 	return b
 }
+
+// A ledger cut short by a crash is moved aside and rebuilt from the audit
+// log instead of stopping the daemon (GH#273).
+func TestOpenRecoversAnUnreadableLedger(t *testing.T) {
+	dir := t.TempDir()
+	audit := filepath.Join(dir, "audit")
+	writeLog(t, audit, time.Now().UTC().Add(-time.Hour).Truncate(time.Second))
+	path := filepath.Join(dir, "usage.json")
+	kept := map[string]string{}
+	for _, b := range []string{"", `{"version": 2, "identi`} {
+		if err := os.WriteFile(path, []byte(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		l, err := Open(path, audit, members(alice, bob))
+		if err != nil {
+			t.Fatalf("%q: %v", b, err)
+		}
+		if l.Recovered == "" {
+			t.Fatalf("%q: Recovered not set", b)
+		}
+		if got, _ := os.ReadFile(l.Recovered); string(got) != b {
+			t.Fatalf("%q: the unreadable ledger was not kept aside (%q)", b, got)
+		}
+		kept[l.Recovered] = b
+		if len(l.Snapshot().Identities) == 0 {
+			t.Fatalf("%q: usage not rebuilt from the audit log", b)
+		}
+		if err := l.Save(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(path, audit, members(alice, bob)); err != nil {
+			t.Fatalf("%q: the rebuilt ledger does not open: %v", b, err)
+		}
+	}
+	// Two recoveries in one second keep both copies.
+	for aside, b := range kept {
+		if got, err := os.ReadFile(aside); err != nil || string(got) != b {
+			t.Fatalf("copy %s lost: %q, %v", aside, got, err)
+		}
+	}
+	if len(kept) != 2 {
+		t.Fatalf("two recoveries share one copy: %v", kept)
+	}
+	// A newer ledger is not unreadable, even when its schema does not
+	// decode here: it still stops the daemon and stays where it is.
+	for _, b := range []string{`{"version": 99}`, `{"version": 99, "identities": []}`} {
+		os.WriteFile(path, []byte(b), 0o600)
+		if _, err := Open(path, audit, members(alice)); err == nil || errors.Is(err, errUnreadable) {
+			t.Fatalf("%s: a newer ledger version was not refused: %v", b, err)
+		}
+		if got, _ := os.ReadFile(path); string(got) != b {
+			t.Fatalf("%s: a newer ledger was moved", b)
+		}
+	}
+}
+
+// A rebuild from an audit log read only in part is refused, and the
+// unreadable ledger stays in place for the next start.
+func TestOpenRefusesAPartialAuditRebuild(t *testing.T) {
+	dir := t.TempDir()
+	audit := filepath.Join(dir, "audit")
+	writeLog(t, audit, time.Now().UTC().Add(-time.Hour).Truncate(time.Second))
+	long := make([]byte, 5<<20)
+	for i := range long {
+		long[i] = 'x'
+	}
+	if err := os.WriteFile(filepath.Join(audit, "2000-01-01.jsonl"), long, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "usage.json")
+	if _, err := Open(path, audit, members(alice)); err == nil {
+		t.Fatal("a ledger was built from part of the audit log")
+	}
+	os.WriteFile(path, []byte("{"), 0o600)
+	if _, err := Open(path, audit, members(alice)); err == nil {
+		t.Fatal("an unreadable ledger was replaced from part of the audit log")
+	}
+	if got, _ := os.ReadFile(path); string(got) != "{" {
+		t.Fatalf("the unreadable ledger was moved: %q", got)
+	}
+}
+
+func TestPruneRecovered(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "usage.json")
+	old := path + ".unreadable-" + time.Now().UTC().AddDate(0, 0, -40).Format("20060102T150405Z")
+	recent := path + ".unreadable-" + time.Now().UTC().AddDate(0, 0, -1).Format("20060102T150405Z") + "-1"
+	for _, f := range []string{path, old, old + "-1", recent} {
+		os.WriteFile(f, nil, 0o600)
+	}
+	PruneRecovered(path, 0)
+	if _, err := os.Stat(old); err != nil {
+		t.Fatal("retention 0 removed a copy")
+	}
+	PruneRecovered(path, 30)
+	for f, want := range map[string]bool{path: true, old: false, old + "-1": false, recent: true} {
+		if _, err := os.Stat(f); (err == nil) != want {
+			t.Errorf("%s: exists %v, want %v", filepath.Base(f), err == nil, want)
+		}
+	}
+}

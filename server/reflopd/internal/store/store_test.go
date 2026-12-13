@@ -100,7 +100,11 @@ func TestManifestCorpus(t *testing.T) {
 		"bad sha":             manifest(t, ManifestShard{File: good.File, SHA256: "xyz", SizeBytes: 100, NumSamples: 2}),
 		"unknown field":       []byte(`{"format_version":1,"num_samples":0,"tensors":[],"shards":[],"evil":1}`),
 		"bad tensor name":     []byte(`{"format_version":1,"num_samples":1,"tensors":[{"name":"../x","dtype":"uint8","shape":[1]}],"shards":[{"file":"shard-00000.safetensors","sha256":"` + good.SHA256 + `","size_bytes":100,"num_samples":1}]}`),
-		"count mismatch":      []byte(`{"format_version":1,"num_samples":5,"tensors":[{"name":"x","dtype":"uint8","shape":[5]}],"shards":[{"file":"shard-00000.safetensors","sha256":"` + good.SHA256 + `","size_bytes":100,"num_samples":1}]}`),
+		// The shard counts wrap a uint64 sum to num_samples (GH#274).
+		"count overflow": []byte(`{"format_version":1,"num_samples":1,"tensors":[{"name":"x","dtype":"uint8","shape":[1]}],"shards":[` +
+			`{"file":"shard-00000.safetensors","sha256":"` + good.SHA256 + `","size_bytes":100,"num_samples":18446744073709551615},` +
+			`{"file":"shard-00001.safetensors","sha256":"` + good.SHA256 + `","size_bytes":100,"num_samples":2}]}`),
+		"count mismatch": []byte(`{"format_version":1,"num_samples":5,"tensors":[{"name":"x","dtype":"uint8","shape":[5]}],"shards":[{"file":"shard-00000.safetensors","sha256":"` + good.SHA256 + `","size_bytes":100,"num_samples":1}]}`),
 	}
 	for name, m := range bad {
 		if _, err := ParseManifest(m, 1<<40); err == nil {

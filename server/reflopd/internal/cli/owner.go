@@ -34,8 +34,19 @@ import (
 	"github.com/reflopai/reflop/server/reflopd/internal/sshpipe"
 )
 
-func makeInvite(l paths.Layout, name string, ttl time.Duration, listen []string, target server.GPUView) (string, error) {
+// makeInvite creates a one-time invite. explicit are the addresses the Owner
+// passed with --address; otherwise reflopd.toml's advertise, else listen
+// (or where the running daemon listens) say where Guests dial.
+func makeInvite(l paths.Layout, name string, ttl time.Duration, explicit, listen []string, target server.GPUView) (string, error) {
 	if err := l.Ensure(); err != nil {
+		return "", err
+	}
+	cfg, err := config.Load(l.ConfigFile(), settingsPath(l))
+	if err != nil {
+		return "", err
+	}
+	addrs, err := inviteAddresses(cfg, explicit, listen)
+	if err != nil {
 		return "", err
 	}
 	ids, err := auth.Open(l.Identities())
@@ -50,18 +61,6 @@ func makeInvite(l paths.Layout, name string, ttl time.Duration, listen []string,
 	if err != nil {
 		return "", err
 	}
-	cfg, _ := config.Load(l.ConfigFile(), filepath.Join(l.State, "settings.json"))
-	addrs := cfg.Advertise
-	if len(addrs) == 0 && len(listen) == 0 {
-		// Prefer what the running daemon actually listens on.
-		var st server.StatusView
-		if control("status", nil, &st) == nil && len(st.Listen) > 0 {
-			listen = st.Listen
-		}
-	}
-	if len(addrs) == 0 {
-		addrs = advertised(listen, cfg.Listen)
-	}
 	idb, _ := hex.DecodeString(inv.ID)
 	code, err := auth.EncodeInvite(&pb.InviteCode{Version: 1, Transport: pb.TransportKind_TRANSPORT_TLS, Addresses: addrs,
 		ServerKeyFingerprint: key.Fingerprint[:], InviteId: idb, Secret: inv.Secret, ExpiresUnix: inv.Expires.Unix(),
@@ -71,6 +70,48 @@ func makeInvite(l paths.Layout, name string, ttl time.Duration, listen []string,
 	}
 	audit.Open(l.Audit(), 0)
 	return code, nil
+}
+
+// inviteAddresses are the addresses an invite carries, checked before the
+// invite is created so a bad address does not use one up.
+func inviteAddresses(cfg config.Config, explicit, listen []string) ([]string, error) {
+	var addrs []string
+	switch {
+	case len(explicit) > 0:
+		for _, a := range explicit {
+			if !hostPort(a) {
+				return nil, exitWith(ExitUsage, fmt.Errorf("--address %q: want host:port, e.g. gpu.example:7460", a))
+			}
+		}
+		addrs = advertised(explicit, nil)
+	case len(cfg.Advertise) > 0:
+		for _, a := range cfg.Advertise {
+			if !hostPort(a) {
+				return nil, fmt.Errorf("reflopd.toml advertise %q: want host:port, e.g. gpu.example:7460", a)
+			}
+		}
+		addrs = cfg.Advertise
+	default:
+		if len(listen) == 0 {
+			// Prefer what the running daemon actually listens on.
+			var st server.StatusView
+			if control("status", nil, &st) == nil && len(st.Listen) > 0 {
+				listen = st.Listen
+			}
+		}
+		addrs = advertised(listen, cfg.Listen)
+	}
+	if len(addrs) == 0 {
+		return nil, errors.New("no address for Guests to dial: pass --address host:port, or set advertise in reflopd.toml")
+	}
+	return addrs, nil
+}
+
+// hostPort reports whether a is host:port with a non-empty port
+// (net.SplitHostPort accepts "host:").
+func hostPort(a string) bool {
+	_, port, err := net.SplitHostPort(a)
+	return err == nil && port != ""
 }
 
 // advertised turns listen addresses into addresses Guests can dial; a
@@ -148,7 +189,7 @@ and the Guest's ssh trusts only those. If the Guest reaches sshd somewhere else
 			}
 			switch via {
 			case "", "tls":
-				code, err := makeInvite(l, name, expires, addresses, target)
+				code, err := makeInvite(l, name, expires, addresses, nil, target)
 				if err != nil {
 					return err
 				}
@@ -165,7 +206,7 @@ and the Guest's ssh trusts only those. If the Guest reaches sshd somewhere else
 	cmd.Flags().StringVar(&name, "name", "", "identity name for the Guest (a-z 0-9 _ -)")
 	cmd.Flags().StringVar(&selector, "gpu", "", "physical GPU index or UUID (required if sharing multiple GPUs)")
 	cmd.Flags().DurationVar(&expires, "expires", 24*time.Hour, "invite lifetime")
-	cmd.Flags().StringSliceVar(&addresses, "address", nil, "address(es) Guests should dial (default: where reflopd listens)")
+	cmd.Flags().StringSliceVar(&addresses, "address", nil, "address(es) Guests should dial, as host:port (default: advertise in reflopd.toml, else where reflopd listens)")
 	cmd.Flags().StringVar(&via, "via", "tls", "transport: tls (daemon) or ssh (forced-command pipe)")
 	cmd.Flags().StringVar(&key, "key", "", "ssh: the Guest's public key (from `reflop key --ssh`)")
 	cmd.Flags().StringVar(&sshTarget, "ssh-target", "", "ssh: user@host[:port] the Guest should connect to")
@@ -654,16 +695,26 @@ remove a quota.`,
 			if err != nil {
 				return err
 			}
+			file, err := config.LoadFile(l.ConfigFile())
+			if err != nil {
+				return err
+			}
 			var cur config.Quota
 			err = config.UpdateSettings(settingsPath(l), func(s *config.Settings) error {
 				if s.Quotas == nil {
 					s.Quotas = map[string]config.Quota{}
 				}
-				cur = s.Quotas[name]
+				// Start from the quota in force: settings.json's entry
+				// replaces reflopd.toml's whole entry for the name.
+				var stored bool
+				if cur, stored = s.Quotas[name]; !stored {
+					cur = file.Quotas[name]
+				}
 				if err := applyQuotaFlags(cmd, &cur, devMem, storage, bw, sessions, wallMS, flops); err != nil {
 					return err
 				}
-				if cur.IsZero() {
+				// An empty entry still overrides one in reflopd.toml.
+				if _, inFile := file.Quotas[name]; cur.IsZero() && !inFile {
 					delete(s.Quotas, name)
 				} else {
 					s.Quotas[name] = cur
@@ -715,6 +766,12 @@ remove a quota.`,
 			}
 			notifyReload()
 			fmt.Fprintf(cmd.OutOrStdout(), "cleared quotas for %q\n", shown(name))
+			if file, err := config.LoadFile(l.ConfigFile()); err == nil {
+				if q, ok := file.Quotas[name]; ok && !q.IsZero() {
+					fmt.Fprintf(cmd.OutOrStdout(), "%s still sets %s for %q; remove it from that file too\n",
+						l.ConfigFile(), describeQuota(q), shown(name))
+				}
+			}
 			return nil
 		},
 	}
@@ -860,18 +917,27 @@ func railsCmd() *cobra.Command {
   reflopd rails set --ram 8GiB
 
 The rails cannot be turned off: the minimums are 1% and 1GiB of disk, 512MiB
-of RAM and 64 pids. Going below the defaults needs --force.`,
+of RAM and 64 pids. Only the rails you pass change; the rest keep their
+values, including ones set in reflopd.toml. Lowering one below its default
+needs --force.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			l, err := layout()
 			if err != nil {
 				return err
 			}
+			file, err := config.LoadFile(l.ConfigFile())
+			if err != nil {
+				return err
+			}
 			err = config.UpdateSettings(settingsPath(l), func(s *config.Settings) error {
-				r := config.DefaultRails()
+				// Start from the rails in force, so a rail set in
+				// reflopd.toml is kept.
+				r := file.Rails
 				if s.Rails != nil {
 					r = *s.Rails
 				}
+				was := r
 				f := cmd.Flags()
 				if f.Changed("disk-percent") {
 					r.DiskFreeFloorPercent = pct
@@ -898,7 +964,10 @@ of RAM and 64 pids. Going below the defaults needs --force.`,
 				if err := c.Validate(); err != nil {
 					return exitWith(ExitUsage, err)
 				}
-				if low := r.BelowDefaults(); len(low) > 0 && !force {
+				// Only a value this command lowers below a default needs
+				// --force; one already below was confirmed when it was set.
+				low := r.LoweredBelowDefaults(was)
+				if len(low) > 0 && !force {
 					return exitWith(ExitUsage, fmt.Errorf("below the defaults (%s); pass --force to confirm", strings.Join(low, ", ")))
 				}
 				s.Rails = &r

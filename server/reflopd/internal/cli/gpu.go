@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -29,6 +30,7 @@ func gpuCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			defer warnStaleDevices(cmd.ErrOrStderr(), gpus)
 			if len(gpus) == 0 {
 				fmt.Fprintln(cmd.OutOrStdout(), "no NVIDIA GPUs detected")
 				return nil
@@ -42,6 +44,25 @@ func gpuCmd() *cobra.Command {
 		},
 	})
 	return cmd
+}
+
+// warnStaleDevices names [devices] cuda indexes that match no GPU: reflopd
+// refuses to start with one (GH#281).
+func warnStaleDevices(w io.Writer, gpus []server.GPUView) {
+	l, err := layout()
+	if err != nil {
+		return
+	}
+	cfg, err := config.Load(l.ConfigFile(), settingsPath(l))
+	if err != nil {
+		return
+	}
+	for _, i := range cfg.Devices.CUDA {
+		if !slices.ContainsFunc(gpus, func(g server.GPUView) bool { return g.Index == i }) {
+			fmt.Fprintf(w, "warning: [devices] cuda in %s lists %d, which no GPU has; reflopd does not start until it is fixed\n",
+				l.ConfigFile(), i)
+		}
+	}
 }
 
 func ownerGPUs() ([]server.GPUView, error) {
@@ -66,13 +87,17 @@ func ownerGPUs() ([]server.GPUView, error) {
 		return nil, err
 	}
 	info := gpu.Detect()
-	selected, err := gpu.Select(info, nil, cfg.Devices.CUDA)
-	if err != nil {
-		return nil, err
-	}
 	wanted := make(map[int]bool)
-	for _, g := range selected.GPUs {
-		wanted[g.Index] = true
+	if selected, err := gpu.Select(info, nil, cfg.Devices.CUDA); err == nil {
+		for _, g := range selected.GPUs {
+			wanted[g.Index] = true
+		}
+	} else {
+		// A stale [devices] cuda index stops serve; the GPUs that do
+		// exist are still listed, so the Owner can fix the index.
+		for _, i := range cfg.Devices.CUDA {
+			wanted[i] = true
+		}
 	}
 	var out []server.GPUView
 	for _, g := range info.GPUs {

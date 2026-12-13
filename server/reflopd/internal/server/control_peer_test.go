@@ -70,3 +70,36 @@ func TestClientsRefuseADaemonOfAnotherUser(t *testing.T) {
 		t.Fatalf("bridgeStdio talked to another user's daemon (err %v)", err)
 	}
 }
+
+// sudo reflopd --system update runs as root and waits for the service, which
+// runs as the reflop account, to report the new version. Root accepts that
+// account on the Level 1 layout only.
+func TestRootAcceptsTheSystemServiceAccount(t *testing.T) {
+	dir, err := os.MkdirTemp("", "rf-peer-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	fakeDaemon(t, paths.Layout{Run: dir})
+
+	svc := os.Geteuid() + 1
+	origPeer, origRoot, origSvc := daemonPeerUID, clientIsRoot, systemDaemonUID
+	t.Cleanup(func() { daemonPeerUID, clientIsRoot, systemDaemonUID = origPeer, origRoot, origSvc })
+	daemonPeerUID = func(*net.UnixConn) (int, bool) { return svc, true }
+	systemDaemonUID = func() (int, bool) { return svc, true }
+
+	for _, c := range []struct {
+		root, system, ok bool
+	}{{true, true, true}, {true, false, false}, {false, true, false}} {
+		clientIsRoot = func() bool { return c.root }
+		_, err := ControlClient(paths.Layout{Run: dir, System: c.system}, ControlRequest{Cmd: "status"}, 2*time.Second)
+		if (err == nil) != c.ok {
+			t.Errorf("root %v, system %v: %v", c.root, c.system, err)
+		}
+	}
+	clientIsRoot = func() bool { return true }
+	systemDaemonUID = func() (int, bool) { return svc + 1, true }
+	if _, err := ControlClient(paths.Layout{Run: dir, System: true}, ControlRequest{Cmd: "status"}, 2*time.Second); err == nil {
+		t.Error("root accepted a daemon that is not the service account")
+	}
+}

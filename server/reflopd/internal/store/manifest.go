@@ -113,6 +113,9 @@ func ParseManifest(b []byte, maxNumel uint64) (*Manifest, error) {
 		if s.SizeBytes <= 8 || s.SizeBytes > 1<<40 {
 			return nil, fmt.Errorf("manifest: shard %d: bad size", i)
 		}
+		if s.NumSamples > m.NumSamples-total {
+			return nil, errors.New("manifest: shard num_samples add up to more than num_samples")
+		}
 		total += s.NumSamples
 	}
 	if total != m.NumSamples {

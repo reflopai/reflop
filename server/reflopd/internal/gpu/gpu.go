@@ -68,14 +68,21 @@ func Find(devices []GPU, selector string) (GPU, error) {
 	return GPU{}, fmt.Errorf("no GPU matches %q (see `reflopd gpu list`)", selector)
 }
 
-// Select applies the startup flags, or the configured physical indexes.
+// Select applies the startup flags, or the configured physical indexes. A
+// configured index that matches no GPU is an error, as a bad flag is:
+// ignoring it would serve fewer GPUs, or only the CPU.
 func Select(info Info, selectors []string, configured []int) (Info, error) {
 	if len(selectors) == 0 && len(configured) == 0 {
 		return info, nil
 	}
 	want := make(map[int]bool)
-	for _, index := range configured {
-		want[index] = true
+	if len(selectors) == 0 {
+		for _, index := range configured {
+			if _, err := Find(info.GPUs, strconv.Itoa(index)); err != nil {
+				return Info{}, fmt.Errorf("[devices] cuda: no GPU has index %d (see `reflopd gpu list`)", index)
+			}
+			want[index] = true
+		}
 	}
 	if len(selectors) != 0 {
 		clear(want)

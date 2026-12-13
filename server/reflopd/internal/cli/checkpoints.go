@@ -43,14 +43,11 @@ func checkpointsCmd() *cobra.Command {
 				return err
 			}
 			if len(args) == 0 {
-				s, err := config.LoadSettings(settingsPath(l))
+				cfg, err := config.Load(l.ConfigFile(), settingsPath(l))
 				if err != nil {
 					return err
 				}
-				cur := config.Defaults().Checkpoints
-				if s.Checkpoints != nil {
-					cur = *s.Checkpoints
-				}
+				cur := cfg.Checkpoints
 				if cmd.Flags().Changed("interval") || cmd.Flags().Changed("ram-interval") || cmd.Flags().Changed("ram") {
 					return exitWith(ExitUsage, errors.New("pass `on --interval DURATION` (or --ram-interval, --ram) to change the settings"))
 				}
@@ -60,9 +57,14 @@ func checkpointsCmd() *cobra.Command {
 			if args[0] != "on" && args[0] != "off" {
 				return exitWith(ExitUsage, fmt.Errorf("unknown argument %q: use on or off", args[0]))
 			}
+			file, err := config.LoadFile(l.ConfigFile())
+			if err != nil {
+				return err
+			}
 			var cur config.Checkpoints
 			err = config.UpdateSettings(settingsPath(l), func(s *config.Settings) error {
-				cur = config.Defaults().Checkpoints
+				// Start from reflopd.toml's [checkpoints], not the defaults.
+				cur = file.Checkpoints
 				if s.Checkpoints != nil {
 					cur = *s.Checkpoints
 				}
