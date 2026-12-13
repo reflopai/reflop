@@ -58,12 +58,13 @@ func main() {
 }
 
 // systemUser returns the account a `--system` command must run as: the
-// reflop user when root runs anything but install or uninstall, nil when
+// reflop user when root runs anything but install, uninstall or update
+// (which replaces the root-owned service binary), nil when
 // the command runs in this process. Root without a reflop user is refused;
 // going on would run the daemon as root and leave root-owned files in the
 // service's directories.
 func systemUser(args []string, euid int, lookup func(string) (*user.User, error)) (*user.User, error) {
-	if euid != 0 || len(args) > 0 && (args[0] == "install" || args[0] == "uninstall") {
+	if euid != 0 || len(args) > 0 && (args[0] == "install" || args[0] == "uninstall" || args[0] == "update") {
 		return nil, nil
 	}
 	u, err := lookup("reflop")

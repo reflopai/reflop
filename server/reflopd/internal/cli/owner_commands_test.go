@@ -12,6 +12,7 @@ import (
 
 	"github.com/reflopai/reflop/server/reflopd/internal/audit"
 	"github.com/reflopai/reflop/server/reflopd/internal/auth"
+	"github.com/reflopai/reflop/server/reflopd/internal/config"
 	"github.com/reflopai/reflop/server/reflopd/internal/paths"
 	"github.com/reflopai/reflop/server/reflopd/internal/server"
 	"github.com/reflopai/reflop/server/reflopd/internal/usage"
@@ -152,5 +153,41 @@ func TestOwnerOutputDropsControlAndBidiCharacters(t *testing.T) {
 		if strings.ContainsAny(buf.String(), "\x1b\x07\r\u202e\u2066\u009b") {
 			t.Fatalf("status printed control or bidi characters:\n%q", buf.String())
 		}
+	}
+}
+
+// --address wins over reflopd.toml's advertise, a bad address is refused,
+// and an invite with nowhere to dial is not made (GH#279).
+func TestInviteAddresses(t *testing.T) {
+	ownerHome(t)
+	cfg := config.Defaults()
+	cfg.Listen = nil
+	cfg.Advertise = []string{"lan.example:7460"}
+	got, err := inviteAddresses(cfg, []string{"vpn.example:7460"}, nil)
+	if err != nil || strings.Join(got, ",") != "vpn.example:7460" {
+		t.Fatalf("--address with advertise set: %v, %v", got, err)
+	}
+	if got, err = inviteAddresses(cfg, nil, nil); err != nil || strings.Join(got, ",") != "lan.example:7460" {
+		t.Fatalf("advertise: %v, %v", got, err)
+	}
+	if _, err = inviteAddresses(cfg, []string{"vpn.example"}, nil); err == nil {
+		t.Fatal("accepted an --address without a port")
+	}
+	cfg.Advertise = []string{"lan.example"}
+	if _, err = inviteAddresses(cfg, nil, nil); err == nil {
+		t.Fatal("accepted an advertise entry without a port")
+	}
+	cfg.Advertise = nil
+	if _, err = inviteAddresses(cfg, nil, nil); err == nil {
+		t.Fatal("made an invite with no address")
+	}
+}
+
+// A bad --address stops the invite before it is created.
+func TestInviteRefusesABadAddress(t *testing.T) {
+	l, run := ownerHome(t)
+	mustContain(t, run(ExitUsage, "invite", "--name", "alice", "--address", "gpu.example"), "host:port")
+	if b, _ := os.ReadFile(l.Identities()); strings.Contains(string(b), "alice") {
+		t.Fatalf("an invite was created: %s", b)
 	}
 }

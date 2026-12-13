@@ -303,8 +303,10 @@ type Settings struct {
 	Checkpoints  *Checkpoints     `json:"checkpoints,omitempty"`
 }
 
-// Load reads the optional config file and settings file over Defaults().
-func Load(configFile, settingsFile string) (Config, error) {
+// LoadFile reads the optional config file over Defaults(), without
+// settings.json. Commands that change a setting start from it, so a value
+// set only in reflopd.toml is kept (GH#275).
+func LoadFile(configFile string) (Config, error) {
 	c := Defaults()
 	if b, err := os.ReadFile(configFile); err == nil {
 		md, err := toml.Decode(string(b), &c)
@@ -318,6 +320,15 @@ func Load(configFile, settingsFile string) (Config, error) {
 			return c, fmt.Errorf("%s: %w", configFile, err)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
+		return c, err
+	}
+	return c, nil
+}
+
+// Load reads the optional config file and settings file over Defaults().
+func Load(configFile, settingsFile string) (Config, error) {
+	c, err := LoadFile(configFile)
+	if err != nil {
 		return c, err
 	}
 	s, err := LoadSettings(settingsFile)

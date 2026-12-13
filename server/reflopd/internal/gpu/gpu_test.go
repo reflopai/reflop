@@ -41,6 +41,13 @@ func TestSelectGPUsByIndexAndUUID(t *testing.T) {
 	if _, err := Select(info, []string{"1"}, nil); err == nil {
 		t.Fatal("accepted a missing physical index")
 	}
+	if selected, err = Select(info, nil, []int{2}); err != nil || len(selected.GPUs) != 1 || selected.GPUs[0] != b {
+		t.Fatalf("[devices] cuda selection: %v, %v", selected.GPUs, err)
+	}
+	// A configured index that matches no GPU used to leave CPU only (GH#281).
+	if _, err := Select(info, nil, []int{0, 3}); err == nil {
+		t.Fatal("[devices] cuda accepted a missing physical index")
+	}
 }
 
 // A GPU in PCI domain 1 must not take the minor of the domain-0 GPU at the

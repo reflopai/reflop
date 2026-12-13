@@ -316,3 +316,41 @@ func mustJSON(t *testing.T, v any) []byte {
 	}
 	return b
 }
+
+// A ledger cut short by a crash is moved aside and rebuilt from the audit
+// log instead of stopping the daemon (GH#273).
+func TestOpenRecoversAnUnreadableLedger(t *testing.T) {
+	dir := t.TempDir()
+	audit := filepath.Join(dir, "audit")
+	writeLog(t, audit, time.Now().UTC().Add(-time.Hour).Truncate(time.Second))
+	path := filepath.Join(dir, "usage.json")
+	for _, b := range []string{"", `{"version": 2, "identi`} {
+		if err := os.WriteFile(path, []byte(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		l, err := Open(path, audit, members(alice, bob))
+		if err != nil {
+			t.Fatalf("%q: %v", b, err)
+		}
+		if l.Recovered == "" {
+			t.Fatalf("%q: Recovered not set", b)
+		}
+		if got, _ := os.ReadFile(l.Recovered); string(got) != b {
+			t.Fatalf("%q: the unreadable ledger was not kept aside (%q)", b, got)
+		}
+		if len(l.Snapshot().Identities) == 0 {
+			t.Fatalf("%q: usage not rebuilt from the audit log", b)
+		}
+		if err := l.Save(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(path, audit, members(alice, bob)); err != nil {
+			t.Fatalf("%q: the rebuilt ledger does not open: %v", b, err)
+		}
+	}
+	// A newer ledger is not unreadable: it still stops the daemon.
+	os.WriteFile(path, []byte(`{"version": 99}`), 0o600)
+	if _, err := Open(path, audit, members(alice)); err == nil {
+		t.Fatal("a newer ledger version was accepted")
+	}
+}

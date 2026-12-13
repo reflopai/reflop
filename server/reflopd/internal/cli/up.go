@@ -420,7 +420,7 @@ Everything lives under your user (~/.local/share/reflop, ~/.config/reflop).`,
 						}
 					}
 					if err == nil {
-						code, err := makeInvite(l, name, 24*time.Hour, listen, target)
+						code, err := makeInvite(l, name, 24*time.Hour, nil, listen, target)
 						if err != nil {
 							return err
 						}
@@ -476,11 +476,7 @@ func installUserService(flags serveFlags) error {
 	exe, _ = filepath.EvalSymlinks(exe)
 	args := serveArgv(flags)
 	args[0] = exe
-	home, _ := os.UserHomeDir()
-	dir := filepath.Join(home, ".config", "systemd", "user")
-	if v := os.Getenv("XDG_CONFIG_HOME"); v != "" {
-		dir = filepath.Join(v, "systemd", "user")
-	}
+	dir := userUnitDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -502,6 +498,15 @@ func installUserService(flags serveFlags) error {
 // service would use a different state directory from the CLI that
 // installed it. XDG_RUNTIME_DIR is left to systemd, which sets it.
 var layoutEnv = []string{"REFLOP_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"}
+
+// userUnitDir holds the reflopd.service `reflopd up` installs.
+func userUnitDir() string {
+	if v := os.Getenv("XDG_CONFIG_HOME"); v != "" {
+		return filepath.Join(v, "systemd", "user")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".config", "systemd", "user")
+}
 
 // userUnit is the reflopd.service of `reflopd up` for ExecStart args.
 func userUnit(args []string) string {

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -119,4 +120,14 @@ func TestGPUOwnerCommands(t *testing.T) {
 	if len(settings.Quotas) != 1 || settings.Quotas[auth.ScopedName("alice", b)].MaxSessions != 2 {
 		t.Fatalf("unpair did not preserve the other GPU quota: %+v", settings.Quotas)
 	}
+}
+
+// A [devices] cuda index with no GPU stops serve, but `gpu list`, which the
+// error points to, still lists the GPUs and names the bad index (GH#281).
+func TestGPUListWithAStaleDevicesIndex(t *testing.T) {
+	l, run := ownerHome(t)
+	if err := os.WriteFile(l.ConfigFile(), []byte("[devices]\ncuda = [97]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustContain(t, run(ExitOK, "gpu", "list"), "lists 97, which no GPU has")
 }

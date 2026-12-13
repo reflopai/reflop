@@ -81,7 +81,9 @@ reflopd invite --name alice --address gpu.tailnet.example:7460
 ```
 
 The code carries the address, the daemon's key fingerprint, the GPU UUID, and
-a one-time secret. The Guest runs `reflop pair <code>` and registers the key for
+a one-time secret. The address is `--address` (host:port, repeatable), else
+`advertise` in `reflopd.toml`, else where reflopd listens. `invite` refuses an
+address without a port, and makes no invite when there is no address. The Guest runs `reflop pair <code>` and registers the key for
 that pairing. Existing host-wide and CPU-only pairings continue to work.
 
 ### Sharing multiple GPUs
@@ -95,7 +97,8 @@ reflopd quota set alice --gpu 2 --max-sessions 1
 ```
 
 The repeatable `up --gpu` flag overrides `[devices].cuda` at startup. It
-accepts physical indexes or full UUIDs. Restart the daemon to change the
+accepts physical indexes or full UUIDs. An index in either that matches no GPU
+stops reflopd from starting. Restart the daemon to change the
 selection. `invite` requires `--gpu` when several cards are enabled.
 Use the same selector with `revoke`, `users delete`, and `unpair`. `quota set`
 and `quota clear` need it only for a Guest paired with several GPUs. A full
@@ -264,7 +267,9 @@ reflopd rails set --ram 8GiB --disk 50GiB --disk-percent 15
 reflopd rails set --ram 2GiB --force     # below a default: needs --force
 ```
 
-No value turns a rail off. The minimums are 1% and 1 GiB of disk, 512 MiB of
+`rails set` changes only the rails you pass and keeps the rest, including
+values set in `reflopd.toml`. Only a value it lowers below a default needs
+`--force`. No value turns a rail off. The minimums are 1% and 1 GiB of disk, 512 MiB of
 RAM and 64 processes, and reflopd refuses to start with anything lower in
 `reflopd.toml` or `settings.json`. Every protocol limit in `[limits]` has a
 range, and 0 is outside all of them.
@@ -287,6 +292,11 @@ reflopd quota set alice --storage unlimited          # remove one quota
 reflopd quota show
 reflopd quota clear alice                            # remove all of them
 ```
+
+`quota set` changes only the quotas you pass. What it stores in
+`settings.json` replaces the whole `reflopd.toml` entry for that Guest, so it
+starts from that entry. `quota clear` removes what `quota set` stored; a quota
+in `reflopd.toml` stays, and the command says so.
 
 A quota of 0 is rejected: an unset quota means no limit, so 0 would read as
 "nothing" and act as "everything". `reflopd.toml` is held to the same upper
@@ -617,6 +627,15 @@ reflopd runtime install           # if the release pins a new runtime
 reflopd stop && reflopd up
 reflopd runtime prune             # remove old runtimes and the download cache
 ```
+
+`runtime prune` keeps the runtime the running reflopd uses, and the ones it
+would pick at the next start (`REFLOP_RUNTIME_VARIANT`, `[devices] cuda`, and
+the installed service's `--variant` and `--gpu`). It removes every runtime only
+with `--force`.
+
+At Level 1, one command does all of it: `sudo reflopd --system update`
+replaces `/usr/local/lib/reflop/reflopd`, installs the runtime it pins as the
+`reflop` user, and restarts the service.
 
 Every release since 0.1.6 signs its `checksums.txt` with an offline key.
 `install.sh`, `reflopd update` and `reflop update` check that signature

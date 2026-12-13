@@ -4,9 +4,14 @@ package supervisor
 
 import (
 	"context"
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/reflopai/reflop/server/reflopd/internal/cgroup"
 )
@@ -41,4 +46,42 @@ func TestFailedSpawnClosesItsFDs(t *testing.T) {
 	if after := openFDs(t); after != before {
 		t.Fatalf("open fds went from %d to %d over 20 failed spawns", before, after)
 	}
+}
+
+// The worker's cgroup is removed as soon as it exits. A session that asks
+// for the exit reason after Done must still learn about an OOM kill (GH#278).
+func TestExitReasonKeepsOOMAfterCgroupRemoval(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "w")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "memory.events"), []byte("low 0\noom 1\noom_kill 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a, b := unixPair(t)
+	w := &Worker{done: make(chan struct{}), ctrl: a, fdpass: b}
+	go w.reap(errors.New("signal: killed"), &cgroup.Worker{Dir: dir, FD: -1})
+	<-w.Done()
+	os.RemoveAll(dir) // what Remove does to a real cgroup
+	if got := w.ExitReason(); !strings.Contains(got, "OOM") {
+		t.Fatalf("ExitReason() = %q, want the OOM rail", got)
+	}
+}
+
+func unixPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
+	t.Helper()
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := func(fd int) *net.UnixConn {
+		f := os.NewFile(uintptr(fd), "pair")
+		defer f.Close()
+		c, err := net.FileConn(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.(*net.UnixConn)
+	}
+	return conn(fds[0]), conn(fds[1])
 }

@@ -6,9 +6,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/reflopai/reflop/server/reflopd/internal/auth"
 	"github.com/reflopai/reflop/server/reflopd/internal/config"
@@ -204,4 +206,47 @@ func TestQuotaShowAndClearHandleQuotasThatLimitNobody(t *testing.T) {
 		t.Fatalf("after clearing alice's quota: %v", q)
 	}
 	run(ExitUsage, "quota", "clear", "bob") // several GPUs, nothing stored as "bob"
+}
+
+// quota, rails and checkpoints start from the values in force, so a value
+// set only in reflopd.toml survives a change to another one (GH#275).
+func TestSettingsCommandsKeepConfigFileValues(t *testing.T) {
+	l, run := quotaOwner(t)
+	toml := "[quotas.carol]\nmax_sessions = 2\nstorage = \"10GiB\"\n\n" +
+		"[rails]\ndisk_free_floor_percent = 5\ndisk_free_floor_bytes = \"20GiB\"\nhost_ram_floor_bytes = \"4GiB\"\nmax_pids = 4096\n\n" +
+		"[checkpoints]\ninterval = \"20m\"\n"
+	if err := os.WriteFile(l.ConfigFile(), []byte(toml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	load := func() config.Config {
+		t.Helper()
+		c, err := config.Load(l.ConfigFile(), settingsPath(l))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+
+	run(ExitOK, "quota", "set", "carol", "--device-memory", "6GiB")
+	if q := load().Quotas["carol"]; q.MaxSessions != 2 || q.StorageBytes != 10<<30 || q.DeviceMemoryBytes != 6<<30 {
+		t.Fatalf("quota set dropped reflopd.toml's values: %+v", q)
+	}
+	run(ExitOK, "quota", "set", "carol", "--max-sessions", "unlimited", "--storage", "unlimited", "--device-memory", "unlimited")
+	if q := load().Quotas["carol"]; !q.IsZero() {
+		t.Fatalf("removing every quota left %+v from reflopd.toml", q)
+	}
+	mustContain(t, run(ExitOK, "quota", "clear", "carol"), "reflopd.toml still sets")
+
+	// The 5% disk floor is the Owner's, so it needs no --force again.
+	run(ExitOK, "rails", "set", "--pids", "8192")
+	if r := load().Rails; r.DiskFreeFloorPercent != 5 || r.MaxPIDs != 8192 {
+		t.Fatalf("rails set dropped reflopd.toml's values: %+v", r)
+	}
+	run(ExitUsage, "rails", "set", "--ram", "1GiB")
+
+	mustContain(t, run(ExitOK, "checkpoints"), "every 20m0s")
+	run(ExitOK, "checkpoints", "on")
+	if c := load().Checkpoints; !c.Enabled || time.Duration(c.Interval) != 20*time.Minute {
+		t.Fatalf("checkpoints on dropped reflopd.toml's interval: %+v", c)
+	}
 }

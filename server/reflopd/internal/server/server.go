@@ -164,6 +164,9 @@ func New(opts Options) (*Server, error) {
 	if logger == nil {
 		logger = log.New(os.Stderr, "reflopd: ", log.LstdFlags)
 	}
+	if ul.Recovered != "" {
+		logger.Printf("usage ledger was unreadable; moved it to %s and rebuilt usage from the audit log", ul.Recovered)
+	}
 	s := &Server{layout: l, opts: opts, config: cfg, key: key, ids: ids, audit: al, usage: ul, logger: logger,
 		sessions: map[string]*Session{}, conns: map[*clientConn]bool{}, preauth: map[string]int{}, events: newBroadcaster(),
 		throttles: map[string]*bucket{}, started: time.Now(), idReserved: map[string]uint64{},

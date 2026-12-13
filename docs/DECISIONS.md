@@ -6833,3 +6833,48 @@ recomputes on the autograd thread now go through `__torch_function__`, as
 their forward did. Tests: `test_executor_plans.py` (unread outputs freed),
 `test_sdpa.py` (GQA on one node, non-reentrant checkpoint with and without
 GQA).
+
+## ADR-138: owner commands start from the settings in force; Level 1 update restarts the service (GH#275, GH#277)
+
+**Context.** `quota set`, `rails set` and `checkpoints on|off` write
+`settings.json`, whose entries replace the matching ones in `reflopd.toml`
+(a quota per Guest name, the whole `[rails]` and `[checkpoints]`). They
+started from `settings.json` or the defaults, so changing one value dropped
+every other value set only in `reflopd.toml`. `quota set` with every quota
+`unlimited` deleted the stored entry, which let the `reflopd.toml` quota
+apply again. Separately, `sudo reflopd --system update` ran as the `reflop`
+user like every other `--system` command, so it could not replace the
+root-owned service binary, and it replaced the caller's copy when that was
+writable.
+
+**Decision.**
+
+- The three commands start from the value in force: `settings.json` if it
+  has one, else `reflopd.toml` (`config.LoadFile`), else the default.
+  `quota set` stores an empty entry when the result is no quota but
+  `reflopd.toml` has one, so the command takes effect. `quota clear` deletes
+  what `quota set` stored and says when `reflopd.toml` still sets a quota.
+  `rails set` needs `--force` only for a value it lowers below a default; a
+  value that was already below it was confirmed when it was set.
+- `--system update` stays root. It replaces
+  `/usr/local/lib/reflop/reflopd`, compares versions against that binary,
+  runs its `runtime install` as `reflop` (as `install --system` does), and
+  restarts `reflopd.service`. Without root it refuses and names the sudo
+  command.
+
+**Alternatives.**
+
+- Write the merged result into `reflopd.toml`: the file is the Owner's,
+  with their comments, and reflopd never writes it.
+- Have `quota clear` store an empty override: then `clear` would hide a
+  quota the Owner can still see in `reflopd.toml`. Saying so leaves the
+  file in charge of what it sets.
+- Leave `--system update` to a manual `install --system` again: that
+  rewrites the unit and user setup for a binary swap.
+
+**Consequences.** A value set in `reflopd.toml` survives every command
+that changes another one. A Level 1 update is one command, and the service
+runs the new binary and runtime when it returns. Tests:
+`TestSettingsCommandsKeepConfigFileValues`, `TestUpdateCheckComparesTheVersion`,
+`TestSystemUpdateNeedsRoot`, and `TestSystemRefusesRootWithoutTheReflopUser`
+(update stays root).

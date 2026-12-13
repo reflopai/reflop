@@ -16,12 +16,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/reflopai/reflop/server/reflopd/internal/audit"
 	"github.com/reflopai/reflop/server/reflopd/internal/auth"
+	"github.com/reflopai/reflop/server/reflopd/internal/config"
 )
 
 // Totals is the cumulative usage of one identity.
@@ -137,9 +137,15 @@ type Ledger struct {
 	// gone holds ids already forgotten, so a connection or session that
 	// ends after its identity was deleted does not bring it back.
 	gone map[string]bool
+	// Recovered is where Open moved an unreadable ledger, or "".
+	Recovered string
 }
 
 const ledgerVersion = 2
+
+// errUnreadable marks a ledger file that is not valid JSON, for example one
+// cut short by a crash.
+var errUnreadable = errors.New("unreadable ledger")
 
 type ledgerFile struct {
 	// Version 1 keyed Identities by identity name, version 2 by id.
@@ -167,7 +173,7 @@ func load(path, auditDir string, ids []auth.Identity) (Report, bool, error) {
 	}
 	var f ledgerFile
 	if err := json.Unmarshal(b, &f); err != nil {
-		return Report{}, false, err
+		return Report{}, false, fmt.Errorf("%s: %w: %w", path, errUnreadable, err)
 	}
 	if f.Version > ledgerVersion {
 		return Report{}, false, fmt.Errorf("%s: ledger version %d is newer than this reflopd (%d)", path, f.Version, ledgerVersion)
@@ -221,8 +227,9 @@ func byID(byName map[string]*Totals, auditDir string, ids []auth.Identity) map[s
 
 // Open loads the ledger at path. The first time (no file yet), it starts from
 // what the audit log still remembers so usage before the ledger existed is
-// not lost. Usage of identities that members does not list is dropped, now
-// and whenever Forget runs.
+// not lost. A ledger that is not valid JSON is moved aside (Recovered names
+// where) and rebuilt the same way. Usage of identities that members does not
+// list is dropped, now and whenever Forget runs.
 func Open(path, auditDir string, members Members) (*Ledger, error) {
 	ids, err := members()
 	if err != nil {
@@ -230,6 +237,14 @@ func Open(path, auditDir string, members Members) (*Ledger, error) {
 	}
 	l := &Ledger{path: path, members: members, gone: map[string]bool{}}
 	rep, changed, err := load(path, auditDir, ids)
+	if errors.Is(err, errUnreadable) {
+		aside := fmt.Sprintf("%s.unreadable-%s", path, time.Now().UTC().Format("20060102T150405Z"))
+		if rerr := os.Rename(path, aside); rerr != nil {
+			return nil, fmt.Errorf("%w (moving it aside: %v)", err, rerr)
+		}
+		l.Recovered = aside
+		err = os.ErrNotExist
+	}
 	switch {
 	case err == nil:
 		l.rep = rep
@@ -394,14 +409,7 @@ func writeLedger(path string, f ledgerFile) error {
 	}
 	saveMu.Lock()
 	defer saveMu.Unlock()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return config.WriteFileAtomic(path, b, 0o600)
 }
 
 // Run saves the ledger every interval until ctx is done, then once more.
