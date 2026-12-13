@@ -7,7 +7,7 @@ LINK_REQUIRED = (
 )
 
 
-def violations(api, number, saw_draft, opened_ready):
+def check(api, number, saw_draft, opened_ready):
     linked = False
     reopened = False
     for pull, issues in api.closing_issues(number):
@@ -22,22 +22,44 @@ def violations(api, number, saw_draft, opened_ready):
             linked = True
             break
     draft_required = not saw_draft or (opened_ready and not reopened)
-    return [message for failed, message in ((draft_required, DRAFT_REQUIRED), (not linked, LINK_REQUIRED)) if failed]
+    problems = [message for failed, message in ((draft_required, DRAFT_REQUIRED), (not linked, LINK_REQUIRED)) if failed]
+    return pull, problems
+
+
+def clear_notice(api, number):
+    comments = list(api.pages(f"/issues/{number}/comments"))
+    api.reconcile_comment(number, comments, "gate", None)
+
+
+def verify_close(api, number, before, saw_draft, opened_ready):
+    current, problems = check(api, number, saw_draft, opened_ready)
+    same_base = current["baseRefName"] == before["baseRefName"]
+    unchanged = same_base and current["reopenHistory"] == before["reopenHistory"]
+    if current["state"] == "OPEN":
+        if unchanged and problems:
+            # This read can lag the close. Keep the explanation in that case.
+            return True
+        clear_notice(api, number)
+        return not same_base
+
+    if current["state"] == "CLOSED" and not (unchanged and problems):
+        for closure in current["latestClosure"]["nodes"]:
+            if (
+                closure not in before["latestClosure"]["nodes"]
+                and closure["createdAt"] == current["closedAt"]
+                and (closure.get("actor") or {}).get("login") == api.bot_login
+            ):
+                api.repo("PATCH", f"/pulls/{number}", {"state": "open"})
+                clear_notice(api, number)
+                return not same_base
+    return True
 
 
 def enforce(api, pull, comments, saw_draft, opened_ready=False):
     number = pull["number"]
-    problems = violations(api, number, saw_draft, opened_ready)
-    if not problems:
-        api.reconcile_comment(number, comments, "gate", None)
-        return False
-
-    # Recheck before a destructive action. The description or a manual link may
-    # have been fixed while this job was running.
-    current = api.repo("GET", f"/pulls/{number}")
-    if current["state"] != "open" or current["base"]["ref"] != pull["base"]["ref"]:
+    initial, problems = check(api, number, saw_draft, opened_ready)
+    if initial["state"] != "OPEN" or initial["baseRefName"] != pull["base"]["ref"]:
         return True
-    problems = violations(api, number, saw_draft or current["draft"], opened_ready)
     if not problems:
         api.reconcile_comment(number, comments, "gate", None)
         return False
@@ -50,5 +72,17 @@ def enforce(api, pull, comments, saw_draft, opened_ready=False):
         "See the [contribution guide](https://github.com/reflopai/reflop/blob/main/CONTRIBUTING.md#pull-requests)."
     )
     api.reconcile_comment(number, comments, "gate", message)
-    api.repo("PATCH", f"/pulls/{number}", {"state": "closed"})
-    return True
+
+    before, pending = check(api, number, saw_draft, opened_ready)
+    in_scope = before["state"] == "OPEN" and before["baseRefName"] == initial["baseRefName"]
+    if not in_scope or pending != problems or before["reopenHistory"] != initial["reopenHistory"]:
+        clear_notice(api, number)
+        return not in_scope
+
+    # GitHub does not support a conditional close. Reconcile even if the write
+    # times out, since GitHub may already have applied it.
+    try:
+        api.repo("PATCH", f"/pulls/{number}", {"state": "closed"})
+    finally:
+        closed = verify_close(api, number, before, saw_draft, opened_ready)
+    return closed

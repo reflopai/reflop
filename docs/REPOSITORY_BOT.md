@@ -24,6 +24,10 @@ Duplicate suggestions refresh on opening, editing, reopening, or a
 maintainer recheck. If a linked issue closes without a PR event, the next
 PR check uses the issue's current state.
 
+The gate checks eligibility again after posting its explanation. If GitHub
+records the bot's close after a concurrent link fix, retarget, or reopening
+made that decision stale, the same run reopens the PR and clears the notice.
+
 ## Maintainer commands
 
 Post one exact command as the entire body of a regular issue or PR comment.
@@ -88,8 +92,10 @@ Edit [CODEOWNERS](../.github/CODEOWNERS) to change security coverage. Use
 root-anchored literal files or directories with a trailing slash so both
 GitHub and the watchdog apply the same rules.
 
-The privileged workflow checks out only `main`. It processes PR text,
-issue links, and filenames as data, uses a read-only checkout token with
+The privileged workflow checks out only `main`. Python starts in isolated
+mode with site imports disabled and loads the code-owned bot package
+directly. The workflow processes PR text, issue links, and filenames as
+data, uses a read-only checkout token with
 credential persistence disabled, and passes a repository-scoped App token
 only to the bot step. The token action revokes that token after the job.
 The API client sends requests only to `api.github.com` and rejects redirects.

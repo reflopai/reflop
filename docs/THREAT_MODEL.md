@@ -100,6 +100,8 @@ to host memory (ADR-096).
 External pull requests can supply text and file paths to the
 [repository bot](REPOSITORY_BOT.md). The privileged workflow runs code
 and policy from `main` and reads those inputs through the GitHub API.
+The credentialed Python step imports the standard library and the code-owned
+bot package directly.
 It uses a repository-scoped App token for issue and PR operations and
 checks live repository permissions before accepting maintainer commands.
 GitHub's branch ruleset enforces code owner approval for sensitive paths.

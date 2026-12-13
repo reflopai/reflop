@@ -7229,3 +7229,8 @@ GitHub can enforce security review. The privileged job handles metadata
 only. Separate workflows can later run correctness and performance tests on
 isolated runners. See [the maintainer guide](REPOSITORY_BOT.md) for setup and
 overrides.
+
+The credentialed Python step loads the bot package by filename in isolated
+mode. The gate rechecks PR state before closing and verifies the result
+afterwards. It reopens a stale closure only when GitHub attributes it to
+this App.

@@ -42,4 +42,17 @@ jobs:
         env:
           REFLOP_BOT_TOKEN: ${{ steps.app-token.outputs.token }}
           REFLOP_BOT_SLUG: ${{ steps.app-token.outputs.app-slug }}
-        run: python3 -m scripts.reflop_bot
+        run: |
+          python3 -I -S - <<'PY'
+          import sys
+          from importlib.util import module_from_spec, spec_from_file_location
+
+          # Load this code-owned package without adding the checkout to sys.path.
+          spec = spec_from_file_location("reflop_bot", "scripts/reflop_bot/__init__.py")
+          bot = module_from_spec(spec)
+          sys.modules[spec.name] = bot
+          spec.loader.exec_module(bot)
+
+          from reflop_bot.__main__ import main
+          main()
+          PY

@@ -3,7 +3,7 @@ import json
 import unittest
 from copy import deepcopy
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from urllib.request import HTTPRedirectHandler
 
 from scripts.reflop_bot import commands, duplicates, gate, labeler, watchdog
@@ -17,6 +17,7 @@ REPO = CONFIG["repository"]
 CONTRIBUTOR = {"login": "guest", "type": "User"}
 MAINTAINER = {"login": "maintainer", "type": "User"}
 BOT = {"login": "reflop[bot]", "type": "Bot"}
+CLOSED_AT = "2026-12-13T12:00:00Z"
 
 
 def entry(title="Worker crashes in sandbox", body="", **fields):
@@ -31,10 +32,21 @@ def issue_link(repository=REPO, state="OPEN"):
     return {"state": state, "repository": {"nameWithOwner": repository}}
 
 
-def history(*links, draft=True, was_ready=False, reopened=False):
+def closure(login):
+    return {"id": "close-1", "createdAt": CLOSED_AT, "actor": {"login": login}}
+
+
+def history(*links, draft=True, was_ready=False, reopened=False, base="main", closed_by=None):
     nodes = [{"__typename": "ReadyForReviewEvent"}] if was_ready else []
-    reopened_nodes = [{"__typename": "ReopenedEvent"}] if reopened else []
-    return {"isDraft": draft, "timelineItems": {"nodes": nodes}, "reopenHistory": {"nodes": reopened_nodes}}, list(links)
+    return {
+        "state": "CLOSED" if closed_by else "OPEN",
+        "baseRefName": base,
+        "closedAt": CLOSED_AT if closed_by else None,
+        "isDraft": draft,
+        "timelineItems": {"nodes": nodes},
+        "reopenHistory": {"nodes": [{"id": "reopen-1"}] if reopened else []},
+        "latestClosure": {"nodes": [closure(closed_by)] if closed_by else []},
+    }, list(links)
 
 
 def event(action, *, pr=None, issue=None, sender=CONTRIBUTOR, body=""):
@@ -53,12 +65,26 @@ class RepositoryBotTests(unittest.TestCase):
         api = Mock(spec=GitHub)
         api.repository = REPO
         api.bot_login = BOT["login"]
+        latest = {}
+
+        def repo(method, path, data=None):
+            if method == "PATCH" and path == f"/pulls/{item['number']}":
+                latest["state"] = data["state"].upper()
+                if data["state"] == "closed":
+                    latest["closedAt"] = CLOSED_AT
+                    latest["latestClosure"] = {"nodes": [closure(api.bot_login)]}
+            return deepcopy(item)
+
+        def closing_issues(number):
+            pages = [history(issue_link())] if links is None else links
+            return ((snapshot | latest, issues) for snapshot, issues in pages)
+
         api.role.side_effect = lambda login: "maintain" if login == MAINTAINER["login"] else role
-        api.repo.side_effect = lambda *args: deepcopy(item)
+        api.repo.side_effect = repo
         api.pages.side_effect = lambda path, **kwargs: iter(
             files if path.endswith("/files") else comments if path.endswith("/comments") else []
         )
-        api.closing_issues.side_effect = lambda number: iter(links if links is not None else [history(issue_link())])
+        api.closing_issues.side_effect = closing_issues
         return api
 
     def test_external_issue_labels_without_closing(self):
@@ -81,7 +107,7 @@ class RepositoryBotTests(unittest.TestCase):
         self.assertIn(gate.DRAFT_REQUIRED, note[3])
         self.assertIn(gate.LINK_REQUIRED, note[3])
         api.repo.assert_any_call("PATCH", "/pulls/9", {"state": "closed"})
-        self.assertEqual(api.closing_issues.call_count, 2)
+        self.assertEqual(api.closing_issues.call_count, 3)
 
     def test_ready_pr_can_prove_prior_draft_and_link_later_in_connection(self):
         pr = pull(title="Clarify the README", draft=False)
@@ -102,10 +128,60 @@ class RepositoryBotTests(unittest.TestCase):
     def test_fresh_links_can_prevent_closure(self):
         pr = pull()
         api = self.api(pr)
+        trace = Mock()
+        trace.attach_mock(api.closing_issues, "check")
+        trace.attach_mock(api.reconcile_comment, "notice")
         api.closing_issues.side_effect = [iter([history()]), iter([history(issue_link())])]
         self.assertFalse(gate.enforce(api, pr, [], True))
-        api.repo.assert_called_once_with("GET", "/pulls/9")
-        api.reconcile_comment.assert_called_once_with(9, [], "gate", None)
+        api.repo.assert_not_called()
+        self.assertEqual([item[0] for item in trace.mock_calls], ["check", "notice", "check", "notice"])
+        api.reconcile_comment.assert_called_with(9, [], "gate", None)
+
+    def test_gate_recovers_its_own_close_after_a_concurrent_change(self):
+        changes = {
+            "linked an issue": (history(issue_link(), closed_by=BOT["login"]), False),
+            "retargeted": (history(base="other", closed_by=BOT["login"]), True),
+            "reopened": (history(reopened=True, closed_by=BOT["login"]), False),
+        }
+        for change, (after, out_of_scope) in changes.items():
+            with self.subTest(change=change):
+                pr = pull()
+                api = self.api(pr)
+                api.closing_issues.side_effect = [iter([history()]), iter([history()]), iter([after])]
+                self.assertEqual(gate.enforce(api, pr, [], True), out_of_scope)
+                self.assertEqual(api.repo.call_args_list, [
+                    call("PATCH", "/pulls/9", {"state": "closed"}),
+                    call("PATCH", "/pulls/9", {"state": "open"}),
+                ])
+                api.reconcile_comment.assert_called_with(9, [], "gate", None)
+
+    def test_gate_does_not_reopen_a_maintainer_close(self):
+        pr = pull()
+        api = self.api(pr)
+        api.closing_issues.side_effect = [
+            iter([history()]), iter([history()]), iter([history(issue_link(), closed_by=MAINTAINER["login"])]),
+        ]
+        self.assertTrue(gate.enforce(api, pr, [], True))
+        api.repo.assert_called_once_with("PATCH", "/pulls/9", {"state": "closed"})
+
+    def test_gate_keeps_its_notice_when_the_read_after_closing_still_shows_open(self):
+        pr = pull()
+        api = self.api(pr)
+        api.closing_issues.side_effect = [iter([history()]) for _ in range(3)]
+        self.assertTrue(gate.enforce(api, pr, [], True))
+        api.reconcile_comment.assert_called_once()
+        api.repo.assert_called_once_with("PATCH", "/pulls/9", {"state": "closed"})
+
+    def test_gate_recovers_a_close_even_when_the_response_times_out(self):
+        pr = pull()
+        api = self.api(pr)
+        api.closing_issues.side_effect = [
+            iter([history()]), iter([history()]), iter([history(issue_link(), closed_by=BOT["login"])]),
+        ]
+        api.repo.side_effect = [ApiError("close timed out"), pr]
+        with self.assertRaisesRegex(ApiError, "close timed out"):
+            gate.enforce(api, pr, [], True)
+        api.repo.assert_called_with("PATCH", "/pulls/9", {"state": "open"})
 
     def test_original_opening_state_is_enforced_but_a_replay_respects_reopening(self):
         pr = pull()
