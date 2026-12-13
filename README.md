@@ -301,11 +301,12 @@ machine, with the round trip added by a delay proxy.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-dark.png">
-    <img alt="Share of native speed kept, at 5, 20, 50 and 100 ms: GPT 94, 83, 67, 51%; UNet 88, 77, 60, 45%; ResNet-18 90, 76, 57, 41%; Attention 79, 49, 27, 16%; CNN 71, 35, 18, 10%; LSTM 37, 27, 16, 10%; GRU 33, 23, 14, 9%; MLP 59, 20, 8, 4%." src="docs/images/benchmark-light.png" width="840">
+    <img alt="Share of native speed kept, at 5, 20, 50 and 100 ms: GPT 99, 88, 73, 52%; UNet 95, 82, 65, 45%; ResNet-18 98, 82, 61, 42%; Attention 81, 50, 28, 17%; CNN 64, 32, 16, 9%; LSTM 41, 29, 18, 11%; GRU 34, 23, 14, 9%; MLP 58, 19, 8, 4%." src="docs/images/benchmark-light.png" width="840">
   </picture>
 </p>
 
-reFLOP 0.8.0, captured, batch 32, data on the GPU, loss read every 20 steps.
+reFLOP 0.8.2, captured, batch 32, data on the GPU, loss read every 20 steps,
+1 Gbit/s link ([10 Gbit/s](benchmark/per-latency/README.md#at-10-gbits) gave the same step times).
 Each value read back costs one round trip, so short steps feel the distance
 most. [`reflop.fetch_async`](docs/GUEST_GUIDE.md#reading-a-value-without-waiting)
 skips the wait; [`reflop.trace_syncs()`](docs/GUEST_GUIDE.md#round-trips)
@@ -331,11 +332,11 @@ a larger share; above 100%, a captured step beat native PyTorch.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-llm-dark.png">
-    <img alt="Share of native speed kept, at 5, 20, 50 and 100 ms: Qwen2.5-3B gcapture, batch 2 91, 89, 85, 79%; Qwen2.5-1.5B gcapture 82, 82, 78, 74%; Qwen2.5-0.5B gcapture 74, 71, 66, 59%; Qwen2.5-1.5B eager 47, 46, 44, 41%; Qwen2.5-3B eager, batch 2 43, 42, 40, 38%; Qwen2.5-0.5B eager 29, 28, 27, 24%." src="docs/images/benchmark-llm-light.png" width="840">
+    <img alt="Share of native speed kept, at 5, 20, 50 and 100 ms: Qwen2.5-3B gcapture, batch 2 87, 85, 81, 76%; Qwen2.5-1.5B gcapture 84, 82, 79, 75%; Qwen2.5-0.5B gcapture 75, 72, 66, 59%; Qwen2.5-1.5B eager 46, 45, 43, 41%; Qwen2.5-3B eager, batch 2 42, 41, 40, 37%; Qwen2.5-0.5B eager 30, 29, 27, 25%." src="docs/images/benchmark-llm-light.png" width="840">
   </picture>
 </p>
 
-reFLOP 0.8.0, LoRA r=16 on every linear layer, bf16, batch 4 × 512 tokens
+reFLOP 0.8.2, LoRA r=16 on every linear layer, bf16, batch 4 × 512 tokens
 (3B: batch 2, the most that fits 12 GB natively), loss read every step,
 1 Gbit/s. Transformers runs unchanged:
 [`reflop.gcapture`](docs/GUEST_GUIDE.md#reflopgcapture-reads-and-changing-shapes)
@@ -347,7 +348,7 @@ replays the step with transformers' per-forward packed-sequence check kept
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-projection-dark.png">
-    <img alt="Projected, not measured. Share of native speed kept, at 5, 20, 50 and 100 ms: 5B 82, 81, 79, 77%; 10B 88, 88, 87, 85%; 15B 92, 91, 91, 89%; 20B 93, 93, 92, 91%; 30B 94, 94, 94, 93%; 50B 96, 96, 95, 95%." src="docs/images/benchmark-projection-light.png" width="840">
+    <img alt="Projected, not measured. Share of native speed kept, at 5, 20, 50 and 100 ms: 5B 82, 81, 80, 77%; 10B 88, 88, 87, 85%; 15B 92, 91, 91, 89%; 20B 93, 93, 92, 91%; 30B 94, 94, 94, 93%; 50B 96, 96, 96, 95%." src="docs/images/benchmark-projection-light.png" width="840">
   </picture>
 </p>
 

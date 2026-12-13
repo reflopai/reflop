@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- The benchmarks were run again on 0.8.2 (RTX 5070): the README charts
+  (training by model, Qwen2.5 LoRA, the latency projection),
+  `benchmark/per-latency`, `benchmark/llm-lora`,
+  `benchmark/overhead-breakdown` and `benchmark/upload-overlap`, with the
+  figures in GUEST_GUIDE and OWNER_GUIDE. The per-latency and LoRA
+  studies ran at 1 Gbit/s (the README charts) and again at 10 Gbit/s,
+  which gave the same results. New: `benchmark/per-latency/run.py
+  --mbit` caps the link's bandwidth at every round-trip time.
+  `benchmark/overhead-breakdown` now keeps only its newest run; earlier
+  runs are in git history.
+
+- The live suite ran on 0.8.2 with Guest and Owner on one machine, and is
+  published as `benchmark/report/2026-12-13-0.8.2-local` (717 pass, 14
+  documented failures, 3 skips, no failures).
+
 ## 0.8.2 (2026-12-12)
 
 - A captured step lets go of the small tensors it replaces (each under

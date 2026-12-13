@@ -4,12 +4,14 @@
     benchmark/.venv/bin/python benchmark/per-latency/run.py                  # the full sweep (~1 h)
     benchmark/.venv/bin/python benchmark/per-latency/run.py --quick          # 2 workloads, 3 RTTs: a smoke test
     benchmark/.venv/bin/python benchmark/per-latency/run.py --rtts 0,50 --workloads gpt,lstm --modes capture
+    benchmark/.venv/bin/python benchmark/per-latency/run.py --mbit 1000     # also cap the link at 1 Gbit/s each way
 
 What it does, all on this machine (see README.md):
 
   1. native baseline: native.py with the reflopd runtime's Python and PyTorch, every workload
   2. a throwaway reflopd from bin/reflopd (`make build` first) and a throwaway client home paired with it
-  3. for each RTT: delay_proxy.py between the Guest and reflopd (none at RTT 0, the plain loopback), then
+  3. for each RTT: delay_proxy.py between the Guest and reflopd (none at RTT 0, the plain loopback, unless --mbit
+     caps the link: then every RTT goes through the proxy, which holds a window of the link's size), then
      guest.py runs every workload x mode, each in a fresh session, with each read pattern (--sync-every)
   4. the native baseline again, to see drift; the baseline is the mean of the two runs
   5. results/<time>/: raw.jsonl (every row), run.json (versions, settings), summary.csv and summary.md
@@ -91,7 +93,8 @@ def summarize(rows: list[dict], out: Path, a) -> None:
     rtts = sorted({t["rtt_target_ms"] for t in table})
     lines = ["# Retained % of native training throughput by round-trip time", "",
              f"Batch {a.batch}; SGD with momentum; resident inputs; {a.repeats} windows of {a.steps} steps; "
-             "retained % = native ms/step / reFLOP ms/step.", ""]
+             "retained % = native ms/step / reFLOP ms/step; link "
+             + (f"capped at {a.mbit:g} Mbit/s each way." if a.mbit else "not capped."), ""]
     for se in sorted({t["sync_every"] for t in table}, reverse=True):
         for mode in a.modes:
             sub = [t for t in table if t["sync_every"] == se and t["mode"] == mode]
@@ -124,6 +127,8 @@ def main() -> None:
     p.add_argument("--warmup", type=int, default=5)
     p.add_argument("--steps", type=int, default=20)
     p.add_argument("--repeats", type=int, default=5)
+    p.add_argument("--mbit", type=float, default=0.0,
+                   help="cap each direction of the link at this many Mbit/s (0: no cap); RTT 0 then also uses the proxy")
     p.add_argument("--quick", action="store_true", help="mlp and gpt, RTT 0/20/100, 3 repeats")
     p.add_argument("--out", default=None)
     p.add_argument("--force", action="store_true", help="run even if the GPU is busy")
@@ -157,10 +162,10 @@ def main() -> None:
             busy = lab.gpu_apps()
             print(f"RTT {rtt} ms" + (f" (GPU also used by {len(busy)} other processes)" if len(busy) > 1 else ""),
                   flush=True)
-            if rtt == 0:
+            if rtt == 0 and not a.mbit:
                 got = guest(a, d.guest_env(), out, rtt)
             else:
-                with lab.Proxy(d.port, rtt) as px:
+                with lab.Proxy(d.port, rtt, a.mbit, bdp_window=bool(a.mbit)) as px:
                     got = guest(a, d.guest_env(px.port), out, rtt)
             keep(got, "reflop")
             print(f"  {len([r for r in got if r['kind'] == 'case'])} rows in {time.time() - t:.0f}s", flush=True)
