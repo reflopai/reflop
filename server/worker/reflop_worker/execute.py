@@ -974,7 +974,7 @@ class Executor:
                 if fresh and used:
                     lay = (m.stride(), relayout and _dense(m))
                 outs.append((slot(r), m.dtype, tuple(m.shape), used, lay))
-            native, check = natives.is_native(node.op), validators.has_runtime(node.op)
+            native, check = natives.is_native(node.op), validators.has_runtime(node.op, self.device)
             uninit, wplan = bool(node.op.flags & FLAG_UNINIT), writes.plan(node.op)
             pre, post = PRE.get(node.op.name), POST.get(node.op.name)
             # Outputs nobody reads (native_dropout's mask under activation
