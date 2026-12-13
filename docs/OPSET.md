@@ -314,7 +314,7 @@ Pinned PyTorch: 2.15.0. 606 operators. Flags are explained in [PLAN.md §8.3](PL
 | 298 | `aten.upsample_bicubic2d_backward.default` | ALLOC | alloc |  |  |
 | 299 | `aten.upsample_trilinear3d_backward.default` | ALLOC | alloc |  |  |
 | 300 | `aten._upsample_bilinear2d_aa_backward.default` | ALLOC | alloc |  |  |
-| 301 | `aten.grid_sampler_2d_backward.default` | ALLOC | alloc |  |  |
+| 301 | `aten.grid_sampler_2d_backward.default` | ALLOC | grid_sampler_backward |  |  |
 | 302 | `aten.grid_sampler_3d.default` | ALLOC | alloc |  |  |
 | 303 | `aten.grid_sampler_3d_backward.default` | ALLOC | alloc |  |  |
 | 304 | `aten.affine_grid_generator.default` | ALLOC | alloc |  |  |

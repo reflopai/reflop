@@ -6833,3 +6833,42 @@ recomputes on the autograd thread now go through `__torch_function__`, as
 their forward did. Tests: `test_executor_plans.py` (unread outputs freed),
 `test_sdpa.py` (GQA on one node, non-reentrant checkpoint with and without
 GQA).
+
+## ADR-137: runtime checks that guard only a CPU kernel
+
+**Context.** `aten.grid_sampler_2d_backward` on the CPU, with border or
+reflection padding, ended the worker on a grid holding NaN, or with
+reflection padding ±inf. The CUDA kernel runs the same inputs. A runtime
+check makes its node a full plan instead of a simple one. On CUDA it
+also cuts a captured program into separate graphs (`cudagraphs.cut_nodes`)
+and ends a run of BatchNorm copies (ADR-133). A check that only matters
+on the CPU would then cost CUDA sessions.
+
+**Decision.** The op's validator `grid_sampler_backward` refuses, at E2
+with `ERROR_RUNTIME_CHECK`, a CPU grid with any NaN or infinite value when
+the padding is border or reflection, in every interpolation mode. Zeros
+padding and empty grids are not read. `validators.CPU_ONLY` lists
+runtime validators that guard only a CPU kernel. `has_runtime(op, device)`
+reports them only for a CPU device, and `Executor.compile` passes the
+session's device. A CUDA plan for the op stays a simple node and is
+captured as before. The validator also returns early for a tensor that is
+not on the CPU.
+
+**Alternatives.**
+
+- Run the check on every device: correct, but each backward of
+  `grid_sample` would cut a captured CUDA program, for a kernel that is
+  safe there.
+- Replace NaN with a number before the kernel: it changes results that
+  CUDA computes without it, and copies the grid.
+- Refuse only the exact inputs that fault (bilinear, NaN after clipping):
+  nearest and bicubic clip NaN to 0 today, but checking every mode does
+  not depend on that staying true. Border padding clips ±inf safely, and
+  refusing it too keeps the rule one sentence. A finite grid is the only
+  input PyTorch's documentation describes.
+
+**Consequences.** CUDA sessions see no change in behavior, plan shape or
+speed. On the CPU, the backward of `F.grid_sample` with border or
+reflection padding reads its grid once more, and a non-finite grid is
+refused instead of ending the worker. `test_corpus.py` runs the faulting
+inputs on both devices: refused on the CPU, run on CUDA.
