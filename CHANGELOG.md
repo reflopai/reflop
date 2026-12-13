@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- Complex ops that run on the client CPU (such as `torch.polar` and the
+  fallbacks) read conjugate views correctly. They read the memory without
+  the conjugation before (GH#264).
+
+- `reflop.capture` and `reflop.gcapture` record again when an argument's
+  `requires_grad` or reFLOP device changes, or when grad mode,
+  `torch.inference_mode()` or `torch.autocast("reflop")` changes. They
+  replayed the old plan before (GH#265).
+
+- `pack_padded_sequence` of reFLOP tensors keeps `batch_sizes` on the CPU,
+  as PyTorch does, so `pad_packed_sequence` and packed RNNs work (GH#266).
+
+- Fixes to recording (GH#267, ADR-142): `masked_select` of 0-d tensors;
+  writes through `expand` views that broadcast nothing and through
+  `unfold` or `as_strided` views of a slice; views of a conjugate result
+  such as `lu_solve(adjoint=True)`; `_batch_norm_with_update`; and
+  `torch.autocast("reflop")` now promotes mixed inputs of `dot`,
+  `addcmul`, `atan2` and the rest of CUDA's promote list. A write through
+  a view whose elements overlap raises PyTorch's "single memory location"
+  error instead of giving a wrong value.
+
+- `reflop.dataset(name, device=...)` and `reflop.numerics` take an index,
+  a string such as `"reflop:1"` or a `torch.device`, and raise
+  `ValueError` for any other device. `reflop.dataset` used session 0 for
+  an index or a string before (GH#272).
+
 - reflopd no longer leaves a session attached to a connection that was
   closed while the session opened or resumed, where the TTL never ended
   it. It also ends a session opened while its identity was being revoked

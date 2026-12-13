@@ -7121,3 +7121,69 @@ its session. Tests: `TestResumeOnClosedConnLeavesSessionDetached`,
 `test_a_new_session_after_a_drop_ends_the_waiting_one`,
 `test_a_failed_recover_can_be_retried` and
 `test_a_failed_resume_leaves_no_dead_handles`.
+
+## ADR-142: Client recording: CPU fallbacks, capture keys and view writes
+
+**Context.** The 2026-12-13 sweep found five client recording bugs
+(GH#264, GH#265, GH#266, GH#267, GH#272):
+
+- A complex op the client runs on its own CPU (polar, a fallback) ran
+  inside `__torch_dispatch__`, where PyTorch excludes the Conjugate,
+  Negative and ZeroTensor keys. The kernel read a conjugate view's
+  memory without the conjugation.
+- `reflop.capture` and `reflop.gcapture` keyed a plan on shapes, dtypes
+  and types only. A call that changed only `requires_grad`, grad mode,
+  reflop autocast or the arguments' session replayed the old plan.
+- `pack_padded_sequence` uploaded `batch_sizes`, which PyTorch keeps on
+  the CPU, and `pad_packed_sequence` then failed.
+- Smaller gaps: an output meta kept a conj or neg bit that the server
+  had already resolved; `masked_select` of 0-d tensors; writes through
+  `expand` views that broadcast nothing and through `unfold` or
+  `as_strided` views of a non-contiguous base; no autocast promote
+  policy; no `_batch_norm_with_update`.
+- `reflop.dataset(device=...)` used session 0 unless given a
+  `torch.device` with an index.
+
+**Decision.**
+
+- `_run_locally` puts the Conjugate, Negative and ZeroTensor keys back
+  for the CPU kernel (`_ForceDispatchKeyGuard`). Output metas lose the
+  conj and neg bits (`_plain_meta`).
+- The capture key adds grad mode, inference mode, reflop autocast and its
+  dtype, and per tensor `requires_grad` and the session. `train()` and
+  `eval()` stay out: the key cannot see module state, and the guide says
+  to capture one step per mode.
+- `_CPU_OUTPUTS` lists outputs that stay on the CPU after a client CPU
+  kernel: `batch_sizes` of the two packed-sequence ops.
+- A write through a view of a non-contiguous base scatters into the root
+  storage (`as_strided_scatter`) when the root is contiguous at offset 0.
+  A write through a view whose elements overlap (unfold with a step below
+  its size) raises PyTorch's "single memory location" error in both
+  scatter paths: PyTorch's own result depends on kernel order, and a
+  scatter would give a different one.
+- Autocast registers the CUDA promote list (`AT_FORALL_PROMOTE`): mixed
+  floating inputs run in float32, float64 inputs are left alone.
+- `_batch_norm_with_update` records as training batch norm and returns an
+  empty uint8 reserve, as the CPU kernel does.
+- `session.of_device` resolves an index, a string or a `torch.device`,
+  and raises `ValueError` for another device type or a device that is not
+  open. `reflop.dataset` and `reflop.numerics` use it.
+
+**Alternatives.**
+
+- Run complex fallbacks after resolving conjugation (`resolve_conj`)
+  first: one copy per input, and it misses the Negative and ZeroTensor
+  keys.
+- Key capture on `train()`/`eval()` by walking modules: the step's
+  modules are not known to capture.
+- Reproduce PyTorch's result for overlapping in-place writes: it is
+  undefined behavior in PyTorch, which raises for most ops on such views.
+
+**Consequences.** Complex ops on the client CPU, packed sequences and the
+listed view writes match PyTorch on the CPU. A captured step re-captures
+when grad mode, autocast, `requires_grad` or the session changes. A write
+through an overlapping view raises where it gave a wrong value. Tests:
+`test_complex_ops_on_the_client_cpu_keep_the_conjugation`,
+`test_pack_padded_sequence_of_reflop_tensors`,
+`tests/e2e/test_capture_state.py` and
+`tests/e2e/test_client_recording.py`.

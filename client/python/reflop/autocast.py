@@ -4,7 +4,8 @@
 PyTorch only ships autocast kernels for its built-in backends, so reflop
 registers AutocastPrivateUse1 kernels that mirror the CUDA policy: matmul-
 like ops run in the autocast dtype, numerically sensitive ops in float32,
-everything else falls through unchanged.
+ops on the promote list in the widest floating input dtype, and everything
+else falls through unchanged.
 """
 
 from __future__ import annotations
@@ -33,6 +34,12 @@ FP32 = [
     "upsample_bicubic2d", "_upsample_bicubic2d_aa", "cross_entropy_loss", "norm.Scalar", "norm.ScalarOpt_dim",
     "norm.ScalarOpt_dtype", "norm.names_ScalarOpt_dim", "softmax.int", "log_softmax.int",
 ]
+# Mirrors AT_FORALL_PROMOTE (autocast_mode.h): mixed floating inputs run in
+# the widest of them.
+PROMOTE = [
+    "addcdiv", "addcmul", "atan2", "bilinear", "cross", "dot", "vdot", "grid_sampler", "index_put", "tensordot",
+    "scatter_add",
+]
 _lib = None
 _fb = None
 KEY = "AutocastPrivateUse1"
@@ -47,9 +54,26 @@ def _cast(x, dtype):
     return x
 
 
+def _widest(x, current):
+    """at::autocast::prioritize: float32 wins over the autocast dtype, and
+    float64 inputs are left out."""
+    if isinstance(x, torch.Tensor) and x.is_floating_point() and x.dtype != torch.float64:
+        if torch.float32 in (current, x.dtype):
+            return torch.float32
+        if x.dtype != current:
+            raise RuntimeError("Unexpected floating ScalarType in at::autocast::prioritize")
+    elif isinstance(x, (list, tuple)):
+        for y in x:
+            current = _widest(y, current)
+    return current
+
+
 def _kernel(op, mode):
     def k(*args, **kwargs):
-        dtype = torch.get_autocast_dtype("reflop") if mode == "lower" else torch.float32
+        if mode == "promote":
+            dtype = _widest([*args, *kwargs.values()], torch.get_autocast_dtype("reflop"))
+        else:
+            dtype = torch.get_autocast_dtype("reflop") if mode == "lower" else torch.float32
         with torch._C._ExcludeDispatchKeyGuard(_EXCLUDE):
             return op(*_cast(args, dtype), **{n: _cast(v, dtype) for n, v in kwargs.items()})
     return k
@@ -63,7 +87,7 @@ def register() -> None:
     _fb = torch.library.Library("_", "IMPL")
     _fb.fallback(torch.library.fallthrough_kernel, dispatch_key=KEY)
     _lib = torch.library.Library("aten", "IMPL")
-    for names, mode in ((LOWER, "lower"), (FP32, "fp32")):
+    for names, mode in ((LOWER, "lower"), (FP32, "fp32"), (PROMOTE, "promote")):
         for n in names:
             base, _, ov = n.partition(".")
             pkt = getattr(torch.ops.aten, base, None)

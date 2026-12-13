@@ -126,9 +126,17 @@ _SYNC = ("reflop.capture: the step reads a tensor's value on the host partway th
 
 
 def _sig(args):
+    """What a plan was recorded for: the arguments' structure, shapes, dtypes,
+    requires_grad and session, and the grad, inference and autocast modes it
+    ran under (GH#265). Module train()/eval() is not part of it."""
+    from .tensor import RemoteTensor
+
     leaves, spec = tree_flatten(args)
-    return (str(spec), *((tuple(a.shape), a.dtype, type(a).__name__) if isinstance(a, torch.Tensor)
-                         else ("py", repr(a)) for a in leaves))
+    return (str(spec), torch.is_grad_enabled(), torch.is_inference_mode_enabled(),
+            torch.is_autocast_enabled("reflop"), torch.get_autocast_dtype("reflop"),
+            *((tuple(a.shape), a.dtype, type(a).__name__, a.requires_grad,
+               id(a._rf_storage.session) if isinstance(a, RemoteTensor) else None) if isinstance(a, torch.Tensor)
+              else ("py", repr(a)) for a in leaves))
 
 
 def _bits(t: torch.Tensor) -> torch.Tensor:

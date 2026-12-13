@@ -86,3 +86,22 @@ def test_ex_variants_return_info_without_raising(dev):
         L, info = torch.linalg.cholesky_ex(m.to(dev))
     assert info.cpu().tolist()[0] == 0 and info.cpu().tolist()[1] != 0
     assert torch.allclose(L.cpu()[0], torch.linalg.cholesky(SPD), rtol=1e-10, atol=1e-10)
+
+
+C = torch.randn(4, 4, generator=G, dtype=torch.complex64)
+COMPLEX_FALLBACKS = {
+    "polar": lambda a: torch.linalg.polar(a),
+    "matrix_sqrth": lambda a: torch.linalg.matrix_sqrth(a @ a.mH),
+}
+
+
+@pytest.mark.filterwarnings("ignore:.*running it on the client CPU")
+@pytest.mark.parametrize("name", list(COMPLEX_FALLBACKS))
+def test_complex_ops_on_the_client_cpu_keep_the_conjugation(dev, name):
+    """GH#264: the fallback ran under __torch_dispatch__'s excluded Conjugate
+    key, so kernels that use .mH internally dropped the conjugation."""
+    f = COMPLEX_FALLBACKS[name]
+    want = f(C)
+    got = f(C.to(dev))
+    for w, g in zip(want if isinstance(want, tuple) else (want,), got if isinstance(got, tuple) else (got,)):
+        torch.testing.assert_close(g.cpu(), w)

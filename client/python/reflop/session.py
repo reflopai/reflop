@@ -62,6 +62,29 @@ def by_index(i: int) -> Session:
     return _sessions[i]
 
 
+def of_device(device) -> Session:
+    """The open session behind a reFLOP device: a torch.device, a string such
+    as "reflop:1", or an index. Raises ValueError for another device type
+    or a device that is not open."""
+    import operator
+
+    import torch
+
+    if isinstance(device, (str, torch.device)):
+        d = torch.device(device)
+        if d.type != "reflop":
+            raise ValueError(f"{device!r} is not a reFLOP device")
+        i = d.index or 0
+    elif isinstance(device, bool):
+        raise TypeError("a reFLOP device is a torch.device, a string or an index, not a bool")
+    else:
+        i = operator.index(device)
+    try:
+        return _sessions[i]
+    except KeyError:
+        raise ValueError(f"reFLOP device {i} is not open") from None
+
+
 def seed(n: int) -> None:
     global _seed
     # Validate even if there is no session to send a reseed request to yet.
