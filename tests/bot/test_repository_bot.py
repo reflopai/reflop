@@ -137,6 +137,40 @@ class RepositoryBotTests(unittest.TestCase):
         self.assertEqual([item[0] for item in trace.mock_calls], ["check", "notice", "check", "notice"])
         api.reconcile_comment.assert_called_with(9, [], "gate", None)
 
+    def test_gate_updates_notice_and_enforces_remaining_violation(self):
+        corrections = {
+            "linked an issue": ((issue_link(),), False, gate.DRAFT_REQUIRED, gate.LINK_REQUIRED),
+            "converted to draft": ((), True, gate.LINK_REQUIRED, gate.DRAFT_REQUIRED),
+        }
+        for correction, (links, draft, remaining, resolved) in corrections.items():
+            with self.subTest(correction=correction):
+                pr = pull(draft=False)
+                existing = {"id": 17, "user": BOT, "body": "<!-- reflop-bot:gate -->\nOriginal explanation"}
+                api = self.api(pr, comments=[existing])
+                api.closing_issues.side_effect = [
+                    iter([history(draft=False)]),
+                    iter([history(*links, draft=draft)]),
+                    iter([history(*links, draft=draft)]),
+                    iter([history(*links, draft=draft, closed_by=BOT["login"])]),
+                ]
+                trace = Mock()
+                trace.attach_mock(api.closing_issues, "check")
+                trace.attach_mock(api.reconcile_comment, "notice")
+                trace.attach_mock(api.repo, "write")
+
+                self.assertTrue(gate.enforce(api, pr, [], False))
+                self.assertEqual(
+                    [item[0] for item in trace.mock_calls],
+                    ["check", "notice", "check", "notice", "check", "write", "check"],
+                )
+                original, updated = api.reconcile_comment.call_args_list
+                self.assertIn(remaining, original.args[3])
+                self.assertIn(resolved, original.args[3])
+                self.assertEqual(updated.args[1], [existing])
+                self.assertIn(remaining, updated.args[3])
+                self.assertNotIn(resolved, updated.args[3])
+                api.repo.assert_called_once_with("PATCH", "/pulls/9", {"state": "closed"})
+
     def test_gate_recovers_its_own_close_after_a_concurrent_change(self):
         changes = {
             "linked an issue": (history(issue_link(), closed_by=BOT["login"]), False),

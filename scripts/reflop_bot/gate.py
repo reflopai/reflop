@@ -64,20 +64,29 @@ def enforce(api, pull, comments, saw_draft, opened_ready=False):
         api.reconcile_comment(number, comments, "gate", None)
         return False
 
-    instructions = "\n".join(f"- {problem}" for problem in problems)
-    message = (
-        f"This pull request needs the following changes before it can stay open.\n\n{instructions}\n\n"
-        "After making the changes, reopen the pull request if GitHub allows it. "
-        "Otherwise, ask a maintainer to reopen it. "
-        "See the [contribution guide](https://github.com/reflopai/reflop/blob/main/CONTRIBUTING.md#pull-requests)."
-    )
-    api.reconcile_comment(number, comments, "gate", message)
+    while True:
+        instructions = "\n".join(f"- {problem}" for problem in problems)
+        message = (
+            f"This pull request needs the following changes before it can stay open.\n\n{instructions}\n\n"
+            "After making the changes, reopen the pull request if GitHub allows it. "
+            "Otherwise, ask a maintainer to reopen it. "
+            "See the [contribution guide](https://github.com/reflopai/reflop/blob/main/CONTRIBUTING.md#pull-requests)."
+        )
+        api.reconcile_comment(number, comments, "gate", message)
 
-    before, pending = check(api, number, saw_draft, opened_ready)
-    in_scope = before["state"] == "OPEN" and before["baseRefName"] == initial["baseRefName"]
-    if not in_scope or pending != problems or before["reopenHistory"] != initial["reopenHistory"]:
-        clear_notice(api, number)
-        return not in_scope
+        before, pending = check(api, number, saw_draft, opened_ready)
+        same_opening = (
+            before["state"] == "OPEN"
+            and before["baseRefName"] == initial["baseRefName"]
+            and before["reopenHistory"] == initial["reopenHistory"]
+        )
+        if not same_opening or not pending:
+            clear_notice(api, number)
+            return not same_opening
+        if pending == problems:
+            break
+        comments = list(api.pages(f"/issues/{number}/comments"))
+        problems = pending
 
     # GitHub does not support a conditional close. Reconcile even if the write
     # times out, since GitHub may already have applied it.
