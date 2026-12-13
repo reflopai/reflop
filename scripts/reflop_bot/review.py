@@ -91,6 +91,12 @@ def after_ci_starts(api, run, config):
         # The author may have pushed since CI started or while recording the
         # approval. Only send the label when the approved head is still current.
         current = api.repo("GET", f"/pulls/{number}")
-        if matches_run(current, run, base):
-            labels = {item["name"] for item in current["labels"]}
-            api.update_labels(number, labels, {label}, config["new_labels"])
+        labels = {item["name"] for item in current["labels"]}
+        if not matches_run(current, run, base) or label in labels:
+            continue
+        api.update_labels(number, labels, {label}, config["new_labels"])
+        # GitHub does not condition label writes on the PR head.
+        latest = api.repo("GET", f"/pulls/{number}")
+        if not matches_run(latest, run, base):
+            labels = {item["name"] for item in latest["labels"]}
+            api.update_labels(number, labels, set(), config["new_labels"], managed={label})

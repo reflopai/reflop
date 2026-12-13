@@ -117,8 +117,9 @@ The review trigger consumes GitHub's CI start metadata and checks the
 live head before applying the label. A new push clears the previous
 revision's label. GitHub queues both label operations by source repository
 and branch so a push cannot clear the same revision's approval while the
-CI start job applies it. CodeRabbit reviews the PR head it sees when it
-processes the label event.
+CI start job applies it. The bot also removes the label if it detects a
+head change during the label write. CodeRabbit reviews the PR head it
+sees when it processes the label event.
 
 Run the bot tests from the repository root with Python 3.10 or later.
 

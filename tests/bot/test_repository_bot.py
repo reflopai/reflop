@@ -395,6 +395,21 @@ class RepositoryBotTests(unittest.TestCase):
         api.pages.assert_not_called()
         api.update_labels.assert_not_called()
 
+    def test_ci_start_removes_label_if_a_push_overlaps_the_write(self):
+        pr, run = self.ci_approval()
+        label = CONFIG["coderabbit_label"]
+        newer = pr | {"head": pr["head"] | {"sha": "new-push"}, "labels": [{"name": label}]}
+        api = self.api(pr)
+        api.pages.side_effect = lambda path, **params: iter([pr] if path == "/pulls" else [])
+        api.repo.side_effect = [pr, newer]
+
+        review.after_ci_starts(api, run, CONFIG)
+
+        self.assertEqual(api.update_labels.call_args_list, [
+            call(9, set(), {label}, CONFIG["new_labels"]),
+            call(9, {label}, set(), CONFIG["new_labels"], managed={label}),
+        ])
+
     def test_ci_start_refreshes_label_only_for_a_different_revision(self):
         pr, run = self.ci_approval()
         label = CONFIG["coderabbit_label"]
@@ -412,7 +427,7 @@ class RepositoryBotTests(unittest.TestCase):
                 review.after_ci_starts(api, run, CONFIG)
                 if head == "approved":
                     api.reconcile_comment.assert_not_called()
-                    api.update_labels.assert_called_once_with(9, {label}, {label}, CONFIG["new_labels"])
+                    api.update_labels.assert_not_called()
                 else:
                     api.reconcile_comment.assert_called_once_with(9, [comment], "coderabbit-ci", "<!-- CI head approved -->")
                     self.assertEqual(api.update_labels.call_args_list, [
