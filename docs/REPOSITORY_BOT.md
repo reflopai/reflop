@@ -9,7 +9,7 @@ Actions supplies the events, so the App can keep webhooks disabled.
 | Feature | Behavior |
 |---|---|
 | Auto-labeler | Adds component and type labels to external issues and PRs. PR labels use changed paths and title terms. Issue labels use the title and description. An existing type label takes precedence. Suggested component labels are additive, so maintainers can keep their own labels. |
-| Contribution gate | Converts new external PRs targeting `main` to drafts. The bot closes PRs without an open issue in this repository and explains how to fix the link. GitHub must recognize the link through a closing keyword or the Development sidebar. Contributors can mark their PRs ready later. |
+| Contribution gate | Closes external PRs targeting `main` that lack an open issue in this repository and explains how to fix the link. GitHub must recognize the link through a closing keyword or the Development sidebar. A separate job converts linked PRs that open as ready to drafts. Contributors can mark their PRs ready later. |
 | Security watchdog | Labels PRs from any author, including bots and maintainers, when a changed path matches [CODEOWNERS](../.github/CODEOWNERS). It checks both sides of renames and adds the `security review` label if GitHub returns an incomplete file list. GitHub requests code owner review when a PR is ready. The required review rule in Settings enforces approval. |
 | Duplicate detector | Ranks earlier issues and PRs, including closed ones, by weighted title and body terms with project-specific synonyms. It checks the newest 300 repository entries and links up to three matches in one editable comment. A maintainer decides whether the items are duplicates. |
 | CodeRabbit trigger | Adds the `coderabbit: ci approved` label when GitHub starts the PR's CI workflow. The bot checks that the CI run matches the current PR head before applying the label. The label starts a hosted review, including on a draft PR. |
@@ -80,7 +80,7 @@ explicit bypasses administered there. The command code is in
    See [CodeRabbit's configuration branch settings](https://docs.coderabbit.ai/configuration/branch).
 
 After deployment, open a ready fork PR linked to an open issue. Confirm that
-the bot converts it to draft and CodeRabbit waits. Approve CI from a
+the draft job converts it to draft and CodeRabbit waits. Approve CI from a
 maintainer account and confirm that CI starts, the label appears, and
 CodeRabbit starts a review. Open another fork PR without a link and confirm
 that it receives an explanation and closes before CI approval. For a PR
@@ -105,13 +105,20 @@ Edit [CODEOWNERS](../.github/CODEOWNERS) to change security coverage. Use
 root-anchored literal files or directories with a trailing slash so both
 GitHub and the watchdog apply the same rules.
 
-The privileged workflow checks out only `main`. Python starts in isolated
+The triage and review-label jobs check out only `main`. Python starts in isolated
 mode with site imports disabled and loads the code-owned bot package
 directly. The workflow processes PR text, issue links, and filenames as
 data, uses a read-only checkout token with
 credential persistence disabled, and passes a repository-scoped App token
 only to the bot step. The token action revokes that token after the job.
 The API client sends requests only to `api.github.com` and rejects redirects.
+
+Draft conversion uses a separate job with GitHub's short-lived job token
+and `contents: write` and `pull-requests: write`. GitHub checks contents
+write access for the draft mutation. The job checks for a current maintainer
+exemption and verifies that the PR is still open on `main` and has never
+been a draft. It runs inline workflow commands with no checkout or App key.
+
 The existing PR CI workflow handles builds and their artifacts separately.
 The review trigger consumes GitHub's CI start metadata and checks the
 live head before applying the label. A new push clears the previous

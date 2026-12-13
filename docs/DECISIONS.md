@@ -7240,10 +7240,14 @@ this App.
 **Context.** A fork PR can open as ready. GitHub's fork workflow approval
 gates Actions runs, while CodeRabbit receives PR events independently.
 
-**Decision.** The bot converts a new external PR to draft if it has never
-been a draft. The open-issue check can still close the PR if conversion
-fails. CodeRabbit's hosted configuration uses a positive label to opt in
-to review. The bot applies that label after GitHub reports that the
+**Decision.** The bot closes external PRs without an open issue link. For
+linked PRs that have never been drafts, a separate job handles conversion
+using a short-lived GitHub job token. GitHub requires contents write access
+for the mutation. The job runs without a checkout or the App key and checks
+the current PR state and any maintainer exemption before converting.
+
+CodeRabbit's hosted configuration uses a positive label to opt in to
+review. The bot applies that label after GitHub reports that the
 repository's PR CI workflow has started, and checks that the PR still
 points to the approved head before labeling it. GitHub requires approval
 for CI runs from all external contributors.

@@ -42,7 +42,6 @@ def history(*links, draft=True, was_ready=False, converted=None, reopened=None, 
     if converted:
         nodes = [{"__typename": "ConvertToDraftEvent", "createdAt": converted}]
     return {
-        "id": "pull-9",
         "state": "CLOSED" if closed_by else "OPEN",
         "baseRefName": base,
         "closedAt": CLOSED_AT if closed_by else None,
@@ -104,12 +103,12 @@ class RepositoryBotTests(unittest.TestCase):
         api = self.api(pr, [{"filename": "server/worker/reflop_worker/validate.py"}], links=[
             history(issue_link("fork/reflop"), issue_link(state="CLOSED"), draft=False),
         ])
-        process(api, "pull_request_target", event("opened", pr=pr), CONFIG, OWNED)
+        draft_pr = process(api, "pull_request_target", event("opened", pr=pr), CONFIG, OWNED)
         self.assertEqual(api.update_labels.call_args_list[0].args[2], {"security review"})
         note = api.reconcile_comment.call_args_list[0].args
         self.assertEqual(note[2], "gate")
         self.assertIn(gate.LINK_REQUIRED, note[3])
-        api.convert_to_draft.assert_called_once_with("pull-9")
+        self.assertIsNone(draft_pr)
         api.repo.assert_any_call("PATCH", "/pulls/9", {"state": "closed"})
         self.assertEqual(api.closing_issues.call_count, 3)
 
@@ -126,9 +125,9 @@ class RepositoryBotTests(unittest.TestCase):
     def test_ready_event_supplies_draft_evidence_before_timeline_catches_up(self):
         pr = pull(draft=False)
         api = self.api(pr, [{"filename": "README.md"}], links=[history(issue_link(), draft=False)])
-        process(api, "pull_request_target", event("ready_for_review", pr=pr), CONFIG, OWNED)
+        draft_pr = process(api, "pull_request_target", event("ready_for_review", pr=pr), CONFIG, OWNED)
         self.assertTrue(all(call.args[0] == "GET" for call in api.repo.call_args_list))
-        api.convert_to_draft.assert_not_called()
+        self.assertIsNone(draft_pr)
 
     def test_fresh_links_can_prevent_closure(self):
         pr = pull()
@@ -137,17 +136,17 @@ class RepositoryBotTests(unittest.TestCase):
         trace.attach_mock(api.closing_issues, "check")
         trace.attach_mock(api.reconcile_comment, "notice")
         api.closing_issues.side_effect = [iter([history()]), iter([history(issue_link())])]
-        self.assertFalse(gate.enforce(api, pr, [], True))
+        self.assertEqual(gate.enforce(api, pr, [], True), (False, False))
         api.repo.assert_not_called()
         self.assertEqual([item[0] for item in trace.mock_calls], ["check", "notice", "check", "notice"])
         api.reconcile_comment.assert_called_with(9, [], "gate", None)
 
-    def test_draft_conversion_failure_does_not_skip_closing_an_unlinked_pr(self):
+    def test_link_fixed_during_gate_requests_a_draft_for_a_ready_pr(self):
         pr = pull(draft=False)
-        api = self.api(pr, links=[history(draft=False)])
-        api.convert_to_draft.side_effect = ApiError("cannot convert")
-        self.assertTrue(gate.enforce(api, pr, [], False))
-        api.repo.assert_called_once_with("PATCH", "/pulls/9", {"state": "closed"})
+        api = self.api(pr)
+        api.closing_issues.side_effect = [iter([history(draft=False)]), iter([history(issue_link(), draft=False)])]
+        self.assertEqual(gate.enforce(api, pr, [], False), (False, True))
+        api.repo.assert_not_called()
 
     def test_gate_recovers_its_own_close_after_a_concurrent_change(self):
         changes = {
@@ -160,7 +159,7 @@ class RepositoryBotTests(unittest.TestCase):
                 pr = pull()
                 api = self.api(pr)
                 api.closing_issues.side_effect = [iter([history()]), iter([history()]), iter([after])]
-                self.assertEqual(gate.enforce(api, pr, [], True), out_of_scope)
+                self.assertEqual(gate.enforce(api, pr, [], True), (out_of_scope, False))
                 self.assertEqual(api.repo.call_args_list, [
                     call("PATCH", "/pulls/9", {"state": "closed"}),
                     call("PATCH", "/pulls/9", {"state": "open"}),
@@ -173,14 +172,14 @@ class RepositoryBotTests(unittest.TestCase):
         api.closing_issues.side_effect = [
             iter([history()]), iter([history()]), iter([history(issue_link(), closed_by=MAINTAINER["login"])]),
         ]
-        self.assertTrue(gate.enforce(api, pr, [], True))
+        self.assertEqual(gate.enforce(api, pr, [], True), (True, False))
         api.repo.assert_called_once_with("PATCH", "/pulls/9", {"state": "closed"})
 
     def test_gate_keeps_its_notice_when_the_read_after_closing_still_shows_open(self):
         pr = pull()
         api = self.api(pr)
         api.closing_issues.side_effect = [iter([history()]) for _ in range(3)]
-        self.assertTrue(gate.enforce(api, pr, [], True))
+        self.assertEqual(gate.enforce(api, pr, [], True), (True, False))
         api.reconcile_comment.assert_called_once()
         api.repo.assert_called_once_with("PATCH", "/pulls/9", {"state": "closed"})
 
@@ -195,22 +194,22 @@ class RepositoryBotTests(unittest.TestCase):
             gate.enforce(api, pr, [], True)
         api.repo.assert_called_with("PATCH", "/pulls/9", {"state": "open"})
 
-    def test_ready_opening_with_an_issue_is_converted_and_kept_open(self):
+    def test_ready_pr_with_an_issue_requests_conversion_and_stays_open(self):
         pr = pull(draft=False)
         for action in ("opened", "edited"):
             with self.subTest(action=action):
                 links = [history(issue_link(), draft=False)]
                 api = self.api(pr, [{"filename": "README.md"}], links=links)
-                process(api, "pull_request_target", event(action, pr=pr), CONFIG, OWNED)
-                api.convert_to_draft.assert_called_once_with("pull-9")
+                draft_pr = process(api, "pull_request_target", event(action, pr=pr), CONFIG, OWNED)
+                self.assertEqual(draft_pr, 9)
                 self.assertTrue(all(call.args[0] == "GET" for call in api.repo.call_args_list))
 
     def test_ready_pr_with_a_prior_draft_does_not_get_converted_again(self):
         pr = pull(draft=False)
         links = [history(issue_link(), draft=False, converted=BEFORE_CLOSE)]
         api = self.api(pr, [{"filename": "README.md"}], links=links)
-        process(api, "pull_request_target", event("opened", pr=pr), CONFIG, OWNED)
-        api.convert_to_draft.assert_not_called()
+        draft_pr = process(api, "pull_request_target", event("opened", pr=pr), CONFIG, OWNED)
+        self.assertIsNone(draft_pr)
         self.assertTrue(all(call.args[0] == "GET" for call in api.repo.call_args_list))
 
     def test_live_maintainer_allow_wins_before_and_after_the_close(self):

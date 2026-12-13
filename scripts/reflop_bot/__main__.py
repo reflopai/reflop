@@ -80,6 +80,7 @@ def process(api, event_name, event, config, owned):
         api.reconcile_comment(number, comments, "duplicates", None)
 
     closed = False
+    draft = False
     if kind == "pull" and external:
         if "allow" in overrides:
             api.reconcile_comment(number, comments, "gate", None)
@@ -88,11 +89,12 @@ def process(api, event_name, event, config, owned):
                 event_name == "pull_request_target"
                 and (action == "ready_for_review" or subject.get("draft") is True)
             )
-            closed = gate.enforce(api, item, comments, saw_draft)
+            closed, draft = gate.enforce(api, item, comments, saw_draft)
 
     # Synchronizing changes files but not the duplicate search text.
     if not (closed or ignore_duplicates) and action in {"opened", "edited", "reopened", "created"}:
         duplicates.reconcile(api, item, comments, config["duplicates"])
+    return number if draft else None
 
 
 def main():
@@ -107,7 +109,10 @@ def main():
         if os.environ.get("REFLOP_BOT_JOB") == "review-label":
             review.process(api, event_name, event, config)
         else:
-            process(api, event_name, event, config, owned)
+            draft_pr = process(api, event_name, event, config, owned)
+            if draft_pr is not None:
+                with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+                    output.write(f"draft_pr={draft_pr}\n")
     except ApiError as error:
         raise SystemExit(str(error)) from None
 

@@ -3,9 +3,10 @@
 ## Unreleased
 
 - The reFLOP GitHub App labels external contributions, flags changes that
-  need code owner review, and suggests related issues and PRs. It drafts
-  new external PRs and closes them if they lack an open issue link.
-  CodeRabbit reviews start after GitHub starts PR CI.
+  need code owner review, and suggests related issues and PRs. The bot
+  closes new external PRs without an open issue link. A separate job drafts
+  linked PRs that opened as ready. CodeRabbit reviews start after GitHub
+  starts PR CI.
 
 ## 0.8.3 (2026-12-13)
 

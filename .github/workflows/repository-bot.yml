@@ -25,6 +25,8 @@ jobs:
           startsWith(github.event.comment.body, '/reflop-bot ')))
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      draft_pr: ${{ steps.repository-policy.outputs.draft_pr }}
     concurrency:
       group: repository-bot-${{ github.event.issue.number || github.event.pull_request.number }}
       queue: max
@@ -43,6 +45,7 @@ jobs:
           permission-issues: write
           permission-pull-requests: write
       - name: Apply repository policy
+        id: repository-policy
         env:
           REFLOP_BOT_TOKEN: ${{ steps.app-token.outputs.token }}
           REFLOP_BOT_SLUG: ${{ steps.app-token.outputs.app-slug }}
@@ -76,3 +79,53 @@ jobs:
     env:
       REFLOP_BOT_JOB: review-label
     steps: *bot_steps
+
+  draft:
+    needs: triage
+    if: github.repository == 'reflopai/reflop' && needs.triage.outputs.draft_pr != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: repository-bot-${{ needs.triage.outputs.draft_pr }}
+      queue: max
+    permissions:
+      contents: write # GitHub requires this for the GraphQL draft mutation.
+      pull-requests: write
+    steps:
+      - name: Convert an eligible PR to draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_PR: ${{ needs.triage.outputs.draft_pr }}
+        run: |
+          [[ "$DRAFT_PR" =~ ^[1-9][0-9]*$ ]] || exit 1
+
+          commenters=$(gh api --paginate \
+            "repos/reflopai/reflop/issues/$DRAFT_PR/comments?per_page=100" \
+            --jq '.[] | select(.user.type == "User" and .body == "/reflop-bot allow") | .user.login | @uri')
+          while IFS= read -r login; do
+            [[ -n "$login" ]] || continue
+            role=$(gh api "repos/reflopai/reflop/collaborators/$login/permission" \
+              --jq 'if .permission == "admin" then "admin" else .role_name end')
+            case "$role" in
+              admin|maintain) exit 0 ;;
+            esac
+          done <<< "$commenters"
+
+          eligible=$(gh api graphql -F number="$DRAFT_PR" -f query='
+            query ($number: Int!) {
+              repository(owner: "reflopai", name: "reflop") {
+                pullRequest(number: $number) {
+                  state
+                  baseRefName
+                  isDraft
+                  timelineItems(first: 1, itemTypes: [CONVERT_TO_DRAFT_EVENT, READY_FOR_REVIEW_EVENT]) {
+                    nodes { __typename }
+                  }
+                }
+              }
+            }' --jq '.data.repository.pullRequest
+              | .state == "OPEN" and .baseRefName == "main" and .isDraft == false
+                and (.timelineItems.nodes | length == 0)')
+          [[ "$eligible" == true ]] || exit 0
+          gh pr ready "$DRAFT_PR" --undo --repo reflopai/reflop

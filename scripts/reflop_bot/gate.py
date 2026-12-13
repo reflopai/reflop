@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
 from . import commands
-from .github import ApiError
 
 LINK_REQUIRED = (
     "Link an open issue in this repository through the Development sidebar or with "
@@ -70,40 +69,38 @@ def recover_allow(api, pull, comment_id) -> bool:
     return True
 
 
-def verify_close(api, number, before):
+def needs_draft(pull, saw_draft):
+    return not (saw_draft or pull["isDraft"] or pull["draftHistory"]["nodes"])
+
+
+def verify_close(api, number, before, saw_draft):
     current, problems = check(api, number)
     same_base = current["baseRefName"] == before["baseRefName"]
     unchanged = same_base and current["reopenHistory"] == before["reopenHistory"]
     closure = app_closure(api, current)
     if current["state"] != "OPEN" and (not closure or closure in before["latestClosure"]["nodes"]):
-        return True
+        return True, False
     if unchanged and problems:
         comments = api.pages(f"/issues/{number}/comments")
         if not has_allow(api, comments, closure["createdAt"] if closure else None):
             # An open read can lag the close. Keep the explanation in that case.
-            return True
+            return True, False
     if closure:
         reopen(api, number)
     else:
         clear_notice(api, number)
-    return not same_base
+    return not same_base, same_base and not problems and needs_draft(current, saw_draft)
 
 
-def enforce(api, pull, comments, saw_draft):
+def enforce(api, pull, comments, saw_draft) -> tuple[bool, bool]:
+    """Return whether to stop triage and whether to request draft conversion."""
     number = pull["number"]
     initial, problems = check(api, number)
     if initial["state"] != "OPEN" or initial["baseRefName"] != pull["base"]["ref"]:
-        return True
-    if not (saw_draft or initial["isDraft"] or initial["draftHistory"]["nodes"]):
-        try:
-            api.convert_to_draft(initial["id"])
-        except ApiError:
-            if not problems:
-                raise
-            print(f"Could not convert PR #{number} to draft. Checking the missing issue link.")
+        return True, False
     if not problems:
         api.reconcile_comment(number, comments, "gate", None)
-        return False
+        return False, needs_draft(initial, saw_draft)
 
     message = (
         f"{LINK_REQUIRED}\n\n"
@@ -121,16 +118,16 @@ def enforce(api, pull, comments, saw_draft):
     )
     if not same_opening or not pending:
         clear_notice(api, number)
-        return not same_opening
+        return not same_opening, same_opening and needs_draft(before, saw_draft)
     comments = list(api.pages(f"/issues/{number}/comments"))
     if has_allow(api, comments):
         api.reconcile_comment(number, comments, "gate", None)
-        return False
+        return False, False
 
     # GitHub does not support a conditional close. Reconcile even if the write
     # times out, since GitHub may already have applied it.
     try:
         api.repo("PATCH", f"/pulls/{number}", {"state": "closed"})
     finally:
-        closed = verify_close(api, number, before)
-    return closed
+        result = verify_close(api, number, before, saw_draft)
+    return result
