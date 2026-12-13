@@ -2,6 +2,8 @@
 
 # reFLOP
 
+TEST SMOKE
+
 [![CI](https://github.com/reflopai/reflop/actions/workflows/ci.yml/badge.svg)](https://github.com/reflopai/reflop/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/reflopai/reflop?include_prereleases)](https://github.com/reflopai/reflop/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-red.svg)](LICENSE)
