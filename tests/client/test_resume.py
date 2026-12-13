@@ -10,6 +10,7 @@ the same Python process, with newly built objects."""
 import json
 import os
 import random
+import shutil
 import time
 from collections import OrderedDict
 
@@ -233,6 +234,29 @@ def test_resume_fails_closed_and_can_be_retried(owner):
     assert reflop.resume(run, {"model": m4, "optimizer": opt4, "loader": loader4}) == {"step": 2}
     for k, v in params(m4).items():
         assert torch.equal(v, straight[k]), k
+
+
+# GH#270: a resume that fails after the takeover leaves no object on the
+# closed session's handles, and a damaged copy raises ReflopError. Starting
+# again in the same process then trained on dead handles (UNKNOWN_HANDLE).
+def test_a_failed_resume_leaves_no_dead_handles(owner):
+    run = owner / "run"
+    dev = reflop.device(local="cpu", checkpoint=True)
+    m, opt, loader = build(dev, 0)
+    reflop.resume(run, {"model": m, "optimizer": opt, "loader": loader})
+    train(dev, m, opt, loader, 1)
+    take_checkpoint()
+    crash()
+    dev = reflop.device(local="cpu", checkpoint=True)
+    m2, opt2, loader2 = build(dev, 5)
+    (run / "cut-1.safetensors").write_bytes(b"\0" * 4)
+    with pytest.raises(reflop.ReflopError, match="cannot read it"):
+        reflop.resume(run, {"model": m2, "optimizer": opt2, "loader": loader2})
+    shutil.rmtree(run)  # as the docs say: delete the directory to start again
+    reflop.resume(run, {"model": m2, "optimizer": opt2, "loader": loader2})
+    with pytest.raises(reflop.SessionLostError, match="before reflop.resume"):
+        train(dev, m2, opt2, loader2, 1)
+        reflop.synchronize()
 
 
 def test_a_run_of_another_server_is_refused(owner):

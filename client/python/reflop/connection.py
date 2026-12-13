@@ -568,6 +568,13 @@ class LocalConnection(Connection):
             self._dead = False
             self._last_ckpt = None
 
+    def abandon_session(self, old: bytes) -> None:
+        """As RemoteConnection.abandon_session; the next new_session()
+        replaces the worker anyway."""
+        with self._wlock:
+            _LOCAL_LIVE.pop(self.session_id, None)
+            self.session_id = old
+
     def detach(self) -> None:
         """Tests: the Guest process is gone without closing; the session waits."""
         self.attached = False

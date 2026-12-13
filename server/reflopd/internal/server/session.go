@@ -136,7 +136,10 @@ func (s *Server) openSession(c *clientConn, req *pb.OpenSession) (*Session, erro
 	}
 	sess.worker = w
 	sess.conn = c
-	s.addSession(sess)
+	if !s.addSession(sess) {
+		sess.closeFinal("identity revoked")
+		return nil, statusf(pb.ErrorCode_ERROR_UNAUTHENTICATED, revokedMessage)
+	}
 	go sess.readWorker()
 	go func() {
 		<-w.Done()

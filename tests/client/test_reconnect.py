@@ -26,15 +26,18 @@ from reflop.config import ServerEntry
 from reflop.errors import SessionLostError
 
 SID = b"s" * 16
+NEW = b"n" * 16
 
 
 class FakeFramer:
     def __init__(self, server: FakeServer) -> None:
         self.server, self.q, self.dropped, self.max_frame = server, queue.Queue(), False, 1 << 26
+        self.log: list[str] = []  # bodies written, and "resumed" when a resume is answered
 
     def write(self, env: cpb.Envelope) -> None:
         if self.dropped:
             raise OSError("write on a dropped connection")
+        self.log.append(env.WhichOneof("body"))
         self.server.handle(self, env)
 
     def read(self) -> cpb.Envelope:
@@ -61,10 +64,15 @@ class FakeServer:
         self.opens: list[cpb.OpenSession] = []
         self.pings: list[FakeFramer] = []
         self.resume_ok = True
+        self.resume_delay = 0.0
+        self.down = False  # dials fail: the network is still down
+        self.closes: list[cpb.CloseSession] = []
         self.lock = threading.Lock()
 
     def dial(self, entry, key, fp, timeout=None):
         time.sleep(0.01)  # give concurrent reconnects a chance to overlap
+        if self.down:
+            raise OSError("network is unreachable")
         fr = FakeFramer(self)
         with self.lock:
             self.framers.append(fr)
@@ -86,13 +94,22 @@ class FakeServer:
                     r.error.code, r.error.message = cpb.ERROR_SESSION_LOST, "no such session"
                     fr.q.put(r)
                     return
-            r.session_opened.session_id = SID
+            r.session_opened.session_id = resume or (SID if len(self.opens) == 1 else NEW)
             r.session_opened.resumed = bool(resume)
+            if resume and self.resume_delay:
+                def answer():
+                    time.sleep(self.resume_delay)
+                    fr.log.append("resumed")
+                    fr.q.put(r)
+                threading.Thread(target=answer, daemon=True).start()
+                return
         elif body == "ping":
             with self.lock:
                 self.pings.append(fr)
             r.pong.nonce = env.ping.nonce
         elif body == "close_session":
+            with self.lock:
+                self.closes.append(env.close_session)
             r.session_closed.SetInParent()
         elif body == "get_usage":
             return  # never answered: a request that stays in flight
@@ -225,5 +242,85 @@ def test_a_new_session_says_its_metas_follow_the_gpu(server):
     conn = connect()
     try:
         assert [o.capability_metas for o in server.opens] == [True]
+    finally:
+        conn.close()
+
+
+# GH#269: a reconnect whose dial fails raises SessionLostError with the real
+# cause and keeps the one resume for when the network is back.
+def test_a_failed_dial_keeps_the_resume(server):
+    conn = connect()
+    try:
+        server.current.drop()
+        wait_closed(conn)
+        server.down = True
+        with pytest.raises(SessionLostError, match="network is unreachable"):
+            ping(conn)
+        server.down = False
+        assert ping(conn).pong.nonce == 7
+        assert server.resumes == [SID] and conn.session_id == SID
+    finally:
+        conn.close()
+
+
+# GH#269: while one thread resumes the session on a new connection, another
+# thread's request waits for it; sent earlier, it reached a connection that
+# had no session yet (UNKNOWN_SESSION).
+def test_requests_wait_until_the_session_is_resumed(server):
+    conn = connect()
+    try:
+        server.current.drop()
+        wait_closed(conn)
+        server.resume_delay = 0.3
+        first = threading.Thread(target=ping, args=(conn,))
+        first.start()
+        deadline = time.monotonic() + 5
+        while not server.resumes:
+            assert time.monotonic() < deadline
+            time.sleep(0.005)
+        ping(conn)
+        first.join(5)
+        log = server.current.log
+        assert log.index("resumed") < log.index("ping"), log
+    finally:
+        conn.close()
+
+
+# GH#269: a request that sees the drop must see whether this drop can be
+# resumed, not the previous drop's answer: both are set under the lock that
+# requests register under.
+def test_a_drop_is_marked_with_its_resumability(server):
+    conn = connect()
+    try:
+        conn._resumable = False  # as left by an earlier drop
+        with conn._lock:
+            server.current.drop()
+            time.sleep(0.1)
+            assert not conn.closed, "closed was set before _resumable"
+        wait_closed(conn)
+        assert ping(conn).pong.nonce == 7
+    finally:
+        conn.close()
+
+
+# GH#268: after a drop, the old session waits on the server and
+# RecoverSession refuses it while it runs. new_session (reflop.recover)
+# ends it first, keeping its checkpoint, as reflop.resume's takeover does.
+def test_a_new_session_after_a_drop_ends_the_waiting_one(server):
+    conn = connect()
+    try:
+        fut = conn.request(cpb.Envelope(get_usage=cpb.GetUsage()))
+        server.current.drop()
+        with pytest.raises(SessionLostError):
+            fut.result(5)
+        conn.new_session()
+        assert server.resumes == [SID]
+        assert [c.keep_checkpoint for c in server.closes] == [True]
+        assert conn.session_id == NEW
+        # recover() failed: the new session ends and the old one is named
+        # again, so that recover() can be retried.
+        conn.abandon_session(SID)
+        assert [c.keep_checkpoint for c in server.closes] == [True, False]
+        assert conn.session_id == SID
     finally:
         conn.close()

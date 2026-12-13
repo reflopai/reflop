@@ -433,8 +433,14 @@ def recover(sess):
         conn.new_session()
         try:
             r = conn.call(cpb.Envelope(recover_session=cpb.RecoverSession(from_session_id=old)), timeout=None)
-        except ReflopRemoteError as e:
-            raise ReflopError(f"cannot recover: {e.message}") from None
+        except BaseException as e:
+            # Name the old session again, so that recover() can be retried
+            # (GH#268): the new session holds nothing.
+            if hasattr(conn, "abandon_session"):
+                conn.abandon_session(old)
+            if isinstance(e, ReflopRemoteError):
+                raise ReflopError(f"cannot recover: {e.message}") from None
+            raise
         rec = r.session_recovered
         if hasattr(conn, "gdevice"):
             sess.gdevice = conn.gdevice
