@@ -523,6 +523,92 @@ def test_bernoulli_empty_self_skips_p(sess):
     assert decode(r.returned[0]).shape == (0,)
 
 
+def _grid_sampler_backward(sess, grid, mode, padding, align=False):
+    dt = grid.dtype
+    g = graph(sess, [(dt, (1, 2, 3, 3)), (dt, (1, 2, 5, 5)), (dt, (1, 3, 3, 2))],
+              [("aten.grid_sampler_2d_backward.default",
+                [tin(0), tin(1), tin(2), I(mode), I(padding), B(align), gpb.Arg(bools=gpb.BoolList(values=[True, True]))])],
+              [(dt, (1, 2, 5, 5)), (dt, (1, 3, 3, 2))], outputs=[(0, 0), (0, 1)])
+    return run(sess, g, [torch.ones(1, 2, 3, 3, dtype=dt), torch.randn(1, 2, 5, 5, dtype=dt), grid])
+
+
+def _grid(fill, where):
+    g = torch.rand(1, 3, 3, 2) * 2 - 1
+    if where == "y":
+        g[..., 1] = fill
+    elif where == "one":
+        g.view(-1)[1] = fill
+    else:
+        g.fill_(fill)
+    return g
+
+
+NAN, INF = float("nan"), float("inf")
+
+
+# The CPU bilinear backward keeps a NaN coordinate under border or reflection
+# padding (reflection makes +-inf NaN) and adds into grad_input at the
+# offset NaN converts to: an out-of-bounds write that killed the worker with
+# SIGSEGV. An all-NaN grid wraps to an offset that did not fault. CUDA checks
+# every write and runs these.
+@pytest.mark.parametrize("mode,padding,fill,where", [
+    (0, 1, NAN, "y"), (0, 1, NAN, "one"), (0, 1, NAN, "all"), (0, 2, NAN, "y"), (0, 2, INF, "y"),
+    (0, 2, -INF, "one"), (1, 1, NAN, "y"), (2, 2, INF, "one"),
+])
+def test_grid_sampler_backward_non_finite_grid(sess, mode, padding, fill, where):
+    r = _grid_sampler_backward(sess, _grid(fill, where), mode, padding)
+    if sess.device.type == "cuda":
+        assert isinstance(r, cpb.ExecuteResult), r
+        return
+    expect(r, E.ERROR_RUNTIME_CHECK, E.STAGE_E2_RUNTIME)
+    assert "NaN or infinite" in r.message
+    ok_after(sess)
+
+
+# A finite float32 value of 3e38 overflows to inf when the kernel scales it
+# to the input size, and reflection turns that into NaN as well.
+@pytest.mark.parametrize("align", [False, True])
+@pytest.mark.parametrize("fill", [3e38, -3e38])
+def test_grid_sampler_backward_reflection_overflow(sess, align, fill):
+    r = _grid_sampler_backward(sess, _grid(fill, "one"), 0, 2, align)
+    if sess.device.type == "cuda":
+        assert isinstance(r, cpb.ExecuteResult), r
+        return
+    expect(r, E.ERROR_RUNTIME_CHECK, E.STAGE_E2_RUNTIME)
+    assert "NaN or infinite" in r.message
+    ok_after(sess)
+
+
+# The float16 kernel unnormalizes in float16: 60000 scaled to a width of 5
+# passes 65504 and becomes inf, though it fits in float32.
+@pytest.mark.parametrize("align", [False, True])
+def test_grid_sampler_backward_reflection_overflow_float16(sess, align):
+    r = _grid_sampler_backward(sess, _grid(60000.0, "one").half(), 0, 2, align)
+    if sess.device.type == "cuda":
+        assert isinstance(r, cpb.ExecuteResult), r
+        return
+    expect(r, E.ERROR_RUNTIME_CHECK, E.STAGE_E2_RUNTIME)
+    assert "NaN or infinite" in r.message
+    ok_after(sess)
+
+
+# Coordinates that stay finite once scaled are clipped safely, and border
+# padding clips an overflowed coordinate.
+@pytest.mark.parametrize("align", [False, True])
+@pytest.mark.parametrize("padding,fill,dtype", [(2, 1e37, torch.float32), (2, 3e38, torch.float64),
+                                                (1, 3e38, torch.float32), (2, 2000.0, torch.float16)])
+def test_grid_sampler_backward_large_finite_grid_runs(sess, align, padding, fill, dtype):
+    r = _grid_sampler_backward(sess, _grid(fill, "one").to(dtype), 0, padding, align)
+    assert isinstance(r, cpb.ExecuteResult), r
+
+
+# Zeros padding masks every corner it cannot sample, so NaN runs there.
+@pytest.mark.parametrize("padding,fill", [(0, NAN), (0, INF), (1, 0.5), (2, 3.0)])
+def test_grid_sampler_backward_finite_or_zeros_padding_runs(sess, padding, fill):
+    r = _grid_sampler_backward(sess, _grid(fill, "y"), 0, padding)
+    assert isinstance(r, cpb.ExecuteResult), r
+
+
 @pytest.mark.parametrize("std", [-1.0, float("nan")])
 @pytest.mark.parametrize("op", ["aten.normal.float_Tensor", "aten.normal.Tensor_Tensor"])
 def test_normal_negative_std(sess, op, std):

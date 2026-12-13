@@ -7425,7 +7425,7 @@ ops:
   category: spatial
   flags:
   - ALLOC
-  validator: alloc
+  validator: grid_sampler_backward
   devices:
   - cuda
   - cpu

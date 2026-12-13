@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The backward of `F.grid_sample` with `padding_mode="border"` or
+  `"reflection"` on a grid with NaN or infinite values is refused with a
+  runtime-check error on the CPU instead of ending the session's worker
+  (ADR-137). Under reflection, so is a value too large to scale to the
+  input size in the grid's dtype (float16 overflows near 65504). CUDA is unchanged.
+
 - LoRA training uses the same GPU memory as native PyTorch (GH#254,
   ADR-136). Qwen2.5-0.5B LoRA peaked 420–485 MiB above native; it now
   matches (4707 MiB at batch 4 with gradient checkpointing, eager and
