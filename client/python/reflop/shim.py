@@ -414,9 +414,11 @@ def install() -> None:
 
     from ._shim_parallel import install as install_parallel
     from ._shim_unsupported import install as install_unsupported
+    from ._torch_compat import enable_cuda_generator_error
     from .device import register
 
     register()
+    enable_cuda_generator_error()
     _logical_device = torch.device(BACKEND, 0)
     torch.Tensor.cuda = _tensor_cuda
     torch.nn.Module.cuda = _module_cuda

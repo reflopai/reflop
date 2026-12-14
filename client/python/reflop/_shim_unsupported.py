@@ -332,26 +332,30 @@ def _install_layout_calls():
         (torch, "sparse_bsc_tensor", "sparse"),
         (torch, "sparse_compressed_tensor", "sparse"),
         (torch.nested, "nested_tensor", "nested"),
-        (torch.nested, "as_nested_tensor", "nested"),
     ):
         original = getattr(namespace, name, None)
         if original is not None:
             setattr(namespace, name, guard(original, f"{namespace.__name__}.{name}", layout))
 
+    original = torch.nested.as_nested_tensor
+    reject_nested = _unavailable(
+        "torch.nested.as_nested_tensor", "reFLOP does not support nested tensors.",
+        "Use CPU tensors for this operation.",
+    )
+
+    @wraps(original)
+    def as_nested_tensor(ts, dtype=None, device=None, layout=None):
+        tensors = ts if isinstance(ts, (list, tuple)) else (ts,)
+        if (device is not None and _remote_device(device)) or any(
+            isinstance(t, torch.Tensor) and t.device.type == BACKEND for t in tensors
+        ):
+            reject_nested()
+        return original(ts, dtype=dtype, device=device, layout=layout)
+
+    torch.nested.as_nested_tensor = as_nested_tensor
+
 
 def _install_mixed_calls():
-    generator = torch.Generator
-    generator_new = generator.__new__
-
-    @wraps(generator_new)
-    def new_generator(cls, device=None):
-        if (isinstance(device, torch.device) and device.type == "cuda") or (
-            isinstance(device, str) and device.split(":", 1)[0] == "cuda"
-        ):
-            raise ReflopError(f"torch.Generator cannot create a reFLOP CUDA generator. {_RNG}")
-        return generator_new(cls, device)
-
-    generator.__new__ = staticmethod(new_generator)
     tensor_pin = torch.Tensor.pin_memory
     reject_pin = _unavailable(
         "torch.Tensor.pin_memory", "The Owner cannot access Guest CUDA-pinned memory.",

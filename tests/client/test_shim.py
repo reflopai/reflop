@@ -260,6 +260,7 @@ rejects("empty", 1, pin_memory=True)
 rejects("empty", 1, pin_memory=True, device="cuda")
 rejects("sparse_coo_tensor", [[0]], [1.0], (1,), device="cuda")
 rejects("nested.nested_tensor", [[1.0]], device="cuda")
+rejects("nested.as_nested_tensor", [torch.ones(1)], torch.float32, "cuda")
 with torch.device("cuda"):
     rejects("sparse_coo_tensor", [[0]], [1.0], (1,))
 
@@ -276,9 +277,13 @@ with torch.cuda.stream(None):
 cpu = torch.ones(1, device="cpu")
 assert torch.nn.parallel.scatter({"extra": None}, [0]) == [{"extra": None}]
 assert torch.nn.parallel.gather([{"extra": None}], "cpu") == {"extra": None}
-assert torch.Generator(device="cpu").device == cpu.device
+generator = torch.Generator(device="cpu")
+assert generator.device == cpu.device
+assert isinstance(generator, torch.Generator)
 assert torch.from_dlpack(cpu).data_ptr() == cpu.data_ptr()
 assert torch.sparse_coo_tensor([[0]], [1.0], (1,), device="cpu").to_dense().item() == 1
+with torch.device("cpu"):
+    assert torch.nested.as_nested_tensor([cpu], torch.float32, "cpu").device == cpu.device
 with torch.device("meta"):
     assert torch.sparse_coo_tensor([[0]], [1.0], (1,)).device.type == "meta"
 assert torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) is not None
@@ -286,6 +291,7 @@ assert torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) 
 remote = cpu.cuda()
 assert remote.cpu().item() == 1
 rejects("from_dlpack", remote)
+rejects("nested.as_nested_tensor", [remote])
 for call in (cpu.pin_memory, remote.data_ptr, remote.__dlpack__, remote.__dlpack_device__,
              lambda: remote.record_stream(None)):
     try:
