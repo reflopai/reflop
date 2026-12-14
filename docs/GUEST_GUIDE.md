@@ -1172,6 +1172,7 @@ the second like any saved model:
 dev = reflop.device(server="lab-0", checkpoint=True)
 model, opt = build_model(dev), build_optimizer()
 tag = reflop.resume("runs/exp1", {"model": model, "optimizer": opt, "loader": loader})
+os.makedirs("move", exist_ok=True)
 reflop.fetch(model.state_dict(), "move/model.safetensors")
 torch.save({"optimizer": reflop.fetch(opt.state_dict()), "loader": loader.state_dict(),
             "tag": tag}, "move/rest.pt")
@@ -1203,8 +1204,9 @@ keeps it for 24 hours.
   valid continuation, not a bit-for-bit copy of what Owner A would have
   computed.
 - Owner A must be online to resume there. If it may go away without
-  notice, write these files every few hundred steps as well; each write
-  downloads the whole state.
+  notice, write these files every few hundred steps as well, between two
+  steps, with the step you are at in place of `tag` (`{"step": step}`);
+  each write downloads the whole state.
 - The download and upload go through your machine's link: 1 GB at 10 MB/s
   takes about 100 s each way.
 
