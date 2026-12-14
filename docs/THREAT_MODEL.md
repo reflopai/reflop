@@ -42,6 +42,10 @@ A Guest can influence the server only through:
 There is no request that carries code, a file path, a shell command, a package,
 a kernel, or a pickled object. Anything else reaching the server is a defect.
 
+Under `reflop run`, PyTorch checkpoint loading on the CPU runs on the Guest.
+The CUDA shim rejects an explicit CUDA device as a checkpoint destination.
+A later model or tensor transfer uses the existing tensor upload protocol.
+
 ## Invariants and how they hold
 
 | ID | Invariant | Enforcement | Verified by |

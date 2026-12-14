@@ -8,6 +8,11 @@
   reFLOP error. The Guest guide links to the remaining compatibility limits
   (GH#316, ADR-153).
 
+- `reflop run` raises reFLOP errors for explicit CUDA checkpoint destinations,
+  pinned DataLoaders and full CUDA device properties. The messages point to
+  CPU checkpoint loading, `pin_memory=False`, and supported device queries
+  (GH#316, ADR-154).
+
 ## 0.8.4 (2026-12-14)
 
 - `reflop.recover()` works on a session that is still running: it goes

@@ -163,6 +163,63 @@ def _get_device_capability(device=None) -> tuple[int, int]:
     return info.compute_capability_major, info.compute_capability_minor
 
 
+def _get_device_properties(device=None):
+    _ordinal(device)
+    raise ReflopError(
+        "torch.cuda.get_device_properties needs a native CUDA device. "
+        "Under reflop run, use torch.cuda.get_device_name() and torch.cuda.get_device_capability()."
+    )
+
+
+def _check_checkpoint_destination(device) -> None:
+    if _is_cuda_device(device):
+        _ordinal(device)
+        raise ReflopError(
+            'torch.load cannot place checkpoint storage on reFLOP. '
+            'Load with map_location="cpu", then move the model or tensors to the reFLOP device.'
+        )
+
+
+class _CheckpointDeviceMap(dict):
+    def __init__(self, locations):
+        super().__init__(locations)
+        self._locations = locations
+
+    def get(self, location, default=None):
+        destination = self._locations.get(location, default)
+        # PyTorch uses the original saved location as the default.
+        if destination is not default or location in self._locations:
+            _check_checkpoint_destination(destination)
+        return destination
+
+
+def _install_checkpoint_and_loader_errors() -> None:
+    from torch.utils.data import DataLoader
+
+    load = torch.load
+    iter_loader = DataLoader.__iter__
+
+    @wraps(load)
+    def load_checkpoint(f, map_location=None, *args, **kwargs):
+        if isinstance(map_location, dict):
+            # Keep PyTorch's dictionary path so only tags in the checkpoint are resolved.
+            map_location = _CheckpointDeviceMap(map_location)
+        else:
+            _check_checkpoint_destination(map_location)
+        return load(f, map_location, *args, **kwargs)
+
+    @wraps(iter_loader)
+    def iter_batches(self):
+        if self.pin_memory:
+            raise ReflopError(
+                "DataLoader pin_memory=True is unsupported under reflop run. Set pin_memory=False."
+            )
+        return iter_loader(self)
+
+    torch.load = torch.serialization.load = load_checkpoint
+    DataLoader.__iter__ = iter_batches
+
+
 def _bf16_supported(including_emulation: bool = True) -> bool:
     return gpb.DTYPE_BFLOAT16 in _device_info(_target_session()).dtypes
 
@@ -365,6 +422,9 @@ def install() -> None:
     torch.cuda.device_of = _DeviceOf
     torch.cuda.get_device_name = _get_device_name
     torch.cuda.get_device_capability = _get_device_capability
+    torch.cuda.get_device_properties = _get_device_properties
+    if hasattr(torch.cuda, "_get_device_properties"):
+        torch.cuda._get_device_properties = _get_device_properties
 
     def init():
         _target_session()
@@ -383,6 +443,7 @@ def install() -> None:
     _install_amp()
     _install_accelerator()
     _install_default_device()
+    _install_checkpoint_and_loader_errors()
     install_parallel(_ordinal, _target)
     _install_thread_mode()
     _installed = True

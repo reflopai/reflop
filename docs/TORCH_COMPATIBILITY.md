@@ -26,7 +26,16 @@ and cross-tenant data stay outside the
 
 ### CUDA checkpoint placement
 
-Common weights-only, supported dense checkpoints can deserialize on the Guest and upload tensor bytes. Native map_location acts on storages. A per-tensor tree walk can break tied storage, overlapping or non-contiguous views, storage offsets, Parameter identity, and serialized objects. Support an explicitly defined subset only when shared backing, view metadata, and object identity are preserved or the case can be rejected before returning a result. The Owner never receives or deserializes the checkpoint. Ordinary load_state_dict from a trusted CPU checkpoint is available today.
+Under `reflop run`, a CUDA string or `torch.device` passed directly as
+`map_location` raises `ReflopError` before PyTorch reads the checkpoint.
+A dictionary remap raises the same error when PyTorch encounters a saved
+location that the dictionary maps to CUDA.
+For a trusted checkpoint, load with `map_location="cpu"` and
+`weights_only=True`, then apply the state dict and move the model to the
+reFLOP device. PyTorch loads the file on the Guest.
+
+PyTorch remaps serialized storage. Future dense checkpoint support would
+need to preserve shared storage, views and object identity.
 
 | PyTorch call |
 |---|
@@ -43,15 +52,23 @@ A dedicated backend can lower supported captured PyTorch regions to validated re
 
 ### DataLoader pinning hint
 
-A documented, opt-in compatibility mode can yield the same data from pageable Guest memory. This changes observable pinned status and can skip custom batch pin_memory hooks, with a possible throughput effect. A strict path should error and name pin_memory=False for ordinary loaders. Real Guest CUDA-pinned allocations are category 5 on CUDA-less Guests.
+`DataLoader(..., pin_memory=True)` raises `ReflopError` at the start of
+iteration. Set `pin_memory=False` to load batches from pageable Guest
+memory. An opt-in pageable mode for CUDA scripts would affect reported
+pin status and could skip custom batch pinning hooks. Actual CUDA-pinned
+Guest pages require local CUDA.
 
 | PyTorch call |
 |---|
-| `torch.utils.data.DataLoader(..., pin_memory=True), first batch` |
+| `iter(torch.utils.data.DataLoader(..., pin_memory=True))` |
 
 ### CUDA property object
 
-The current DeviceInfo fields support name, major, minor and total memory. Full get_device_properties can expose more fields and a native CUDA object type, including on code that branches on SM count or expects a particular attribute. A documented metadata proxy is feasible. Omit unreported fields with clear errors and negotiate fixed additional fields only as needed.
+The shim raises `ReflopError` for `get_device_properties` and its private
+binding where PyTorch provides it. Use `torch.cuda.get_device_name()` or
+`torch.cuda.get_device_capability()` for supported queries. The native
+property object contains additional fields, including the SM count, that
+would need separate support.
 
 | PyTorch call |
 |---|

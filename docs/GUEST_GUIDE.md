@@ -873,8 +873,18 @@ The shim handles device name, compute capability on a CUDA Owner,
 logical device. CUDA build information still describes the Guest's PyTorch
 binary. An explicit CPU call uses the Guest's PyTorch implementation.
 
-See the [PyTorch compatibility limits](TORCH_COMPATIBILITY.md) for checkpoint
-placement, pinned loaders, streams, CUDA Graphs and native CUDA APIs.
+For a trusted model checkpoint, call
+`torch.load(path, map_location="cpu", weights_only=True)`, pass the state
+dict to the CPU model's `load_state_dict()`, then call `model.cuda()` to
+move the model to reFLOP. An explicit CUDA checkpoint destination raises
+`ReflopError`, including when a dictionary maps a saved location to CUDA.
+
+Use `DataLoader(..., pin_memory=False)`. A loader with `pin_memory=True`
+raises `ReflopError` when iteration starts. For CUDA device queries, use
+`torch.cuda.get_device_name()` and `torch.cuda.get_device_capability()`.
+`torch.cuda.get_device_properties()` requires a native CUDA device.
+See the [PyTorch compatibility limits](TORCH_COMPATIBILITY.md) for these
+APIs, streams and CUDA Graphs.
 
 The exit status is the command's own. If a signal kills the command, reFLOP
 says so (`reflop: python was killed by SIGSEGV (signal 11)`) and exits with

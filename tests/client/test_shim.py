@@ -126,6 +126,59 @@ def _run_script(tmp_path, script):
     assert p.returncode == 0, p.stdout + p.stderr
 
 
+def test_run_reports_unsupported_cuda_setup(tmp_path):
+    _run_script(tmp_path, """
+import io
+
+import torch
+from reflop import ReflopError
+from torch.utils.data import DataLoader
+
+def rejects(call, *parts):
+    try:
+        call()
+    except ReflopError as exc:
+        for part in parts:
+            assert part in str(exc), str(exc)
+    else:
+        raise AssertionError("expected ReflopError")
+
+checkpoint = io.BytesIO()
+torch.save({"weight": torch.tensor([1, 2])}, checkpoint)
+for load in (torch.load, torch.serialization.load):
+    for device in ("cuda", "cuda:0", torch.device("cuda:0")):
+        checkpoint.seek(0)
+        rejects(lambda: load(checkpoint, device, weights_only=True), "torch.load", 'map_location="cpu"')
+        assert checkpoint.tell() == 0
+    rejects(lambda: load(checkpoint, map_location="cuda:1"), "only cuda:0")
+    checkpoint.seek(0)
+    rejects(lambda: load(checkpoint, map_location={"cpu": "cuda:0"}, weights_only=True),
+            "torch.load", 'map_location="cpu"')
+    checkpoint.seek(0)
+    rejects(lambda: load(checkpoint, map_location={"cpu": "cuda:1"}, weights_only=True), "only cuda:0")
+    for location in (None, "cpu", {"cpu": "cpu"}, {"cuda:0": "cuda:1"}, lambda storage, _: storage):
+        checkpoint.seek(0)
+        weights = load(checkpoint, map_location=location, weights_only=True)
+        assert weights["weight"].device.type == "cpu"
+        assert weights["weight"].tolist() == [1, 2]
+
+for workers in (0, 1):
+    loader = DataLoader([torch.ones(1)], pin_memory=True, num_workers=workers)
+    rejects(lambda: next(iter(loader)), "DataLoader", "pin_memory=False")
+assert next(iter(DataLoader([torch.ones(1)], pin_memory=False))).tolist() == [[1.0]]
+
+for device in (None, 0, "cuda:0"):
+    rejects(lambda: torch.cuda.get_device_properties(device), "get_device_properties",
+            "get_device_name", "get_device_capability")
+rejects(lambda: torch.cuda.get_device_properties(1), "only cuda:0")
+get_private = getattr(torch.cuda, "_get_device_properties", None)
+if get_private is not None:
+    rejects(lambda: get_private(0), "get_device_properties", "get_device_name")
+
+assert not torch.cuda.is_initialized()
+""")
+
+
 def test_run_device_setup_and_ordinal_rejection(tmp_path):
     _run_script(tmp_path, """
 import torch
