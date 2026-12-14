@@ -7422,10 +7422,12 @@ the host.
 socket: its fd and what `/proc/<worker>/net` says about it. For a Unix
 socket that is the type, state and bound path; for TCP, UDP and raw
 sockets the addresses and TCP state; for netlink the protocol. The check
-itself is unchanged and still fails. The path comes from the worker, so it
-is printed exactly, except that trailing NUL bytes (gVisor pads abstract
-names with them) are dropped and any other byte that is not printable is
-shown as `\xNN`.
+itself is unchanged and still fails. The worker names its sockets, and on
+Linux a newline in an abstract name adds a row of its own to
+`/proc/net/unix`, so any field of the line may hold bytes the worker
+chose. The whole line is made printable: trailing NUL bytes (gVisor pads
+abstract names with them) are dropped, and any other byte that is not
+printable is shown as `\xNN`. A path is otherwise printed exactly.
 
 **Alternatives.** Also naming the peer: duplicate the worker's socket into
 reflopd with `pidfd_getfd`, then read `getpeername` and `SO_PEERCRED`. That

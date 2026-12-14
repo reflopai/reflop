@@ -59,8 +59,14 @@ func extraSockets(procDir string, socks []workerSocket) []string {
 // list the sockets of the process's network namespace: family, type, state,
 // and a bound path or the addresses (GH#241). It only reads /proc. A Unix
 // socket that connected without binding shows no path here; its peer is not
-// in these tables.
+// in these tables. The whole line is made printable: the worker names its
+// sockets, and a newline in an abstract name can add a row of its own to
+// /proc/net/unix, so any field may hold bytes the worker chose.
 func describeSocket(procDir, inode string) string {
+	return printable(socketDescription(procDir, inode))
+}
+
+func socketDescription(procDir, inode string) string {
 	read := func(name string) [][]string {
 		b, err := os.ReadFile(filepath.Join(procDir, "net", name))
 		if err != nil {
@@ -82,7 +88,7 @@ func describeSocket(procDir, inode string) string {
 			}
 			d := "unix " + unixType(f[4]) + ", " + unixState(f[3], f[5])
 			if path != "" {
-				return d + ", path " + printablePath(path)
+				return d + ", path " + path
 			}
 			return d + ", no bound path"
 		}
@@ -133,11 +139,12 @@ func unixRow(line string) (fields [7]string, path string, ok bool) {
 	return fields, strings.TrimPrefix(rest, " "), true
 }
 
-// printablePath makes a socket path safe to print. gVisor pads an abstract
-// name with NUL bytes (@cuda-uvmfd-5-119\x00), which are dropped; any other
-// byte that is not printable, such as a terminal escape, is shown as \xNN.
-// Linux itself prints a NUL inside a name as '@'.
-func printablePath(p string) string {
+// printable makes a socket description safe to print. gVisor pads an
+// abstract name, which ends the line, with NUL bytes (@cuda-uvmfd-5-119\x00):
+// they are dropped. Any other byte that is not printable, such as a
+// terminal escape, is shown as \xNN. Linux itself prints a NUL inside a
+// name as '@'.
+func printable(p string) string {
 	p = strings.TrimRight(p, "\x00")
 	var b strings.Builder
 	for i := 0; i < len(p); {

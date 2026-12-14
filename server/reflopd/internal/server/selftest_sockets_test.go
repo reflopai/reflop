@@ -131,13 +131,16 @@ func TestSocketPathsArePrintable(t *testing.T) {
 	}
 	unixTable := "Num       RefCount Protocol Flags    Type St Inode Path\n" +
 		"0000000000000000: 00000002 00000000 00010000 0005 01    18 @cuda-uvmfd-5-119\x00\n" +
-		"0000000000000000: 00000002 00000000 00000000 0001 01    19 /tmp/\x1b[2Jx\n"
+		"0000000000000000: 00000002 00000000 00000000 0001 01    19 /tmp/\x1b[2Jx\n" +
+		// A row that a newline in another socket's abstract name added.
+		"0000000000000000: 00000002 00000000 00000000 \x1b[31m 01    20\n"
 	if err := os.WriteFile(filepath.Join(dir, "net", "unix"), []byte(unixTable), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	for inode, want := range map[string]string{
 		"18": "unix seqpacket, listening, path @cuda-uvmfd-5-119",
 		"19": `unix stream, unconnected, path /tmp/\x1b[2Jx`,
+		"20": `unix type \x1b[31m, unconnected, no bound path`,
 	} {
 		if got := describeSocket(dir, inode); got != want {
 			t.Errorf("inode %s: got %q, want %q", inode, got, want)
