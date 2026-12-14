@@ -125,7 +125,8 @@ def _install_memory(cuda, accelerator):
         "Native allocator pointers and libraries are local to a CUDA process.",
     )
     _reject_calls((cuda, cuda.memory), "use_mem_pool", feature, _MEMORY)
-    _reject_constructor(cuda, "MemPool", "__init__", feature, _MEMORY)
+    # CPU-only PyTorch raises from the dummy base's __new__, before __init__.
+    _reject_constructor(cuda.memory, "MemPool", "__new__", feature, _MEMORY)
     _reject_constructor(
         cuda.memory, "CUDAPluggableAllocator", "__init__",
         "Native allocator pointers and libraries are local to a CUDA process.",

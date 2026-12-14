@@ -233,7 +233,8 @@ def rejects(api, *args, **kwargs):
 
 for api in (
     "cuda.memory_allocated", "cuda.memory.memory_allocated", "cuda.empty_cache", "cuda.mem_get_info",
-    "cuda.memory._snapshot", "cuda.memory.MemPool", "cuda.temperature", "cuda.Stream", "cuda.streams.Stream",
+    "cuda.memory._snapshot", "cuda.MemPool", "cuda.memory.MemPool", "cuda.temperature", "cuda.Stream",
+    "cuda.streams.Stream",
     "cuda.Event", "cuda.streams.Event", "cuda.default_stream", "cuda.CUDAGraph", "cuda.graphs.CUDAGraph",
     "cuda.graphs.graph_pool_handle", "cuda.get_rng_state", "cuda.random.get_rng_state_all",
     "accelerator.random.get_rng_state", "accelerator.memory_allocated", "accelerator.current_stream",
@@ -266,6 +267,8 @@ with torch.device("cuda"):
 
 assert torch.cuda.Stream is torch.cuda.streams.Stream
 assert torch.cuda.Event is torch.cuda.streams.Event
+if hasattr(torch.cuda, "MemPool"):
+    assert torch.cuda.MemPool is torch.cuda.memory.MemPool
 assert torch.Stream is torch._C.Stream
 assert torch.Event is torch._C.Event
 assert torch.cuda.is_current_stream_capturing() is False
