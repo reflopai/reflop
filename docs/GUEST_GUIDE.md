@@ -1128,7 +1128,8 @@ while step < total_steps:
     except reflop.ReflopRemoteError as e:
         if "are lost" not in str(e):
             raise
-        step = reflop.recover()["step"]   # the whole session, as at the last checkpoint
+        tag = reflop.recover()            # the whole session, as at the last checkpoint
+        step = tag["step"] if tag else 0  # None: that checkpoint came before the first tag
         continue
     step += 1
     reflop.checkpoint_tag({"step": step}) # saved with the next checkpoint
