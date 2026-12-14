@@ -423,14 +423,27 @@ def recover(sess):
     Every tensor that existed at the checkpoint gets its value from then
     back; tensors created after it raise SessionLostError when used. The
     objects given to reflop.checkpoint_state() and the CPU RNGs are rewound
-    to the same checkpoint (ADR-074). Returns the tag set with
+    to the same checkpoint (ADR-074). A session that is still running is
+    rolled back the same way (ADR-152), for example after a failed request
+    lost tensors it was updating in place; without a checkpoint on the
+    Owner it keeps running and this raises. Returns the tag set with
     reflop.checkpoint_tag() when the checkpoint was taken (None without one)."""
     conn = sess.conn
     if not hasattr(conn, "new_session"):
         raise ReflopError("this connection cannot open a new session")
     with sess.lock:
         old = conn.session_id
-        conn.new_session()
+        try:
+            if hasattr(conn, "end_for_recovery"):
+                conn.end_for_recovery()
+            conn.new_session()
+        except ReflopRemoteError as e:
+            msg = e.message
+            if "already has a session" in msg and "require_checkpoint" not in sess.caps.capabilities:
+                ver = sanitize(sess.caps.runtime_info.reflopd_version, 40) or "unknown"
+                msg = (f"the session is still running, and this server (reflopd {ver}) cannot roll a running "
+                       "session back: the Owner needs to update reflopd")
+            raise ReflopError(f"cannot recover: {msg}") from None
         try:
             r = conn.call(cpb.Envelope(recover_session=cpb.RecoverSession(from_session_id=old)), timeout=None)
         except BaseException as e:

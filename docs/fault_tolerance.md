@@ -20,6 +20,7 @@ those decisions.
 | RAM checkpoints every minute, disk copy by reflopd, a pause instead of a skip when the state fills the GPU, `pause --now` freezes CPU sessions | done 2026-11-27, ADR-061 (measurements below) |
 | Rewinding Guest-side state (`reflop.checkpoint_state`, the CPU RNGs) | done 2026-11-30, ADR-074 |
 | Recovery in a new Guest process (`reflop.resume`, `CloseSession.keep_checkpoint`) | done 2026-11-30, ADR-075 |
+| Rolling a running session back to its checkpoint (`reflop.recover()` after a failed in-place request, `CloseSession.require_checkpoint`) | done 2026-12-14, ADR-152 (GH#214) |
 
 Answers to the open questions below: checkpoints are off by default on the
 Owner side and opt-in on the Guest side; the redo log is not in the first

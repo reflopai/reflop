@@ -450,6 +450,10 @@ def _as_worker_process():
 # reflop.resume (LocalConnection.take_over).
 _LOCAL_LIVE: dict = {}
 
+# reflopd's refusal of CloseSession.require_checkpoint (holdCheckpoint, ADR-152).
+NO_CHECKPOINT_TO_RECOVER = ("the Owner holds no checkpoint of this session to go back to (none was saved yet, or it "
+                            "was dropped to free host RAM); the session keeps running")
+
 
 class LocalConnection(Connection):
     """Runs the reflop worker's request handling in-process.
@@ -506,7 +510,7 @@ class LocalConnection(Connection):
 
         c = kpb.ServerCapabilities(protocol_versions=[1], opset_versions=[1],
                                    enabled_op_ids=self.ready.enabled_op_ids, capabilities=self.ready.capabilities)
-        c.capabilities.extend(["snapshots", "checkpoints", "native_baseline", "keep_checkpoint"])
+        c.capabilities.extend(["snapshots", "checkpoints", "native_baseline", "keep_checkpoint", "require_checkpoint"])
         c.checkpoint_interval_s = self.checkpoint_interval_s
         c.devices.extend(self.ready.devices)
         c.limits.CopyFrom(self.worker.limits)
@@ -567,6 +571,16 @@ class LocalConnection(Connection):
             _LOCAL_LIVE[self.session_id] = self
             self._dead = False
             self._last_ckpt = None
+
+    def end_for_recovery(self) -> None:
+        """As RemoteConnection.end_for_recovery: a running session without a
+        checkpoint keeps running; new_session() then replaces the worker."""
+        with self._wlock:
+            if self.closed or self._dead:
+                return
+            if not os.path.exists(self._ckpt_path(self.session_id)):
+                raise ReflopRemoteError(cpb.ERROR_UNKNOWN_SESSION, NO_CHECKPOINT_TO_RECOVER)
+            self._dead = True
 
     def abandon_session(self, old: bytes) -> None:
         """As RemoteConnection.abandon_session; the next new_session()

@@ -190,6 +190,56 @@ func (s *Server) releaseRAM(rc *ramCheckpoint) {
 	}
 }
 
+// holdCheckpoint is called before the session is ended for a recovery
+// (CloseSession.require_checkpoint, ADR-152). It returns why there would be
+// nothing to recover, or "": the session holds a checkpoint in RAM, which
+// RAM pressure may no longer drop, or on disk. A session that has ended
+// already has nothing left to keep running: "".
+func (s *Session) holdCheckpoint() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return ""
+	}
+	if s.ram != nil {
+		s.ramHold = true
+		return ""
+	}
+	if _, err := os.Stat(checkpointPath(s.checkpointDir(), s.ID[:])); err == nil {
+		return ""
+	}
+	return "the Owner holds no checkpoint of this session to go back to (none was saved yet, or it was dropped " +
+		"to free host RAM); the session keeps running"
+}
+
+// persistHeld writes the session's held RAM checkpoint to disk and waits
+// for it, before a close that requires a checkpoint ends the worker
+// (ADR-152): ending it first would lose the session if the write then
+// failed. The close would write the same checkpoint anyway, and persistRAM
+// skips one already on disk. It returns why the checkpoint is not on disk;
+// the hold is then released and the session keeps running.
+func (s *Session) persistHeld() string {
+	s.mu.Lock()
+	rc := s.ram
+	s.mu.Unlock()
+	if rc == nil {
+		return "" // holdCheckpoint found it on disk, or a newer disk checkpoint replaced it
+	}
+	s.persistInBackground(rc, "ended for a recovery", false)
+	s.srv.waitPersist(s.hex(), persistWait)
+	s.srv.ramMu.Lock()
+	onDisk := rc.onDisk
+	s.srv.ramMu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if onDisk || s.diskGen >= rc.gen {
+		return ""
+	}
+	s.ramHold = false
+	return "the Owner could not write this session's checkpoint to disk (reflopd's log says why); the session " +
+		"keeps running"
+}
+
 // dropRAM releases the session's RAM checkpoint.
 func (s *Session) dropRAM() {
 	s.mu.Lock()
@@ -351,7 +401,7 @@ func (s *Server) trimRAMCheckpoints(budget, headroom uint64) uint64 {
 	var cands []cand
 	for _, sess := range s.allSessions() {
 		sess.mu.Lock()
-		if rc := sess.ram; rc != nil {
+		if rc := sess.ram; rc != nil && !sess.ramHold {
 			cands = append(cands, cand{sess, rc})
 		}
 		sess.mu.Unlock()
@@ -379,6 +429,11 @@ func (s *Server) trimRAMCheckpoints(budget, headroom uint64) uint64 {
 			break
 		}
 		c.sess.mu.Lock()
+		if c.sess.ramHold {
+			// Held since the candidates were listed (holdCheckpoint).
+			c.sess.mu.Unlock()
+			continue
+		}
 		if c.sess.ram == c.rc {
 			c.sess.ram = nil
 		}

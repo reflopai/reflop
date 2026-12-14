@@ -359,9 +359,12 @@ request still running, so nothing is in flight once it returns or raises.
   a large tensor the request replaces without reading it, such as the
   gradients a `reflop.capture` replay writes: the server lets go of the old
   value before the request runs, so a failure loses it (an eager step with
-  `zero_grad(set_to_none=True)` would have dropped those gradients too). Load the tensors
-  from a saved state (`reflop.load`, see [Saving state](#saving-state)) or
-  create them again. After any other failed request (for
+  `zero_grad(set_to_none=True)` would have dropped those gradients too). With
+  checkpoints on, `reflop.recover()` takes the whole session back to the
+  last checkpoint, lost tensors included (see
+  [Going back while the session runs](#going-back-while-the-session-runs)).
+  Otherwise load the tensors from a saved state (`reflop.load`, see
+  [Saving state](#saving-state)) or create them again. After any other failed request (for
   example an out-of-memory error in the forward pass, which you recover from
   by shrinking the batch), the session works as usual.
 - Each error is raised once. `print(t)` and `repr(t)` never raise (debuggers
@@ -1107,6 +1110,49 @@ objects are copied at every checkpoint, and reFLOP warns once if a copy passes 2
 A session the Owner ended on purpose (`reflopd kill`, revoke, unpair) cannot
 be recovered: that deletes its checkpoint. Closing the session yourself does
 too.
+
+#### Going back while the session runs
+
+`reflop.recover()` also works on a session that is still running. It ends
+that session the way a crash would, keeping its checkpoint, and recovers
+the checkpoint into a new one, with everything listed above. Use it when a
+failed request lost tensors it was updating in place (see
+[Errors](#errors)), or to go back to the last checkpoint for any other
+reason, such as a loss that became NaN:
+
+```python
+while step < total_steps:
+    try:
+        train_step(next(loader))
+        reflop.synchronize()              # a failed request's error is raised here, not later
+    except reflop.ReflopRemoteError as e:
+        if "are lost" not in str(e):
+            raise
+        tag = reflop.recover()            # the whole session, as at the last checkpoint
+        step = tag["step"] if tag else 0  # None: that checkpoint came before the first tag
+        continue
+    step += 1
+    reflop.checkpoint_tag({"step": step}) # saved with the next checkpoint
+    reflop.step_boundary()
+```
+
+- Work done since the last saved checkpoint is undone on the server, so redo
+  it. That is usually under one checkpoint interval, more if checkpoints
+  were skipped.
+  With `reflop.checkpoint_state()`, your loader and optimizer go back to the
+  same point.
+- If the Owner holds no checkpoint of the session (none was saved yet, or
+  reflopd dropped the one in its RAM to free memory), or cannot write it to
+  its disk, `recover()` raises `ReflopError` and the session keeps running
+  as it was.
+- While tensors lost by a failed request still exist in your program,
+  checkpoints are skipped (reFLOP says so once). A checkpoint taken then would
+  not have them, and `recover()` would go back to it. They resume once you
+  recover, load the tensors or drop them. (reflopd remembers up to the
+  session's handle limit of lost tensors, about 4 million by default; past
+  that, a checkpoint can again leave some out.)
+- It needs a reflopd newer than 0.8.3. An older one refuses, and the error
+  says the Owner needs to update.
 
 #### Continuing in a new process
 

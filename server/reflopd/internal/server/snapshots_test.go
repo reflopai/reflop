@@ -333,3 +333,120 @@ func TestCloseSessionKeepCheckpoint(t *testing.T) {
 		}
 	}
 }
+
+// With require_checkpoint, reflopd ends a live session only when it holds a
+// checkpoint of it, in RAM or on disk; otherwise the session keeps running
+// (reflop.recover() on a live session, ADR-152, GH#214).
+func TestCloseSessionRequireCheckpoint(t *testing.T) {
+	closeReq := func(keep, require bool) *pb.Envelope {
+		return &pb.Envelope{RequestId: 9, Body: &pb.Envelope_CloseSession{CloseSession: &pb.CloseSession{
+			KeepCheckpoint: keep, RequireCheckpoint: require}}}
+	}
+	t.Run("none", func(t *testing.T) {
+		_, sess, c, out := snapFixture(t)
+		c.session = sess
+		if err := c.route(closeReq(true, true)); err != nil {
+			t.Fatal(err)
+		}
+		if c.session != sess || sess.isClosed() || sess.srv.sessions[sess.hex()] != sess {
+			t.Fatal("ended a session that has no checkpoint")
+		}
+		if e := lastError(t, out); e.Code != pb.ErrorCode_ERROR_UNKNOWN_SESSION || !strings.Contains(e.Message, "keeps running") {
+			t.Fatalf("error %v", e)
+		}
+	})
+	t.Run("without keep", func(t *testing.T) {
+		_, sess, c, out := snapFixture(t)
+		c.session = sess
+		if !sess.adoptRAM(memCheckpoint(t, 3, []byte("state")), 0) {
+			t.Fatal("not adopted")
+		}
+		if err := c.route(closeReq(false, true)); err != nil {
+			t.Fatal(err)
+		}
+		if sess.isClosed() || lastError(t, out).Code != pb.ErrorCode_ERROR_PROTOCOL {
+			t.Fatal("require_checkpoint without keep_checkpoint was not refused")
+		}
+		sess.dropRAM()
+	})
+	t.Run("disk", func(t *testing.T) {
+		_, sess, c, out := snapFixture(t)
+		c.session = sess
+		disk := checkpointPath(sess.checkpointDir(), sess.ID[:])
+		if err := os.MkdirAll(filepath.Dir(disk), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(disk, []byte("generation 6"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.route(closeReq(true, true)); err != nil {
+			t.Fatal(err)
+		}
+		if c.session != nil || !sess.isClosed() {
+			t.Fatal("not closed")
+		}
+		if got, _ := os.ReadFile(disk); string(got) != "generation 6" {
+			t.Fatalf("disk checkpoint %q", got)
+		}
+		r := wire.NewReader(bytes.NewReader(out.Bytes()), 64<<20)
+		env := &pb.Envelope{}
+		if err := r.Read(env); err != nil || env.GetSessionClosed() == nil {
+			t.Fatalf("reply %v, %v", env, err)
+		}
+	})
+	t.Run("ram not written", func(t *testing.T) {
+		// The RAM checkpoint reaches the disk before the worker ends; when
+		// it cannot, the session keeps running and the hold is let go.
+		srv, sess, c, out := snapFixture(t)
+		c.session = sess
+		if err := os.MkdirAll(filepath.Dir(sess.checkpointDir()), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(sess.checkpointDir(), []byte("not a directory"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !sess.adoptRAM(memCheckpoint(t, 7, make([]byte, 1000)), 0) {
+			t.Fatal("not adopted")
+		}
+		if err := c.route(closeReq(true, true)); err != nil {
+			t.Fatal(err)
+		}
+		if c.session != sess || sess.isClosed() || sess.ram == nil || sess.ramHold {
+			t.Fatalf("closed %v, ram %v, held %v", sess.isClosed(), sess.ram != nil, sess.ramHold)
+		}
+		if e := lastError(t, out); e.Code != pb.ErrorCode_ERROR_UNKNOWN_SESSION || !strings.Contains(e.Message, "could not write") {
+			t.Fatalf("error %v", e)
+		}
+		sess.dropRAM()
+		if !srv.waitAllPersists(10*time.Second) || srv.ramHeld != 0 {
+			t.Fatalf("%d bytes of RAM checkpoints still held", srv.ramHeld)
+		}
+	})
+	t.Run("ram", func(t *testing.T) {
+		srv, sess, c, _ := snapFixture(t)
+		c.session = sess
+		if !sess.adoptRAM(memCheckpoint(t, 7, make([]byte, 1000)), 0) {
+			t.Fatal("not adopted")
+		}
+		// Once held, RAM pressure leaves the checkpoint for the recovery.
+		if why := sess.holdCheckpoint(); why != "" {
+			t.Fatal(why)
+		}
+		if n := srv.trimRAMCheckpoints(1, 0); n != 0 || sess.ram == nil {
+			t.Fatalf("RAM pressure dropped a held checkpoint (%d bytes)", n)
+		}
+		if err := c.route(closeReq(true, true)); err != nil {
+			t.Fatal(err)
+		}
+		srv.waitPersist(sess.hex(), 10*time.Second)
+		if !sess.isClosed() {
+			t.Fatal("not closed")
+		}
+		if got, err := os.ReadFile(checkpointPath(sess.checkpointDir(), sess.ID[:])); err != nil || len(got) != 1000 {
+			t.Fatalf("the RAM checkpoint did not reach the disk: %d bytes, %v", len(got), err)
+		}
+		if !srv.waitAllPersists(10*time.Second) || srv.ramHeld != 0 {
+			t.Fatalf("%d bytes of RAM checkpoints still held", srv.ramHeld)
+		}
+	})
+}

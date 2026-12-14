@@ -21,7 +21,7 @@ from ._pb import compute_pb2 as cpb
 from ._pb import graph_pb2 as gpb
 from .errors import FatalError, ReflopError
 from .graph import Program, Ref, ScalarRef
-from .handles import check_new
+from .handles import RECOVER_HINT, check_new
 from .ops_generated import FLAG_UNINIT, INPLACE
 
 E1 = cpb.STAGE_E1_BINDINGS
@@ -1098,8 +1098,7 @@ class Executor:
             released = self._released
             if released and self.handles.released:
                 n = len(self.handles.lose_released())
-                e.message = (f"{e.message}; {n} stored tensor(s) it was replacing are lost: load them from a "
-                             "saved state (reflop.load) or create them again")
+                e.message = (f"{e.message}; {n} stored tensor(s) it was replacing are lost: {RECOVER_HINT}")
                 e.args = (e.message,)
             raise
         finally:
@@ -1214,8 +1213,7 @@ class Executor:
             self.handles.lose(h)
         if self.graphs is not None:
             self.graphs.released(gone)
-        e.message = (f"{e.message}; {len(hs)} stored tensor(s) it was updating in place are lost: "
-                     "load them from a saved state (reflop.load) or create them again")
+        e.message = f"{e.message}; {len(hs)} stored tensor(s) it was updating in place are lost: {RECOVER_HINT}"
         e.args = (e.message,)
 
     def nodes(self, plans: list, env: list, scalars: list, moved: dict, donate: frozenset | None = None,

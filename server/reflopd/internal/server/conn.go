@@ -369,7 +369,23 @@ func (c *clientConn) route(env *pb.Envelope) error {
 	case *pb.Envelope_OpenSession:
 		return c.openSession(rid, b.OpenSession)
 	case *pb.Envelope_CloseSession:
+		if b.CloseSession.RequireCheckpoint && !b.CloseSession.KeepCheckpoint {
+			c.sendErr(rid, pb.ErrorCode_ERROR_PROTOCOL, "require_checkpoint needs keep_checkpoint")
+			return nil
+		}
 		if sess := c.currentSession(); sess != nil {
+			if b.CloseSession.RequireCheckpoint {
+				// reflop.recover() rolls a live session back (ADR-152): end
+				// it only when a checkpoint will be there to recover.
+				why := sess.holdCheckpoint()
+				if why == "" {
+					why = sess.persistHeld()
+				}
+				if why != "" {
+					c.sendErr(rid, pb.ErrorCode_ERROR_UNKNOWN_SESSION, why)
+					return nil
+				}
+			}
 			if b.CloseSession.KeepCheckpoint {
 				// Not on purpose: a new Guest process takes over from the
 				// checkpoint (ADR-075). The Guest could get the same by
