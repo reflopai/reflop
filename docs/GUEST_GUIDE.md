@@ -982,6 +982,15 @@ Files are always safetensors. reFLOP tensors refuse to be pickled, so
 `torch.save` on them raises; fetch them first. Loading works as usual: load on
 the CPU, then `.to(dev)`.
 
+A safetensors file holds one flat dict of tensors, so a file takes a
+`state_dict()` like a model's. For a nested one, such as an optimizer's,
+fetch without a path: the tensors inside its dicts and lists come back as
+CPU tensors, and `torch.save` can write the result.
+
+```python
+torch.save(reflop.fetch(opt.state_dict()), "opt.pt")    # nested: fetch, then torch.save
+```
+
 ### On the server
 
 Snapshots keep tensors on the Owner's machine, so nothing is downloaded:
@@ -1149,6 +1158,55 @@ Guest-side state, the CPU RNGs and the `checkpoint_tag` come back as in
   for the checkpoint the server came back to. If it fails after the server
   handed the checkpoint over, the checkpoint stays, so fix the cause and run
   again. Delete the directory to start a run over.
+
+#### Moving a run to another Owner
+
+A checkpoint stays on the Owner's machine it was taken on, and `resume()`
+continues it only there: the directory names that server. To continue on
+another Owner (the first one will pause for a while, or another GPU is
+free), resume once on the first Owner, download the state, and load it on
+the second like any saved model:
+
+```python
+# On Owner A, in a new process: get the checkpoint back, then download it.
+dev = reflop.device(server="lab-0", checkpoint=True)
+model, opt = build_model(dev), build_optimizer()
+tag = reflop.resume("runs/exp1", {"model": model, "optimizer": opt, "loader": loader})
+reflop.fetch(model.state_dict(), "move/model.safetensors")
+torch.save({"optimizer": reflop.fetch(opt.state_dict()), "loader": loader.state_dict(),
+            "tag": tag}, "move/rest.pt")
+
+# On Owner B: build the objects, load the files, train on.
+dev = reflop.device(server="lab-1", checkpoint=True)
+model, opt = build_model(dev), build_optimizer()
+model.load_state_dict({k: v.to(dev) for k, v in load_file("move/model.safetensors").items()})
+rest = torch.load("move/rest.pt")
+opt.load_state_dict(rest["optimizer"])
+loader.load_state_dict(rest["loader"])
+reflop.resume("runs/exp1-lab-1", {"model": model, "optimizer": opt, "loader": loader})
+step = rest["tag"]["step"]
+```
+
+`load_file` is `safetensors.torch.load_file`. Give `resume()` on Owner B a
+new directory: the old one names Owner A and is refused there. On Owner B
+it is a first run, so it returns `None`; the step count comes from the tag
+you saved. When the process on Owner A ends normally, it deletes the
+checkpoint there and `runs/exp1`, as a normal end always does; the files
+you wrote stay. To keep Owner A's checkpoint as a fallback until the run on
+Owner B has started, stop the process on Owner A with Ctrl-C instead: that
+keeps it for 24 hours.
+
+- The model, the optimizer and your own objects arrive exactly as they were
+  at the checkpoint. The server's RNG does not: Owner B's continues from
+  its own seed (`reflop.seed()`), so dropout and random ops draw other
+  numbers. Another GPU also rounds differently. The run on Owner B is a
+  valid continuation, not a bit-for-bit copy of what Owner A would have
+  computed.
+- Owner A must be online to resume there. If it may go away without
+  notice, write these files every few hundred steps as well; each write
+  downloads the whole state.
+- The download and upload go through your machine's link: 1 GB at 10 MB/s
+  takes about 100 s each way.
 
 If the Owner runs `reflopd pause --now`, your session is usually suspended
 (a GPU session) or frozen (a CPU session) rather than ended: your program

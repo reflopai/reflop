@@ -202,13 +202,22 @@ def placement(mode: str):
 
 def fetch(obj, path: str | None = None):
     """Download tensors to the client. With `path`, save them as safetensors
-    (never pickle). Accepts a tensor, a state_dict, or any dict of tensors."""
-    from .tensor import RemoteTensor
+    (never pickle). Accepts a tensor, a state_dict, or any dict of tensors.
+
+    Without `path`, tensors inside nested dicts, lists and tuples come back
+    too, so reflop.fetch(optimizer.state_dict()) gives a copy that torch.save
+    can write. A safetensors file holds one flat dict of tensors: with
+    `path`, a nested dict raises TypeError instead of losing its inner
+    tensors."""
 
     def get(t):
-        if isinstance(t, RemoteTensor):
+        if isinstance(t, torch.Tensor):
             return t.detach().cpu()
-        return t.detach().cpu() if isinstance(t, torch.Tensor) else t
+        if isinstance(t, dict):
+            return {k: get(v) for k, v in t.items()}
+        if type(t) in (list, tuple):
+            return type(t)(get(v) for v in t)
+        return t
 
     if isinstance(obj, torch.Tensor):
         out = get(obj)
@@ -218,7 +227,13 @@ def fetch(obj, path: str | None = None):
             save_file({"tensor": out.contiguous()}, path)
         return out
     if isinstance(obj, dict):
-        out = {k: get(v) for k, v in obj.items()}
+        if path:
+            nested = [k for k, v in obj.items() if isinstance(v, (dict, list, tuple))]
+            if nested:
+                raise TypeError(f"reflop.fetch(obj, path) saves a flat dict of tensors; {nested[0]!r} holds a "
+                                f"{type(obj[nested[0]]).__name__}. Fetch without a path and torch.save the "
+                                "result, as for an optimizer's state_dict()")
+        out = get(obj)
         if path:
             from safetensors.torch import save_file
 

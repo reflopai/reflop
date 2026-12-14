@@ -7446,3 +7446,48 @@ would still show no peer. The Owner guide says gVisor-based hosts give
 weaker isolation and must not serve Guests. Tests:
 `TestDescribeSocketNamesEachKind`, `TestExtraSocketsSkipsTheInheritedPair`,
 `TestSocketPathsArePrintable`, `TestOpenSocketsFailsClosed`.
+
+## ADR-151: A run moves to another Owner through the Guest's own files
+
+**Context.** GH#164 proposed a way to continue a checkpoint on a
+different Owner: fetch it from Owner A, check Owner B's capabilities,
+upload it to B and resume there, with `reflop.resume` no longer bound to
+A's server key. A checkpoint lives on A's disk
+(`snapshots/<identity>/checkpoints/<session>.safetensors`), and the
+Guest's resume directory holds only handle names and Guest-side state. An
+Owner cannot copy that file to B: identity ids are random per server,
+and the resume directory pins A's key fingerprint and identity. A Guest
+can already move the run, though: resume on A, download the model with
+`reflop.fetch(state_dict, path)`, and load it on B. Only the optimizer did
+not work, because `reflop.fetch` downloaded only the top level of a dict.
+An optimizer's `state_dict()` keeps its tensors two levels down, so they
+came back still on the server, and with a path they were left out of the
+file without an error.
+
+**Decision.** reFLOP gets no move command. The Guest guide documents the
+move by hand ("Moving a run to another Owner"). `reflop.fetch` without a
+path now walks nested dicts, lists and tuples and downloads every tensor in
+them, so `torch.save(reflop.fetch(opt.state_dict()), ...)` works. With a
+path, a dict holding a dict, list or tuple raises `TypeError`: a
+safetensors file holds one flat dict of tensors, and the inner tensors
+used to be dropped without a word.
+
+**Alternatives.** A move in the client (`reflop.resume(..., move=True)`):
+it would only automate the steps a Guest can write in a few lines, and
+moving runs between Owners is a step toward PLAN N3 that belongs to
+services built on reFLOP, not to the engine. Opt-in copies of each
+checkpoint on the Guest's disk, so a move works with A offline: every
+checkpoint would download the whole state and compete with training for
+the link; a Guest who needs that can call `reflop.fetch` on their own
+schedule. Flattening nested dicts into the safetensors file: the file
+would no longer load back with `load_state_dict()`.
+
+**Consequences.** Moving costs one download and one upload through the
+Guest's link, and Owner A must be online. The server's RNG does not move:
+B continues from its own seed, so a moved run is a valid continuation,
+not a bit-exact one; the guide says so. A caller that passed a nested dict
+with a path now gets `TypeError` where it used to get a file without the
+inner tensors. No protocol or server change; I8 is unchanged (each Owner
+sees only its own identity's checkpoints). Tests:
+`test_a_run_moves_to_another_owner_through_the_guest`,
+`test_fetch_walks_nested_containers` in `tests/client/test_resume.py`.

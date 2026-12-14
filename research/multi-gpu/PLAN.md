@@ -8,7 +8,7 @@ user chose the direction on 2026-12-10: the goal is **fitting** models, not spee
 is single server, single GPU"); the user accepted that.
 
 Related: [multi-owner](../multi-owner/PLAN.md) (several Owners, Owner-to-Owner transfer, loosely coupled
-training), GH#164 (portable checkpoints through the client), GH#165 (fan-out of independent jobs).
+training), GH#164 (moving a checkpoint through the client; done by hand, ADR-151), GH#165 (fan-out of independent jobs).
 
 ## 1. The problem
 

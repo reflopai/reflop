@@ -336,6 +336,66 @@ def test_the_server_is_recorded_as_json(owner, monkeypatch):
     assert m["server"] == server and m["objects"] == ["a", "b"]
 
 
+def test_a_run_moves_to_another_owner_through_the_guest(owner, monkeypatch):
+    """The Guest guide's recipe for GH#164: resume on Owner A, download the
+    state, load it on Owner B. No dropout: the server's RNG does not move."""
+    run = owner / "run"
+
+    def build_plain(dev, seed):
+        torch.manual_seed(seed)
+        m = nn.Sequential(nn.Linear(8, 16), nn.ReLU(), nn.Linear(16, 3)).to(dev)
+        return m, torch.optim.AdamW(m.parameters(), lr=1e-2), Loader()
+
+    dev = reflop.device(local="cpu", checkpoint=True)
+    m, opt, loader = build_plain(dev, 0)
+    reflop.resume(run, {"model": m, "optimizer": opt, "loader": loader})
+    train(dev, m, opt, loader, 3)
+    take_checkpoint()
+    train(dev, m, opt, loader, 2)
+    crash()
+
+    # A new process on Owner A: resume, then save everything on the Guest's disk.
+    dev = reflop.device(local="cpu", checkpoint=True)
+    m, opt, loader = build_plain(dev, 99)
+    assert reflop.resume(run, {"model": m, "optimizer": opt, "loader": loader}) == {"step": 3}
+    reflop.fetch(m.state_dict(), str(owner / "model.safetensors"))
+    opt_state = reflop.fetch(opt.state_dict())
+    assert not any(R._is_remote(t) for s in opt_state["state"].values() for t in s.values())
+    torch.save({"optimizer": opt_state, "loader": loader.state_dict()}, owner / "rest.pt")
+    with pytest.raises(TypeError, match="torch.save"):
+        reflop.fetch(opt.state_dict(), str(owner / "opt.safetensors"))
+    train(dev, m, opt, loader, 3)  # what A would have computed
+    on_a = params(m)
+    reflop.close()
+
+    # Owner B: another server, nothing of the run on it.
+    monkeypatch.setenv("REFLOP_LOCAL_STATE_DIR", str(owner / "owner-b"))
+    os.makedirs(owner / "owner-b")
+    from safetensors.torch import load_file
+
+    dev = reflop.device(local="cpu", checkpoint=True)
+    m2, opt2, loader2 = build_plain(dev, 7)
+    m2.load_state_dict({k: v.to(dev) for k, v in load_file(owner / "model.safetensors").items()})
+    rest = torch.load(owner / "rest.pt")
+    opt2.load_state_dict(rest["optimizer"])
+    loader2.load_state_dict(rest["loader"])
+    assert loader2.pos == 3
+    assert reflop.resume(owner / "run-b", {"model": m2, "optimizer": opt2, "loader": loader2}) is None
+    train(dev, m2, opt2, loader2, 3)
+    for k, v in params(m2).items():
+        assert torch.equal(v, on_a[k]), k
+
+
+def test_fetch_walks_nested_containers(owner):
+    dev = reflop.device(local="cpu")
+    a, b = torch.arange(3.0).to(dev), torch.ones(2).to(dev)
+    out = reflop.fetch({"x": {"y": [a, (b, 4)]}, "n": 1})
+    assert torch.equal(out["x"]["y"][0], torch.arange(3.0))
+    assert isinstance(out["x"]["y"][1], tuple) and out["x"]["y"][1][1] == 4
+    assert not R._is_remote(out["x"]["y"][1][0])
+    assert out["n"] == 1
+
+
 def test_copies_without_a_manifest_are_refused(owner):
     run = owner / "run"
     run.mkdir()
