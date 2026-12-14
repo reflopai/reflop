@@ -7548,9 +7548,10 @@ sees the lost-handle error: the client does not know which handles the
 error lost, and a load or a free that ends the condition happens on the
 server.
 
-**Consequences.** A recovery undoes up to one checkpoint interval of work,
-1 minute by default with RAM checkpoints, and needs the Owner to have
-checkpoints on. While lost tensors are still held, no new checkpoint is
+**Consequences.** A recovery undoes the work since the last saved
+checkpoint: usually under one interval, 1 minute by default with RAM
+checkpoints, more when checkpoints were skipped (a GPU without room for the
+copy, ADR-061). It needs the Owner to have checkpoints on. While lost tensors are still held, no new checkpoint is
 taken, so a worker crash in that time goes back further. The lost-handle
 record is bounded by the handle limit and cleared when full, so past that
 many lost handles a checkpoint can again leave some out. The skip and the

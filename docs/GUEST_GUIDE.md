@@ -1123,13 +1123,16 @@ reason, such as a loss that became NaN:
 ```python
 try:
     train_step(batch)
+    reflop.synchronize()                  # a failed request's error is raised here, not later
 except reflop.ReflopRemoteError as e:
     if "are lost" not in str(e):
         raise
     step = reflop.recover()["step"]       # the whole session, as at the last checkpoint
 ```
 
-- Work done since the last checkpoint is undone on the server, so redo it.
+- Work done since the last saved checkpoint is undone on the server, so redo
+  it. That is usually under one checkpoint interval, more if checkpoints
+  were skipped.
   With `reflop.checkpoint_state()`, your loader and optimizer go back to the
   same point.
 - If the Owner holds no checkpoint of the session (none was saved yet, or
@@ -1139,7 +1142,9 @@ except reflop.ReflopRemoteError as e:
 - While tensors lost by a failed request still exist in your program,
   checkpoints are skipped (reFLOP says so once). A checkpoint taken then would
   not have them, and `recover()` would go back to it. They resume once you
-  recover, load the tensors or drop them.
+  recover, load the tensors or drop them. (reflopd remembers up to the
+  session's handle limit of lost tensors, about 4 million by default; past
+  that, a checkpoint can again leave some out.)
 - It needs a reflopd newer than 0.8.3. An older one refuses, and the error
   says the Owner needs to update.
 

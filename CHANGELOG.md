@@ -8,9 +8,10 @@
   was updating in place, which before could only be loaded from a named
   snapshot or created again. If the Owner holds no checkpoint, or cannot
   write it to disk before the worker ends, reflopd refuses the new
-  `CloseSession.require_checkpoint` and the session keeps running. While lost tensors are still held, checkpoints are skipped, so
-  a recovery never lands on one that lacks them. The lost-tensor errors
-  now name `reflop.recover()`. Needs the updated reflopd.
+  `CloseSession.require_checkpoint` and the session keeps running. While
+  lost tensors are still held, checkpoints are skipped, so a recovery does
+  not land on one that lacks them. The lost-tensor errors now name
+  `reflop.recover()`. Needs the updated reflopd.
 
 - `reflop.fetch` downloads tensors inside nested dicts, lists and tuples,
   so `torch.save(reflop.fetch(opt.state_dict()), "opt.pt")` saves an
