@@ -63,9 +63,12 @@ def cuda_api_map():
     r = run(PY, PROBE, "cuda_api", timeout=300)
     check(r.returncode == 0, tail(r.stdout + r.stderr))
     j = last_json(r.stdout)
-    core = ["is_available", "tensor_cuda", "to_cuda", "device_kw", "device_obj", "module_cuda", "manual_seed"]
+    core = ["is_available", "tensor_cuda", "to_cuda", "device_kw", "device_obj", "module_cuda", "manual_seed",
+            "current_device", "get_device_name", "set_device", "default_device", "invalid_device"]
     bad = [k for k in core if not j[k]["ok"]]
     check(not bad, f"documented shim mappings failed: { {k: j[k] for k in bad} }")
+    check(j["current_device"]["value"] == "0", f"unexpected current device: {j['current_device']}")
+    check(j["default_device"]["value"] == repr("reflop:0"), f"unexpected default device: {j['default_device']}")
     unsupported = sorted(k for k, v in j.items() if not v["ok"])
     return {"summary": f"{sum(v['ok'] for v in j.values())}/{len(j)} work; not supported: {unsupported}", "map": j}
 

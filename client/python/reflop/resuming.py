@@ -485,6 +485,7 @@ def _take_over(sess, path, man, server, objs, rng):
             sess.conn.take_over(old)
             rec = sess.conn.call(cpb.Envelope(recover_session=cpb.RecoverSession(from_session_id=old)),
                                  timeout=None).session_recovered
+            sess.conn.effective_seed = None  # The restored RNG seed is not in the reply.
         except ReflopRemoteError as e:
             raise ReflopError(f"cannot resume from {path}: {e.message}. If that run is over, delete {path} to "
                               "start again") from None

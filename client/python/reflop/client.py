@@ -659,6 +659,7 @@ class RemoteConnection(Connection):
         r = self.call(cpb.Envelope(open_session=req), timeout=300)
         _debug.log("session opened")
         self.session_id = r.session_opened.session_id
+        self.effective_seed = r.session_opened.seed
         self.numerics = r.session_opened.numerics
         if self.want_numerics:
             got = _numerics.as_dict(self.numerics)

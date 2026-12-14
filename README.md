@@ -179,8 +179,10 @@ reflop test --resnet
 reflop test --all
 
 python reflop_train.py                   # code that imports reflop
-reflop run python train.py               # or any script, with the prefix
+reflop run python train.py               # a single-device CUDA script
 ```
+
+See the [PyTorch compatibility limits](docs/TORCH_COMPATIBILITY.md) for CUDA APIs that require a local runtime.
 
 ## Multiple GPUs
 

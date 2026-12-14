@@ -31,6 +31,7 @@ IDEA.md
 .reflop.toml.local
 *.part
 /spikes/out/
+/reflop-run-torch-compatibility.csv
 *.github-issues
 .vscode/
 
