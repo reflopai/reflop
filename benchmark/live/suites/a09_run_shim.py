@@ -69,6 +69,14 @@ def cuda_api_map():
     check(not bad, f"documented shim mappings failed: { {k: j[k] for k in bad} }")
     check(j["current_device"]["value"] == "0", f"unexpected current device: {j['current_device']}")
     check(j["default_device"]["value"] == repr("reflop:0"), f"unexpected default device: {j['default_device']}")
+    for name, prefix in (
+        ("get_device_properties", "torch.cuda.get_device_properties"),
+        ("checkpoint_placement", "torch.load"),
+        ("dataloader_pinning", "DataLoader pin_memory=True"),
+    ):
+        result = j[name]
+        check(not result["ok"] and result["error"].startswith(f"ReflopError: {prefix}"),
+              f"{name} should report a reFLOP error: {result}")
     unsupported = sorted(k for k, v in j.items() if not v["ok"])
     return {"summary": f"{sum(v['ok'] for v in j.values())}/{len(j)} work; not supported: {unsupported}", "map": j}
 

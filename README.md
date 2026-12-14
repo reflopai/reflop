@@ -182,7 +182,10 @@ python reflop_train.py                   # code that imports reflop
 reflop run python train.py               # a single-device CUDA script
 ```
 
-See the [PyTorch compatibility limits](docs/TORCH_COMPATIBILITY.md) for CUDA APIs that require a local runtime.
+Under `reflop run`, load checkpoints with `map_location="cpu"` before moving
+the model to the reFLOP device, and use `pin_memory=False` on DataLoaders.
+See the [PyTorch compatibility limits](docs/TORCH_COMPATIBILITY.md) for
+device queries and other CUDA APIs.
 
 ## Multiple GPUs
 

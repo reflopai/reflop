@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Child program for `reflop run` tests. Usage: run_probe.py <mode> [args]"""
 
+import io
 import json
 import os
 import signal
@@ -73,6 +74,8 @@ def main():
             "max_memory_allocated": lambda: torch.cuda.max_memory_allocated(),
             "empty_cache": lambda: torch.cuda.empty_cache(),
             "get_device_properties": lambda: str(torch.cuda.get_device_properties(0))[:60],
+            "checkpoint_placement": lambda: _load_cuda_checkpoint(torch),
+            "dataloader_pinning": lambda: next(iter(torch.utils.data.DataLoader([torch.ones(1)], pin_memory=True))),
             "stream": lambda: str(torch.cuda.Stream()),
             "event_timing": lambda: torch.cuda.Event(enable_timing=True).record(),
             "amp_autocast_cuda_fp16": lambda: _autocast(torch, torch.float16),
@@ -88,6 +91,13 @@ def main():
             except Exception as e:  # noqa: BLE001
                 res[k] = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:100]}"}
         print(json.dumps(res))
+
+
+def _load_cuda_checkpoint(torch):
+    checkpoint = io.BytesIO()
+    torch.save(torch.ones(1), checkpoint)
+    checkpoint.seek(0)
+    return torch.load(checkpoint, map_location="cuda", weights_only=True)
 
 
 def _default_device(torch):

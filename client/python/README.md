@@ -54,6 +54,9 @@ For single-device scripts that use the supported CUDA tensor APIs, use the shim:
 reflop run python train.py
 ```
 
+Load checkpoints with `map_location="cpu"` before moving the model to the
+reFLOP device, and use `pin_memory=False` on DataLoaders under the shim.
+
 ## Links
 
 - [Guest guide](https://github.com/reflopai/reflop/blob/main/docs/GUEST_GUIDE.md)

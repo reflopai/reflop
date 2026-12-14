@@ -7599,3 +7599,28 @@ implements logical initialization and placement through Python APIs.
 True CUDA resource access still depends on the Guest runtime or a separate
 reFLOP API. The [compatibility reference](TORCH_COMPATIBILITY.md) records
 the remaining surface.
+
+## ADR-154: The CUDA shim explains unsupported setup calls
+
+**Context.** After ADR-153, three setup calls in GH#316 still reached native
+PyTorch paths for CUDA checkpoint storage, pinned DataLoader batches and the
+CUDA device properties object. On a CUDA-less Guest those calls failed with
+errors from CUDA or the PrivateUse1 allocator.
+
+**Decision.** Reject direct CUDA destinations and applied CUDA dictionary
+remaps passed to `torch.load`,
+`DataLoader(pin_memory=True)` at iteration, and full CUDA device property
+queries in the Python shim. Report the CPU checkpoint path, pageable batches
+and the supported device queries in the errors. Validate CUDA ordinals first
+where a call takes a device.
+
+**Alternatives.** Moving checkpoint tensors one by one can break shared
+storage and view semantics. Automatically using pageable batches changes
+pinning semantics and can skip custom hooks. A properties proxy would have a
+different type and could expose only the fields the worker supplies.
+
+**Consequences.** The errors arrive before reading a directly mapped
+checkpoint, starting loader workers or opening a reFLOP session for a
+property query. CPU loading uses PyTorch's existing deserializer on the
+Guest. The call sites need the documented workarounds. Subprocess tests
+exercise the failures and CPU paths through `reflop run`.
