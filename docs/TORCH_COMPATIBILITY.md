@@ -7,12 +7,17 @@ shim APIs. This reference covers 459 entries from the compatibility review
 for [issue #316](https://github.com/reflopai/reflop/issues/316), including
 namespace aliases and PyTorch private bindings.
 
-The calls below describe remote use. Unrelated CPU operations continue to
-use PyTorch's own implementations. Proposals in these lists would require
-additional work. Unsupported Python entry points can report a reFLOP-specific
-error when the shim intercepts them. Direct calls into PyTorch or extension
-C++ code can still raise a native error. Device pointers, Guest-provided code
-and cross-tenant data stay outside the
+The calls below describe remote use. The shim raises `ReflopError` at
+unsupported Python entry points it can identify before native CUDA runs.
+The error names the API and gives a workaround where one exists. Proposals
+in these lists would require additional work.
+
+Unrelated CPU calls and Guest build queries retain PyTorch's behavior.
+CUDA capture and tuning feature probes report false for the logical device.
+Calls made directly through C++ extensions, private `torch._C` bindings
+and native constructors that the shim cannot intercept can still report
+PyTorch errors. APIs absent from the installed PyTorch version stay absent.
+Guest pointers and code stay outside the
 [reFLOP security boundary](PLAN.md#3-security-invariants-never-violate).
 
 | Scope | Calls |
@@ -42,6 +47,12 @@ need to preserve shared storage, views and object identity.
 | `torch.load(..., map_location='cuda')` |
 
 ### Default torch.compile on remote tensors
+
+Under `reflop run`, enabled `torch.compile` raises `ReflopError` before
+Dynamo saves CUDA RNG state or gathers CUDA device metrics. This applies
+to CPU-only code in the same process, decorators, `torch.compiler.compile`
+and `nn.Module.compile`. Use `disable=True` for eager execution or
+`reflop.capture()` for repeated reFLOP steps.
 
 A dedicated backend can lower supported captured PyTorch regions to validated reFLOP graphs on the Guest. Backend choice, graph breaks, fullgraph, dynamic guards, mutation and autograd matter. Keep unsupported regions explicit. Automatically replacing the requested Inductor backend changes its contract. Owner execution of generated code belongs in category 5.
 
@@ -570,6 +581,12 @@ The worker already samples allocated/reserved bytes for Owner status. Per-sessio
 
 ### Session streams and events
 
+`torch.cuda.Stream` and `torch.cuda.Event` raise `ReflopError` under the
+shim. Use `torch.cuda.synchronize()` to wait for submitted reFLOP work.
+PyTorch's generic `torch.Stream` and `torch.Event` keep their native type
+identity. Passing `device="cuda"` to those constructors bypasses the shim
+and can create an unusable local object or raise a native CUDA error.
+
 Real worker streams, event timestamps and dependency markers could preserve ordering, query and timing for work submitted through the shim. Keep stream/current-stream state per thread and events per session, submit queued work before its markers, and retain allocations used on side streams. Measurements must use worker events. Dependency tracking, flushes and RPCs cost latency and can limit batching. Native pointer or IPC forms are category 5.
 
 | PyTorch call |
@@ -631,6 +648,9 @@ State get/set and offset need an ordered worker operation so queued random nodes
 | `torch.cuda._get_rng_state_offset` |
 
 ### torch.compile with backend=eager
+
+The shim rejects enabled compilation with any backend, including
+`backend="eager"`. PyTorch's eager backend still starts Dynamo.
 
 Keep Dynamo capture and execute its FX program on the Guest through ordinary reFLOP dispatch. Make factory-device mapping visible to tracing and represent unsupported breaks correctly. This can preserve eager operator behavior, with tracing overhead and no promised compilation speedup. Scope support to exercised graphs.
 
@@ -704,6 +724,8 @@ CUDA host pinning registers Guest memory with its CUDA driver. The Owner GPU can
 ### DLPack and raw tensor addresses
 
 A remote tensor has no Guest CUDA storage or usable address. DLPack describes shareable local memory and lifetime. A CPU download or an upload is a distinct copy API. Returning a CUDA DLPack device or a fake data_ptr would tell native consumers to dereference memory they do not own.
+reFLOP tensors raise `ReflopError` for pointer and DLPack access. Move the
+tensor to the CPU before exporting or sharing it.
 
 | PyTorch call |
 |---|

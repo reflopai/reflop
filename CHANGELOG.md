@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `reflop run` raises `ReflopError` before unsupported CUDA runtime calls
+  reach the Guest driver. `torch.compile` fails before Dynamo traces the
+  model and honors `disable=True`. CUDA allocator, stream, event, graph,
+  RNG-state and other runtime calls now explain the compatibility limit.
+  reFLOP tensors also reject local pointers and DLPack sharing (GH#319,
+  ADR-155).
+
 ## 0.8.5 (2026-12-15)
 
 - `reflop run` accepts CUDA device queries and guards, the CUDA default

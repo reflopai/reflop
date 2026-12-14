@@ -167,6 +167,23 @@ class RemoteTensor(torch.Tensor):
     def tolist(self):
         return self.cpu().tolist()
 
+    def data_ptr(self):
+        raise ReflopError(
+            "torch.Tensor.data_ptr is unavailable for reFLOP tensors. Move the tensor to the CPU for a local pointer."
+        )
+
+    def __dlpack__(self, *args, **kwargs):
+        raise ReflopError("torch.Tensor.__dlpack__ cannot share reFLOP storage. Move the tensor to the CPU first.")
+
+    def __dlpack_device__(self):
+        raise ReflopError("torch.from_dlpack cannot share reFLOP storage. Move the tensor to the CPU first.")
+
+    def record_stream(self, stream):
+        raise ReflopError(
+            "torch.Tensor.record_stream is unavailable for reFLOP tensors. "
+            "Use reflop.synchronize() to wait for queued work."
+        )
+
     def __reduce_ex__(self, proto):
         raise TypeError("reflop tensors cannot be pickled; use reflop.fetch(obj, path) to save them locally "
                         "as safetensors")

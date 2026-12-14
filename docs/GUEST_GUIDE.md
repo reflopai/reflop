@@ -634,8 +634,10 @@ and index them inside the step. A dataset batch costs 8 bytes per sample on
 the wire; in the 0.6.0 benchmark run it took a CNN step from 142 ms to
 2.3 ms.
 
-`torch.compile` does not work with reFLOP tensors (TorchDynamo cannot trace this
-kind of tensor subclass). `reflop.capture` gives the same benefit.
+`torch.compile` cannot trace reFLOP tensors. Use `reflop.capture` to record
+and replay a step. Under `reflop run`, the shim rejects enabled compilation
+before Dynamo starts, including for CPU-only code in the same process.
+`torch.compile(..., disable=True)` runs eagerly.
 
 ### reflop.gcapture: reads and changing shapes
 
@@ -883,8 +885,14 @@ Use `DataLoader(..., pin_memory=False)`. A loader with `pin_memory=True`
 raises `ReflopError` when iteration starts. For CUDA device queries, use
 `torch.cuda.get_device_name()` and `torch.cuda.get_device_capability()`.
 `torch.cuda.get_device_properties()` requires a native CUDA device.
-See the [PyTorch compatibility limits](TORCH_COMPATIBILITY.md) for these
-APIs, streams and CUDA Graphs.
+
+Unsupported calls such as CUDA allocator statistics, CUDA streams and events,
+CUDA graphs, CUDA RNG state and NCCL setup raise `ReflopError`. Use
+`torch.cuda.synchronize()` to wait for queued reFLOP work and `reflop.usage()`
+for the peak memory recorded for your identity. For repeated steps, use
+`reflop.capture()` or `reflop.gcapture()`. Run CPU-only compilation outside
+`reflop run`.
+See the [PyTorch compatibility limits](TORCH_COMPATIBILITY.md) for details.
 
 The exit status is the command's own. If a signal kills the command, reFLOP
 says so (`reflop: python was killed by SIGSEGV (signal 11)`) and exits with

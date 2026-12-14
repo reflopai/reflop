@@ -377,6 +377,11 @@ def _install_default_device() -> None:
 class _CudaToReflop(TorchFunctionMode):
     def __torch_function__(self, func, types, args=(), kwargs=None):
         kwargs = kwargs or {}
+        if kwargs.get("pin_memory") is True:
+            raise ReflopError(
+                f"torch.{func.__name__} does not support pin_memory=True under reflop run. "
+                "Keep the batch in pageable Guest memory."
+            )
         if "device" in kwargs:
             kwargs["device"] = _map(kwargs["device"])
         if func in (torch.Tensor.to, torch.nn.Module.to) or getattr(func, "__name__", "") == "to":
@@ -408,6 +413,7 @@ def install() -> None:
     from torch.cuda import random as cuda_random
 
     from ._shim_parallel import install as install_parallel
+    from ._shim_unsupported import install as install_unsupported
     from .device import register
 
     register()
@@ -444,6 +450,7 @@ def install() -> None:
     _install_accelerator()
     _install_default_device()
     _install_checkpoint_and_loader_errors()
+    install_unsupported()
     install_parallel(_ordinal, _target)
     _install_thread_mode()
     _installed = True

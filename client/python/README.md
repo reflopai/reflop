@@ -56,6 +56,7 @@ reflop run python train.py
 
 Load checkpoints with `map_location="cpu"` before moving the model to the
 reFLOP device, and use `pin_memory=False` on DataLoaders under the shim.
+Disable `torch.compile` or use `reflop.capture` for repeated steps.
 
 ## Links
 

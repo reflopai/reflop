@@ -45,6 +45,9 @@ a kernel, or a pickled object. Anything else reaching the server is a defect.
 Under `reflop run`, PyTorch checkpoint loading on the CPU runs on the Guest.
 The CUDA shim rejects an explicit CUDA device as a checkpoint destination.
 A later model or tensor transfer uses the existing tensor upload protocol.
+The shim rejects enabled PyTorch compilation and unsupported CUDA resource
+requests at the Guest's Python entry points. The Owner enforces isolation
+by accepting only validated opset graphs and tensor data.
 
 ## Invariants and how they hold
 

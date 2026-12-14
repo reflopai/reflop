@@ -76,6 +76,8 @@ def main():
             "get_device_properties": lambda: str(torch.cuda.get_device_properties(0))[:60],
             "checkpoint_placement": lambda: _load_cuda_checkpoint(torch),
             "dataloader_pinning": lambda: next(iter(torch.utils.data.DataLoader([torch.ones(1)], pin_memory=True))),
+            "compile": lambda: torch.compile(torch.nn.Linear(2, 2)),
+            "rng_state": lambda: torch.cuda.get_rng_state(),
             "stream": lambda: str(torch.cuda.Stream()),
             "event_timing": lambda: torch.cuda.Event(enable_timing=True).record(),
             "amp_autocast_cuda_fp16": lambda: _autocast(torch, torch.float16),
