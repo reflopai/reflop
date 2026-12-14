@@ -723,7 +723,7 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(fn=cmd_test)
     p = sub.add_parser("update", help="update the reflop client")
     p.add_argument("--check", action="store_true")
-    p.add_argument("--version")
+    p.add_argument("--version", help="install this release: vX.Y.Z, or a pre-release such as v0.9.0-rc1")
     p.set_defaults(fn=cmd_update)
     sub.add_parser("version").set_defaults(fn=cmd_version)
     a = ap.parse_args(argv)

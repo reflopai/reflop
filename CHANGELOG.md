@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- `reflop update` installs the wheel with uv in any venv when uv is on
+  PATH, activated or not. In a venv made by `uv venv`, which has no pip,
+  `.venv/bin/reflop update` used to fail with "No module named pip" after
+  downloading and checking the wheel (GH#271). With neither uv nor pip,
+  it now says so before it downloads anything.
+
+- The release workflows, `install.sh` and `reflop update` find a
+  pre-release's Python files (GH#280, ADR-148). The build names
+  v0.9.0-rc1's Python files `reflop-0.9.0rc1-…` (PEP 440), while
+  `release.yml`, `pypi.yml`, `install.sh` and `reflop update` looked for
+  `reflop-0.9.0-rc1-…` and failed. A pre-release tag must now be
+  `vX.Y.Z-aN`, `-bN` or `-rcN`. `release.yml` refuses any other tag before
+  it creates a draft, and `install.sh` and `reflop update` refuse it too. No
+  pre-release has shipped, so no published release is affected.
+
 - The reFLOP GitHub App labels external PRs by changed paths, flags changes
   that need code owner review, and suggests earlier issues for an issue and
   earlier PRs for a PR. When an
