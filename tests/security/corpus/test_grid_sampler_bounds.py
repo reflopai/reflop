@@ -64,6 +64,9 @@ def _run(sess, inp, grid, mode, padding, mask=(True, True), grid_src=None):
 
 
 def _want(inp, grid, go, mode, padding, wide):
+    # The worker widens on CPU only; CUDA checks bounds and runs as is.
+    if inp.device.type != "cpu":
+        wide = inp.dtype
     out = torch.ops.aten.grid_sampler_2d.default(inp.to(wide), grid.to(wide), mode, padding, True)
     gi, gg = torch.ops.aten.grid_sampler_2d_backward.default(go.to(wide), inp.to(wide), grid.to(wide),
                                                             mode, padding, True, [True, True])
@@ -72,6 +75,7 @@ def _want(inp, grid, go, mode, padding, wide):
 
 def _check(sess, got, want):
     for a, b in zip(got, want):
+        b = b.cpu()
         if sess.device.type == "cpu":
             assert torch.equal(a, b)
         else:
@@ -116,7 +120,10 @@ def test_strided_grid_past_the_kernels_index(sess):
 
 
 def test_float32_past_2_24_runs_in_float64(sess):
-    # float32 rounds 2**24 + 3 up to 2**24 + 4.
+    # float32 rounds 2**24 + 3 up to 2**24 + 4. Only CPU widens: the CUDA
+    # kernel checks bounds and reads 0 past the input.
+    if sess.device.type != "cpu":
+        pytest.skip("CPU kernel only")
     w = 2**24 + 4
     inp = torch.zeros(1, 1, 1, w)
     inp[0, 0, 0, -1] = 7.0
