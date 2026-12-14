@@ -16,7 +16,8 @@
 # Options:
 #   --server            install reflopd instead of the client
 #   --client            install the client (default)
-#   --version vX.Y.Z    install a specific release (default: latest)
+#   --version vX.Y.Z    install a specific release (default: latest), or a
+#                       pre-release such as v0.9.0-rc1
 #
 # Environment:
 #   REFLOP_VERSION      same as --version
@@ -37,6 +38,11 @@ BASE_URL="https://github.com/${REPO}/releases"
 # Release signing keys (principal, then key). The same list is in reflopd
 # (selfupdate.ReleaseKeys) and the Python client (update.RELEASE_KEYS).
 RELEASE_SIGNERS='reflop-release ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKqs9C0dx4nGfqCL1Vw0hgwleOGNaDOPYyMBCwYU3lsW reflop-release'
+
+# Release tags: vX.Y.Z, or a pre-release vX.Y.Z-aN, -bN or -rcN. release.yml
+# refuses any other tag; pypi.yml and the client's update.TAG use the same
+# pattern (ADR-148).
+TAG_RE='v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(a|b|rc)(0|[1-9][0-9]*))?'
 
 say() { printf 'reflop-install: %s\n' "$*" >&2; }
 die() { say "error: $*"; exit 1; }
@@ -193,7 +199,8 @@ installs it.
 Options:
   --server            install reflopd instead of the client
   --client            install the client (default)
-  --version vX.Y.Z    install a specific release (default: latest)
+  --version vX.Y.Z    install a specific release (default: latest), or a
+                      pre-release such as v0.9.0-rc1
   -h, --help          show this help
 
 Environment:
@@ -240,8 +247,14 @@ client_target() {
 	fi
 }
 
+# The version in the Python file names. The build normalizes it (PEP 440),
+# which for a release tag only drops the pre-release's hyphen: 0.9.0-rc1
+# ships as reflop-0.9.0rc1-py3-none-any.whl.
+python_version() { printf '%s\n' "$1" | sed 's/-//'; }
+
 install_client() {
-	wheel="reflop-${version}-py3-none-any.whl"
+	pyversion=$(python_version "$version")
+	wheel="reflop-${pyversion}-py3-none-any.whl"
 	say "installing the reflop client ${tag}"
 	download "${BASE_URL}/download/${tag}/${wheel}" "$tmp/$wheel" || die "download failed: ${wheel}"
 	verify "$tmp/$wheel" "$wheel" "$tmp/checksums.txt"
@@ -274,7 +287,7 @@ install_client() {
 		path_hint "$dir"
 	fi
 	say "to use reflop from your own training code, add it to that project's environment:"
-	say "  uv add reflop==${version}        # or: pip install reflop==${version}"
+	say "  uv add reflop==${pyversion}        # or: pip install reflop==${pyversion}"
 	say "next: reflop pair <invite-code>   (ask the GPU Owner for a code from: reflopd invite --name <you>)"
 }
 
@@ -295,6 +308,8 @@ main() {
 	detect_platform
 	[ -n "$tag" ] || tag=$(latest_tag)
 	case "$tag" in v*) ;; *) tag="v${tag}" ;; esac
+	printf '%s\n' "$tag" | grep -Eqx "$TAG_RE" ||
+		die "not a reflop release tag: ${tag} (expected vX.Y.Z, or a pre-release such as v0.9.0-rc1)"
 	version=${tag#v}
 	tmp=$(mktemp -d 2>/dev/null || mktemp -d -t reflop)
 	trap 'rm -rf "$tmp"' EXIT

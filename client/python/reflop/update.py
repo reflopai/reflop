@@ -25,7 +25,10 @@ import urllib.request
 
 DEFAULT_RELEASES = "https://github.com/reflopai/reflop/releases"
 DEFAULT_PYPI = "https://pypi.org"
-TAG = re.compile(r"^v\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?$")
+# Release tags: vX.Y.Z, or a pre-release vX.Y.Z-aN, -bN or -rcN. release.yml
+# refuses any other tag, and install.sh and pypi.yml use the same pattern
+# (ADR-148). For these tags, python_version() gives the Python files' version.
+TAG = re.compile(r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(a|b|rc)(0|[1-9][0-9]*))?$")
 MAX_DOWNLOAD = 256 << 20
 
 # The public keys that sign releases; the same list is in reflopd
@@ -173,6 +176,13 @@ def _pypi() -> str:
     return check_base_url(v) if v else DEFAULT_PYPI
 
 
+def python_version(version: str) -> str:
+    """The version in a release's Python file names. The build normalizes it
+    (PEP 440), which for a release tag only drops the pre-release's hyphen:
+    0.9.0-rc1 ships as reflop-0.9.0rc1-py3-none-any.whl."""
+    return version.replace("-", "", 1)
+
+
 _VERSION = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-?([0-9A-Za-z.-]+?))?(?:\+.*)?$")
 
 
@@ -267,6 +277,32 @@ def _installed_version() -> str:
     return out.stdout.strip()
 
 
+def _has_pip() -> bool:
+    import importlib.util
+
+    return importlib.util.find_spec("pip") is not None
+
+
+def _wheel_installer(kind: str, uv: str | None) -> list[str]:
+    """The command, without the wheel's path, that installs a wheel into
+    this environment. Checked before anything is downloaded."""
+    if uv and sys.prefix != sys.base_prefix:
+        # Any venv, activated or not: --python names it, and venvs made by
+        # `uv venv` have no pip. No --upgrade: uv's upgrades every
+        # dependency to its newest release (torch from PyPI over a CUDA or
+        # CPU build); without it, dependencies move only when the new reflop
+        # needs it, as with pip's default "only-if-needed".
+        return [uv, "pip", "install", "--python", sys.executable]
+    if _has_pip():
+        return [sys.executable, "-m", "pip", "install", "--upgrade"]
+    if kind == "uv-tool":
+        raise RuntimeError("reflop is installed as a uv tool, but uv is not on PATH; "
+                           "put uv on PATH and run `reflop update` again")
+    raise RuntimeError(f"{sys.prefix} has no pip, and uv is not on PATH; install uv "
+                       f"(https://docs.astral.sh/uv/) or pip ({sys.executable} -m ensurepip), "
+                       "then run `reflop update` again")
+
+
 def _update_uv_project(uv: str, proj: str, want: str, sums: dict[str, str]) -> int:
     """Upgrade reflop in uv.lock, check the locked files against the signed
     release, then sync, so `uv run` and `uv sync` keep the new version."""
@@ -324,8 +360,9 @@ def update(check: bool = False, version: str | None = None) -> int:
     if not tag.startswith("v"):
         tag = "v" + tag
     if not TAG.match(tag):
-        raise RuntimeError(f"invalid version {tag!r} (expected e.g. v0.2.6)")
+        raise RuntimeError(f"invalid version {tag!r} (expected e.g. v0.2.6, or a pre-release such as v0.9.0-rc1)")
     want = tag[1:]
+    pyv = python_version(want)
     cur, new = version_key(__version__), version_key(want)
     if not version and cur and new and cur >= new:
         print(f"reflop {__version__} is up to date (latest release: {want})")
@@ -333,28 +370,29 @@ def update(check: bool = False, version: str | None = None) -> int:
     if check:
         print(f"update available: reflop {__version__} → {want} (run `reflop update`)")
         return 0
+    kind, proj = install_kind(sys.prefix)
+    uv = shutil.which("uv")
+    installer = None if kind == "uv-project" else _wheel_installer(kind, uv)
     sums = signed_sums(tag)
-    wheel = f"reflop-{want}-py3-none-any.whl"
+    wheel = f"reflop-{pyv}-py3-none-any.whl"
     digest = sums.get(wheel)
     if digest is None:
         raise RuntimeError(f"release {tag} has no {wheel}")
-    kind, proj = install_kind(sys.prefix)
-    uv = shutil.which("uv")
 
     if kind == "uv-project":
         if version:
             print(f"reflop: this environment belongs to the uv project {proj}; pin the version there:\n"
-                  f"  uv add reflop=={want}", file=sys.stderr)
+                  f"  uv add reflop=={pyv}", file=sys.stderr)
             return 1
         if not uv:
-            raise RuntimeError(f"{proj} is a uv project, but uv is not on PATH; run there: uv add 'reflop>={want}'")
-        on_pypi = pypi_sha256(want, wheel)
+            raise RuntimeError(f"{proj} is a uv project, but uv is not on PATH; run there: uv add 'reflop>={pyv}'")
+        on_pypi = pypi_sha256(pyv, wheel)
         if on_pypi is None:
-            raise RuntimeError(f"reflop {want} is not on PyPI yet (it follows the release by a few minutes); "
+            raise RuntimeError(f"reflop {pyv} is not on PyPI yet (it follows the release by a few minutes); "
                                "try again shortly")
         if on_pypi != digest:
             raise RuntimeError(f"PyPI's {wheel} does not match the signed release; not installing it")
-        r = _update_uv_project(uv, proj, want, sums)
+        r = _update_uv_project(uv, proj, pyv, sums)
     else:
         data = _get(f"{_releases()}/download/{tag}/{wheel}")
         if hashlib.sha256(data).hexdigest() != digest:
@@ -366,23 +404,15 @@ def update(check: bool = False, version: str | None = None) -> int:
                 path = os.path.join(d, wheel)
                 with open(path, "wb") as f:
                     f.write(data)
-                if uv and os.environ.get("VIRTUAL_ENV") == sys.prefix:
-                    # No --upgrade: uv's upgrades every dependency to its newest
-                    # release (torch from PyPI over a CUDA or CPU build); without
-                    # it, dependencies move only when the new reflop needs it,
-                    # as with pip's default "only-if-needed".
-                    cmd = [uv, "pip", "install", "--python", sys.executable, path]
-                else:
-                    cmd = [sys.executable, "-m", "pip", "install", "--upgrade", path]
-                r = _run(cmd)
+                r = _run([*installer, path])
     if r != 0:
         return r
     got = _installed_version()
-    if got != want:
-        print(f"reflop: expected {want} after the update, but this environment has {got or 'no reflop'}",
+    if got != pyv:
+        print(f"reflop: expected {pyv} after the update, but this environment has {got or 'no reflop'}",
               file=sys.stderr)
         return 1
     print(f"updated reflop {__version__} → {want}")
     if kind == "venv":
-        print(f"note: if a requirements file pins reflop, update it too: reflop=={want}")
+        print(f"note: if a requirements file pins reflop, update it too: reflop=={pyv}")
     return 0

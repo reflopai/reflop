@@ -7342,3 +7342,41 @@ show no link, and merging would not close the issue.
 for a sidebar link is gone. The check costs one GraphQL query per CI start,
 only on PRs that carry the comment. If the check fails, the job logs it and
 still records the CI approval and applies the CodeRabbit label.
+
+## ADR-148: Pre-release tags are -aN, -bN or -rcN, and the Python files use the PEP 440 version
+
+**Context.** GoReleaser and the reflopd updater take semver tags, so a
+pre-release is tagged `v0.9.0-rc1`. The client's Python build (hatchling)
+normalizes the version to PEP 440 and names the files
+`reflop-0.9.0rc1-py3-none-any.whl` and `reflop-0.9.0rc1.tar.gz`. Every
+place that names those files used the tag's form instead: `release.yml`'s
+asset check failed after the draft was created, `pypi.yml` and `install.sh`
+found no wheel, and `reflop update --version v0.9.0-rc1` refused the
+release (GH#280). Semver allows pre-releases such as `-rc.1`, `-beta1` or
+`+build` whose PEP 440 forms differ more (`rc1`, `b1`, a local version that
+PyPI refuses).
+
+**Decision.** A release tag is `vX.Y.Z`, or a pre-release `vX.Y.Z-aN`,
+`-bN` or `-rcN`, with no leading zeros. For these tags the PEP 440 version
+is the tag's version without the hyphen, so every place that names the
+Python files drops it: `release.yml`, `pypi.yml`, `install.sh` and
+`reflop update` (`update.python_version`). The four share one tag
+pattern, and a test keeps them equal. `release.yml` checks the tag before
+anything else, so a tag outside the pattern never creates a draft;
+`install.sh` and `reflop update` refuse it with a message naming the form.
+reflopd's archives keep the tag's version, as before.
+
+**Alternatives.** A full semver-to-PEP 440 mapping (`-alpha.1` to `a1`,
+`-rc.1` to `rc1`) in shell, Python and both workflows: more code in four
+places for tag forms reFLOP has never used. Reading the file names from the signed
+`checksums.txt`: the updater would then have to bind the wheel's version
+to the tag some other way, or a replayed older `checksums.txt` could offer
+an older wheel.
+
+**Consequences.** Tags like `v0.9.0-rc.1` or `v0.9.0-beta1` are refused
+before a draft exists; tag `v0.9.0-rc1` instead. The client's
+`__version__` keeps the tag's form (`0.9.0-rc1`), while its installed
+metadata has `0.9.0rc1`; `reflop update` compares the metadata with the
+PEP 440 form, and pins in its messages (`uv add reflop==0.9.0rc1`) use it
+too. No pre-release has shipped, so no published tag is affected.
+

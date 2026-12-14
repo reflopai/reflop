@@ -66,3 +66,29 @@ def test_where_the_client_goes(tmp_path, venv_python):
     base = subprocess.run([venv_python, "-c", "import sys; print(sys._base_executable)"], capture_output=True,
                           text=True, check=True).stdout.strip()
     assert target(tmp_path, uv=True, REFLOP_PYTHON=base) == f"private {base}"
+
+
+@posix_only
+@pytest.mark.parametrize("version,want", [("0.9.0", "0.9.0"), ("0.9.0-rc1", "0.9.0rc1"), ("1.2.3-b10", "1.2.3b10")])
+def test_wheel_names_use_the_pep440_version(tmp_path, version, want):
+    # GH#280: the build names v0.9.0-rc1's wheel reflop-0.9.0rc1-…, and the
+    # installer looked for reflop-0.9.0-rc1-… in checksums.txt.
+    r = subprocess.run(["/bin/sh", "-c", '. "$0"; python_version "$1"', str(SCRIPT), version],
+                       env={"PATH": "/usr/bin:/bin", "REFLOP_INSTALL_TEST": "1"}, capture_output=True, text=True,
+                       timeout=30)
+    assert r.returncode == 0 and r.stdout == want + "\n", r.stderr
+
+
+@posix_only
+@pytest.mark.parametrize("tag", ["v0.9.0-rc.1", "0.9.0-beta1", "v0.9.0+build", "v0.9"])
+def test_refuses_tags_that_are_not_releases(tmp_path, tag):
+    # Before anything is downloaded. No curl or wget on PATH, so a regression
+    # fails here instead of asking GitHub.
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for tool in ("uname", "grep", "sed", "tr", "mktemp", "rm"):
+        if shutil.which(tool):
+            (bindir / tool).symlink_to(shutil.which(tool))
+    r = subprocess.run(["/bin/sh", str(SCRIPT), "--version", tag], env={"PATH": str(bindir), "HOME": str(tmp_path)},
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode != 0 and "not a reflop release tag" in r.stderr, r.stderr

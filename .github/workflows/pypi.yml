@@ -38,7 +38,9 @@ jobs:
     steps:
       - name: Check the tag
         run: |
-          printf '%s\n' "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?' || { echo "bad tag: $TAG"; exit 1; }
+          # The same pattern as release.yml, install.sh and `reflop update` (ADR-148).
+          printf '%s\n' "$TAG" | grep -Eqx 'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(a|b|rc)(0|[1-9][0-9]*))?' ||
+            { echo "bad tag: $TAG"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.TAG }}
@@ -56,6 +58,7 @@ jobs:
           ssh-keygen -Y verify -f rel/allowed_signers -I reflop-release -n reflop-release \
             -s rel/checksums.txt.sig < rel/checksums.txt
           v=${TAG#v}
+          v=${v/-/} # the Python files carry the PEP 440 version: 0.9.0-rc1 -> 0.9.0rc1
           for f in "reflop-$v-py3-none-any.whl" "reflop-$v.tar.gz"; do
             if [ ! -e "rel/$f" ]; then
               [ "$f" = "reflop-$v.tar.gz" ] && { echo "note: $TAG has no sdist"; continue; }

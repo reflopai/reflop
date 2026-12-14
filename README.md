@@ -112,7 +112,9 @@ Each command updates only its own program to the newest release, after
 checking the release signature.
 
 - **uv project:** upgrades `reflop` in `uv.lock` and syncs, so `uv run` keeps the new version.
-- **pip environment:** installs the release's wheel.
+- **Other environments:** installs the release's wheel, with uv when it is
+  on PATH (so a venv made by `uv venv`, which has no pip, works without
+  activation), else with pip.
 - `pip install -U reflop` and `uv lock --upgrade-package reflop && uv sync` also work.
   The files on PyPI are the files of the signed GitHub release.
 
