@@ -3,7 +3,8 @@
 ## Unreleased
 
 - The reFLOP GitHub App labels external PRs by changed paths, flags changes
-  that need code owner review, and suggests related issues and PRs. When an
+  that need code owner review, and suggests earlier issues for an issue and
+  earlier PRs for a PR. When an
   external PR has no open issue link, the bot comments to ask for one or for
   a new issue, and a separate job converts the PR to a draft; the bot never
   closes it. Linked PRs keep their ready or draft state. CodeRabbit reviews

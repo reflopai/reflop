@@ -85,7 +85,7 @@ def process(api, event_name, event, config, owned):
     # Synchronizing changes files but not the duplicate search text.
     # Skip a PR the gate found closed or retargeted since this run read it.
     if eligible and not ignore_duplicates and action in {"opened", "edited", "reopened", "created"}:
-        duplicates.reconcile(api, item, comments, config["duplicates"])
+        duplicates.reconcile(api, item, comments, config["duplicates"], kind)
     return number if draft else None
 
 

@@ -7342,3 +7342,31 @@ show no link, and merging would not close the issue.
 for a sidebar link is gone. The check costs one GraphQL query per CI start,
 only on PRs that carry the comment. If the check fails, the job logs it and
 still records the CI approval and applies the CodeRabbit label.
+
+## ADR-149: Duplicate suggestions compare issues with issues and PRs with PRs
+
+**Context.** The duplicate detector compared every new issue or PR with
+both earlier issues and earlier PRs. An external PR must link an issue
+(ADR-145), and that issue usually shares the PR's words, so the detector
+suggested the PR's own linked issue as a possible duplicate. PR #310, which
+closes #271, got a comment naming #271.
+
+**Decision.** The detector compares an issue only with earlier issues and
+a PR only with earlier PRs. PRs come from `/pulls`. Issues come from
+`/issues` without the pull requests that endpoint also lists. The
+candidate limit (300) counts earlier items of that kind. The comment
+names the kind ("These earlier pull requests may cover the same work.")
+and links to `/pull/N` or `/issues/N`.
+
+**Alternatives.** Leaving out only the issues a PR links: the PR would
+still get issue suggestions, and those belong on the linked issue, where
+the detector already runs. Suggesting PRs on issues: every external PR
+must link an issue, so the earlier work already has an issue, and the
+detector suggests that issue instead.
+
+**Consequences.** A PR gets suggestions only when it resembles an earlier
+PR. A suggestion comment already on a PR or an issue is rewritten or
+removed the next time the item is opened, edited, reopened or rechecked.
+Tests: `test_duplicate_suggestions_name_only_items_of_the_same_kind`,
+`test_duplicate_candidates_count_only_earlier_items_of_the_same_kind`.
+

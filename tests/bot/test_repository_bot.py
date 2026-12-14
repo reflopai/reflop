@@ -142,7 +142,7 @@ class RepositoryBotTests(unittest.TestCase):
                 api = self.api(pr, [{"filename": "README.md"}], links=links)
                 with patch.object(duplicates, "reconcile") as advise:
                     process(api, "pull_request_target", event("opened", pr=pr), CONFIG, OWNED)
-                    advise.assert_called_once_with(api, pr, [], CONFIG["duplicates"])
+                    advise.assert_called_once_with(api, pr, [], CONFIG["duplicates"], "pull")
 
     def test_ready_pr_can_prove_prior_draft_and_link_later_in_connection(self):
         pr = pull(title="Clarify the README", draft=False)
@@ -251,7 +251,7 @@ class RepositoryBotTests(unittest.TestCase):
         api = self.api(issue)
         with patch.object(duplicates, "reconcile") as report:
             process(api, "issues", event("opened", issue=issue, sender=MAINTAINER), CONFIG, OWNED)
-            report.assert_called_once_with(api, issue, [], CONFIG["duplicates"])
+            report.assert_called_once_with(api, issue, [], CONFIG["duplicates"], "issue")
         api.update_labels.assert_not_called()
 
     def test_bot_authored_pr_still_gets_security_label(self):
@@ -516,17 +516,58 @@ class RepositoryBotTests(unittest.TestCase):
         issue = entry("Quantized attention CUDA out of memory", number=20)
         api = self.api(issue)
         api.pages.side_effect = lambda path, **params: iter([
-            entry("OOM with quantized attention", number=8, pull_request={}),
+            entry("OOM with quantized attention", number=8),
             entry("Quantized attention CUDA out of memory", number=21),
             entry("Out of memory installing Python", number=7),
             entry("Sandbox rejects unknown devices", number=5),
         ])
-        duplicates.reconcile(api, issue, [], CONFIG["duplicates"])
+        duplicates.reconcile(api, issue, [], CONFIG["duplicates"], "issue")
         api.repo.assert_not_called()
         note = api.reconcile_comment.call_args.args[3]
         self.assertIn("#8", note)
         self.assertNotIn("#21", note)
         self.assertNotIn("#7", note)
+
+    def test_duplicate_suggestions_name_only_items_of_the_same_kind(self):
+        # PR #310 linked issue #271, and the bot still suggested #271 as a
+        # duplicate of the PR. An external PR must link an issue, so a PR is
+        # compared with earlier PRs only, and an issue with earlier issues.
+        listed = {
+            "/issues": [
+                entry("Client update fails in a pip-less venv", number=12, pull_request={}),
+                entry("Client update fails in a pip-less venv", number=11),
+            ],
+            "/pulls": [entry("Client update fails in a pip-less venv", number=10)],
+        }
+        for kind, path, match, other in (("issue", "issues", 11, 12), ("pull", "pull", 10, 11)):
+            with self.subTest(kind=kind):
+                item = entry("Client update fails in a pip-less venv", number=20)
+                api = self.api(item)
+                api.pages.side_effect = lambda path, **params: iter(listed[path])
+                duplicates.reconcile(api, item, [], CONFIG["duplicates"], kind)
+                self.assertEqual({c.args[0] for c in api.pages.call_args_list}, {"/pulls" if kind == "pull" else "/issues"})
+                note = api.reconcile_comment.call_args.args[3]
+                noun = "pull requests" if kind == "pull" else "issues"
+                self.assertTrue(note.startswith(f"These earlier {noun} may cover the same work."), note)
+                self.assertIn(f"[#{match}](https://github.com/{REPO}/{path}/{match})", note)
+                self.assertNotIn(f"#{other}", note)
+                self.assertNotIn("#12", note)
+
+    def test_duplicate_candidates_count_only_earlier_items_of_the_same_kind(self):
+        # The limit counts candidates, not the newer items or pull requests
+        # that /issues also lists.
+        config = CONFIG["duplicates"] | {"candidate_limit": 1}
+        item = entry("Sandbox rejects unknown devices", number=20)
+        api = self.api(item)
+        api.pages.side_effect = lambda path, **params: iter([
+            entry("Sandbox rejects unknown devices", number=30),
+            entry("Sandbox rejects unknown devices", number=15, pull_request={}),
+            entry("Sandbox rejects unknown devices", number=14),
+            entry("Sandbox rejects unknown devices", number=13),
+        ])
+        duplicates.reconcile(api, item, [], config, "issue")
+        self.assertIn("#14", api.reconcile_comment.call_args.args[3])
+        self.assertNotIn("#13", api.reconcile_comment.call_args.args[3])
 
     def test_managed_comments_are_idempotent_and_cannot_be_spoofed(self):
         api = GitHub(REPO, "test-only-token", "reflop")
