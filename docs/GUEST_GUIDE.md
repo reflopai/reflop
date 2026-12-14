@@ -860,12 +860,21 @@ Measured on reFLOP 0.8.2 (RTX 5070, batch 32, loss read every 20 steps):
 reflop run python train.py --epochs 10
 ```
 
-`reflop run` starts the command on this machine with a shim: `torch.cuda.is_available()`
-returns True, and `.cuda()`, `.to("cuda")`, `device="cuda"`,
-`torch.cuda.manual_seed` and `torch.autocast("cuda")` go to the reFLOP device;
-`torch.cuda.is_bf16_supported()` asks the server. This is best effort: code
-that calls into `torch.cuda` in other ways (streams, memory statistics, CUDA
-graphs) needs the explicit API.
+`reflop run` starts the command on the Guest. The shim exposes one logical
+CUDA device, `cuda:0`, and the tensors it creates report `reflop:0`. CUDA
+factories and transfers work on the main thread and on Python threads.
+Use `torch.set_default_device("cuda")` to place factories without an explicit
+device. Device selection and guards validate the ordinal. A call addressing
+`cuda:1` raises a reFLOP error.
+
+The shim handles device name, compute capability on a CUDA Owner,
+`torch.cuda.init()`, synchronization, the CUDA seed aliases and autocast.
+`torch.nn.DataParallel` can place a module and scatter inputs on the one
+logical device. CUDA build information still describes the Guest's PyTorch
+binary. An explicit CPU call uses the Guest's PyTorch implementation.
+
+See the [PyTorch compatibility limits](TORCH_COMPATIBILITY.md) for checkpoint
+placement, pinned loaders, streams, CUDA Graphs and native CUDA APIs.
 
 The exit status is the command's own. If a signal kills the command, reFLOP
 says so (`reflop: python was killed by SIGSEGV (signal 11)`) and exits with

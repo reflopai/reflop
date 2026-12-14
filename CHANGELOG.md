@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `reflop run` accepts CUDA device queries and guards, the CUDA default
+  device, CUDA RNG aliases and one-device `DataParallel`. Device factories and
+  transfers map CUDA on Python threads, and invalid CUDA ordinals raise a
+  reFLOP error. The Guest guide links to the remaining compatibility limits
+  (GH#316, ADR-153).
+
 ## 0.8.4 (2026-12-14)
 
 - `reflop.recover()` works on a session that is still running: it goes

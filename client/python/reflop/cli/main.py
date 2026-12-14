@@ -459,7 +459,8 @@ def _signal_name(n: int) -> str:
 
 
 RUN_HELP = """\
-Runs the command on this machine with 'cuda' mapped to the reflop device.
+Runs the command on this machine with 'cuda' and 'cuda:0' mapped to the
+reflop device. Other CUDA ordinals are rejected.
 The exit status is the command's; if a signal kills it, reflop names the
 signal and exits with 128 + n, as a shell would. A command that does not
 exist exits with 127, and one that is not executable with 126.

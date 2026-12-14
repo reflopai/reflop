@@ -57,6 +57,9 @@ def main():
             "device_count": lambda: torch.cuda.device_count(),
             "current_device": lambda: torch.cuda.current_device(),
             "get_device_name": lambda: torch.cuda.get_device_name(0),
+            "set_device": lambda: torch.cuda.set_device(0),
+            "default_device": lambda: _default_device(torch),
+            "invalid_device": lambda: _invalid_device(torch),
             "manual_seed": lambda: torch.cuda.manual_seed(0),
             "manual_seed_all": lambda: torch.cuda.manual_seed_all(0),
             "synchronize": lambda: torch.cuda.synchronize(),
@@ -85,6 +88,25 @@ def main():
             except Exception as e:  # noqa: BLE001
                 res[k] = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:100]}"}
         print(json.dumps(res))
+
+
+def _default_device(torch):
+    old = torch.get_default_device()
+    try:
+        torch.set_default_device("cuda")
+        return str(torch.ones(1).device)
+    finally:
+        torch.set_default_device(old)
+
+
+def _invalid_device(torch):
+    from reflop import ReflopError
+
+    try:
+        torch.empty(1, device="cuda:1")
+    except ReflopError:
+        return "rejected"
+    raise AssertionError("cuda:1 was accepted")
 
 
 def _autocast(torch, dt):

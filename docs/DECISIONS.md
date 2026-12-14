@@ -7568,3 +7568,34 @@ and a Guest could already end its own session. Tests:
 through reflopd. Checked by hand against a throwaway reflopd with RAM
 checkpoints every 30 s: refusal before the first checkpoint, rollback after
 a lost tensor, and no checkpoint while the lost tensor was held.
+
+
+## ADR-153: The CUDA shim exposes one logical device in Python
+
+**Context.** In GH#316 the shim reported one CUDA device and could run tensor
+math, but basic setup calls entered the Guest CUDA runtime. An explicit
+`cuda:1` silently selected the same worker as `cuda:0`. The CUDA alias
+namespaces also disagreed about the seed, and the function mode only ran on
+the startup thread.
+
+**Decision.** Keep `cuda:0` as the only logical CUDA ordinal. Check explicit
+ordinals before connecting. Use the selected worker's negotiated metadata
+for its name, CUDA compute capability and the generic accelerator dtype set.
+Track the effective seed at session open and after acknowledged reseeds, and
+report an error if checkpoint recovery restored RNG state with an unknown
+seed. Use PyTorch's default-device context and AMP state, and install the
+function mode on each Python thread. The single-device DataParallel path uses
+PyTorch's own forward and transfers its inputs through the shim. The worker
+protocol, validation and sandbox are unchanged.
+
+**Alternatives.** Delegating setup calls to the Guest CUDA runtime would use
+a different device or fail on a CUDA-less Guest. A fake CUDA device object
+would give native extensions an unusable CUDA identity. Registering an
+extra remote device for each ordinal would change the advertised topology
+and let scripts select sessions they did not configure.
+
+**Consequences.** Tensor placement is observable as `reflop:0`. The shim
+implements logical initialization and placement through Python APIs.
+True CUDA resource access still depends on the Guest runtime or a separate
+reFLOP API. The [compatibility reference](TORCH_COMPATIBILITY.md) records
+the remaining surface.

@@ -1,97 +1,320 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Shim mode (PLAN.md §16.2, best effort): unmodified code that uses "cuda"
-runs its tensor math on the reflop device. The explicit API
-(`reflop.device()`) is the supported path; this covers the common calls:
-`.cuda()`, `.to("cuda")`, `device="cuda"` in factories,
-`torch.cuda.is_available()`, and `torch.autocast("cuda")`.
-"""
+"""Compatibility for Python scripts that use one CUDA device under reflop run."""
 
 from __future__ import annotations
+
+import secrets
+import threading
+import weakref
+from functools import wraps
+from operator import index
 
 import torch
 from torch.overrides import TorchFunctionMode
 
+from . import session
+from ._pb import graph_pb2 as gpb
+from .device import BACKEND
+from .errors import ReflopError, sanitize
+from .trace import PB_TO_DTYPE
+
 _installed = False
-_dev: torch.device | None = None
+_state_lock = threading.RLock()
 _pending_seed: int | None = None
+_ready_session: weakref.ReferenceType[session.Session] | None = None
+_logical_device: torch.device
+
+
+def _open_session() -> session.Session | None:
+    try:
+        return session.by_index(0)
+    except KeyError:
+        return None
+
+
+def _target_session() -> session.Session:
+    global _pending_seed, _ready_session
+    sess = _open_session()
+    if _ready_session is not None and sess is not None and _ready_session() is sess:
+        return sess
+
+    from .api import device
+
+    with _state_lock:
+        sess = _open_session()
+        if sess is None:
+            device()
+            sess = session.by_index(0)
+        if _pending_seed is not None:
+            sess.set_seed(_pending_seed)
+            _pending_seed = None
+        _ready_session = weakref.ref(sess)
+        return sess
 
 
 def _target() -> torch.device:
-    global _dev
-    if _dev is None:
-        import reflop
-
-        _dev = reflop.device()
-        if _pending_seed is not None:
-            reflop.seed(_pending_seed)
-    return _dev
+    _target_session()
+    return _logical_device
 
 
-def _seed(seed: int) -> None:
-    # Seeding happens before the first CUDA use; connect lazily and apply then.
-    global _pending_seed
-    from . import session
+def _current_device() -> int:
+    return 0
 
-    if getattr(session._seeding, "active", False):
-        # A reseed in progress: the in-process worker (local mode) seeds this
-        # same torch, which lands here again and would deadlock the connection.
-        return
-    if _dev is None:
-        _pending_seed = int(seed)
+
+def _ordinal(device, *, optional=True, negative_noop=False) -> int:
+    if device is None:
+        if optional:
+            return 0
+        raise ValueError("a CUDA device is required")
+    if isinstance(device, str) and device.startswith("cuda:"):
+        # Validate the integer before torch.device stores it in a signed byte.
+        suffix = device.removeprefix("cuda:")
+        if suffix == "0":
+            return 0
+        if suffix.isascii() and suffix.isdecimal():
+            raise ReflopError(f"reFLOP exposes only cuda:0, got {device!r}")
+    if isinstance(device, (str, torch.device)):
+        device = torch.device(device)
+        if device.type != "cuda":
+            raise ValueError(f"expected a CUDA device, got {device}")
+        ordinal = device.index if device.index is not None else 0
     else:
-        import reflop
+        ordinal = index(device)
+    if ordinal != 0 and not (negative_noop and ordinal < 0):
+        raise ReflopError(f"reFLOP exposes only cuda:0, got CUDA device index {ordinal}")
+    return ordinal
 
-        reflop.seed(int(seed))
+
+def _set_device(device) -> None:
+    _ordinal(device, optional=False, negative_noop=True)
 
 
-def _map(x):
-    if isinstance(x, str) and (x == "cuda" or x.startswith("cuda:")):
+class _Device:
+    def __init__(self, device):
+        self.device = device
+
+    def __enter__(self):
+        _ordinal(self.device, negative_noop=True)
+
+    def __exit__(self, *exc):
+        return False
+
+
+class _DeviceOf(_Device):
+    def __init__(self, obj):
+        dev = obj.device
+        if dev.type == BACKEND:
+            if dev.index != 0:
+                raise ReflopError(f"the reFLOP CUDA shim exposes only reflop:0, got {dev}")
+            dev = 0
+        super().__init__(dev if obj.device.type in (BACKEND, "cuda") else None)
+
+
+def _is_cuda_device(device) -> bool:
+    if isinstance(device, str):
+        return device == "cuda" or device.startswith("cuda:")
+    return isinstance(device, torch.device) and device.type == "cuda"
+
+
+def _map(device):
+    if _is_cuda_device(device):
+        _ordinal(device)
         return _target()
-    if isinstance(x, torch.device) and x.type == "cuda":
-        return _target()
-    return x
+    return device
 
 
-def _amp_device(device_type):
-    """autocast's device type: "cuda" means the reflop device. Autocast is
-    per device type, so CUDA autocast would never touch reflop tensors."""
-    if device_type == "cuda":
-        from .device import BACKEND, register
+def _tensor_cuda(self, device=None, non_blocking=False, *, memory_format=torch.preserve_format):
+    _ordinal(device)
+    return self.to(_target(), non_blocking=non_blocking, memory_format=memory_format)
 
-        register()  # torch.reflop must exist; no connection needed
-        return BACKEND
-    return device_type
+
+def _module_cuda(self, device=None):
+    _ordinal(device)
+    return self.to(_target())
+
+
+def _synchronize(device=None) -> None:
+    _ordinal(device)
+    sess = _open_session()
+    if sess is not None:
+        sess.synchronize()
+
+
+def _device_info(sess):
+    for info in sess.caps.devices:
+        if info.device == sess.gdevice:
+            return info
+    raise ReflopError("reFLOP did not receive metadata for the selected device")
+
+
+def _get_device_name(device=None) -> str:
+    _ordinal(device)
+    return sanitize(_device_info(_target_session()).name)
+
+
+def _get_device_capability(device=None) -> tuple[int, int]:
+    _ordinal(device)
+    sess = _target_session()
+    if sess.gdevice.kind != gpb.DEVICE_CUDA:
+        raise ReflopError("torch.cuda.get_device_capability requires a CUDA Owner device")
+    info = _device_info(sess)
+    if not info.compute_capability_major:
+        raise ReflopError("the reFLOP Owner did not report its CUDA compute capability")
+    return info.compute_capability_major, info.compute_capability_minor
 
 
 def _bf16_supported(including_emulation: bool = True) -> bool:
-    # Asked of the server's device; the real torch.cuda would need local CUDA.
-    from . import session
-    from ._pb import graph_pb2 as gpb
+    return gpb.DTYPE_BFLOAT16 in _device_info(_target_session()).dtypes
 
-    sess = session.by_index(_target().index or 0)
-    return any(d.device.kind == sess.gdevice.kind and gpb.DTYPE_BFLOAT16 in d.dtypes for d in sess.caps.devices)
+
+def _can_access_peer(device, peer_device) -> bool:
+    _ordinal(device)
+    _ordinal(peer_device, optional=False)
+    return False  # CUDA peer access is between distinct devices.
+
+
+def _seed(seed: int) -> None:
+    global _pending_seed
+    if getattr(session._seeding, "active", False):
+        # An in-process worker also seeds its torch. Do not reseed recursively.
+        return
+    seed = session.pytorch_seed(seed)
+    with _state_lock:
+        sess = _open_session()
+        if sess is None:
+            _pending_seed = seed
+        else:
+            sess.set_seed(seed)
+            _pending_seed = None
+
+
+def _fresh_seed() -> None:
+    _seed(secrets.randbits(64))
+
+
+def _session_seed(sess: session.Session) -> int:
+    with sess.lock:
+        seed = sess.conn.effective_seed
+    if seed is None:
+        raise ReflopError("the reFLOP worker did not report the initial seed of the restored RNG state")
+    return seed
+
+
+def _initial_seed() -> int:
+    return _session_seed(_target_session())
+
+
+def _accelerator_session(device) -> session.Session | None:
+    if isinstance(device, str) and not _is_cuda_device(device):
+        device = torch.device(device)
+    if isinstance(device, torch.device) and device.type == BACKEND:
+        if device.index is not None and device.index != 0:
+            return session.of_device(device)
+    elif isinstance(device, torch.device) and device.type != "cuda":
+        return None
+    else:
+        _ordinal(device)
+    return _target_session()
+
+
+def _install_accelerator() -> None:
+    accelerator = torch.accelerator
+    acc_random = getattr(accelerator, "random", None)
+    get_capability = getattr(accelerator, "get_device_capability", None)
+    initial_seed = getattr(acc_random, "initial_seed", None)
+
+    def capability(device=None, /):
+        sess = _accelerator_session(device)
+        if sess is None:
+            return get_capability(device)
+        dtypes = {PB_TO_DTYPE[d] for d in _device_info(sess).dtypes if d in PB_TO_DTYPE}
+        if not dtypes:
+            raise ReflopError("the reFLOP Owner did not report supported dtypes for the selected device")
+        return {"supported_dtypes": dtypes}
+
+    def accelerator_seed(device=None, /):
+        sess = _accelerator_session(device)
+        if sess is None:
+            return initial_seed(device)
+        return _session_seed(sess)
+
+    # Earlier PyTorch versions expose only part of the accelerator API.
+    if get_capability is not None:
+        accelerator.get_device_capability = wraps(get_capability)(capability)
+    if initial_seed is not None:
+        acc_random.initial_seed = wraps(initial_seed)(accelerator_seed)
+
+
+def _amp_device(device_type):
+    return BACKEND if device_type == "cuda" else device_type
 
 
 def _install_amp() -> None:
     from torch.amp.autocast_mode import autocast
 
     init = autocast.__init__
+    enabled, get_dtype = torch.is_autocast_enabled, torch.get_autocast_dtype
+    set_enabled, set_dtype = torch.set_autocast_enabled, torch.set_autocast_dtype
 
-    # torch.autocast, torch.amp.autocast and torch.cuda.amp.autocast (a
-    # subclass that passes "cuda") all run this __init__.
     def __init__(self, device_type, *args, **kwargs):
         init(self, _amp_device(device_type), *args, **kwargs)
 
+    @wraps(set_enabled)
+    def set_autocast_enabled(*args, **kwargs):
+        # PyTorch accepts both (enabled) and (device_type, enabled).
+        if args and isinstance(args[0], str):
+            args = (_amp_device(args[0]), *args[1:])
+        elif "device_type" in kwargs:
+            kwargs["device_type"] = _amp_device(kwargs["device_type"])
+        elif len(args) == 1 and isinstance(args[0], bool) and not kwargs:
+            args = (BACKEND, args[0])
+        elif not args and set(kwargs) == {"enabled"}:
+            kwargs["device_type"] = BACKEND
+        return set_enabled(*args, **kwargs)
+
     autocast.__init__ = __init__
-    enabled, get_dtype = torch.is_autocast_enabled, torch.get_autocast_dtype
-
-    def is_autocast_enabled(device_type="cuda"):
-        # No argument means CUDA (PyTorch's legacy form), so reflop here.
-        return enabled(_amp_device(device_type))
-
-    torch.is_autocast_enabled = is_autocast_enabled
+    torch.is_autocast_enabled = lambda device_type="cuda": enabled(_amp_device(device_type))
     torch.get_autocast_dtype = lambda device_type: get_dtype(_amp_device(device_type))
+    torch.set_autocast_dtype = lambda device_type, dtype: set_dtype(_amp_device(device_type), dtype)
+    torch.set_autocast_enabled = set_autocast_enabled
+    torch.get_autocast_gpu_dtype = lambda: get_dtype(BACKEND)
+    torch.set_autocast_gpu_dtype = lambda dtype: set_dtype(BACKEND, dtype)
     torch.cuda.is_bf16_supported = _bf16_supported
+
+
+def _install_default_device() -> None:
+    from torch.utils._device import DeviceContext, _device_constructors
+
+    original = torch.set_default_device
+    from_file = torch.from_file
+    apply_default = DeviceContext.__torch_function__
+
+    @wraps(original)
+    def set_default_device(device):
+        if _is_cuda_device(device):
+            _ordinal(device)
+            device = _logical_device
+        return original(device)
+
+    @wraps(from_file)
+    def file_tensor(*args, **kwargs):
+        device = kwargs.get("device")
+        if _is_cuda_device(device):
+            _ordinal(device)
+        if _is_cuda_device(device) or (isinstance(device, (str, torch.device)) and torch.device(device).type == BACKEND):
+            raise ReflopError("torch.from_file can only map a file into a local CPU tensor")
+        return from_file(*args, **kwargs)
+
+    @wraps(apply_default)
+    def apply_device_context(self, func, types, args=(), kwargs=None):
+        if (self.device == _logical_device and func in _device_constructors()
+                and (kwargs is None or kwargs.get("device") is None)):
+            _target_session()
+        return apply_default(self, func, types, args, kwargs)
+
+    DeviceContext.__torch_function__ = apply_device_context
+    torch.set_default_device = set_default_device
+    torch.from_file = file_tensor
 
 
 class _CudaToReflop(TorchFunctionMode):
@@ -100,21 +323,66 @@ class _CudaToReflop(TorchFunctionMode):
         if "device" in kwargs:
             kwargs["device"] = _map(kwargs["device"])
         if func in (torch.Tensor.to, torch.nn.Module.to) or getattr(func, "__name__", "") == "to":
-            args = tuple(_map(a) for a in args)
+            if args:
+                args = (args[0], *(_map(a) for a in args[1:]))
         return func(*args, **kwargs)
 
 
+def _install_thread_mode() -> None:
+    bootstrap = threading.Thread._bootstrap_inner
+
+    @wraps(bootstrap)
+    def bootstrap_with_shim(self):
+        with _CudaToReflop():
+            bootstrap(self)
+
+    # Thread.run may be overridden. Install on the new thread before invoking
+    # any user code, with an independent mode stack for that thread.
+    threading.Thread._bootstrap_inner = bootstrap_with_shim
+    _CudaToReflop().__enter__()
+
+
 def install() -> None:
-    global _installed
+    global _installed, _logical_device
     if _installed:
         return
-    _installed = True
-    torch.Tensor.cuda = lambda self, device=None, non_blocking=False, **kw: self.to(_target(), non_blocking=non_blocking)
-    torch.nn.Module.cuda = lambda self, device=None: self.to(_target())
+
+    from torch.cuda import gds
+    from torch.cuda import random as cuda_random
+
+    from ._shim_parallel import install as install_parallel
+    from .device import register
+
+    register()
+    _logical_device = torch.device(BACKEND, 0)
+    torch.Tensor.cuda = _tensor_cuda
+    torch.nn.Module.cuda = _module_cuda
     torch.cuda.is_available = lambda: True
     torch.cuda.device_count = lambda: 1
-    torch.cuda.synchronize = lambda device=None: __import__("reflop").synchronize()
-    torch.cuda.manual_seed = torch.cuda.manual_seed_all = _seed
+    torch.cuda.current_device = _current_device
+    torch.cuda.set_device = _set_device
+    torch.cuda.device = _Device
+    torch.cuda.device_of = _DeviceOf
+    torch.cuda.get_device_name = _get_device_name
+    torch.cuda.get_device_capability = _get_device_capability
+
+    def init():
+        _target_session()
+
+    torch.cuda.init = init
+    torch.cuda.is_initialized = lambda: _open_session() is not None
+    torch.cuda.synchronize = _synchronize
+    torch.cuda.can_device_access_peer = _can_access_peer
+    torch._C._cuda_canDeviceAccessPeer = _can_access_peer
+    torch.distributed.is_nccl_available = lambda: False
+    gds.is_available = lambda: False
+    for mod in (torch.cuda, cuda_random):
+        mod.manual_seed = mod.manual_seed_all = _seed
+        mod.seed = mod.seed_all = _fresh_seed
+        mod.initial_seed = _initial_seed
     _install_amp()
-    _mode = _CudaToReflop()
-    _mode.__enter__()
+    _install_accelerator()
+    _install_default_device()
+    install_parallel(_ordinal, _target)
+    _install_thread_mode()
+    _installed = True

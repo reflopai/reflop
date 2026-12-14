@@ -48,7 +48,7 @@ for x, y in loader:
     print(loss.item())         # only this number comes back
 ```
 
-A script written for CUDA runs without changes:
+For single-device scripts that use the supported CUDA tensor APIs, use the shim:
 
 ```sh
 reflop run python train.py
@@ -57,6 +57,7 @@ reflop run python train.py
 ## Links
 
 - [Guest guide](https://github.com/reflopai/reflop/blob/main/docs/GUEST_GUIDE.md)
+- [PyTorch compatibility limits](https://github.com/reflopai/reflop/blob/main/docs/TORCH_COMPATIBILITY.md)
 - [Owner guide](https://github.com/reflopai/reflop/blob/main/docs/OWNER_GUIDE.md) (the server, `reflopd`, is not on PyPI)
 - [Changelog](https://github.com/reflopai/reflop/blob/main/CHANGELOG.md)
 - [Security](https://github.com/reflopai/reflop/blob/main/SECURITY.md)

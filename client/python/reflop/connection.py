@@ -215,6 +215,7 @@ class Connection:
         # The session's numerics as the worker reports them (kpb.Numerics),
         # once a session is open.
         self.numerics = None
+        self.effective_seed: int | None = None
         # Called before a request that must not run behind an unconfirmed
         # guarded execute (Session.confirm_guards, ADR-124).
         self.guard_hook = None
@@ -405,6 +406,7 @@ class Connection:
 
     def reseed(self, seed: int) -> None:
         self.call(cpb.Envelope(reseed=cpb.Reseed(seed=seed)))
+        self.effective_seed = seed
 
     def clear_guard_fence(self) -> None:
         """Acknowledge a failed guard: the worker runs requests again (ADR-124)."""
@@ -486,6 +488,7 @@ class LocalConnection(Connection):
         for k, v in (numerics or {}).items():
             setattr(init.numerics, k, v)
         self._init = init
+        self.effective_seed = seed
         self._Session = Session
         self.worker = self._new_worker()
         self.gdevice = init.device
@@ -566,6 +569,7 @@ class LocalConnection(Connection):
                 raise SessionLostError(cpb.ERROR_SESSION_LOST, "connection is closed")
             self.worker.writer.close()
             self.worker = self._new_worker()
+            self.effective_seed = self._init.seed
             _LOCAL_LIVE.pop(self.session_id, None)
             self.session_id = os.urandom(16)
             _LOCAL_LIVE[self.session_id] = self

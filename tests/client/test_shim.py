@@ -113,3 +113,243 @@ def test_a_failing_hidden_sitecustomize_is_reported_not_fatal(tmp_path):
     r = _run_with_shim(tmp_path, other, "print('main ran')")
     assert r.returncode == 0 and r.stdout.strip() == "main ran"
     assert "Error in sitecustomize" in r.stderr and "boom" in r.stderr
+
+
+def _run_script(tmp_path, script):
+    script_path = tmp_path / "probe.py"
+    script_path.write_text(script)
+    paths = [str(tmp_path), str(ROOT / "client/python"), str(ROOT / "server/worker")]
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths),
+               REFLOP_NO_KEYCHAIN="1", REFLOP_LOCAL="cpu", CUDA_VISIBLE_DEVICES="")
+    p = subprocess.run([sys.executable, "-m", "reflop", "run", sys.executable, str(script_path)], env=env,
+                       capture_output=True, text=True, timeout=60, cwd=tmp_path)
+    assert p.returncode == 0, p.stdout + p.stderr
+
+
+def test_run_device_setup_and_ordinal_rejection(tmp_path):
+    _run_script(tmp_path, """
+import torch
+import reflop
+from reflop import session
+from reflop._pb import graph_pb2 as gpb
+
+assert torch.cuda.current_device() == 0
+assert torch.cuda.device_count() == 1
+assert not torch.cuda.is_initialized()
+torch.set_default_device("cuda:0")
+assert torch.get_default_device() == torch.device("reflop:0")
+assert not torch.cuda.is_initialized()
+torch.set_default_device(None)
+for device in (0, torch.device("cuda"), "cuda:0", -1):
+    torch.cuda.set_device(device)
+    with torch.cuda.device(device):
+        assert torch.cuda.current_device() == 0
+with torch.cuda.device_of(torch.ones(1)):
+    assert torch.cuda.current_device() == 0
+
+for bad in (
+    lambda: torch.empty(1, device="cuda:1"),
+    lambda: torch.empty(1, device="cuda:256"),
+    lambda: torch.nn.Linear(1, 1).cuda(device=1),
+    lambda: torch.nn.Linear(1, 1).to(torch.device("cuda:1")),
+    lambda: torch.ones(1).cuda(device=1),
+    lambda: torch.ones(1).to("cuda:1"),
+    lambda: torch.cuda.synchronize(device=1),
+    lambda: torch.cuda.set_device(1),
+    lambda: torch.cuda.get_device_name(1),
+    lambda: torch.cuda.get_device_capability(1),
+    lambda: torch.set_default_device("cuda:1"),
+    lambda: torch.cuda.can_device_access_peer(0, 1),
+    lambda: torch._C._cuda_canDeviceAccessPeer(1, 0),
+):
+    try:
+        bad()
+    except reflop.ReflopError as e:
+        assert "only cuda:0" in str(e)
+    else:
+        raise AssertionError("accepted an invalid ordinal")
+assert not torch.cuda.is_initialized()
+assert torch.cuda.can_device_access_peer(0, 0) is False
+assert torch._C._cuda_canDeviceAccessPeer(0, 0) is False
+
+assert torch.cuda.init() is None
+assert torch.cuda.is_initialized()
+assert torch.cuda.get_device_name() == "CPU"
+try:
+    torch.cuda.get_device_capability()
+except reflop.ReflopError as e:
+    assert "requires a CUDA Owner device" in str(e)
+else:
+    raise AssertionError("invented CUDA compute capability for a CPU")
+x = torch.ones(1).cuda()
+with torch.cuda.device_of(x):
+    assert torch.cuda.current_device() == 0
+assert x.device == torch.device("reflop:0")
+assert torch.cuda.synchronize(torch.device("cuda:0")) is None
+
+# Use negotiated device metadata with a nonzero physical ordinal. The shim
+# must select the full device key, not the first row of the same kind.
+s = session.by_index(0)
+s.gdevice.CopyFrom(gpb.Device(kind=gpb.DEVICE_CUDA, index=2))
+s.caps.devices.add(device=gpb.Device(kind=gpb.DEVICE_CUDA, index=1), name="Other GPU")
+s.caps.devices.add(device=s.gdevice, name="Owner GPU\\x1b[31m", compute_capability_major=12,
+                   compute_capability_minor=0, dtypes=[gpb.DTYPE_FLOAT32])
+assert torch.cuda.get_device_name(0) == "Owner GPU"
+assert torch.cuda.get_device_capability("cuda") == (12, 0)
+assert torch.accelerator.get_device_capability("cuda:0") == {"supported_dtypes": {torch.float32}}
+
+reflop.close()
+assert not torch.cuda.is_initialized()
+""")
+
+
+def test_run_threaded_factories_transfers_and_default_device(tmp_path):
+    _run_script(tmp_path, """
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+import torch
+
+barrier = Barrier(4)
+def call(i):
+    assert torch.get_default_device().type == "cpu"
+    barrier.wait()
+    factory = torch.zeros(2, device=torch.device("cuda"))
+    transfer = torch.full((2,), i).to("cuda:0")
+    assert factory.device == transfer.device == torch.device("reflop:0")
+    return (factory + transfer).cpu().tolist()
+
+with ThreadPoolExecutor(4) as pool:
+    assert list(pool.map(call, range(4))) == [[i, i] for i in range(4)]
+torch.set_default_device("cuda")
+assert torch.get_default_device() == torch.device("reflop:0")
+assert torch.ones(2).device == torch.get_default_device()
+assert torch.ones(2, device="cpu").device.type == "cpu"
+with torch.device("cpu"):
+    assert torch.ones(2).device.type == "cpu"
+assert torch.ones(2).device.type == "reflop"
+with ThreadPoolExecutor(1) as pool:
+    assert pool.submit(torch.get_default_device).result().type == "cpu"
+torch.set_default_device(None)
+assert torch.get_default_device().type == torch.ones(1).device.type == "cpu"
+""")
+
+
+def test_run_rng_aliases_and_amp_state(tmp_path):
+    _run_script(tmp_path, """
+import torch
+
+torch.cuda.random.manual_seed(-1)
+assert not torch.cuda.is_initialized()
+
+def draw():
+    return torch.rand(16, device="cuda").cpu()
+expected = draw()
+assert torch.cuda.initial_seed() == 2**64 - 1
+torch.cuda.random.manual_seed_all(-1)
+assert torch.equal(draw(), expected)
+for alias in (torch.cuda.seed, torch.cuda.seed_all, torch.cuda.random.seed, torch.cuda.random.seed_all):
+    previous = torch.cuda.initial_seed()
+    alias()
+    effective = torch.cuda.random.initial_seed()
+    assert effective != previous
+    assert torch.accelerator.random.initial_seed("cuda:0") == effective
+    fresh = draw()
+    torch.cuda.manual_seed(effective)
+    assert torch.equal(draw(), fresh)
+torch.manual_seed(-3)
+assert torch.cuda.initial_seed() == 2**64 - 3
+
+torch.set_autocast_dtype("cpu", torch.bfloat16)
+torch.set_autocast_dtype("cuda", torch.float16)
+torch.set_autocast_enabled("cuda", True)
+assert torch.get_autocast_gpu_dtype() is torch.float16
+assert torch.is_autocast_enabled("cuda")
+assert not torch.is_autocast_enabled("cpu")
+x = torch.ones(2, 2, device="cuda")
+assert (x @ x).dtype is torch.float16
+torch.set_autocast_gpu_dtype(torch.bfloat16)
+assert torch.get_autocast_dtype("cuda") is torch.bfloat16
+assert (x @ x).dtype is torch.bfloat16
+torch.set_autocast_enabled(False)
+assert not torch.is_autocast_enabled()
+assert (x @ x).dtype is torch.float32
+""")
+
+
+def test_run_data_parallel_feature_probes_and_cpu_file_mapping(tmp_path):
+    _run_script(tmp_path, """
+from pathlib import Path
+import struct
+
+import torch
+import reflop
+from torch.cuda import gds, nccl
+
+assert torch.backends.cuda.is_built() == (torch.version.cuda is not None or torch.version.hip is not None)
+assert not torch.distributed.is_nccl_available()
+assert not gds.is_available()
+vector = torch.ones(2, device="cuda")
+assert not nccl.is_available([vector])
+
+class Add(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.weight = torch.nn.Parameter(torch.ones(2))
+    def forward(self, batch, *, extra):
+        assert batch["x"].device == extra[0].device == self.weight.device
+        return batch["x"] * self.weight + extra[0]
+
+inner = Add()
+model = torch.nn.DataParallel(inner, device_ids=[0], output_device="cuda:0")
+assert model.module is inner
+assert list(model.state_dict()) == ["module.weight"]
+x = torch.tensor([[2., 3.]], requires_grad=True)
+y = model({"x": x}, extra=[torch.ones(1, 2)])
+assert y.device == torch.device("reflop:0")
+assert y.cpu().tolist() == [[3., 4.]]
+y.sum().backward()
+assert x.grad.tolist() == [[1., 1.]]
+assert inner.weight.grad.cpu().tolist() == [2., 3.]
+try:
+    torch.nn.DataParallel(Add(), device_ids=[0, 1])
+except reflop.ReflopError as e:
+    assert "single device" in str(e)
+else:
+    raise AssertionError("accepted multiple devices")
+
+path = Path("mapping.bin")
+path.write_bytes(struct.pack("=ii", 2, 3))
+tensor = torch.from_file(str(path), shared=True, size=2, dtype=torch.int32, device="cpu")
+tensor.add_(1)
+assert struct.unpack("=ii", path.read_bytes()) == (3, 4)
+assert torch.from_file(str(path), size=2, dtype=torch.int32).tolist() == [3, 4]
+try:
+    torch.from_file(str(path), device="cuda")
+except reflop.ReflopError as e:
+    assert "local CPU tensor" in str(e)
+else:
+    raise AssertionError("accepted remote file mapping")
+""")
+
+
+def test_run_without_optional_accelerator_apis(tmp_path):
+    # The shim chains the Guest's sitecustomize before installing. Model
+    # a PyTorch build which provides the accelerator module but lacks these
+    # newer APIs, without removing them from the pytest process.
+    (tmp_path / "sitecustomize.py").write_text(
+        "import torch\n"
+        "del torch.accelerator.get_device_capability\n"
+        "del torch.accelerator.random\n"
+    )
+    _run_script(tmp_path, """
+import torch
+assert not hasattr(torch.accelerator, "get_device_capability")
+assert not hasattr(torch.accelerator, "random")
+assert torch.cuda.current_device() == 0
+torch.set_default_device("cuda")
+assert torch.ones(1).device.type == "reflop"
+torch.set_default_device(None)
+model = torch.nn.DataParallel(torch.nn.Linear(1, 1))
+assert model(torch.ones(1, 1)).device.type == "reflop"
+""")

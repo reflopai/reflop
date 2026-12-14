@@ -446,6 +446,7 @@ def recover(sess):
             raise ReflopError(f"cannot recover: {msg}") from None
         try:
             r = conn.call(cpb.Envelope(recover_session=cpb.RecoverSession(from_session_id=old)), timeout=None)
+            conn.effective_seed = None  # The restored RNG seed is not in the reply.
         except BaseException as e:
             # Name the old session again, so that recover() can be retried
             # (GH#268): the new session holds nothing.

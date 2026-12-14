@@ -99,8 +99,17 @@ def seed(n: int) -> None:
 _seeding = threading.local()
 
 
+def pytorch_seed(n: int) -> int:
+    """Translate PyTorch's accepted signed seeds to the wire's uint64."""
+    n = int(n)
+    if not -(1 << 63) <= n < 1 << 64:
+        raise RuntimeError("Overflow when unpacking long")
+    return n & ((1 << 64) - 1)
+
+
 def seed_if_open(n: int) -> None:
     if not getattr(_seeding, "active", False):
+        n = pytorch_seed(n)
         for s in list(_sessions.values()):
             s.set_seed(n)
 
