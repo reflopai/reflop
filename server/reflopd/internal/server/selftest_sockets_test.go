@@ -59,6 +59,15 @@ func TestDescribeSocketNamesEachKind(t *testing.T) {
 	t.Cleanup(func() { client.Close() })
 	cases[fdOf(client.(*net.UnixConn))] = "unix stream, connected, no bound path"
 
+	// A path with a run of spaces comes back exactly.
+	spaced := filepath.Join(t.TempDir(), "a  b.sock")
+	sl, err := net.Listen("unix", spaced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sl.Close() })
+	cases[fdOf(sl.(*net.UnixListener))] = "unix stream, listening, path " + spaced
+
 	abstract := fmt.Sprintf("@reflop-test-%d", os.Getpid())
 	dg, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: abstract, Net: "unixgram"})
 	if err != nil {
@@ -110,6 +119,29 @@ func TestExtraSocketsSkipsTheInheritedPair(t *testing.T) {
 	got := extraSockets(dir, socks)
 	if want := []string{"fd 9: unix stream, connected, no bound path"}; strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestSocketPathsArePrintable(t *testing.T) {
+	// What gVisor printed on Modal (GH#241): an abstract name padded with
+	// a NUL. A worker could also name a socket with terminal escapes.
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "net"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	unixTable := "Num       RefCount Protocol Flags    Type St Inode Path\n" +
+		"0000000000000000: 00000002 00000000 00010000 0005 01    18 @cuda-uvmfd-5-119\x00\n" +
+		"0000000000000000: 00000002 00000000 00000000 0001 01    19 /tmp/\x1b[2Jx\n"
+	if err := os.WriteFile(filepath.Join(dir, "net", "unix"), []byte(unixTable), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for inode, want := range map[string]string{
+		"18": "unix seqpacket, listening, path @cuda-uvmfd-5-119",
+		"19": `unix stream, unconnected, path /tmp/\x1b[2Jx`,
+	} {
+		if got := describeSocket(dir, inode); got != want {
+			t.Errorf("inode %s: got %q, want %q", inode, got, want)
+		}
 	}
 }
 

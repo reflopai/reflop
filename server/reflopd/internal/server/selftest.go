@@ -189,7 +189,7 @@ func isolationChecks(out io.Writer, w *supervisor.Worker) error {
 	check(len(socks) <= 2, "only the two inherited sockets are open")
 	if len(socks) > 2 {
 		// Name each extra socket so the Owner can tell what opened it
-		// (GH#241: under gVisor, one the CUDA driver seems to open).
+		// (GH#241: under gVisor, the CUDA driver's @cuda-uvmfd-… listener).
 		for _, l := range extraSockets("/proc/"+pid, socks) {
 			fmt.Fprintf(out, "           extra socket: %s\n", l)
 		}

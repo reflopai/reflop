@@ -7415,12 +7415,17 @@ fails if there are more than the control and fd-pass socketpairs. Under
 gVisor (Modal) every worker held one more AF_UNIX socket, and the check
 said only "only the two inherited sockets are open" (GH#241). An Owner could
 not tell whether the socket came from the CUDA driver or something else.
+The guess in the issue was a client connection from libcuda to a daemon on
+the host.
 
 **Decision.** When the check fails, the selftest prints one line per extra
 socket: its fd and what `/proc/<worker>/net` says about it. For a Unix
 socket that is the type, state and bound path; for TCP, UDP and raw
 sockets the addresses and TCP state; for netlink the protocol. The check
-itself is unchanged and still fails.
+itself is unchanged and still fails. The path comes from the worker, so it
+is printed exactly, except that trailing NUL bytes (gVisor pads abstract
+names with them) are dropped and any other byte that is not printable is
+shown as `\xNN`.
 
 **Alternatives.** Also naming the peer: duplicate the worker's socket into
 reflopd with `pidfd_getfd`, then read `getpeername` and `SO_PEERCRED`. That
@@ -7428,8 +7433,13 @@ would show the daemon a client socket is connected to, which `/proc` does
 not, but reflopd would take a file descriptor out of a sandboxed worker,
 which it never does now. Rejected for that reason.
 
-**Consequences.** A Unix client socket that connected without binding,
-the case seen under gVisor, shows as "unix stream, connected, no bound
-path", without its peer. The Owner guide says gVisor-based hosts give weaker
-isolation and must not serve Guests. Tests:
-`TestDescribeSocketNamesEachKind`, `TestExtraSocketsSkipsTheInheritedPair`.
+**Consequences.** A Modal T4 run of this change (2026-12-14) showed the
+socket: `fd 18: unix seqpacket, listening, path @cuda-uvmfd-5-119`. It is
+the CUDA driver's listener under an abstract name, not a connection to the
+host. On Linux, abstract names belong to a network namespace, and each
+worker has its own. On a host with reflopd's seccomp filter the driver cannot create it
+and runs without it. A Unix client socket that connected without binding
+would still show no peer. The Owner guide says gVisor-based hosts give
+weaker isolation and must not serve Guests. Tests:
+`TestDescribeSocketNamesEachKind`, `TestExtraSocketsSkipsTheInheritedPair`,
+`TestSocketPathsArePrintable`.

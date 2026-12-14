@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/reflopai/reflop/server/reflopd/internal/sandbox"
 )
@@ -72,11 +74,15 @@ func describeSocket(procDir, inode string) string {
 		return rows
 	}
 	// Num RefCount Protocol Flags Type St Inode [Path]
-	for _, f := range read("unix") {
-		if len(f) >= 7 && f[6] == inode {
+	if b, err := os.ReadFile(filepath.Join(procDir, "net", "unix")); err == nil {
+		for _, l := range strings.Split(string(b), "\n")[1:] {
+			f, path, ok := unixRow(l)
+			if !ok || f[6] != inode {
+				continue
+			}
 			d := "unix " + unixType(f[4]) + ", " + unixState(f[3], f[5])
-			if len(f) >= 8 {
-				return d + ", path " + strings.Join(f[7:], " ")
+			if path != "" {
+				return d + ", path " + printablePath(path)
 			}
 			return d + ", no bound path"
 		}
@@ -106,6 +112,45 @@ func describeSocket(procDir, inode string) string {
 		}
 	}
 	return "a socket not listed in " + filepath.Join(procDir, "net")
+}
+
+// unixRow splits a /proc/net/unix row into its seven fixed columns and the
+// path, which is the rest of the line after one separating space, kept
+// exactly: a path may contain runs of spaces.
+func unixRow(line string) (fields [7]string, path string, ok bool) {
+	rest := line
+	for i := range fields {
+		rest = strings.TrimLeft(rest, " ")
+		end := strings.IndexByte(rest, ' ')
+		if end < 0 {
+			end = len(rest)
+		}
+		if end == 0 {
+			return fields, "", false
+		}
+		fields[i], rest = rest[:end], rest[end:]
+	}
+	return fields, strings.TrimPrefix(rest, " "), true
+}
+
+// printablePath makes a socket path safe to print. gVisor pads an abstract
+// name with NUL bytes (@cuda-uvmfd-5-119\x00), which are dropped; any other
+// byte that is not printable, such as a terminal escape, is shown as \xNN.
+// Linux itself prints a NUL inside a name as '@'.
+func printablePath(p string) string {
+	p = strings.TrimRight(p, "\x00")
+	var b strings.Builder
+	for i := 0; i < len(p); {
+		r, size := utf8.DecodeRuneInString(p[i:])
+		if r == utf8.RuneError && size <= 1 || !unicode.IsPrint(r) {
+			fmt.Fprintf(&b, "\\x%02x", p[i])
+			i++
+			continue
+		}
+		b.WriteRune(r)
+		i += size
+	}
+	return b.String()
 }
 
 func unixType(t string) string {

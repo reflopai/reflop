@@ -115,7 +115,9 @@ lag. Later runs are still reserved at their worst case.
   on "only the two inherited sockets are open": each worker holds one extra
   AF_UNIX socket, opened after the NVIDIA device files, inside its own network
   namespace. Since ADR-150 the selftest names each extra socket under that
-  check. The `lifecycle` stage saves `worker_fds.txt` with the workers'
+  check. On a T4 (2026-12-14) it was `unix seqpacket, listening, path
+  @cuda-uvmfd-5-119`: the CUDA driver's listener under an abstract name, not
+  a connection to a host daemon. The `lifecycle` stage saves `worker_fds.txt` with the workers'
   open files and namespaces.
 - gVisor shows cgroup v1 with no controllers, so reflopd falls back to
   `RLIMIT_NPROC` and memory polling, and `/proc/meminfo` reports host memory,
