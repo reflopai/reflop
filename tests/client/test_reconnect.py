@@ -33,6 +33,7 @@ class FakeFramer:
     def __init__(self, server: FakeServer) -> None:
         self.server, self.q, self.dropped, self.max_frame = server, queue.Queue(), False, 1 << 26
         self.log: list[str] = []  # bodies written, and "resumed" when a resume is answered
+        self.drop_on_close = False  # CloseSession drops the connection instead of answering
 
     def write(self, env: cpb.Envelope) -> None:
         if self.dropped:
@@ -110,6 +111,9 @@ class FakeServer:
         elif body == "close_session":
             with self.lock:
                 self.closes.append(env.close_session)
+            if fr.drop_on_close:
+                fr.drop()
+                return
             r.session_closed.SetInParent()
         elif body == "get_usage":
             return  # never answered: a request that stays in flight
@@ -343,5 +347,14 @@ def test_end_for_recovery_asks_reflopd_to_keep_a_checkpoint(server):
         wait_closed(conn)
         conn.end_for_recovery()  # dropped: new_session ends the waiting session instead
         assert len(server.closes) == 1
+        # A drop the connection has not noticed yet: the close fails as
+        # SessionLostError, and new_session() still gets to reconnect.
+        conn.new_session()
+        assert conn.session_id == NEW
+        server.current.drop_on_close = True
+        conn.end_for_recovery()
+        wait_closed(conn)
+        conn.new_session()
+        assert not conn.closed
     finally:
         conn.close()
