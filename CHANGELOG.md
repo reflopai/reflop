@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `reflop.fetch` downloads tensors inside nested dicts, lists and tuples,
+  so `torch.save(reflop.fetch(opt.state_dict()), "opt.pt")` saves an
+  optimizer's state. It used to download only the top level and return
+  the optimizer's moments still on the server. With a path, a nested dict
+  now raises `TypeError` instead of writing a file without its inner
+  tensors (ADR-151). The Guest guide shows how to move a run to another
+  Owner: resume on the first, download the state, load it on the second
+  (GH#164).
+
 - `reflopd selftest --security` names each extra socket when it fails "only
   the two inherited sockets are open": the fd, family, type, state, and
   bound path or addresses, read from `/proc` (GH#241, ADR-150). Under

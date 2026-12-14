@@ -9,7 +9,8 @@ Loosely coupled training: research. Both move toward a v1 non-goal (PLAN N3, no 
 the user's decision first.
 
 The client-side parts of multi-GPU work need no new trust and are not here: fan-out of independent jobs over
-several Owners (GH#165), and moving a checkpoint through the client (fetch from A, upload to B; GH#164).
+several Owners (GH#165), and moving a checkpoint through the client (fetch from A, upload to B). The latter is
+done by hand, with no reFLOP command (GH#164, ADR-151; Guest guide, "Moving a run to another Owner").
 
 ## 1. Owner-to-Owner transfer
 
@@ -23,7 +24,8 @@ program.
 **Stages.**
 
 1. Portable checkpoints through the client: fetch from A, upload to B. No new trust. Slow on a home uplink (1 GB
-   at 10 MB/s is 100 s). `reflop.resume` is bound to one server's key today; this unbinds it. Filed as GH#164.
+   at 10 MB/s is 100 s). Decided 2026-12-14 (GH#164, ADR-151): no reFLOP command. The Guest resumes on A,
+   downloads the state with `reflop.fetch` and loads it on B; the Guest guide shows how.
 2. Direct transfer: the Guest gives A and B a one-time token and a key; B pulls the encrypted checkpoint from A.
    This opens a server-to-server path that does not exist today: new attack surface, and a threat-model pass
    before anything else. **This stage is this topic.**
