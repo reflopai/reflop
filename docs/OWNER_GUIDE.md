@@ -46,6 +46,9 @@ sockets and start processes (see the threat model). Use that only to test
 reflopd, never to serve Guests. gVisor also shows no cgroup controllers,
 so the memory and process rails fall back to polling and `RLIMIT_NPROC`,
 and `/proc/meminfo` shows the host's memory, not the container's limit.
+The host RAM floor therefore watches the host, and it cannot keep the
+container from reaching its own memory limit, where the container can be
+killed before the rail acts.
 
 ## Install and first start
 
