@@ -1151,7 +1151,7 @@ while step < total_steps:
   recover, load the tensors or drop them. (reflopd remembers up to the
   session's handle limit of lost tensors, about 4 million by default; past
   that, a checkpoint can again leave some out.)
-- It needs a reflopd newer than 0.8.3. An older one refuses, and the error
+- It needs reflopd 0.8.4 or newer. An older one refuses, and the error
   says the Owner needs to update.
 
 #### Continuing in a new process

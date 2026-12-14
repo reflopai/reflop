@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.4 (2026-12-14)
 
 - `reflop.recover()` works on a session that is still running: it goes
   back to the last checkpoint, the whole session and the Guest-side state

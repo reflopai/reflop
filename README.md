@@ -128,8 +128,8 @@ checking the release signature.
 
 <br>
 
-Download `reflopd_0.8.3_linux_<arch>.tar.gz` or
-`reflop-0.8.3-py3-none-any.whl` from
+Download `reflopd_0.8.4_linux_<arch>.tar.gz` or
+`reflop-0.8.4-py3-none-any.whl` from
 [Releases](https://github.com/reflopai/reflop/releases) with `checksums.txt`
 and `checksums.txt.sig`. Check the signature, then the file:
 
