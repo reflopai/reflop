@@ -170,6 +170,128 @@ def test_a_failed_recover_can_be_retried(owner_interval, monkeypatch):
     assert reflop.recover() == {"step": 1}
 
 
+def _lose_in_place(w, dev):
+    """A request that writes w in place (buffer donation, ADR-120) and then
+    fails an index check: the server drops w's handle."""
+    bad = torch.tensor([10_000]).to(dev)
+    w.mul_(2)
+    with pytest.raises(reflop.ReflopRemoteError, match="updating in place are lost: go back to the last checkpoint"):
+        torch.index_select(w, 0, bad).cpu()
+    with pytest.raises(reflop.ReflopRemoteError, match="is lost"):
+        w.sum().item()
+
+
+def _try_checkpoint(sess):
+    """take_checkpoint, for a checkpoint that may be skipped."""
+    sess.conn._last_ckpt = None  # the in-process server's interval
+    ck = sess.checkpoints
+    ck.start -= 10_000
+    ck.last_ok = None
+    ck.last_try = 0.0
+    reflop.step_boundary()
+    reflop.synchronize()
+    t0 = time.time()
+    while (ck.inflight is None or not ck.inflight.done()) and time.time() - t0 < 30:
+        time.sleep(0.01)
+
+
+# GH#214, ADR-152: tensors lost by a failed in-place request come back with
+# the rest of the session, from its last checkpoint, in the same session's
+# process, while the session still runs.
+def test_recover_rolls_a_running_session_back_after_lost_tensors(owner_interval, capsys):
+    owner_interval(1)
+    dev = reflop.device(local="cpu", checkpoint=True)
+    sess = S.current()
+    w = torch.ones(512, 1024).to(dev)  # 2 MiB: large enough to be donated
+    m, step, x, y = model_on(dev)
+    step(x, y)
+    counter = {"n": 1}
+    reflop.checkpoint_state({"counter": SimpleNamespace(state_dict=lambda: dict(counter),
+                                                        load_state_dict=counter.update)})
+    reflop.checkpoint_tag({"step": 1})
+    take_checkpoint(sess)
+    at_ckpt = {k: v.detach().cpu().clone() for k, v in m.state_dict().items()}
+    step(x, y)
+    counter["n"] = 2
+    _lose_in_place(w, dev)
+    # A checkpoint now would leave w out, and recover() would land on it.
+    saved = sess.checkpoints.saved
+    _try_checkpoint(sess)
+    assert sess.checkpoints.saved == saved
+    assert "checkpoint skipped: 1 stored tensor(s) were lost" in capsys.readouterr().err
+    assert reflop.recover() == {"step": 1}
+    assert torch.equal(w.cpu(), torch.ones(512, 1024))
+    assert counter == {"n": 1}
+    for k, v in m.state_dict().items():
+        assert torch.equal(v.detach().cpu(), at_ckpt[k]), k
+    loss = step(x, y)
+    reflop.step_boundary()
+    assert torch.isfinite(loss.detach().cpu())
+    take_checkpoint(sess)  # the new session checkpoints again
+
+
+def test_recover_rolls_a_running_session_back(owner_interval):
+    """Without a failure: back to the last checkpoint (a loss that went NaN)."""
+    owner_interval(1)
+    dev = reflop.device(local="cpu", checkpoint=True)
+    sess = S.current()
+    w = torch.ones(4).to(dev)
+    reflop.checkpoint_tag({"step": 0})
+    take_checkpoint(sess)
+    w.mul_(float("nan"))
+    assert torch.isnan(w.cpu()).all()
+    assert reflop.recover() == {"step": 0}
+    assert torch.equal(w.cpu(), torch.ones(4))
+
+
+def test_recover_leaves_a_running_session_without_a_checkpoint_running(owner_interval):
+    owner_interval(1)
+    dev = reflop.device(local="cpu", checkpoint=True)
+    sess = S.current()
+    old = sess.conn.session_id
+    w = torch.ones(512, 1024).to(dev)
+    v = (torch.ones(3) * 3).to(dev)
+    _lose_in_place(w, dev)
+    with pytest.raises(reflop.ReflopError, match="cannot recover: the Owner holds no checkpoint of this session.*"
+                                                 "keeps running"):
+        reflop.recover()
+    assert sess.conn.session_id == old
+    assert torch.equal(v.cpu(), torch.full((3,), 3.0))
+    w = torch.zeros(2).to(dev)  # create it again
+    assert torch.equal((w + v[:2]).cpu(), torch.full((2,), 3.0))
+
+
+def test_recover_on_an_older_server_says_it_cannot_roll_back(owner_interval, monkeypatch):
+    """A reflopd without "require_checkpoint" refuses a second session on the
+    connection; recover() names the reason instead of the protocol error."""
+    owner_interval(1)
+    reflop.device(local="cpu", checkpoint=True)
+    sess = S.current()
+    sess.caps.capabilities.remove("require_checkpoint")
+    monkeypatch.setattr(sess.conn, "end_for_recovery", lambda: None)
+
+    def refuse():
+        raise reflop.ReflopRemoteError(2, "this connection already has a session")
+    monkeypatch.setattr(sess.conn, "new_session", refuse)
+    with pytest.raises(reflop.ReflopError, match="cannot recover: the session is still running.*update reflopd"):
+        reflop.recover()
+
+
+def test_freeing_lost_tensors_lets_checkpoints_resume(owner_interval, capsys):
+    owner_interval(1)
+    dev = reflop.device(local="cpu", checkpoint=True)
+    sess = S.current()
+    w = torch.ones(512, 1024).to(dev)
+    _lose_in_place(w, dev)
+    _try_checkpoint(sess)
+    assert sess.checkpoints.saved == 0
+    del w
+    gc.collect()
+    capsys.readouterr()
+    sess.checkpoints.last_ok = None
+    take_checkpoint(sess)
+
+
 def test_save_and_load(owner_interval):
     owner_interval(0)
     dev = reflop.device(local="cpu")

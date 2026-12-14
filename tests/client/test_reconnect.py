@@ -324,3 +324,24 @@ def test_a_new_session_after_a_drop_ends_the_waiting_one(server):
         assert conn.session_id == SID
     finally:
         conn.close()
+
+
+# ADR-152: reflop.recover() on a running session first ends it, keeping its
+# checkpoint, and only if reflopd holds one (require_checkpoint). A server
+# without the capability, or a dropped connection, gets no such close.
+def test_end_for_recovery_asks_reflopd_to_keep_a_checkpoint(server):
+    conn = connect()
+    try:
+        conn.end_for_recovery()
+        assert server.closes == []  # an older reflopd: nothing sent
+        conn.caps.capabilities.append("require_checkpoint")
+        conn.end_for_recovery()
+        assert [(c.keep_checkpoint, c.require_checkpoint) for c in server.closes] == [(True, True)]
+        conn.new_session()
+        assert conn.session_id == NEW
+        server.current.drop()
+        wait_closed(conn)
+        conn.end_for_recovery()  # dropped: new_session ends the waiting session instead
+        assert len(server.closes) == 1
+    finally:
+        conn.close()

@@ -736,11 +736,16 @@ func (x *SessionOpened) GetEnabledOpIds() []uint32 {
 // checkpoint. With keep_checkpoint (servers that advertise the
 // "keep_checkpoint" capability, ADR-075) the end is not on purpose: the
 // checkpoint stays for RecoverSession, as after a crash.
+// With require_checkpoint as well (servers that advertise "require_checkpoint",
+// ADR-152) the server refuses the close, and the session keeps running, unless
+// it holds a checkpoint of the session to recover: reflop.recover() on a live
+// session rolls it back this way.
 type CloseSession struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	KeepCheckpoint bool                   `protobuf:"varint,1,opt,name=keep_checkpoint,json=keepCheckpoint,proto3" json:"keep_checkpoint,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	KeepCheckpoint    bool                   `protobuf:"varint,1,opt,name=keep_checkpoint,json=keepCheckpoint,proto3" json:"keep_checkpoint,omitempty"`
+	RequireCheckpoint bool                   `protobuf:"varint,2,opt,name=require_checkpoint,json=requireCheckpoint,proto3" json:"require_checkpoint,omitempty"` // only with keep_checkpoint
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *CloseSession) Reset() {
@@ -776,6 +781,13 @@ func (*CloseSession) Descriptor() ([]byte, []int) {
 func (x *CloseSession) GetKeepCheckpoint() bool {
 	if x != nil {
 		return x.KeepCheckpoint
+	}
+	return false
+}
+
+func (x *CloseSession) GetRequireCheckpoint() bool {
+	if x != nil {
+		return x.RequireCheckpoint
 	}
 	return false
 }
@@ -4492,9 +4504,10 @@ const file_reflop_v1_compute_proto_rawDesc = "" +
 	"\aresumed\x18\x02 \x01(\bR\aresumed\x12/\n" +
 	"\bnumerics\x18\x03 \x01(\v2\x13.reflop.v1.NumericsR\bnumerics\x12\x12\n" +
 	"\x04seed\x18\x04 \x01(\x04R\x04seed\x12$\n" +
-	"\x0eenabled_op_ids\x18\x05 \x03(\rR\fenabledOpIds\"7\n" +
+	"\x0eenabled_op_ids\x18\x05 \x03(\rR\fenabledOpIds\"f\n" +
 	"\fCloseSession\x12'\n" +
-	"\x0fkeep_checkpoint\x18\x01 \x01(\bR\x0ekeepCheckpoint\"\x0f\n" +
+	"\x0fkeep_checkpoint\x18\x01 \x01(\bR\x0ekeepCheckpoint\x12-\n" +
+	"\x12require_checkpoint\x18\x02 \x01(\bR\x11requireCheckpoint\"\x0f\n" +
 	"\rSessionClosed\"7\n" +
 	"\rRegisterGraph\x12&\n" +
 	"\x05graph\x18\x01 \x01(\v2\x10.reflop.v1.GraphR\x05graph\"\xc2\x01\n" +

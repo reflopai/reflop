@@ -146,6 +146,12 @@ class Writer:
                 raise ReflopError(cpb.ERROR_PROTOCOL, "a checkpoint names no handles")
             if len(msg.tag) > MAX_TAG:
                 raise ReflopError(cpb.ERROR_RESOURCE_LIMIT, f"checkpoint tags are at most {MAX_TAG} bytes")
+            if sess.handles.lost:
+                # A checkpoint now would leave out tensors the Guest still
+                # holds, and reflop.recover() would land on it (ADR-152).
+                raise Skip(f"{len(sess.handles.lost)} stored tensor(s) were lost when an execute that was updating "
+                           "them failed; until they are freed or loaded again, checkpoints are skipped so that "
+                           "reflop.recover() goes back to one that has them")
             for h, t in sorted(sess.handles.t.items()):
                 items.append((h.hex(), t))
             meta = json.dumps({"generation": int(msg.generation), "created_unix": int(time.time()),

@@ -7491,3 +7491,76 @@ inner tensors. No protocol or server change; I8 is unchanged (each Owner
 sees only its own identity's checkpoints). Tests:
 `test_a_run_moves_to_another_owner_through_the_guest`,
 `test_fetch_walks_nested_containers` in `tests/client/test_resume.py`.
+
+## ADR-152: reflop.recover() rolls a running session back to its checkpoint
+
+**Context.** Since buffer donation (ADR-120, ADR-123), an execute that fails
+after writing a handle's memory in place loses that handle: a later read
+says "is lost". The Guest could only load the tensors from a named snapshot
+(`reflop.load`) or create them again. `reflop.recover()` did not help while
+the session still ran: reflopd refused a second session on the connection
+("this connection already has a session") and a `RecoverSession` of a
+running session ("still running"). GH#214 asked for the lost handles to be
+restored from the automatic checkpoint, within the session. Two more gaps
+showed up. A checkpoint cut after the failure leaves the lost handles out,
+and a recovery would land on it. And closing a running session to recover
+it destroys the session when the Owner turns out to hold no checkpoint: a
+RAM checkpoint can be dropped under RAM pressure before it reaches the disk
+(ADR-061).
+
+**Decision.** (The user chose the server-side check on 2026-12-14.)
+
+- `CloseSession.require_checkpoint`, only with `keep_checkpoint`: reflopd
+  ends the session as a crash does only when it holds a checkpoint of it,
+  in RAM or on disk. Otherwise it answers `ERROR_UNKNOWN_SESSION` ("the
+  session keeps running") and the session goes on as before. A held RAM
+  checkpoint is pinned (`Session.ramHold`), so RAM pressure cannot drop it
+  between the check and the disk copy the close starts. Servers advertise
+  `require_checkpoint`.
+- `reflop.recover()` first sends that close when the server advertises it,
+  then opens a new session and recovers the old one, as after a lost
+  worker. A session whose worker already ended is closed already, so the
+  close changes nothing there. A dropped connection keeps the GH#268 path.
+  On an older reflopd a running session still fails, with an error that
+  says the Owner needs to update.
+- The whole session goes back, not only the lost handles. ADR-074 then
+  rewinds the Guest-side state to the same checkpoint.
+- The worker skips a checkpoint while its handle table has lost handles
+  that the client has not freed or reused, with a reason the client shows
+  once. The skip ends when the client frees them (the Guest dropped the
+  tensors), when a load reuses the handles, or after a recovery.
+- The lost-handle errors name `reflop.recover()` first.
+
+**Alternatives.** Restoring only the lost handles from the checkpoint into
+the running session (the issue's idea): those tensors would be up to an
+interval older than the rest of the state, an optimizer's moments a minute
+behind its parameters, and training would go on without an error; it also
+needed a new request that reads a checkpoint into a live worker. A client
+that closes the session whenever it saw a saved checkpoint (no protocol
+change): the user rejected it, because a RAM checkpoint dropped before its
+disk copy then costs the whole session. A `RecoverSession` flag that ends
+the running session itself: a second way to end a session, the alternative
+ADR-075 already turned down. Refusing checkpoints only in the client, which
+sees the lost-handle error: the client does not know which handles the
+error lost, and a load or a free that ends the condition happens on the
+server.
+
+**Consequences.** A recovery undoes up to one checkpoint interval of work,
+1 minute by default with RAM checkpoints, and needs the Owner to have
+checkpoints on. While lost tensors are still held, no new checkpoint is
+taken, so a worker crash in that time goes back further. The lost-handle
+record is bounded by the handle limit and cleared when full, so past that
+many lost handles a checkpoint can again leave some out. The skip and the
+new error texts are worker changes, so they need the updated reflopd. I1 to
+I13 are unchanged: the new field only makes an existing close refuse more,
+and a Guest could already end its own session. Tests:
+`TestCloseSessionRequireCheckpoint` (Go);
+`test_recover_rolls_a_running_session_back_after_lost_tensors`,
+`test_recover_rolls_a_running_session_back`,
+`test_recover_leaves_a_running_session_without_a_checkpoint_running`,
+`test_recover_on_an_older_server_says_it_cannot_roll_back`,
+`test_freeing_lost_tensors_lets_checkpoints_resume` in
+`tests/client/test_checkpoints.py`; `tests/e2e/test_recover_running.py`
+through reflopd. Checked by hand against a throwaway reflopd with RAM
+checkpoints every 30 s: refusal before the first checkpoint, rollback after
+a lost tensor, and no checkpoint while the lost tensor was held.

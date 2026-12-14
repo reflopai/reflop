@@ -23,6 +23,11 @@ def check_new(h: bytes) -> None:
         raise ReflopError(cpb.ERROR_BINDING, "handle is in a reserved range", cpb.STAGE_E1_BINDINGS)
 
 
+# What a Guest can do about handles a failed execute lost (ADR-120, ADR-152).
+RECOVER_HINT = ("go back to the last checkpoint with reflop.recover() (if the Owner has checkpoints on), load them "
+                "from a saved state (reflop.load) or create them again")
+
+
 class HandleTable:
     def __init__(self, max_handles: int) -> None:
         self.max = max_handles
@@ -44,7 +49,7 @@ class HandleTable:
         except KeyError:
             if h in self.lost:
                 raise ReflopError(cpb.ERROR_UNKNOWN_HANDLE, f"handle {h.hex()[:8]}… is lost: an execute that was "
-                                  "updating or replacing it failed", cpb.STAGE_E1_BINDINGS) from None
+                                  f"updating or replacing it failed; {RECOVER_HINT}", cpb.STAGE_E1_BINDINGS) from None
             raise ReflopError(cpb.ERROR_UNKNOWN_HANDLE, f"unknown handle {h.hex()[:8]}…",
                               cpb.STAGE_E1_BINDINGS) from None
 

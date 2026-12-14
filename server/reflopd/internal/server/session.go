@@ -75,6 +75,7 @@ type Session struct {
 	diskGen        uint64         // its generation
 	ram            *ramCheckpoint // the newest checkpoint, when kept in RAM (ADR-061)
 	ramRefused     uint64         // the size of the last checkpoint that did not fit in RAM
+	ramHold        bool           // being ended for a recovery (CloseSession.require_checkpoint, ADR-152): RAM pressure leaves its checkpoint
 	stalled        bool           // the worker copies a checkpoint before serving requests
 	// suspended: the worker's GPU memory is in host RAM (ADR-030), or, with
 	// frozen, a CPU worker is frozen (ADR-061). Either way it runs nothing.

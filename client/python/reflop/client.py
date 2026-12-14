@@ -715,6 +715,19 @@ class RemoteConnection(Connection):
         if r.session_opened.resumed:
             self.call(cpb.Envelope(close_session=cpb.CloseSession(keep_checkpoint=True)), timeout=60)
 
+    def end_for_recovery(self) -> None:
+        """reflop.recover() on a session that may still be running (ADR-152):
+        end it the way a crash does, keeping its checkpoint, but only if
+        reflopd holds one; otherwise reflopd refuses (ReflopRemoteError) and
+        the session keeps running. A dropped connection is left to
+        _new_session, which ends the detached session (GH#268); a server
+        without "require_checkpoint" is left as it was."""
+        with self._reopen:
+            if self.closed or not self.session_id or "require_checkpoint" not in self.caps.capabilities:
+                return
+            self.call(cpb.Envelope(close_session=cpb.CloseSession(keep_checkpoint=True, require_checkpoint=True)),
+                      timeout=60)
+
     def abandon_session(self, old: bytes) -> None:
         """reflop.recover() failed after opening a new session: end that
         session and name old again, so that recover() can be retried."""

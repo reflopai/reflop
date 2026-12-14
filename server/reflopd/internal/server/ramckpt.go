@@ -190,6 +190,28 @@ func (s *Server) releaseRAM(rc *ramCheckpoint) {
 	}
 }
 
+// holdCheckpoint is called before the session is ended for a recovery
+// (CloseSession.require_checkpoint, ADR-152). It returns why there would be
+// nothing to recover, or "": the session holds a checkpoint in RAM, which
+// RAM pressure may no longer drop, or on disk. A session that has ended
+// already has nothing left to keep running: "".
+func (s *Session) holdCheckpoint() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return ""
+	}
+	if s.ram != nil {
+		s.ramHold = true
+		return ""
+	}
+	if _, err := os.Stat(checkpointPath(s.checkpointDir(), s.ID[:])); err == nil {
+		return ""
+	}
+	return "the Owner holds no checkpoint of this session to go back to (none was saved yet, or it was dropped " +
+		"to free host RAM); the session keeps running"
+}
+
 // dropRAM releases the session's RAM checkpoint.
 func (s *Session) dropRAM() {
 	s.mu.Lock()
@@ -351,7 +373,7 @@ func (s *Server) trimRAMCheckpoints(budget, headroom uint64) uint64 {
 	var cands []cand
 	for _, sess := range s.allSessions() {
 		sess.mu.Lock()
-		if rc := sess.ram; rc != nil {
+		if rc := sess.ram; rc != nil && !sess.ramHold {
 			cands = append(cands, cand{sess, rc})
 		}
 		sess.mu.Unlock()
