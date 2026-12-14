@@ -7343,33 +7343,6 @@ for a sidebar link is gone. The check costs one GraphQL query per CI start,
 only on PRs that carry the comment. If the check fails, the job logs it and
 still records the CI approval and applies the CodeRabbit label.
 
-## ADR-149: Duplicate suggestions compare issues with issues and PRs with PRs
-
-**Context.** The duplicate detector compared every new issue or PR with
-both earlier issues and earlier PRs. An external PR must link an issue
-(ADR-145), and that issue usually shares the PR's words, so the detector
-suggested the PR's own linked issue as a possible duplicate. PR #310, which
-closes #271, got a comment naming #271.
-
-**Decision.** The detector compares an issue only with earlier issues and
-a PR only with earlier PRs. PRs come from `/pulls`. Issues come from
-`/issues` without the pull requests that endpoint also lists. The
-candidate limit (300) counts earlier items of that kind. The comment
-names the kind ("These earlier pull requests may cover the same work.")
-and links to `/pull/N` or `/issues/N`.
-
-**Alternatives.** Leaving out only the issues a PR links: the PR would
-still get issue suggestions, and those belong on the linked issue, where
-the detector already runs. Suggesting PRs on issues: every external PR
-must link an issue, so the earlier work already has an issue, and the
-detector suggests that issue instead.
-
-**Consequences.** A PR gets suggestions only when it resembles an earlier
-PR. A suggestion comment already on a PR or an issue is rewritten or
-removed the next time the item is opened, edited, reopened or rechecked.
-Tests: `test_duplicate_suggestions_name_only_items_of_the_same_kind`,
-`test_duplicate_candidates_count_only_earlier_items_of_the_same_kind`.
- 
 ## ADR-148: Pre-release tags are -aN, -bN or -rcN, and the Python files use the PEP 440 version
 
 **Context.** GoReleaser and the reflopd updater take semver tags, so a
@@ -7407,3 +7380,69 @@ metadata has `0.9.0rc1`; `reflop update` compares the metadata with the
 PEP 440 form, and pins in its messages (`uv add reflop==0.9.0rc1`) use it
 too. No pre-release has shipped, so no published tag is affected.
 
+## ADR-149: Duplicate suggestions compare issues with issues and PRs with PRs
+
+**Context.** The duplicate detector compared every new issue or PR with
+both earlier issues and earlier PRs. An external PR must link an issue
+(ADR-145), and that issue usually shares the PR's words, so the detector
+suggested the PR's own linked issue as a possible duplicate. PR #310, which
+closes #271, got a comment naming #271.
+
+**Decision.** The detector compares an issue only with earlier issues and
+a PR only with earlier PRs. PRs come from `/pulls`. Issues come from
+`/issues` without the pull requests that endpoint also lists. The
+candidate limit (300) counts earlier items of that kind. The comment
+names the kind ("These earlier pull requests may cover the same work.")
+and links to `/pull/N` or `/issues/N`.
+
+**Alternatives.** Leaving out only the issues a PR links: the PR would
+still get issue suggestions, and those belong on the linked issue, where
+the detector already runs. Suggesting PRs on issues: every external PR
+must link an issue, so the earlier work already has an issue, and the
+detector suggests that issue instead.
+
+**Consequences.** A PR gets suggestions only when it resembles an earlier
+PR. A suggestion comment already on a PR or an issue is rewritten or
+removed the next time the item is opened, edited, reopened or rechecked.
+Tests: `test_duplicate_suggestions_name_only_items_of_the_same_kind`,
+`test_duplicate_candidates_count_only_earlier_items_of_the_same_kind`.
+ 
+
+## ADR-150: The security selftest names extra worker sockets from /proc only
+
+**Context.** `reflopd selftest --security` counts the worker's sockets and
+fails if there are more than the control and fd-pass socketpairs. Under
+gVisor (Modal) every worker held one more AF_UNIX socket, and the check
+said only "only the two inherited sockets are open" (GH#241). An Owner could
+not tell whether the socket came from the CUDA driver or something else.
+The guess in the issue was a client connection from libcuda to a daemon on
+the host.
+
+**Decision.** When the check fails, the selftest prints one line per extra
+socket: its fd and what `/proc/<worker>/net` says about it. For a Unix
+socket that is the type, state and bound path; for TCP, UDP and raw
+sockets the addresses and TCP state; for netlink the protocol. The check
+itself still fails, and it now also fails when the worker's fd list cannot
+be read; before, an unreadable list counted as no sockets and passed. The worker names its sockets, and on
+Linux a newline in an abstract name adds a row of its own to
+`/proc/net/unix`, so any field of the line may hold bytes the worker
+chose. The whole line is made printable: trailing NUL bytes (gVisor pads
+abstract names with them) are dropped, and any other byte that is not
+printable is shown as `\xNN`. A path is otherwise printed exactly.
+
+**Alternatives.** Also naming the peer: duplicate the worker's socket into
+reflopd with `pidfd_getfd`, then read `getpeername` and `SO_PEERCRED`. That
+would show the daemon a client socket is connected to, which `/proc` does
+not, but reflopd would take a file descriptor out of a sandboxed worker,
+which it never does now. Rejected for that reason.
+
+**Consequences.** A Modal T4 run of this change (2026-12-14) showed the
+socket: `fd 18: unix seqpacket, listening, path @cuda-uvmfd-5-119`. It is
+the CUDA driver's listener under an abstract name, not a connection to the
+host. On Linux, abstract names belong to a network namespace, and each
+worker has its own. On a host with reflopd's seccomp filter the driver cannot create it
+and runs without it. A Unix client socket that connected without binding
+would still show no peer. The Owner guide says gVisor-based hosts give
+weaker isolation and must not serve Guests. Tests:
+`TestDescribeSocketNamesEachKind`, `TestExtraSocketsSkipsTheInheritedPair`,
+`TestSocketPathsArePrintable`, `TestOpenSocketsFailsClosed`.

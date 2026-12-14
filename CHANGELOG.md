@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `reflopd selftest --security` names each extra socket when it fails "only
+  the two inherited sockets are open": the fd, family, type, state, and
+  bound path or addresses, read from `/proc` (GH#241, ADR-150). Under
+  gVisor it is the CUDA driver's `@cuda-uvmfd-…` listener. The Owner
+  guide now says that gVisor-based hosts such as Modal and GKE Sandbox
+  lack Landlock and reflopd's seccomp check, and that
+  `--accept-weak-isolation` there is for testing, not for serving Guests.
+
 - `reflop update` installs the wheel with uv in any venv when uv is on
   PATH, activated or not. In a venv made by `uv venv`, which has no pip,
   `.venv/bin/reflop update` used to fail with "No module named pip" after

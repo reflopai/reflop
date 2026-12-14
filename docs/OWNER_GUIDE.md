@@ -37,6 +37,19 @@ libraries. Containers work if the container gives the process its GPU device
 nodes and allows both Landlock and seccomp (reflopd refuses Guests without
 them); `reflopd doctor` reports which sandbox layers the container allows.
 
+Hosts that run containers under gVisor, such as Modal and GKE Sandbox, give
+weaker isolation. gVisor has no Landlock, and reflopd's seccomp check fails
+there because `/proc/sys/kernel/seccomp/actions_avail` is missing, so
+`reflopd up` refuses to serve. `--accept-weak-isolation` starts it anyway,
+but then workers can read and write every file your account can, open
+sockets and start processes (see the threat model). Use that only to test
+reflopd, never to serve Guests. gVisor also shows no cgroup controllers,
+so the memory and process rails fall back to polling and `RLIMIT_NPROC`,
+and `/proc/meminfo` shows the host's memory, not the container's limit.
+The host RAM floor therefore watches the host, and it cannot keep the
+container from reaching its own memory limit, where the container can be
+killed before the rail acts.
+
 ## Install and first start
 
 ```sh
@@ -710,6 +723,7 @@ if something is unsafe.
 |---|---|
 | `the cu132 compute runtime is not installed` | run `reflopd up` or `reflopd runtime install` |
 | `Landlock unavailable` or `seccomp unavailable` | the kernel or container lacks that sandbox layer, and reflopd refuses Guest sessions without it. Enable it (for Landlock, add `landlock` to the `lsm=` boot parameter), or start with `--accept-weak-isolation` knowing workers then run with weaker confinement |
+| `reflopd selftest --security`: `[FAIL] only the two inherited sockets are open` | the worker holds a socket that reflopd did not give it. The lines under the check name each extra socket: its fd, family, type, state, and its bound path or addresses. reflopd's seccomp filter stops a worker from opening sockets, so this happens only without it. Under gVisor, each GPU worker holds one: `unix seqpacket, listening, path @cuda-uvmfd-…`, a listener the CUDA driver creates under an abstract name. On a host with seccomp the driver runs without that socket. Don't serve Guests from a host where this check fails |
 | `cgroup rails: not running in a reflopd scope or unit` | you ran `serve` without systemd; rails fall back to `RLIMIT_NPROC` and memory polling. `reflopd up` sets up the service |
 | reflopd stops when you log out | `loginctl enable-linger $USER` |
 | self-test: `skipped: the GPU has no free memory for a worker`; `reflopd status` shows the GPU as `not served` | other programs hold the GPU's memory; `nvidia-smi` lists them. A `gnome-shell` holding gigabytes is usually a compositor leak: log out and back in, or if it belongs to the login screen (user `gdm`), `sudo systemctl restart gdm` while nobody is logged in to the desktop. Until then Guests see only the other devices. reflopd checks every 30 seconds and serves the GPU once memory is free |
