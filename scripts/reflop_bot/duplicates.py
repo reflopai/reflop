@@ -2,6 +2,7 @@
 import math
 import re
 from collections import Counter
+from itertools import islice
 
 STOP_WORDS = set("""
 a an and are as at be been but by can could did do does for from had has have how i in is it its
@@ -58,19 +59,26 @@ def find_matches(item, candidates, config):
     return [number for _, number in matches[:config["result_limit"]]]
 
 
-def reconcile(api, item, comments, config):
+def reconcile(api, item, comments, config, kind):
+    """Suggest earlier items of the same kind only: issues for an issue,
+    pull requests for a pull request. A PR here must link an issue, so a
+    PR pointed at issues mostly repeats its own link (ADR-149)."""
     number = item["number"]
-    candidates = (
-        candidate for candidate in api.pages(
-            "/issues", limit=config["candidate_limit"], state="all", sort="created", direction="desc"
-        )
-        if candidate["number"] < number
+    newest_first = {"state": "all", "sort": "created", "direction": "desc"}
+    if kind == "pull":
+        entries = api.pages("/pulls", **newest_first)
+    else:
+        # /issues lists pull requests too; there is no filter for issues alone.
+        entries = (entry for entry in api.pages("/issues", **newest_first) if "pull_request" not in entry)
+    candidates = islice(
+        (entry for entry in entries if entry["number"] < number), config["candidate_limit"]
     )
     matches = find_matches(item, candidates, config)
     message = None
     if matches:
+        path, noun = ("pull", "pull requests") if kind == "pull" else ("issues", "issues")
         links = "\n".join(
-            f"- [#{match}](https://github.com/{api.repository}/issues/{match})" for match in matches
+            f"- [#{match}](https://github.com/{api.repository}/{path}/{match})" for match in matches
         )
-        message = f"These earlier issues or pull requests may cover the same work.\n\n{links}"
+        message = f"These earlier {noun} may cover the same work.\n\n{links}"
     api.reconcile_comment(number, comments, "duplicates", message)
