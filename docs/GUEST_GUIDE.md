@@ -1121,13 +1121,18 @@ failed request lost tensors it was updating in place (see
 reason, such as a loss that became NaN:
 
 ```python
-try:
-    train_step(batch)
-    reflop.synchronize()                  # a failed request's error is raised here, not later
-except reflop.ReflopRemoteError as e:
-    if "are lost" not in str(e):
-        raise
-    step = reflop.recover()["step"]       # the whole session, as at the last checkpoint
+while step < total_steps:
+    try:
+        train_step(next(loader))
+        reflop.synchronize()              # a failed request's error is raised here, not later
+    except reflop.ReflopRemoteError as e:
+        if "are lost" not in str(e):
+            raise
+        step = reflop.recover()["step"]   # the whole session, as at the last checkpoint
+        continue
+    step += 1
+    reflop.checkpoint_tag({"step": step}) # saved with the next checkpoint
+    reflop.step_boundary()
 ```
 
 - Work done since the last saved checkpoint is undone on the server, so redo
