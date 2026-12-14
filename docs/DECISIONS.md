@@ -7624,3 +7624,34 @@ checkpoint, starting loader workers or opening a reFLOP session for a
 property query. CPU loading uses PyTorch's existing deserializer on the
 Guest. The call sites need the documented workarounds. Subprocess tests
 exercise the failures and CPU paths through `reflop run`.
+
+## ADR-155: Report unsupported PyTorch calls in the run shim
+
+**Context.** In GH#319, the first call to a compiled model reached the
+Guest CUDA driver through Dynamo's RNG-state query. A device-properties
+query during metrics logging produced a second traceback. Other APIs in
+the compatibility inventory reached the Guest driver, returned local
+resource information, or failed with a PrivateUse1 error.
+
+**Decision.** Reject enabled `torch.compile` before invoking Dynamo under
+`reflop run`, including calls on CPU-only functions. Keep PyTorch's
+`disable=True` path for eager execution. At supported Python interception
+points, raise `ReflopError` for requests that need native CUDA resources or
+Owner controls. Keep normal CPU paths and Guest build queries. A feature
+probe can report false when the logical device lacks the feature. Refuse
+pointer and DLPack access on remote tensors. Preserve the native
+`torch.Stream` and `torch.Event` types for code that checks their identity.
+
+**Alternatives.** Checking the model or its inputs cannot identify CUDA
+factories inside a function before Dynamo runs. Catching a driver error
+after calling Dynamo permits the earlier CUDA probe and can hide its cause.
+Changing CUDA availability for the whole process breaks scripts that use
+the logical device. Patching native bindings wholesale changes PyTorch
+internals and cannot cover code calling CUDA directly.
+
+**Consequences.** The shim reports errors without starting a reFLOP session
+for unsupported CUDA setup and runtime requests. CPU-only compilation can
+run in a separate process without the shim. The generic stream and event
+constructors still follow PyTorch's native CUDA behavior when a CUDA
+device is passed. The worker continues to validate opset graphs and execute
+them in its sandbox.

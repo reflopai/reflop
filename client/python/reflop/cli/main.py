@@ -464,6 +464,8 @@ reflop device. Other CUDA ordinals are rejected.
 For PyTorch checkpoints use map_location="cpu" before moving the model to
 the reFLOP device. Use pin_memory=False on DataLoaders. For CUDA device
 queries use get_device_name() and get_device_capability().
+Run the model eagerly or use reflop.capture() for repeated steps.
+torch.compile() under the shim requires disable=True.
 
 The exit status is the command's; if a signal kills it, reflop names the
 signal and exits with 128 + n, as a shell would. A command that does not

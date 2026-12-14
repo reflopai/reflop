@@ -124,6 +124,7 @@ def _run_script(tmp_path, script):
     p = subprocess.run([sys.executable, "-m", "reflop", "run", sys.executable, str(script_path)], env=env,
                        capture_output=True, text=True, timeout=60, cwd=tmp_path)
     assert p.returncode == 0, p.stdout + p.stderr
+    return p
 
 
 def test_run_reports_unsupported_cuda_setup(tmp_path):
@@ -177,6 +178,133 @@ if get_private is not None:
 
 assert not torch.cuda.is_initialized()
 """)
+
+
+def test_run_rejects_compile_before_dynamo(tmp_path):
+    p = _run_script(tmp_path, """
+import sys
+
+import torch
+from reflop import ReflopError
+
+def add_one(x):
+    return x + 1
+
+compile_calls = [lambda: torch.compile(add_one), lambda: torch.compile(backend="eager"),
+                 lambda: torch.nn.Linear(1, 1).compile()]
+if hasattr(torch.compiler, "compile"):
+    compile_calls.append(lambda: torch.compiler.compile(add_one))
+for call in compile_calls:
+    try:
+        call()
+    except ReflopError as exc:
+        assert "torch.compile" in str(exc) and "reflop.capture" in str(exc)
+    else:
+        raise AssertionError("expected a reFLOP compilation error")
+
+assert "torch._dynamo" not in sys.modules
+assert not torch.cuda.is_initialized()
+assert torch.compile(add_one, disable=True)(torch.ones(1, device="cuda")).cpu().item() == 2
+assert torch.compile(disable=True)(add_one)(torch.ones(1)).item() == 2
+""")
+    assert "Unexpected exception logging compilation metrics" not in p.stderr
+
+
+def test_run_explains_unsupported_cuda_runtime_calls(tmp_path):
+    p = _run_script(tmp_path, """
+import os
+from pathlib import Path
+
+import torch
+from reflop import ReflopError
+
+def rejects(api, *args, **kwargs):
+    obj = torch
+    for name in api.split("."):
+        obj = getattr(obj, name, None)
+        if obj is None:
+            return  # Optional on older PyTorch builds.
+    try:
+        obj(*args, **kwargs)
+    except ReflopError as exc:
+        assert api.split(".")[-1] in str(exc), (api, str(exc))
+    else:
+        raise AssertionError(f"{api} should raise a reFLOP error")
+
+for api in (
+    "cuda.memory_allocated", "cuda.memory.memory_allocated", "cuda.empty_cache", "cuda.mem_get_info",
+    "cuda.memory._snapshot", "cuda.MemPool", "cuda.memory.MemPool", "cuda.temperature", "cuda.Stream",
+    "cuda.streams.Stream",
+    "cuda.Event", "cuda.streams.Event", "cuda.default_stream", "cuda.CUDAGraph", "cuda.graphs.CUDAGraph",
+    "cuda.graphs.graph_pool_handle", "cuda.get_rng_state", "cuda.random.get_rng_state_all",
+    "accelerator.random.get_rng_state", "accelerator.memory_allocated", "accelerator.current_stream",
+    "cuda.current_blas_handle", "cuda.ipc_collect", "cuda.profiler.start", "cuda.nccl.unique_id",
+    "cuda.tunable.read_file", "cuda.graph_annotations.get_kernel_annotations",
+):
+    rejects(api)
+
+rejects("cuda.ExternalStream", 0)
+rejects("cuda.Event.from_ipc_handle", "cuda:0", b"")
+rejects("cuda.CUDAPluggableAllocator", "no-library.so", "alloc", "free")
+rejects("cuda.gds.GdsFile", "must-not-be-created", os.O_CREAT | os.O_RDWR)
+assert not Path("must-not-be-created").exists()
+rejects("cuda.jiterator._create_jit_fn", "")
+rejects("cuda.GreenContext.create", num_sms=1)
+rejects("cuda.FloatStorage", 1)
+rejects("set_default_tensor_type", torch.cuda.FloatTensor)
+rejects("set_default_tensor_type", "torch.cuda.FloatTensor")
+rejects("distributed.init_process_group", "cpu:gloo,cuda:nccl")
+rejects("profiler.profile", activities=[torch.profiler.ProfilerActivity.CUDA])
+rejects("autograd.profiler.profile", use_device="cuda")
+rejects("Generator", device="cuda")
+rejects("empty", 1, pin_memory=True)
+rejects("empty", 1, pin_memory=True, device="cuda")
+rejects("sparse_coo_tensor", [[0]], [1.0], (1,), device="cuda")
+rejects("nested.nested_tensor", [[1.0]], device="cuda")
+rejects("nested.as_nested_tensor", [torch.ones(1)], torch.float32, "cuda")
+with torch.device("cuda"):
+    rejects("sparse_coo_tensor", [[0]], [1.0], (1,))
+
+assert torch.cuda.Stream is torch.cuda.streams.Stream
+assert torch.cuda.Event is torch.cuda.streams.Event
+if hasattr(torch.cuda, "MemPool"):
+    assert torch.cuda.MemPool is torch.cuda.memory.MemPool
+assert torch.Stream is torch._C.Stream
+assert torch.Event is torch._C.Event
+assert torch.cuda.is_current_stream_capturing() is False
+assert torch.cuda.is_available()
+assert not torch.cuda.is_initialized()
+with torch.cuda.stream(None):
+    torch.cuda.set_stream(None)
+
+cpu = torch.ones(1, device="cpu")
+assert torch.nn.parallel.scatter({"extra": None}, [0]) == [{"extra": None}]
+assert torch.nn.parallel.gather([{"extra": None}], "cpu") == {"extra": None}
+generator = torch.Generator(device="cpu")
+assert generator.device == cpu.device
+assert isinstance(generator, torch.Generator)
+assert torch.from_dlpack(cpu).data_ptr() == cpu.data_ptr()
+assert torch.sparse_coo_tensor([[0]], [1.0], (1,), device="cpu").to_dense().item() == 1
+with torch.device("cpu"):
+    assert torch.nested.as_nested_tensor([cpu], torch.float32, "cpu").device == cpu.device
+with torch.device("meta"):
+    assert torch.sparse_coo_tensor([[0]], [1.0], (1,)).device.type == "meta"
+assert torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) is not None
+
+remote = cpu.cuda()
+assert remote.cpu().item() == 1
+rejects("from_dlpack", remote)
+rejects("nested.as_nested_tensor", [remote])
+for call in (cpu.pin_memory, remote.data_ptr, remote.__dlpack__, remote.__dlpack_device__,
+             lambda: remote.record_stream(None)):
+    try:
+        call()
+    except ReflopError:
+        pass
+    else:
+        raise AssertionError(f"{call} should raise a reFLOP error")
+""")
+    assert "Exception ignored" not in p.stderr
 
 
 def test_run_device_setup_and_ordinal_rejection(tmp_path):

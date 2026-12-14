@@ -28,6 +28,7 @@ from .device import BACKEND, _BackendModule
 from .errors import ReflopError
 
 _installed = False
+_cuda_shim = False
 
 
 class DeviceGeneratorError(ReflopError, NotImplementedError):
@@ -115,6 +116,11 @@ def _install_generator() -> None:
     class Generator(base, metaclass=_GeneratorMeta):
         def __new__(cls, device=None):
             dev = torch.device("cpu") if device is None else torch.device(device)
+            if dev.type == "cuda" and _cuda_shim:
+                raise DeviceGeneratorError(
+                    "torch.Generator cannot create a reFLOP CUDA generator. Use torch.cuda.manual_seed() to seed "
+                    "the session, or create a CPU generator for local state."
+                )
             if dev.type == BACKEND:
                 raise DeviceGeneratorError(
                     "torch.Generator(device=<reflop device>) is not supported: reFLOP keeps no random-number "
@@ -125,6 +131,11 @@ def _install_generator() -> None:
     Generator.__module__, Generator.__qualname__, Generator.__name__ = "torch", "Generator", "Generator"
     Generator.__doc__ = base.__doc__
     torch.Generator = Generator
+
+
+def enable_cuda_generator_error() -> None:
+    global _cuda_shim
+    _cuda_shim = True
 
 
 def _install_foreach() -> None:

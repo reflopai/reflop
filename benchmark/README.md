@@ -101,7 +101,7 @@ machine can be the live reflopd. A suite run on its own does the same check.
 | a06_sessions | GPU and CPU sessions, moves, placement modes, threads, flush, stats, async errors, OOM, long graphs; session open split into handshake, worker start and first op |
 | a07_datasets | dataset build, push, ls, rm, loader semantics, training from datasets, resume, corruption, push throughput |
 | a08_snapshots | `reflop.save/load/snapshots/delete_snapshot`, the default session, bit-exact resume, fetch to safetensors |
-| a09_run_shim | `reflop run` on CUDA scripts, the CUDA API map with setup errors for checkpoint placement, DataLoader pinning and properties, exit codes, signals, environment defaults |
+| a09_run_shim | `reflop run` on CUDA scripts, CUDA API errors for unsupported setup, compilation, allocator, RNG, stream and graph calls, exit codes, signals, environment defaults |
 | a10_capi | libreflop: `make test` and `make check`, C and C++ programs, API edge cases, latency. libreflop reads the private key from a file, so a10 writes one (`reflop key --write-file`) and deletes it at the end if it was not there before |
 | a11_owner_controls | say, top, usage, audit, pause and resume, `pause --now` (GPU suspend, CPU freeze), pause queue, kill, auto-yield |
 | a12_checkpoints | automatic checkpoints, interval rules, GPU and CPU worker crash → recover, `reflopd kill` → recover refused |

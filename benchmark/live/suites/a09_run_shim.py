@@ -73,6 +73,15 @@ def cuda_api_map():
         ("get_device_properties", "torch.cuda.get_device_properties"),
         ("checkpoint_placement", "torch.load"),
         ("dataloader_pinning", "DataLoader pin_memory=True"),
+        ("compile", "torch.compile"),
+        ("rng_state", "torch.cuda.get_rng_state"),
+        ("memory_allocated", "torch.cuda.memory_allocated"),
+        ("max_memory_allocated", "torch.cuda.max_memory_allocated"),
+        ("empty_cache", "torch.cuda.empty_cache"),
+        ("stream", "torch.cuda.Stream"),
+        ("event_timing", "torch.cuda.Event"),
+        ("pin_memory", "torch.Tensor.pin_memory"),
+        ("cuda_graph", "torch.cuda.CUDAGraph"),
     ):
         result = j[name]
         check(not result["ok"] and result["error"].startswith(f"ReflopError: {prefix}"),
