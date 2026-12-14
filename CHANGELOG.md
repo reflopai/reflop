@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.5 (2026-12-15)
+
 - `reflop run` accepts CUDA device queries and guards, the CUDA default
   device, CUDA RNG aliases and one-device `DataParallel`. Device factories and
   transfers map CUDA on Python threads, and invalid CUDA ordinals raise a
