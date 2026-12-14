@@ -1133,8 +1133,9 @@ except reflop.ReflopRemoteError as e:
   With `reflop.checkpoint_state()`, your loader and optimizer go back to the
   same point.
 - If the Owner holds no checkpoint of the session (none was saved yet, or
-  reflopd dropped the one in its RAM to free memory), `recover()` raises
-  `ReflopError` and the session keeps running as it was.
+  reflopd dropped the one in its RAM to free memory), or cannot write it to
+  its disk, `recover()` raises `ReflopError` and the session keeps running
+  as it was.
 - While tensors lost by a failed request still exist in your program,
   checkpoints are skipped (reFLOP says so once). A checkpoint taken then would
   not have them, and `recover()` would go back to it. They resume once you

@@ -212,6 +212,34 @@ func (s *Session) holdCheckpoint() string {
 		"to free host RAM); the session keeps running"
 }
 
+// persistHeld writes the session's held RAM checkpoint to disk and waits
+// for it, before a close that requires a checkpoint ends the worker
+// (ADR-152): ending it first would lose the session if the write then
+// failed. The close would write the same checkpoint anyway, and persistRAM
+// skips one already on disk. It returns why the checkpoint is not on disk;
+// the hold is then released and the session keeps running.
+func (s *Session) persistHeld() string {
+	s.mu.Lock()
+	rc := s.ram
+	s.mu.Unlock()
+	if rc == nil {
+		return "" // holdCheckpoint found it on disk, or a newer disk checkpoint replaced it
+	}
+	s.persistInBackground(rc, "ended for a recovery", false)
+	s.srv.waitPersist(s.hex(), persistWait)
+	s.srv.ramMu.Lock()
+	onDisk := rc.onDisk
+	s.srv.ramMu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if onDisk || s.diskGen >= rc.gen {
+		return ""
+	}
+	s.ramHold = false
+	return "the Owner could not write this session's checkpoint to disk (reflopd's log says why); the session " +
+		"keeps running"
+}
+
 // dropRAM releases the session's RAM checkpoint.
 func (s *Session) dropRAM() {
 	s.mu.Lock()
@@ -401,6 +429,11 @@ func (s *Server) trimRAMCheckpoints(budget, headroom uint64) uint64 {
 			break
 		}
 		c.sess.mu.Lock()
+		if c.sess.ramHold {
+			// Held since the candidates were listed (holdCheckpoint).
+			c.sess.mu.Unlock()
+			continue
+		}
 		if c.sess.ram == c.rc {
 			c.sess.ram = nil
 		}

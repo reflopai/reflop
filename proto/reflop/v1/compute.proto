@@ -122,8 +122,8 @@ message SessionOpened {
 // checkpoint stays for RecoverSession, as after a crash.
 // With require_checkpoint as well (servers that advertise "require_checkpoint",
 // ADR-152) the server refuses the close, and the session keeps running, unless
-// it holds a checkpoint of the session to recover: reflop.recover() on a live
-// session rolls it back this way.
+// it holds a checkpoint of the session and has it on disk before the worker
+// ends: reflop.recover() on a live session rolls it back this way.
 message CloseSession {
   bool keep_checkpoint = 1;
   bool require_checkpoint = 2;  // only with keep_checkpoint

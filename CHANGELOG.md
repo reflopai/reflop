@@ -6,9 +6,9 @@
   back to the last checkpoint, the whole session and the Guest-side state
   with it (GH#214, ADR-152). Use it when a failed request lost tensors it
   was updating in place, which before could only be loaded from a named
-  snapshot or created again. If the Owner holds no checkpoint, reflopd
-  refuses the new `CloseSession.require_checkpoint` and the session keeps
-  running. While lost tensors are still held, checkpoints are skipped, so
+  snapshot or created again. If the Owner holds no checkpoint, or cannot
+  write it to disk before the worker ends, reflopd refuses the new
+  `CloseSession.require_checkpoint` and the session keeps running. While lost tensors are still held, checkpoints are skipped, so
   a recovery never lands on one that lacks them. The lost-tensor errors
   now name `reflop.recover()`. Needs the updated reflopd.
 

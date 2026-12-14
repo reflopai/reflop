@@ -738,8 +738,8 @@ func (x *SessionOpened) GetEnabledOpIds() []uint32 {
 // checkpoint stays for RecoverSession, as after a crash.
 // With require_checkpoint as well (servers that advertise "require_checkpoint",
 // ADR-152) the server refuses the close, and the session keeps running, unless
-// it holds a checkpoint of the session to recover: reflop.recover() on a live
-// session rolls it back this way.
+// it holds a checkpoint of the session and has it on disk before the worker
+// ends: reflop.recover() on a live session rolls it back this way.
 type CloseSession struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	KeepCheckpoint    bool                   `protobuf:"varint,1,opt,name=keep_checkpoint,json=keepCheckpoint,proto3" json:"keep_checkpoint,omitempty"`

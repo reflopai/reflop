@@ -377,7 +377,11 @@ func (c *clientConn) route(env *pb.Envelope) error {
 			if b.CloseSession.RequireCheckpoint {
 				// reflop.recover() rolls a live session back (ADR-152): end
 				// it only when a checkpoint will be there to recover.
-				if why := sess.holdCheckpoint(); why != "" {
+				why := sess.holdCheckpoint()
+				if why == "" {
+					why = sess.persistHeld()
+				}
+				if why != "" {
 					c.sendErr(rid, pb.ErrorCode_ERROR_UNKNOWN_SESSION, why)
 					return nil
 				}

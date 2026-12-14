@@ -7514,8 +7514,11 @@ RAM checkpoint can be dropped under RAM pressure before it reaches the disk
   ends the session as a crash does only when it holds a checkpoint of it,
   in RAM or on disk. Otherwise it answers `ERROR_UNKNOWN_SESSION` ("the
   session keeps running") and the session goes on as before. A held RAM
-  checkpoint is pinned (`Session.ramHold`), so RAM pressure cannot drop it
-  between the check and the disk copy the close starts. Servers advertise
+  checkpoint is pinned (`Session.ramHold`), so RAM pressure cannot drop it,
+  and written to disk before the worker ends: if that write fails (a full
+  disk, the identity's quota) or takes longer than 60 s, reflopd refuses
+  the same way and the session keeps running. The close would write that
+  checkpoint anyway, so this adds no disk writes. Servers advertise
   `require_checkpoint`.
 - `reflop.recover()` first sends that close when the server advertises it,
   then opens a new session and recovers the old one, as after a lost
@@ -7554,7 +7557,7 @@ many lost handles a checkpoint can again leave some out. The skip and the
 new error texts are worker changes, so they need the updated reflopd. I1 to
 I13 are unchanged: the new field only makes an existing close refuse more,
 and a Guest could already end its own session. Tests:
-`TestCloseSessionRequireCheckpoint` (Go);
+`TestCloseSessionRequireCheckpoint` (Go, including a checkpoint that cannot be written);
 `test_recover_rolls_a_running_session_back_after_lost_tensors`,
 `test_recover_rolls_a_running_session_back`,
 `test_recover_leaves_a_running_session_without_a_checkpoint_running`,

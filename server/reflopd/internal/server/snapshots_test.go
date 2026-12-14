@@ -394,6 +394,34 @@ func TestCloseSessionRequireCheckpoint(t *testing.T) {
 			t.Fatalf("reply %v, %v", env, err)
 		}
 	})
+	t.Run("ram not written", func(t *testing.T) {
+		// The RAM checkpoint reaches the disk before the worker ends; when
+		// it cannot, the session keeps running and the hold is let go.
+		srv, sess, c, out := snapFixture(t)
+		c.session = sess
+		if err := os.MkdirAll(filepath.Dir(sess.checkpointDir()), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(sess.checkpointDir(), []byte("not a directory"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !sess.adoptRAM(memCheckpoint(t, 7, make([]byte, 1000)), 0) {
+			t.Fatal("not adopted")
+		}
+		if err := c.route(closeReq(true, true)); err != nil {
+			t.Fatal(err)
+		}
+		if c.session != sess || sess.isClosed() || sess.ram == nil || sess.ramHold {
+			t.Fatalf("closed %v, ram %v, held %v", sess.isClosed(), sess.ram != nil, sess.ramHold)
+		}
+		if e := lastError(t, out); e.Code != pb.ErrorCode_ERROR_UNKNOWN_SESSION || !strings.Contains(e.Message, "could not write") {
+			t.Fatalf("error %v", e)
+		}
+		sess.dropRAM()
+		if !srv.waitAllPersists(10*time.Second) || srv.ramHeld != 0 {
+			t.Fatalf("%d bytes of RAM checkpoints still held", srv.ramHeld)
+		}
+	})
 	t.Run("ram", func(t *testing.T) {
 		srv, sess, c, _ := snapFixture(t)
 		c.session = sess
