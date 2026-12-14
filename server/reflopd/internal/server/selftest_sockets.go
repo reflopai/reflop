@@ -4,7 +4,9 @@ package server
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -24,22 +26,33 @@ type workerSocket struct {
 	Inode string
 }
 
-// openSockets lists the sockets among procDir/fd, ordered by fd.
-func openSockets(procDir string) []workerSocket {
-	entries, _ := os.ReadDir(filepath.Join(procDir, "fd"))
+// openSockets lists the sockets among procDir/fd, ordered by fd. An fd
+// directory or link it cannot read is an error, so the caller fails closed
+// instead of counting no sockets; an fd closed during the scan is skipped.
+func openSockets(procDir string) ([]workerSocket, error) {
+	entries, err := os.ReadDir(filepath.Join(procDir, "fd"))
+	if err != nil {
+		return nil, err
+	}
 	var out []workerSocket
 	for _, e := range entries {
 		fd, err := strconv.Atoi(e.Name())
 		if err != nil {
 			continue
 		}
-		l, _ := os.Readlink(filepath.Join(procDir, "fd", e.Name()))
+		l, err := os.Readlink(filepath.Join(procDir, "fd", e.Name()))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
 		if inode, ok := strings.CutPrefix(l, "socket:["); ok {
 			out = append(out, workerSocket{FD: fd, Inode: strings.TrimSuffix(inode, "]")})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].FD < out[j].FD })
-	return out
+	return out, nil
 }
 
 // extraSockets describes every socket but the worker's control and fd-pass

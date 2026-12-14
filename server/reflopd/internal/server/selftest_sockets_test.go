@@ -19,7 +19,11 @@ import (
 // test process.
 func TestDescribeSocketNamesEachKind(t *testing.T) {
 	inode := func(fd int) string {
-		for _, s := range openSockets("/proc/self") {
+		socks, err := openSockets("/proc/self")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range socks {
 			if s.FD == fd {
 				return s.Inode
 			}
@@ -145,6 +149,14 @@ func TestSocketPathsArePrintable(t *testing.T) {
 		if got := describeSocket(dir, inode); got != want {
 			t.Errorf("inode %s: got %q, want %q", inode, got, want)
 		}
+	}
+}
+
+func TestOpenSocketsFailsClosed(t *testing.T) {
+	// An fd directory that cannot be read is an error, not "no sockets",
+	// which would pass the check.
+	if _, err := openSockets(filepath.Join(t.TempDir(), "no-such-pid")); err == nil {
+		t.Fatal("a missing fd directory listed no sockets instead of failing")
 	}
 }
 

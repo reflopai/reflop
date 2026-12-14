@@ -7422,7 +7422,8 @@ the host.
 socket: its fd and what `/proc/<worker>/net` says about it. For a Unix
 socket that is the type, state and bound path; for TCP, UDP and raw
 sockets the addresses and TCP state; for netlink the protocol. The check
-itself is unchanged and still fails. The worker names its sockets, and on
+itself still fails, and it now also fails when the worker's fd list cannot
+be read; before, an unreadable list counted as no sockets and passed. The worker names its sockets, and on
 Linux a newline in an abstract name adds a row of its own to
 `/proc/net/unix`, so any field of the line may hold bytes the worker
 chose. The whole line is made printable: trailing NUL bytes (gVisor pads
@@ -7444,4 +7445,4 @@ and runs without it. A Unix client socket that connected without binding
 would still show no peer. The Owner guide says gVisor-based hosts give
 weaker isolation and must not serve Guests. Tests:
 `TestDescribeSocketNamesEachKind`, `TestExtraSocketsSkipsTheInheritedPair`,
-`TestSocketPathsArePrintable`.
+`TestSocketPathsArePrintable`, `TestOpenSocketsFailsClosed`.
