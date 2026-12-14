@@ -185,15 +185,15 @@ func isolationChecks(out io.Writer, w *supervisor.Worker) error {
 		}
 	}
 	check(len(leaked) == 0, "environment contains only the allowlist")
-	fds, _ := os.ReadDir("/proc/" + pid + "/fd")
-	tcp := 0
-	for _, fd := range fds {
-		l, _ := os.Readlink("/proc/" + pid + "/fd/" + fd.Name())
-		if strings.HasPrefix(l, "socket:") {
-			tcp++
+	socks := openSockets("/proc/" + pid)
+	check(len(socks) <= 2, "only the two inherited sockets are open")
+	if len(socks) > 2 {
+		// Name each extra socket so the Owner can tell what opened it
+		// (GH#241: under gVisor, one the CUDA driver seems to open).
+		for _, l := range extraSockets("/proc/"+pid, socks) {
+			fmt.Fprintf(out, "           extra socket: %s\n", l)
 		}
 	}
-	check(tcp <= 2, "only the two inherited sockets are open")
 	check(w.Report.Landlock || w.Report.LandlockABI == 0, fmt.Sprintf("landlock domain applied (abi %d)", w.Report.LandlockABI))
 	if len(fails) > 0 {
 		return fmt.Errorf("isolation checks failed: %s", strings.Join(fails, "; "))

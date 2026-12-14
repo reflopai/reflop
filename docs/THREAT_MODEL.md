@@ -93,7 +93,10 @@ file the Owner's account can, and without seccomp it can exec, fork and
 open sockets. Without Landlock and without user namespaces, a worker can
 also use the CUDA driver's checkpoint API on any CUDA process of the
 Owner's account: lock it, which stops its GPU work, or move its GPU memory
-to host memory (ADR-096).
+to host memory (ADR-096). gVisor-based hosts (Modal, GKE Sandbox) have
+neither Landlock nor a seccomp check reflopd accepts, so they run only in
+this weak mode. `reflopd selftest --security` fails there and names the
+extra socket each worker holds (ADR-150).
 
 ## Repository automation
 
