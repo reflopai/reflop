@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.8 (2026-12-16)
 
 - `reflop run` supports CUDA streams and events (GH#316, ADR-160).
   `torch.cuda.Stream`, `torch.cuda.stream()`, `current_stream()`,
@@ -17,6 +17,12 @@
   GPU finishes, so a Guest clock read after them is not GPU time. Owners
   need the new reflopd for timing events. The CUDA allocator statistics stay
   unsupported on purpose (#327).
+
+- Under `reflop run`, `torch.cuda.get_rng_state()`, `set_rng_state()`, the
+  allocator resets and `empty_cache()` no longer hang when a
+  `reflop.gcapture` guard has failed and its call is still to run again.
+  Since 0.8.6 they could wait for the session lock that the rerun's backward
+  needed (ADR-160).
 
 ## 0.8.7 (2026-12-15)
 
