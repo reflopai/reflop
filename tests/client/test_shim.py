@@ -400,8 +400,6 @@ assert not Path("must-not-be-created").exists()
 rejects("cuda.jiterator._create_jit_fn", "")
 rejects("cuda.GreenContext.create", num_sms=1)
 rejects("cuda.FloatStorage", 1)
-rejects("set_default_tensor_type", torch.cuda.FloatTensor)
-rejects("set_default_tensor_type", "torch.cuda.FloatTensor")
 rejects("distributed.init_process_group", "cpu:gloo,cuda:nccl")
 rejects("profiler.profile", activities=[torch.profiler.ProfilerActivity.CUDA])
 rejects("autograd.profiler.profile", use_device="cuda")
@@ -682,4 +680,374 @@ assert torch.ones(1).device.type == "reflop"
 torch.set_default_device(None)
 model = torch.nn.DataParallel(torch.nn.Linear(1, 1))
 assert model(torch.ones(1, 1)).device.type == "reflop"
+""")
+
+
+_NO_CUDA_LIBRARIES = (
+    # A CPU build of PyTorch, as on a macOS Guest: no NVTX library and no
+    # CUDA runtime module. Modelled without removing them from pytest.
+    "import torch, torch.cuda.nvtx as nvtx\n"
+    "class _NVTXStub:\n"
+    "    rangePushA = rangePop = markA = staticmethod(lambda *a: (_ for _ in ()).throw(RuntimeError('stub')))\n"
+    "nvtx._NVTXStub = _NVTXStub\n"
+    "nvtx._nvtx = _NVTXStub()\n"
+    "torch.cuda._cudart = None\n"
+)
+
+_BINDINGS = """
+import os
+import torch
+import reflop
+
+C = torch._C
+compiled = torch.cuda._is_compiled()
+assert (C._cuda_getDevice(), C._cuda_getDeviceCount()) == (0, 1)
+assert C._cuda_exchangeDevice(0) == 0 and C._cuda_maybeExchangeDevice(0) == 0
+assert C._cuda_exchangeDevice(-1) == -1 and C._cuda_maybeExchangeDevice(-1) == -1
+assert C._cuda_isInBadFork() is False
+assert C._cuda_hasPrimaryContext(0) is False and not torch.cuda.is_initialized()
+C._cuda_setDevice(0)
+C._cuda_synchronize()
+for bad in (lambda: C._cuda_setDevice(1), lambda: C._cuda_exchangeDevice(1), lambda: C._cuda_hasPrimaryContext(1)):
+    try:
+        bad()
+    except reflop.ReflopError as e:
+        assert "only cuda:0" in str(e)
+    else:
+        raise AssertionError("accepted an invalid ordinal")
+torch.cuda._lazy_init()
+assert torch.cuda.is_initialized() and C._cuda_hasPrimaryContext(0) is True
+assert torch.cuda._is_compiled() is compiled  # the build, not the new bindings
+
+# NVTX without a profiler attached, the only case a Guest can have.
+assert torch.cuda.nvtx.range_push("step") == -2 and torch.cuda.nvtx.range_pop() == -2
+handle = torch.cuda.nvtx.range_start("load")
+assert handle == 0 and torch.cuda.nvtx.range_end(handle) is None
+assert torch.cuda.nvtx.mark("here") is None
+with torch.cuda.nvtx.range("epoch {}", 1):
+    pass
+
+torch.cuda.check_error(0)
+torch.cuda.profiler.check_error(0)
+for check in (torch.cuda.check_error, torch.cuda.profiler.check_error):
+    try:
+        check(2)
+    except torch.cuda.CudaError as e:
+        assert isinstance(e, RuntimeError) and str(e).endswith("(2)"), str(e)
+    else:
+        raise AssertionError("check_error accepted a failure code")
+
+# A child forked with the session open must not use the parent's connection.
+x = torch.ones(2, device="cuda")
+pid = os.fork()
+if pid == 0:
+    ok = C._cuda_isInBadFork() and not torch.cuda.is_initialized() and not C._cuda_hasPrimaryContext(0)
+    for call in (lambda: torch.ones(1, device="cuda"), torch.cuda.init, torch.cuda._lazy_init,
+                 torch.cuda.synchronize, C._cuda_synchronize):
+        try:
+            call()
+            ok = False
+        except RuntimeError as e:
+            ok = ok and "forked subprocess" in str(e)
+    os._exit(0 if ok else 3)
+assert os.waitpid(pid, 0)[1] == 0
+assert x.sum().item() == 2
+"""
+
+
+def test_run_private_bindings_nvtx_and_cuda_errors(tmp_path):
+    """GH#316: the private CUDA bindings, initialization and fork state, NVTX
+    and the CUDA status helpers behave as on one CUDA device (ADR-157)."""
+    p = _run_script(tmp_path, _BINDINGS)
+    assert "Exception ignored" not in p.stderr
+
+
+def test_run_nvtx_and_cuda_errors_without_cuda_libraries(tmp_path):
+    (tmp_path / "sitecustomize.py").write_text(_NO_CUDA_LIBRARIES)
+    _run_script(tmp_path, """
+import torch
+assert torch.cuda.nvtx.range_push("step") == -2 and torch.cuda.nvtx.range_pop() == -2
+assert torch.cuda.nvtx.range_start("a") == 0 and torch.cuda.nvtx.mark("b") is None
+try:
+    torch.cuda.nvtx.range_push(1)
+except TypeError:
+    pass
+else:
+    raise AssertionError("NVTX accepted a non-str message")
+torch.cuda.check_error(0)
+try:
+    torch.cuda.check_error(700)
+except torch.cuda.CudaError as e:
+    assert str(e).endswith("(700)") and "CUDA runtime error" in str(e)
+else:
+    raise AssertionError("check_error accepted a failure code")
+assert str(torch.cuda.CudaError(0)) == "no error (0)"
+""")
+
+
+def test_run_legacy_cuda_tensor_types(tmp_path):
+    _run_script(tmp_path, """
+import warnings
+import torch
+import reflop
+
+T = torch.cuda.FloatTensor
+with warnings.catch_warnings(record=True) as seen:
+    warnings.simplefilter("always")
+    a = T(2, 3)
+assert any("no longer recommended" in str(w.message) for w in seen)
+assert a.shape == (2, 3) and a.dtype == torch.float32 and a.device.type == "reflop"
+assert T().shape == (0,) and T(torch.Size([4])).shape == (4,)
+assert T([1, 2]).tolist() == [1.0, 2.0] and T((3,)).shape == (1,)
+assert torch.cuda.LongTensor([1, 2]).dtype == torch.int64
+assert torch.cuda.HalfTensor(2, device="cuda:0").dtype == torch.float16
+assert torch.cuda.ByteTensor(1, device=0).dtype == torch.uint8
+x = torch.ones(3, device="cuda", requires_grad=True)
+alias = T(x)
+assert alias is not x and alias.requires_grad
+assert isinstance(x, T) and isinstance(a, torch.cuda.FloatTensor)
+assert not isinstance(x, torch.cuda.HalfTensor) and not isinstance(torch.ones(1), T)
+assert T.dtype == torch.float32 and T.is_cuda and repr(T) == "<class 'torch.cuda.FloatTensor'>"
+
+for bad, err in ((lambda: T(2, device="cpu"), RuntimeError), (lambda: T(2, device="cuda:1"), reflop.ReflopError),
+                 (lambda: T(2.5), TypeError), (lambda: T(torch.ones(1, device="cuda", dtype=torch.long)), TypeError),
+                 (lambda: T([1], [2]), TypeError)):
+    try:
+        bad()
+    except err:
+        pass
+    else:
+        raise AssertionError("accepted a bad legacy constructor call")
+
+h = torch.ones(2).type(torch.cuda.HalfTensor)
+assert h.device.type == "reflop" and h.dtype == torch.float16
+assert x.type("torch.cuda.DoubleTensor").dtype == torch.float64
+assert x.type(T) is x and x.type("torch.cuda.FloatTensor") is x
+assert x.type(torch.FloatTensor).device.type == "cpu"
+assert torch.ones(1).type() == "torch.FloatTensor"
+
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    torch.set_default_tensor_type(torch.cuda.DoubleTensor)
+    z = torch.zeros(2)
+    assert (z.device.type, z.dtype) == ("reflop", torch.float64)
+    torch.set_default_tensor_type("torch.cuda.FloatTensor")
+    assert torch.zeros(1).dtype == torch.float32 and torch.zeros(1).device.type == "reflop"
+    p = torch.nn.Parameter(torch.Tensor(2, 3))  # old model code: the default type's device
+    assert (p.device.type, p.dtype, p.shape) == ("reflop", torch.float32, (2, 3))
+    assert torch.Tensor([1, 2]).device.type == "reflop" and torch.Tensor().shape == (0,)
+    torch.set_default_tensor_type(torch.FloatTensor)
+    z = torch.zeros(2)
+    assert (z.device.type, z.dtype) == ("cpu", torch.float32)
+    assert torch.Tensor(2).device.type == "cpu"
+
+    # A default device the program chose stays when the default type changes.
+    torch.set_default_tensor_type(torch.cuda.FloatTensor)
+    torch.set_default_device("cuda")
+    torch.set_default_tensor_type(torch.FloatTensor)
+    assert torch.zeros(1).device.type == "reflop" and torch.Tensor(1).device.type == "cpu"
+    torch.set_default_device("cpu")
+    torch.set_default_tensor_type(torch.cuda.FloatTensor)
+    assert torch.zeros(1).device.type == "cpu" and torch.Tensor(1).device.type == "reflop"
+    torch.set_default_tensor_type(torch.FloatTensor)
+    torch.set_default_device(None)
+
+    class Sub(torch.Tensor):
+        pass
+
+    assert type(Sub(2)) is Sub
+    try:
+        torch.set_default_tensor_type(torch.cuda.LongTensor)
+    except TypeError:
+        pass
+    else:
+        raise AssertionError("accepted an integer default tensor type")
+""")
+
+
+def test_run_single_device_parallel_data_movement(tmp_path):
+    """torch.cuda.comm and torch.nn.parallel on one device keep PyTorch's
+    results there: broadcast returns the input, scatter returns views,
+    gather copies, replicate shares parameter data."""
+    _run_script(tmp_path, """
+import warnings
+import torch
+import reflop
+from torch.cuda import comm as cuda_comm
+from torch.nn.parallel import comm
+
+assert cuda_comm.broadcast is comm.broadcast
+t = torch.arange(6.0, device="cuda").reshape(3, 2)
+assert comm.broadcast(t, [0])[0] is t and comm.broadcast(t, ["cuda:0"])[0] is t
+cpu = torch.arange(4.0)
+b = comm.broadcast(cpu, [0])[0]
+assert b.device.type == "reflop" and b.cpu().tolist() == cpu.tolist()
+c = torch.arange(3, device="cuda")
+out = comm.broadcast_coalesced([t, c], [0])
+assert out[0][0] is t and out[0][1] is c
+
+chunks = comm.scatter(t, [0])
+assert isinstance(chunks, tuple) and chunks[0].shape == (3, 2)
+chunks[0].add_(1)  # a view: writes reach t
+assert t[0, 0].item() == 1
+assert comm.scatter(t, [0], chunk_sizes=[3])[0].shape == (3, 2)
+assert comm.scatter(torch.ones(2, 2), [0])[0].device.type == "reflop"
+
+g = comm.gather([t], 0, 0)
+assert g is not t and torch.equal(g.cpu(), t.cpu())
+assert comm.gather([t, t], 1, 0).shape == (3, 4)
+assert comm.gather([t], 0, "cpu").device.type == "cpu"
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore", FutureWarning)
+    assert comm.gather([t], 0, -1).device.type == "cpu"
+
+o = torch.empty(3, 2, device="cuda")
+assert comm.broadcast(t, out=[o])[0] is o and torch.equal(o.cpu(), t.cpu())
+o2 = torch.empty(3, 2, device="cuda")
+assert comm.scatter(t, out=[o2])[0] is o2 and torch.equal(o2.cpu(), t.cpu())
+o3 = torch.empty(3, 2)
+assert comm.gather([t], out=o3) is o3 and torch.equal(o3, t.cpu())
+assert comm.reduce_add([t]) is t
+assert torch.equal(comm.reduce_add_coalesced([[t, c]])[0].cpu(), t.cpu())
+
+for bad in (lambda: comm.broadcast(t, [1]), lambda: comm.scatter(t, [0, 1]), lambda: comm.gather([t], 0, 1),
+            lambda: comm.broadcast_coalesced([t], [0, 1])):
+    try:
+        bad()
+    except reflop.ReflopError as e:
+        assert "only cuda:0" in str(e)
+    else:
+        raise AssertionError("accepted a second device")
+
+m = torch.nn.Linear(2, 2).cuda()
+replica = torch.nn.parallel.replicate(m, [0])[0]
+assert replica is not m and replica.weight.grad_fn is not None
+x = torch.randn(4, 2, device="cuda", requires_grad=True)
+scattered = torch.nn.parallel.scatter(x, [0])
+assert scattered[0].grad_fn is not None
+assert torch.nn.parallel.scatter(torch.randn(4, 2), [0])[0].device.type == "reflop"
+y = torch.nn.parallel.gather([replica(scattered[0])], 0)
+y.sum().backward()
+assert m.weight.grad is not None and x.grad.shape == (4, 2)
+""")
+
+
+def test_run_sync_debug_mode(tmp_path):
+    """torch.cuda.set_sync_debug_mode reports the ops that wait for the
+    server, where native PyTorch reports a GPU synchronization (ADR-157)."""
+    _run_script(tmp_path, """
+import warnings
+import torch
+import reflop
+
+x = torch.arange(6.0, device="cuda")
+assert torch.cuda.get_sync_debug_mode() == 0
+with warnings.catch_warnings(record=True) as seen:
+    warnings.simplefilter("always")
+    torch.cuda.set_sync_debug_mode("error")
+assert any("prototype feature" in str(w.message) for w in seen)
+assert torch.cuda.get_sync_debug_mode() == 2
+mask = x > 2
+syncs = {
+    "item": lambda: x[0].item(), "bool": lambda: bool(x[1] > 0), "float": lambda: float(x[0]),
+    "cpu": lambda: x.cpu(), "tolist": lambda: x.tolist(), "repr": lambda: repr(x),
+    "copy to cpu": lambda: torch.empty(6).copy_(x), "nonzero": lambda: x.nonzero(),
+    "mask": lambda: x[mask], "masked_select": lambda: torch.masked_select(x, mask),
+    "unique": lambda: torch.unique(x), "allclose": lambda: torch.allclose(x, x),
+}
+for name, call in syncs.items():
+    try:
+        call()
+    except RuntimeError as e:
+        assert str(e) == "called a synchronizing CUDA operation", (name, str(e))
+    else:
+        raise AssertionError(f"{name} did not report a synchronization")
+quiet = {
+    "sum": lambda: x.sum(), "any": lambda: x.any(), "equal": lambda: torch.equal(x, x),
+    "synchronize": torch.cuda.synchronize, "non_blocking": lambda: x.to("cpu", non_blocking=True),
+    "int index": lambda: x[torch.tensor([0, 1], device="cuda")], "upload": lambda: torch.ones(2).cuda(),
+}
+for name, call in quiet.items():
+    call()
+
+torch.cuda.set_sync_debug_mode(1)
+with warnings.catch_warnings(record=True) as seen:
+    warnings.simplefilter("always")
+    assert x[2].item() == 2
+assert [str(w.message) for w in seen] == ["called a synchronizing CUDA operation"]
+torch.cuda.set_sync_debug_mode("default")
+with warnings.catch_warnings():
+    warnings.simplefilter("error")
+    assert x[3].item() == 3
+for bad, msg in (("loud", "`default`, `warn`, `error`"), (3, "0,1,2")):
+    try:
+        torch.cuda.set_sync_debug_mode(bad)
+    except RuntimeError as e:
+        assert msg in str(e)
+    else:
+        raise AssertionError("accepted an invalid debug mode")
+assert torch._C._cuda_get_sync_debug_mode() == 0
+""")
+
+
+def test_run_build_probes_answer_for_the_owner(tmp_path):
+    """The CUDA build probes report the worker's build: its cuDNN, NCCL and
+    CUDA targets. A CPU device has none; an Owner that does not report it
+    (older reflopd) leaves PyTorch's own answer."""
+    _run_script(tmp_path, """
+import torch
+import reflop
+from reflop import session
+from reflop._pb import capabilities_pb2 as kpb
+from reflop._pb import graph_pb2 as gpb
+
+# The local worker is a CPU: no CUDA build.
+assert torch.backends.cudnn.is_available() is False and torch.backends.cudnn.version() is None
+assert torch.backends.cuda.is_flash_attention_available() is False
+assert torch.cuda.get_arch_list() == [] and torch.cuda.get_gencode_flags() == ""
+assert torch._C._cuda_getArchFlags() is None and torch._C._cuda_getCompiledVersion() == 0
+assert torch._C._cuda_getHipblasltVersion() is None
+assert torch.backends.cudnn.is_acceptable(torch.ones(1, device="cuda")) is False
+try:
+    torch.cuda.nccl.version()
+except reflop.ReflopError as e:
+    assert "no NCCL" in str(e)
+else:
+    raise AssertionError("invented an NCCL version")
+
+s = session.by_index(0)
+s.gdevice.CopyFrom(gpb.Device(kind=gpb.DEVICE_CUDA, index=0))
+info = s.caps.devices.add(device=s.gdevice, name="Owner GPU", compute_capability_major=12)
+info.cuda_build.CopyFrom(kpb.CudaBuild(compiled_cuda_version=13020, arch_flags="sm_80 sm_120",
+                                       cudnn_version=92600, flash_attention=True,
+                                       nccl_version=(2 << 32) | (30 << 16) | 7))
+assert torch.backends.cudnn.is_available() is True and torch.backends.cudnn.version() == 92600
+assert torch.backends.cuda.is_flash_attention_available() is True
+assert torch.cuda.get_arch_list() == ["sm_80", "sm_120"]
+assert torch.cuda.get_gencode_flags() == ("-gencode compute=compute_80,code=sm_80 "
+                                          "-gencode compute=compute_120,code=sm_120")
+assert torch._C._cuda_getArchFlags() == "sm_80 sm_120" and torch._C._cuda_getCompiledVersion() == 13020
+assert torch.cuda.nccl.version() == (2, 30, 7)
+assert torch._C._cuda_getHipblasltVersion() is None
+x = torch.ones(1, device="cuda")
+assert torch.backends.cudnn.is_acceptable(x) and not torch.backends.cudnn.is_acceptable(x.long())
+torch.backends.cudnn.enabled = False
+assert not torch.backends.cudnn.is_acceptable(x)
+torch.backends.cudnn.enabled = True
+info.cuda_build.nccl_version_suffix = "rc1"
+assert torch.cuda.nccl.version() == (2, 30, 7, "rc1")
+info.cuda_build.arch_flags = "gfx90a:sramecc+:xnack- gfx942"
+assert torch.cuda.get_arch_list() == ["gfx90a:sramecc+:xnack-", "gfx942"]
+info.cuda_build.arch_flags = "sm_80; rm -rf"
+try:
+    torch.cuda.get_arch_list()
+except reflop.ReflopError:
+    pass
+else:
+    raise AssertionError("accepted an invalid architecture list")
+
+info.ClearField("cuda_build")  # an older Owner: PyTorch's own answers
+for probe in (torch.backends.cudnn.is_available, torch.backends.cuda.is_flash_attention_available,
+              torch.cuda.get_arch_list):
+    assert probe() == probe.__wrapped__()
 """)

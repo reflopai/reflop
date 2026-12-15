@@ -55,7 +55,8 @@ reflop run python train.py
 ```
 
 Under the shim, `torch.load(map_location="cuda")` places checkpoints on the
-reFLOP device and pinned DataLoaders work. Disable `torch.compile` or use `reflop.capture` for repeated steps.
+reFLOP device and pinned DataLoaders work. CUDA build queries such as
+`torch.backends.cudnn.version()` describe the Owner's worker. Disable `torch.compile` or use `reflop.capture` for repeated steps.
 
 ## Links
 

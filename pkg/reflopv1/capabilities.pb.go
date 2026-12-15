@@ -52,8 +52,12 @@ type DeviceInfo struct {
 	MemoryBusWidth                *uint32 `protobuf:"varint,18,opt,name=memory_bus_width,json=memoryBusWidth,proto3,oneof" json:"memory_bus_width,omitempty"`
 	IsIntegrated                  *bool   `protobuf:"varint,19,opt,name=is_integrated,json=isIntegrated,proto3,oneof" json:"is_integrated,omitempty"`
 	IsMultiGpuBoard               *bool   `protobuf:"varint,20,opt,name=is_multi_gpu_board,json=isMultiGpuBoard,proto3,oneof" json:"is_multi_gpu_board,omitempty"`
-	unknownFields                 protoimpl.UnknownFields
-	sizeCache                     protoimpl.SizeCache
+	// The worker PyTorch's CUDA build, for the build probes under reflop run
+	// (torch.backends.cudnn.version() and similar, ADR-157). Unset on CPU
+	// devices and older workers.
+	CudaBuild     *CudaBuild `protobuf:"bytes,21,opt,name=cuda_build,json=cudaBuild,proto3" json:"cuda_build,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *DeviceInfo) Reset() {
@@ -226,6 +230,106 @@ func (x *DeviceInfo) GetIsMultiGpuBoard() bool {
 	return false
 }
 
+func (x *DeviceInfo) GetCudaBuild() *CudaBuild {
+	if x != nil {
+		return x.CudaBuild
+	}
+	return nil
+}
+
+// Versions and targets of the worker PyTorch's CUDA build. Static; no paths.
+type CudaBuild struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	CompiledCudaVersion uint32                 `protobuf:"varint,1,opt,name=compiled_cuda_version,json=compiledCudaVersion,proto3" json:"compiled_cuda_version,omitempty"` // torch._C._cuda_getCompiledVersion(), e.g. 13020
+	ArchFlags           string                 `protobuf:"bytes,2,opt,name=arch_flags,json=archFlags,proto3" json:"arch_flags,omitempty"`                                  // torch._C._cuda_getArchFlags(), e.g. "sm_80 sm_90"
+	CudnnVersion        *uint32                `protobuf:"varint,3,opt,name=cudnn_version,json=cudnnVersion,proto3,oneof" json:"cudnn_version,omitempty"`                  // torch.backends.cudnn.version(); unset without cuDNN
+	FlashAttention      bool                   `protobuf:"varint,4,opt,name=flash_attention,json=flashAttention,proto3" json:"flash_attention,omitempty"`                  // torch.backends.cuda.is_flash_attention_available()
+	NcclVersion         *uint64                `protobuf:"varint,5,opt,name=nccl_version,json=ncclVersion,proto3,oneof" json:"nccl_version,omitempty"`                     // torch._C._nccl_version(); unset without NCCL
+	NcclVersionSuffix   string                 `protobuf:"bytes,6,opt,name=nccl_version_suffix,json=ncclVersionSuffix,proto3" json:"nccl_version_suffix,omitempty"`
+	HipblasltVersion    *uint64                `protobuf:"varint,7,opt,name=hipblaslt_version,json=hipblasltVersion,proto3,oneof" json:"hipblaslt_version,omitempty"` // ROCm builds only
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *CudaBuild) Reset() {
+	*x = CudaBuild{}
+	mi := &file_reflop_v1_capabilities_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CudaBuild) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CudaBuild) ProtoMessage() {}
+
+func (x *CudaBuild) ProtoReflect() protoreflect.Message {
+	mi := &file_reflop_v1_capabilities_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CudaBuild.ProtoReflect.Descriptor instead.
+func (*CudaBuild) Descriptor() ([]byte, []int) {
+	return file_reflop_v1_capabilities_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *CudaBuild) GetCompiledCudaVersion() uint32 {
+	if x != nil {
+		return x.CompiledCudaVersion
+	}
+	return 0
+}
+
+func (x *CudaBuild) GetArchFlags() string {
+	if x != nil {
+		return x.ArchFlags
+	}
+	return ""
+}
+
+func (x *CudaBuild) GetCudnnVersion() uint32 {
+	if x != nil && x.CudnnVersion != nil {
+		return *x.CudnnVersion
+	}
+	return 0
+}
+
+func (x *CudaBuild) GetFlashAttention() bool {
+	if x != nil {
+		return x.FlashAttention
+	}
+	return false
+}
+
+func (x *CudaBuild) GetNcclVersion() uint64 {
+	if x != nil && x.NcclVersion != nil {
+		return *x.NcclVersion
+	}
+	return 0
+}
+
+func (x *CudaBuild) GetNcclVersionSuffix() string {
+	if x != nil {
+		return x.NcclVersionSuffix
+	}
+	return ""
+}
+
+func (x *CudaBuild) GetHipblasltVersion() uint64 {
+	if x != nil && x.HipblasltVersion != nil {
+		return *x.HipblasltVersion
+	}
+	return 0
+}
+
 type Numerics struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Tf32Matmul     bool                   `protobuf:"varint,1,opt,name=tf32_matmul,json=tf32Matmul,proto3" json:"tf32_matmul,omitempty"`
@@ -238,7 +342,7 @@ type Numerics struct {
 
 func (x *Numerics) Reset() {
 	*x = Numerics{}
-	mi := &file_reflop_v1_capabilities_proto_msgTypes[1]
+	mi := &file_reflop_v1_capabilities_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -250,7 +354,7 @@ func (x *Numerics) String() string {
 func (*Numerics) ProtoMessage() {}
 
 func (x *Numerics) ProtoReflect() protoreflect.Message {
-	mi := &file_reflop_v1_capabilities_proto_msgTypes[1]
+	mi := &file_reflop_v1_capabilities_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -263,7 +367,7 @@ func (x *Numerics) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Numerics.ProtoReflect.Descriptor instead.
 func (*Numerics) Descriptor() ([]byte, []int) {
-	return file_reflop_v1_capabilities_proto_rawDescGZIP(), []int{1}
+	return file_reflop_v1_capabilities_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *Numerics) GetTf32Matmul() bool {
@@ -326,7 +430,7 @@ type Limits struct {
 
 func (x *Limits) Reset() {
 	*x = Limits{}
-	mi := &file_reflop_v1_capabilities_proto_msgTypes[2]
+	mi := &file_reflop_v1_capabilities_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -338,7 +442,7 @@ func (x *Limits) String() string {
 func (*Limits) ProtoMessage() {}
 
 func (x *Limits) ProtoReflect() protoreflect.Message {
-	mi := &file_reflop_v1_capabilities_proto_msgTypes[2]
+	mi := &file_reflop_v1_capabilities_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -351,7 +455,7 @@ func (x *Limits) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Limits.ProtoReflect.Descriptor instead.
 func (*Limits) Descriptor() ([]byte, []int) {
-	return file_reflop_v1_capabilities_proto_rawDescGZIP(), []int{2}
+	return file_reflop_v1_capabilities_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *Limits) GetMaxFrameBytes() uint64 {
@@ -521,7 +625,7 @@ type RuntimeInfo struct {
 
 func (x *RuntimeInfo) Reset() {
 	*x = RuntimeInfo{}
-	mi := &file_reflop_v1_capabilities_proto_msgTypes[3]
+	mi := &file_reflop_v1_capabilities_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -533,7 +637,7 @@ func (x *RuntimeInfo) String() string {
 func (*RuntimeInfo) ProtoMessage() {}
 
 func (x *RuntimeInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_reflop_v1_capabilities_proto_msgTypes[3]
+	mi := &file_reflop_v1_capabilities_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -546,7 +650,7 @@ func (x *RuntimeInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RuntimeInfo.ProtoReflect.Descriptor instead.
 func (*RuntimeInfo) Descriptor() ([]byte, []int) {
-	return file_reflop_v1_capabilities_proto_rawDescGZIP(), []int{3}
+	return file_reflop_v1_capabilities_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *RuntimeInfo) GetTorchVersion() string {
@@ -607,7 +711,7 @@ type ServerCapabilities struct {
 
 func (x *ServerCapabilities) Reset() {
 	*x = ServerCapabilities{}
-	mi := &file_reflop_v1_capabilities_proto_msgTypes[4]
+	mi := &file_reflop_v1_capabilities_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -619,7 +723,7 @@ func (x *ServerCapabilities) String() string {
 func (*ServerCapabilities) ProtoMessage() {}
 
 func (x *ServerCapabilities) ProtoReflect() protoreflect.Message {
-	mi := &file_reflop_v1_capabilities_proto_msgTypes[4]
+	mi := &file_reflop_v1_capabilities_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -632,7 +736,7 @@ func (x *ServerCapabilities) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServerCapabilities.ProtoReflect.Descriptor instead.
 func (*ServerCapabilities) Descriptor() ([]byte, []int) {
-	return file_reflop_v1_capabilities_proto_rawDescGZIP(), []int{4}
+	return file_reflop_v1_capabilities_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *ServerCapabilities) GetProtocolVersions() []uint32 {
@@ -709,8 +813,7 @@ var File_reflop_v1_capabilities_proto protoreflect.FileDescriptor
 
 const file_reflop_v1_capabilities_proto_rawDesc = "" +
 	"\n" +
-	"\x1creflop/v1/capabilities.proto\x12\treflop.v1\x1a\x15reflop/v1/graph.proto\"\xfc\n" +
-	"\n" +
+	"\x1creflop/v1/capabilities.proto\x12\treflop.v1\x1a\x15reflop/v1/graph.proto\"\xb1\v\n" +
 	"\n" +
 	"DeviceInfo\x12)\n" +
 	"\x06device\x18\x01 \x01(\v2\x11.reflop.v1.DeviceR\x06device\x12\x12\n" +
@@ -734,7 +837,9 @@ const file_reflop_v1_capabilities_proto_rawDesc = "" +
 	"R\x12memoryClockRateKhz\x88\x01\x01\x12-\n" +
 	"\x10memory_bus_width\x18\x12 \x01(\rH\vR\x0ememoryBusWidth\x88\x01\x01\x12(\n" +
 	"\ris_integrated\x18\x13 \x01(\bH\fR\fisIntegrated\x88\x01\x01\x120\n" +
-	"\x12is_multi_gpu_board\x18\x14 \x01(\bH\rR\x0fisMultiGpuBoard\x88\x01\x01B\x18\n" +
+	"\x12is_multi_gpu_board\x18\x14 \x01(\bH\rR\x0fisMultiGpuBoard\x88\x01\x01\x123\n" +
+	"\n" +
+	"cuda_build\x18\x15 \x01(\v2\x14.reflop.v1.CudaBuildR\tcudaBuildB\x18\n" +
 	"\x16_multi_processor_countB\x18\n" +
 	"\x16_max_threads_per_blockB\"\n" +
 	" _max_threads_per_multi_processorB\f\n" +
@@ -749,7 +854,19 @@ const file_reflop_v1_capabilities_proto_rawDesc = "" +
 	"\x16_memory_clock_rate_khzB\x13\n" +
 	"\x11_memory_bus_widthB\x10\n" +
 	"\x0e_is_integratedB\x15\n" +
-	"\x13_is_multi_gpu_board\"\x99\x01\n" +
+	"\x13_is_multi_gpu_board\"\xf4\x02\n" +
+	"\tCudaBuild\x122\n" +
+	"\x15compiled_cuda_version\x18\x01 \x01(\rR\x13compiledCudaVersion\x12\x1d\n" +
+	"\n" +
+	"arch_flags\x18\x02 \x01(\tR\tarchFlags\x12(\n" +
+	"\rcudnn_version\x18\x03 \x01(\rH\x00R\fcudnnVersion\x88\x01\x01\x12'\n" +
+	"\x0fflash_attention\x18\x04 \x01(\bR\x0eflashAttention\x12&\n" +
+	"\fnccl_version\x18\x05 \x01(\x04H\x01R\vncclVersion\x88\x01\x01\x12.\n" +
+	"\x13nccl_version_suffix\x18\x06 \x01(\tR\x11ncclVersionSuffix\x120\n" +
+	"\x11hipblaslt_version\x18\a \x01(\x04H\x02R\x10hipblasltVersion\x88\x01\x01B\x10\n" +
+	"\x0e_cudnn_versionB\x0f\n" +
+	"\r_nccl_versionB\x14\n" +
+	"\x12_hipblaslt_version\"\x99\x01\n" +
 	"\bNumerics\x12\x1f\n" +
 	"\vtf32_matmul\x18\x01 \x01(\bR\n" +
 	"tf32Matmul\x12\x1d\n" +
@@ -812,28 +929,30 @@ func file_reflop_v1_capabilities_proto_rawDescGZIP() []byte {
 	return file_reflop_v1_capabilities_proto_rawDescData
 }
 
-var file_reflop_v1_capabilities_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_reflop_v1_capabilities_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_reflop_v1_capabilities_proto_goTypes = []any{
 	(*DeviceInfo)(nil),         // 0: reflop.v1.DeviceInfo
-	(*Numerics)(nil),           // 1: reflop.v1.Numerics
-	(*Limits)(nil),             // 2: reflop.v1.Limits
-	(*RuntimeInfo)(nil),        // 3: reflop.v1.RuntimeInfo
-	(*ServerCapabilities)(nil), // 4: reflop.v1.ServerCapabilities
-	(*Device)(nil),             // 5: reflop.v1.Device
-	(DType)(0),                 // 6: reflop.v1.DType
+	(*CudaBuild)(nil),          // 1: reflop.v1.CudaBuild
+	(*Numerics)(nil),           // 2: reflop.v1.Numerics
+	(*Limits)(nil),             // 3: reflop.v1.Limits
+	(*RuntimeInfo)(nil),        // 4: reflop.v1.RuntimeInfo
+	(*ServerCapabilities)(nil), // 5: reflop.v1.ServerCapabilities
+	(*Device)(nil),             // 6: reflop.v1.Device
+	(DType)(0),                 // 7: reflop.v1.DType
 }
 var file_reflop_v1_capabilities_proto_depIdxs = []int32{
-	5, // 0: reflop.v1.DeviceInfo.device:type_name -> reflop.v1.Device
-	6, // 1: reflop.v1.DeviceInfo.dtypes:type_name -> reflop.v1.DType
-	0, // 2: reflop.v1.ServerCapabilities.devices:type_name -> reflop.v1.DeviceInfo
-	1, // 3: reflop.v1.ServerCapabilities.numerics:type_name -> reflop.v1.Numerics
-	2, // 4: reflop.v1.ServerCapabilities.limits:type_name -> reflop.v1.Limits
-	3, // 5: reflop.v1.ServerCapabilities.runtime_info:type_name -> reflop.v1.RuntimeInfo
-	6, // [6:6] is the sub-list for method output_type
-	6, // [6:6] is the sub-list for method input_type
-	6, // [6:6] is the sub-list for extension type_name
-	6, // [6:6] is the sub-list for extension extendee
-	0, // [0:6] is the sub-list for field type_name
+	6, // 0: reflop.v1.DeviceInfo.device:type_name -> reflop.v1.Device
+	7, // 1: reflop.v1.DeviceInfo.dtypes:type_name -> reflop.v1.DType
+	1, // 2: reflop.v1.DeviceInfo.cuda_build:type_name -> reflop.v1.CudaBuild
+	0, // 3: reflop.v1.ServerCapabilities.devices:type_name -> reflop.v1.DeviceInfo
+	2, // 4: reflop.v1.ServerCapabilities.numerics:type_name -> reflop.v1.Numerics
+	3, // 5: reflop.v1.ServerCapabilities.limits:type_name -> reflop.v1.Limits
+	4, // 6: reflop.v1.ServerCapabilities.runtime_info:type_name -> reflop.v1.RuntimeInfo
+	7, // [7:7] is the sub-list for method output_type
+	7, // [7:7] is the sub-list for method input_type
+	7, // [7:7] is the sub-list for extension type_name
+	7, // [7:7] is the sub-list for extension extendee
+	0, // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_reflop_v1_capabilities_proto_init() }
@@ -843,13 +962,14 @@ func file_reflop_v1_capabilities_proto_init() {
 	}
 	file_reflop_v1_graph_proto_init()
 	file_reflop_v1_capabilities_proto_msgTypes[0].OneofWrappers = []any{}
+	file_reflop_v1_capabilities_proto_msgTypes[1].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_reflop_v1_capabilities_proto_rawDesc), len(file_reflop_v1_capabilities_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   5,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

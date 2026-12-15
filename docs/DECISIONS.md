@@ -7715,3 +7715,87 @@ of the base, and views are rebuilt with `as_strided`. Batches report
 properties, which add little to the name and capability they already
 received. Older Owners omit the new fields, and reading one raises. The
 property object is not a `_CudaDeviceProperties` instance.
+
+## ADR-157: The CUDA shim answers runtime queries for the one logical device
+
+**Context.** GH#316's compatibility review left 43 correctness-limited and
+11 transport-limited calls that have a meaning on one CUDA device: CUDA
+build queries, legacy CUDA tensor types, NVTX, the sync-debug mode, the
+private device bindings and initialization, the CUDA status helpers, and
+`torch.cuda.comm` and `torch.nn.parallel` data movement. ADR-155 made them
+raise `ReflopError`, or a CPU build of PyTorch raised its own error. Each
+can return what PyTorch returns on a machine with one CUDA device.
+
+**Decision.** The worker reports its PyTorch's CUDA build in a new
+`DeviceInfo.cuda_build`: the compiled CUDA version, the target
+architectures, the cuDNN and NCCL versions, flash-attention availability
+and, on ROCm, hipBLASLt. The shim answers `torch.backends.cudnn.version()`
+and `is_available()`, `torch.backends.cuda.is_flash_attention_available()`,
+`torch.cuda.get_arch_list()` (and so `get_gencode_flags()`),
+`torch.cuda.nccl.version()`, `torch.backends.cudnn.is_acceptable()` and
+the matching `torch._C` bindings from that report. A CPU device reports
+no CUDA build. Without a report (an older Owner) the calls keep PyTorch's
+answer for the Guest's binary, so scripts that ran before still run. The
+client checks the architecture list's characters and sanitizes the NCCL
+suffix. This overrides PLAN.md §14, which keeps the server's versions out
+of the client: the shim does not use them, it passes them to the program
+that asked.
+
+The legacy `torch.cuda.<Dtype>Tensor` classes become classes whose
+constructor overloads (sizes, sequence, tensor alias, none) build reFLOP
+tensors, whose `isinstance` matches a reFLOP tensor of the dtype, and which
+`Tensor.type()` and `torch.set_default_tensor_type()` accept as PyTorch's
+types. The legacy storage classes keep raising.
+
+The private bindings `_cuda_getDevice`, `_cuda_getDeviceCount`,
+`_cuda_setDevice`, `_cuda_exchangeDevice`, `_cuda_maybeExchangeDevice`,
+`_cuda_hasPrimaryContext`, `_cuda_isInBadFork` and `_cuda_synchronize`, and
+`torch.cuda._lazy_init()`, act on the logical device. Every PyTorch
+function that calls `_lazy_init()` and then native code is either already
+handled by the shim or raises at its own entry point. Adding
+`_cuda_getDeviceCount` to a CPU build would flip `torch.cuda._is_compiled()`,
+which Dynamo reads at import, so `_is_compiled()` keeps its earlier answer.
+A child forked while a session is open is a bad fork: it gets PyTorch's
+"Cannot re-initialize CUDA in forked subprocess" from `init`, `_lazy_init`,
+`synchronize` and every placement on the logical device, and it does not
+reseed or synchronize the parent's session. The check sits outside the
+placement fast path: the fork hook clears the cached session so the next
+placement takes the slow path.
+
+On a Guest without the NVTX library or a CUDA runtime module (CPU builds),
+NVTX returns what NVTX returns with no profiler attached (-2 for push and
+pop, 0 for a range handle), and `torch.cuda.CudaError` names the code
+without CUDA's description.
+
+`torch.cuda.set_sync_debug_mode()` uses the sync tracer's dispatch hook
+(ADR-115), which is installed only while the mode is on. It reports the
+ops that wait for the server where native PyTorch reports a GPU
+synchronization: scalar reads, blocking copies to the CPU, `allclose`, and
+data-dependent output sizes (`nonzero`, boolean-mask indexing,
+`masked_select`, `unique`, `repeat_interleave` without `output_size`). It
+skips what native skips: `torch.equal`, non-blocking copies and
+`torch.cuda.synchronize()`. The error is a `RuntimeError` that `repr()` lets
+through, as native `repr` does.
+
+`torch._C._broadcast`, `_broadcast_coalesced`, `_scatter`, `_gather` and
+their `_out` forms are implemented for the one device: a broadcast to the
+tensor's own device returns the tensor, scatter chunks are views, gather
+concatenates into a new tensor, and a CPU source is copied. PyTorch's
+Python `comm`, `replicate`, `Broadcast` and `ReduceAddCoalesced` run on top
+unchanged. `Scatter.forward` copies without background streams, which the
+reflop device does not have. Any second device raises the ordinal error.
+
+**Alternatives.** Answering the build queries from the Guest's binary
+reports the wrong cuDNN and NCCL, or none on a macOS Guest, for the device
+that runs the work. Raising for an older Owner would break scripts that
+call `cudnn.is_available()` during setup. Reporting a blocking upload in
+sync-debug mode, as native does for pageable memory, would report a wait
+that reFLOP does not make. Using a native `tensortype` for the legacy
+classes is not possible: PyTorch builds those for its own backends only.
+
+**Consequences.** Guests learn the Owner's cuDNN and NCCL versions and CUDA
+targets, which follow from the PyTorch version that `RuntimeInfo` already
+reports (THREAT_MODEL residual risks). Older Owners keep the Guest's
+answers until they update. `tensor.type()` without an argument still names
+the reflop device, like `tensor.device`. No call adds work to the placement
+or dispatch fast paths while the sync-debug mode is off.

@@ -12,6 +12,7 @@ from operator import index
 import torch
 from torch.overrides import TorchFunctionMode
 
+from . import _shim_runtime as _runtime
 from . import session
 from ._pb import graph_pb2 as gpb
 from .device import BACKEND
@@ -25,21 +26,37 @@ _ready_session: weakref.ReferenceType[session.Session] | None = None
 _logical_device: torch.device
 
 
-def _open_session() -> session.Session | None:
+def _session0() -> session.Session | None:
     try:
         return session.by_index(0)
     except KeyError:
         return None
 
 
+def _open_session() -> session.Session | None:
+    if _runtime._bad_fork:
+        return None  # the parent's session: a forked child must not use it
+    return _session0()
+
+
+def _reset_ready() -> None:
+    """After a fork: send the next _target_session() through its slow path,
+    which refuses the parent's session."""
+    global _ready_session
+    _ready_session = None
+
+
 def _target_session() -> session.Session:
     global _pending_seed, _ready_session
-    sess = _open_session()
+    # Fast path, unchanged by fork handling: a fork clears _ready_session.
+    sess = _session0()
     if _ready_session is not None and sess is not None and _ready_session() is sess:
         return sess
 
     from .api import device
 
+    if _runtime.in_bad_fork():
+        raise RuntimeError(_runtime._FORK_ERROR)
     with _state_lock:
         sess = _open_session()
         if sess is None:
@@ -135,6 +152,8 @@ def _module_cuda(self, device=None):
 
 def _synchronize(device=None) -> None:
     _ordinal(device)
+    if _runtime.in_bad_fork():
+        raise RuntimeError(_runtime._FORK_ERROR)
     sess = _open_session()
     if sess is not None:
         sess.synchronize()
@@ -434,6 +453,7 @@ def install() -> None:
     from torch.cuda import gds
     from torch.cuda import random as cuda_random
 
+    from ._shim_legacy import install as install_legacy
     from ._shim_load import install as install_load
     from ._shim_parallel import install as install_parallel
     from ._shim_unsupported import install as install_unsupported
@@ -456,12 +476,6 @@ def install() -> None:
     torch.cuda.get_device_properties = _get_device_properties
     if hasattr(torch.cuda, "_get_device_properties"):
         torch.cuda._get_device_properties = _get_device_properties
-
-    def init():
-        _target_session()
-
-    torch.cuda.init = init
-    torch.cuda.is_initialized = lambda: _open_session() is not None
     torch.cuda.synchronize = _synchronize
     torch.cuda.can_device_access_peer = _can_access_peer
     torch._C._cuda_canDeviceAccessPeer = _can_access_peer
@@ -475,6 +489,8 @@ def install() -> None:
     _install_accelerator()
     _install_default_device()
     install_unsupported()
+    install_legacy(_ordinal, _target, _is_cuda_device)
+    _runtime.install(_ordinal, _target_session, _open_session, _reset_ready, _device_info)
     install_load(_ordinal, _target, _is_cuda_device)
     install_parallel(_ordinal, _target)
     _install_thread_mode()

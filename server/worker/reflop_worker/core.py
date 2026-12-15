@@ -121,6 +121,25 @@ def enabled_ops(device: torch.device, caps: list[str], requested: list[int]) -> 
     return out
 
 
+def cuda_build() -> kpb.CudaBuild:
+    """This PyTorch's CUDA build: versions and target architectures, for the
+    build probes under reflop run (ADR-157). No paths."""
+    b = kpb.CudaBuild(compiled_cuda_version=torch._C._cuda_getCompiledVersion(),
+                      arch_flags=torch._C._cuda_getArchFlags() or "",
+                      flash_attention=torch.backends.cuda.is_flash_attention_available())
+    cudnn = torch.backends.cudnn.version()
+    if cudnn is not None:
+        b.cudnn_version = cudnn
+    if hasattr(torch._C, "_nccl_version"):
+        b.nccl_version = torch._C._nccl_version()
+        b.nccl_version_suffix = torch._C._nccl_version_suffix().decode("utf-8", "replace")
+    if hasattr(torch._C, "_cuda_getHipblasltVersion"):
+        hipblaslt = torch._C._cuda_getHipblasltVersion()
+        if hipblaslt is not None:
+            b.hipblaslt_version = hipblaslt
+    return b
+
+
 def device_info(device: torch.device, gd: gpb.Device) -> kpb.DeviceInfo:
     di = kpb.DeviceInfo(device=gd)
     base = [torch.bool, torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64, torch.float16,
@@ -145,6 +164,7 @@ def device_info(device: torch.device, gd: gpb.Device) -> kpb.DeviceInfo:
         di.memory_bus_width = p.memory_bus_width
         di.is_integrated = bool(p.is_integrated)
         di.is_multi_gpu_board = bool(p.is_multi_gpu_board)
+        di.cuda_build.CopyFrom(cuda_build())
         if (p.major, p.minor) >= (8, 9):
             base += [torch.float8_e4m3fn, torch.float8_e5m2]
         if p.major < 8:

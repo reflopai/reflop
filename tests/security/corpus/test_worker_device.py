@@ -90,3 +90,25 @@ def test_device_info_reports_static_cuda_properties_without_identifiers():
     assert (info.shared_memory_per_block_optin, info.memory_bus_width) == (
         p.shared_memory_per_block_optin, p.memory_bus_width)
     assert info.HasField("is_integrated") and info.is_integrated == bool(p.is_integrated)
+
+
+def test_device_info_reports_the_cuda_build_without_paths():
+    """The CUDA build probes under reflop run read cuda_build (ADR-157):
+    versions and target architectures only, and none for a CPU."""
+    from reflop_worker._pb import graph_pb2 as gpb
+    from reflop_worker.core import device_info
+
+    assert not device_info(torch.device("cpu"), gpb.Device(kind=gpb.DEVICE_CPU)).HasField("cuda_build")
+    if not torch.cuda.is_available():
+        return
+    build = device_info(torch.device("cuda", 0), gpb.Device(kind=gpb.DEVICE_CUDA)).cuda_build
+    assert build.compiled_cuda_version == torch._C._cuda_getCompiledVersion()
+    assert build.arch_flags.split() == torch.cuda.get_arch_list()
+    cudnn = torch.backends.cudnn.version()
+    assert (build.cudnn_version if build.HasField("cudnn_version") else None) == cudnn
+    assert build.flash_attention == torch.backends.cuda.is_flash_attention_available()
+    if hasattr(torch._C, "_nccl_version"):
+        assert build.nccl_version == torch._C._nccl_version()
+    else:
+        assert not build.HasField("nccl_version")
+    assert "/" not in build.arch_flags and "/" not in build.nccl_version_suffix

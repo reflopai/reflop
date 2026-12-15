@@ -872,8 +872,53 @@ device. Device selection and guards validate the ordinal. A call addressing
 The shim handles device name, compute capability on a CUDA Owner,
 `torch.cuda.init()`, synchronization, the CUDA seed aliases and autocast.
 `torch.nn.DataParallel` can place a module and scatter inputs on the one
-logical device. CUDA build information still describes the Guest's PyTorch
-binary. An explicit CPU call uses the Guest's PyTorch implementation.
+logical device. An explicit CPU call uses the Guest's PyTorch
+implementation.
+
+`torch.cuda.comm` and `torch.nn.parallel`'s `broadcast`, `scatter`,
+`gather` and `replicate` work on the logical device as they do on one GPU:
+a broadcast to the device returns the tensor itself, scatter returns
+views, and gather makes a new tensor. As on a GPU, a CPU source is copied
+to the device, and a gather to `"cpu"` returns a CPU tensor.
+
+CUDA build queries describe the Owner's worker, which runs the CUDA work:
+`torch.backends.cudnn.is_available()` and `version()`,
+`torch.backends.cuda.is_flash_attention_available()`,
+`torch.cuda.get_arch_list()`, `get_gencode_flags()`,
+`torch.cuda.nccl.version()` and `torch.backends.cudnn.is_acceptable()`. On
+a CPU Owner they report no cuDNN, no CUDA targets and no NCCL. An Owner
+older than reFLOP 0.8.6 does not report its build, and the calls keep
+PyTorch's answer for the Guest's own binary.
+
+The legacy types `torch.cuda.FloatTensor`, `torch.cuda.LongTensor` and the
+others construct tensors on the logical device, match reFLOP tensors of
+their dtype in `isinstance()`, and work with `tensor.type()` and
+`torch.set_default_tensor_type()`. `tensor.type()` without an argument
+names the reflop device (`torch.reflop.FloatTensor`), as `tensor.device`
+does. The legacy storage classes (`torch.cuda.FloatStorage`) raise
+`ReflopError`.
+
+`torch.cuda.nvtx` markers return what NVTX returns with no profiler
+attached. A Guest cannot attach one to the Owner's GPU. The private
+bindings `torch._C._cuda_getDevice`, `_cuda_getDeviceCount`,
+`_cuda_setDevice`, `_cuda_exchangeDevice`, `_cuda_hasPrimaryContext`,
+`_cuda_synchronize` and `torch.cuda._lazy_init()` act on the logical
+device. `torch.cuda.check_error()` and `torch.cuda.CudaError` work without
+a local CUDA runtime; there the message names the code but not CUDA's
+description of it. A process forked while a reFLOP session is open must not
+use the parent's connection: as for a CUDA context inherited through fork,
+CUDA calls in the child raise "Cannot re-initialize CUDA in forked
+subprocess". Use the `spawn` start method, as with CUDA.
+
+`torch.cuda.set_sync_debug_mode("warn")` or `("error")` reports each
+operation that waits for the server where native PyTorch reports a GPU
+synchronization: `.item()`, `bool()`, `.cpu()`, `.tolist()`, printing a
+tensor, a copy to a CPU tensor, `torch.allclose()`, and operations whose
+output size depends on the data (`nonzero`, boolean-mask indexing,
+`masked_select`, `unique`). Uploads do not wait for the server in reFLOP,
+so `.cuda()` from pageable memory is not reported. For a count of round
+trips and where they come from, use `reflop.trace_syncs()` (see
+[Round trips](#round-trips)).
 
 `torch.load(path, map_location="cuda")` reads the checkpoint on the Guest
 and uploads its dense tensors to `reflop:0`. This also applies to

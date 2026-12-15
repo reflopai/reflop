@@ -14,7 +14,12 @@ in flight, which the server sends in order. That count is the same over
 the network and with an in-process session (`local=`), where every answer
 is ready at once; the time waited is not.
 
-Off, it costs one module attribute check per stop and per request sent."""
+Off, it costs one module attribute check per stop and per request sent.
+
+The same dispatch hook serves torch.cuda.set_sync_debug_mode under reflop
+run (ADR-157): while the mode is "warn" or "error", an op that waits for the
+server warns or raises before it runs, as native PyTorch does for an op that
+synchronizes with the GPU. Off, dispatch is untouched."""
 
 from __future__ import annotations
 
@@ -35,6 +40,7 @@ _sends = 0
 _sends_at_last_wait = 0
 _ops = threading.local()
 _orig_dispatch = None
+debug_mode = 0  # torch.cuda sync-debug mode under reflop run: 0 default, 1 warn, 2 error
 _REFLOP_DIR = os.path.dirname(os.path.abspath(__file__)) + os.sep
 _TORCH_DIR: str | None = None
 
@@ -172,7 +178,7 @@ class SyncTrace:
 # ----------------------------------------------------------------- control
 
 def start(t: SyncTrace) -> None:
-    global on, _orig_dispatch, _TORCH_DIR
+    global on, _TORCH_DIR
     with _lock:
         t._t0 = time.perf_counter()
         t._sends0 = _sends
@@ -181,16 +187,12 @@ def start(t: SyncTrace) -> None:
             if _TORCH_DIR is None:
                 import torch
                 _TORCH_DIR = os.path.dirname(os.path.abspath(torch.__file__)) + os.sep
-            from . import tensor
-            # Only while tracing: the op that is waiting (.item() is
-            # aten._local_scalar_dense). Off, dispatch is untouched.
-            _orig_dispatch = tensor._torch_dispatch
-            tensor._torch_dispatch = _dispatch_with_op(_orig_dispatch)
             on = True
+            _update_hook()
 
 
 def stop(t: SyncTrace) -> None:
-    global on, _orig_dispatch
+    global on
     with _lock:
         if t not in _active:
             return
@@ -198,14 +200,79 @@ def stop(t: SyncTrace) -> None:
         t.elapsed = time.perf_counter() - t._t0
         t.requests = _sends - t._sends0
         if not _active and on:
-            from . import tensor
-            tensor._torch_dispatch = _orig_dispatch
-            _orig_dispatch = None
             on = False
+            _update_hook()
+
+
+def set_debug_mode(mode: int) -> None:
+    """torch._C._cuda_set_sync_debug_mode under reflop run (0, 1 or 2)."""
+    global debug_mode
+    with _lock:
+        debug_mode = mode
+        _update_hook()
+
+
+def _update_hook() -> None:
+    """Hook dispatch while tracing or a sync-debug mode is on. The op that
+    is waiting (.item() is aten._local_scalar_dense) is known only there.
+    The caller holds _lock."""
+    global _orig_dispatch
+    from . import tensor
+
+    if (on or debug_mode) and _orig_dispatch is None:
+        _orig_dispatch = tensor._torch_dispatch
+        tensor._torch_dispatch = _dispatch_with_op(_orig_dispatch)
+    elif not (on or debug_mode) and _orig_dispatch is not None:
+        tensor._torch_dispatch = _orig_dispatch
+        _orig_dispatch = None
+
+
+# Ops that wait for the server where native PyTorch synchronizes with the GPU
+# and its sync-debug mode reports it. torch.equal does not report there.
+_SYNC_OPS = {"aten._local_scalar_dense.default", "aten.is_nonzero.default", "aten.allclose.default",
+             "aten.nonzero.default", "aten.masked_select.default", "aten._unique2.default",
+             "aten.unique_dim.default", "aten.unique_consecutive.default", "aten._unique.default"}
+
+
+def _synchronizes(func, args, kwargs) -> bool:
+    import torch
+
+    from .tensor import RemoteTensor
+
+    name = str(func)
+    if name in _SYNC_OPS:
+        return True
+    if name == "aten._to_copy.default":
+        device = kwargs.get("device")
+        return (device is not None and torch.device(device).type == "cpu"
+                and not kwargs.get("non_blocking", False))
+    if name == "aten.copy_.default":
+        non_blocking = args[2] if len(args) > 2 else kwargs.get("non_blocking", False)
+        return (not isinstance(args[0], RemoteTensor) and args[0].device.type == "cpu"
+                and isinstance(args[1], RemoteTensor) and not non_blocking)
+    if name == "aten.index.Tensor":
+        return any(isinstance(i, torch.Tensor) and i.dtype in (torch.bool, torch.uint8) for i in args[1])
+    if name == "aten.repeat_interleave.Tensor":
+        return kwargs.get("output_size") is None
+    return False
+
+
+class SyncDebugError(RuntimeError):
+    """torch.cuda.set_sync_debug_mode("error"): an op would wait for the server."""
+
+
+def _report_sync() -> None:
+    if debug_mode == 2:
+        raise SyncDebugError("called a synchronizing CUDA operation")
+    import warnings
+
+    warnings.warn("called a synchronizing CUDA operation", UserWarning, stacklevel=4)
 
 
 def _dispatch_with_op(orig: Callable) -> Callable:
     def dispatch(func, args, kwargs):
+        if debug_mode and _synchronizes(func, args, kwargs):
+            _report_sync()
         stack = getattr(_ops, "stack", None)
         if stack is None:
             stack = _ops.stack = []

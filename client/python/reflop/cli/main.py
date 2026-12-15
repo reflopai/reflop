@@ -464,7 +464,8 @@ reflop device. Other CUDA ordinals are rejected.
 torch.load(map_location="cuda") places dense checkpoint tensors on the
 reflop device. DataLoader(pin_memory=True) yields unpinned batches.
 torch.cuda.get_device_properties() reports the Owner GPU's static
-properties, without identifiers.
+properties, without identifiers. CUDA build queries such as
+torch.backends.cudnn.version() describe the Owner's worker.
 Run the model eagerly or use reflop.capture() for repeated steps.
 torch.compile() under the shim requires disable=True.
 
