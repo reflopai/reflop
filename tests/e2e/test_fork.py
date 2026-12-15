@@ -77,6 +77,9 @@ def inherited():
     refuses(lambda: z.cpu())
     refuses(parent.synchronize)
     refuses(lambda: parent.conn.call(None))
+    fr = getattr(parent.conn, "fr", None)  # through reflopd: the parent's TLS socket
+    if fr is not None:
+        assert fr.fds and all(os.path.samestat(os.fstat(fd), os.stat(os.devnull)) for fd in fr.fds)
     try:
         assert pending.result().tolist() == [0, 5, 10, 15]  # it arrived before the fork
     except ForkedSessionError:

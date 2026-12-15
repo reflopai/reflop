@@ -69,10 +69,13 @@ INVITE_PREFIX = "reflop1-"
 class Framer:
     """Strict framing on a byte stream (socket or pipe)."""
 
-    def __init__(self, rfile, wfile, close) -> None:
+    def __init__(self, rfile, wfile, close, fds: tuple[int, ...] = ()) -> None:
         self.rfile = rfile
         self.wfile = wfile
         self._close = close
+        # The stream's descriptors, for abandon(): a buffered socket file
+        # (TLS) has no fileno() of its own.
+        self.fds = tuple(fds)
         self.wlock = threading.Lock()
         self.max_frame = MAX_FRAME
         self.stderr_tail: SshStderr | None = None  # SSH pipe mode only
@@ -135,7 +138,7 @@ class Framer:
         TLS stream. So the child's copies of the descriptors are pointed at
         /dev/null, which leaves the parent's open, and close does nothing."""
         self._close = lambda: None
-        fds = set()
+        fds = set(self.fds)
         for f in (self.rfile, self.wfile):
             try:
                 fds.add(f.fileno())
@@ -214,7 +217,7 @@ def dial_tls(addresses: list[str], fingerprint: bytes, timeout: float = 15.0,
                         step()
                     except OSError:
                         pass
-            return Framer(f, f, close)
+            return Framer(f, f, close, fds=(tls.fileno(),))
         except ServerKeyMismatch:
             raise
         except OSError as e:
@@ -318,7 +321,7 @@ def dial_ssh(target: str, key, fingerprint_hex: str, host_keys: list[str], port:
         if timer is None:
             p.terminate()
 
-    fr = Framer(p.stdout, p.stdin, close)
+    fr = Framer(p.stdout, p.stdin, close, fds=(p.stdout.fileno(), p.stdin.fileno()))
     fr.stderr_tail = SshStderr(p.stderr)
     return fr
 

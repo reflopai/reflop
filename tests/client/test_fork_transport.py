@@ -22,18 +22,21 @@ pytestmark = pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 
 def test_abandoned_framer_leaves_the_parents_stream_open():
     ours, server = socket.socketpair()
-    f = ours.makefile("rwb", buffering=0)
+    # As dial_tls makes it: a buffered file with no fileno() of its own.
+    f = ours.makefile("rwb", buffering=1 << 20)
     closed = []
 
     def close():
         closed.append(os.getpid())
         ours.shutdown(socket.SHUT_RDWR)
 
-    fr = Framer(f, f, close)
+    fr = Framer(f, f, close, fds=(ours.fileno(),))
     pid = os.fork()
     if pid == 0:
         try:
             fr.abandon()
+            if not os.path.samestat(os.fstat(ours.fileno()), os.stat(os.devnull)):
+                os._exit(5)
             try:
                 fr.write(cpb.Envelope(request_id=99))  # reaches /dev/null, never the parent's stream
             except OSError:
