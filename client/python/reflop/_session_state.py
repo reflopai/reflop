@@ -77,10 +77,10 @@ def get_rng_state(sess, api: str) -> torch.Tensor:
 def set_rng_state(sess, api: str, state) -> None:
     if not isinstance(state, torch.Tensor) or state.dtype != torch.uint8:
         raise TypeError("RNG state must be a torch.ByteTensor")
+    if state.numel() > RNG_STATE_MAX:  # before any copy
+        raise RuntimeError("RNG state is wrong size")
     check(sess, api)
     raw = bytes(state.detach().cpu().contiguous().reshape(-1).tolist())
-    if len(raw) > RNG_STATE_MAX:
-        raise RuntimeError("RNG state is wrong size")
     with sess.lock:
         sess.conn.effective_seed = _request(sess, S.OP_SET_RNG_STATE, rng_state=raw).initial_seed
 
