@@ -7673,7 +7673,7 @@ storage, views, tied weights and `nn.Parameter` survive. While the load
 runs, a thread-local function mode records the tensors PyTorch rebuilds.
 If a marked storage has a rebuilt tensor the walk did not reach (sparse,
 quantized or inside another object), an object the walk did not visit also
-holds a reached tensor (one `gc.get_referrers` scan), or a conjugate or negative-bit view
+holds a reached tensor (its reference count exceeds the walked holders), or a conjugate or negative-bit view
 shares it with other tensors, the load raises `ReflopError` before
 uploading anything. The check uses no CUDA-only PyTorch binding.
 TorchScript archives reach `torch.jit.load` with the caller's

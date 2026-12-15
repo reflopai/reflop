@@ -16,8 +16,8 @@ from __future__ import annotations
 
 import gc
 import os
+import sys
 import threading
-import types
 from collections import Counter
 from collections.abc import Callable
 from functools import wraps
@@ -88,9 +88,9 @@ class _Placement:
         if not self.storages:
             return obj
         groups: dict[int, list[torch.Tensor]] = {}
-        seen: set[int] = set()
-        self._collect(obj, groups, seen)
-        if self._unreached(groups) or self._escaped(groups, seen):
+        held: Counter[int] = Counter()
+        self._collect(obj, groups, set(), held)
+        if self._unreached(groups) or self._escaped(groups, held, obj):
             raise ReflopError(_UNPLACEABLE.format(
                 why="some are sparse, quantized or held inside objects other than dicts, lists and tuples"))
         for tensors in groups.values():
@@ -129,17 +129,24 @@ class _Placement:
                 continue  # no plain storage; its storage has no collected tensor
         return any(key not in groups or rebuilt[key] != len(groups[key]) for key in self.storages)
 
-    def _escaped(self, groups, seen) -> bool:
+    def _escaped(self, groups, held, root) -> bool:
         """Whether an object place() does not walk also holds a collected tensor.
 
         place() replaces references only in the dicts, lists and tuples it
-        walked; another holder would keep the CPU tensor.
+        walked; another holder would keep the CPU tensor. Each tensor's
+        reference count must match the holders this module knows: the walked
+        containers, the rebuild record and its group list. The root is held
+        by the callers' frames, and nothing else can hold it but code that
+        ran during the load.
         """
-        tensors = [t for ts in groups.values() for t in ts]
-        ours = seen | {id(ts) for ts in groups.values()} | {id(tensors), id(self.rebuilds.tensors)}
+        rebuilt = Counter(id(t) for t in self.rebuilds.tensors)
+        tensors = tuple(t for ts in groups.values() for t in ts if t is not root)
         for _ in range(2):
-            if not any(id(r) not in ours and not isinstance(r, types.FrameType)
-                       for r in gc.get_referrers(*tensors)):
+            # A fresh object read in the same loop gives the count the loop
+            # itself adds, on every interpreter version.
+            counts = [sys.getrefcount(x) for x in (object(), *tensors)]
+            if all(c - counts[0] == held[id(t)] + rebuilt[id(t)] + 2
+                   for t, c in zip(tensors, counts[1:], strict=True)):
                 return False
             gc.collect()  # garbage from unpickling can still hold a tensor
         return True
@@ -154,7 +161,7 @@ class _Placement:
         out.__dict__.update(t.__dict__)
         return out
 
-    def _collect(self, x, groups, seen):
+    def _collect(self, x, groups, seen, held):
         if id(x) in seen:
             return
         seen.add(id(x))
@@ -164,12 +171,10 @@ class _Placement:
                 key = x.untyped_storage()._cdata
                 if key in self.storages:
                     groups.setdefault(key, []).append(x)
-        elif isinstance(x, dict):
-            for v in x.values():
-                self._collect(v, groups, seen)
-        elif isinstance(x, (list, tuple)):
-            for v in x:
-                self._collect(v, groups, seen)
+        elif isinstance(x, (dict, list, tuple)):
+            for v in x.values() if isinstance(x, dict) else x:
+                held[id(v)] += 1
+                self._collect(v, groups, seen, held)
 
     def _replace(self, x, placed, memo):
         if id(x) in memo:
