@@ -14,7 +14,6 @@ from __future__ import annotations
 import os
 import types
 import warnings
-from collections.abc import Callable
 from functools import wraps
 from operator import index
 
@@ -26,23 +25,16 @@ from ._pb import graph_pb2 as gpb
 from .device import BACKEND
 from .errors import ReflopError, sanitize
 
-_bad_fork = False
 _FORK_ERROR = ("Cannot re-initialize CUDA in forked subprocess. To use CUDA with multiprocessing, "
                "you must use the 'spawn' start method")
 
 
 def in_bad_fork() -> bool:
     """A reFLOP session was open when this process was forked from its parent.
-    The child shares the parent's connection, so it must not use it: PyTorch
-    raises the same way for a CUDA context inherited through fork."""
-    return _bad_fork
-
-
-def _after_fork_in_child(reset: Callable[[], None]) -> None:
-    global _bad_fork
-    if session._sessions:
-        _bad_fork = True
-    reset()
+    The child must not use the parent's connection: PyTorch raises the same
+    way for a CUDA context inherited through fork. The session module's fork
+    hook sets it (GH#325)."""
+    return session.in_bad_fork()
 
 
 def _install_bindings(ordinal, target_session, open_session, reset_ready) -> None:
@@ -53,7 +45,7 @@ def _install_bindings(ordinal, target_session, open_session, reset_ready) -> Non
     cuda._is_compiled = lambda: compiled
 
     def lazy_init():
-        if _bad_fork:
+        if in_bad_fork():
             raise RuntimeError(_FORK_ERROR)
         target_session()
 
@@ -69,10 +61,10 @@ def _install_bindings(ordinal, target_session, open_session, reset_ready) -> Non
 
     def has_primary_context(device):
         ordinal(index(device), optional=False)
-        return open_session() is not None and not _bad_fork
+        return open_session() is not None and not in_bad_fork()
 
     def synchronize():
-        if _bad_fork:
+        if in_bad_fork():
             raise RuntimeError(_FORK_ERROR)
         sess = open_session()
         if sess is not None:
@@ -95,7 +87,7 @@ def _install_bindings(ordinal, target_session, open_session, reset_ready) -> Non
     cuda._is_in_bad_fork = in_bad_fork
     cuda._lazy_init = lazy_init
     cuda.init = lazy_init
-    cuda.is_initialized = lambda: open_session() is not None and not _bad_fork
+    cuda.is_initialized = lambda: open_session() is not None and not in_bad_fork()
     # torch.cuda.memory and torch.cuda.random import these names from
     # torch.cuda when they load: point their copies at the shim's too.
     for mod in (cuda.memory, cuda.random):
@@ -103,7 +95,7 @@ def _install_bindings(ordinal, target_session, open_session, reset_ready) -> Non
             if hasattr(mod, name):
                 setattr(mod, name, getattr(cuda, name))
     if hasattr(os, "register_at_fork"):
-        os.register_at_fork(after_in_child=lambda: _after_fork_in_child(reset_ready))
+        os.register_at_fork(after_in_child=reset_ready)
 
 
 class _NVTX:

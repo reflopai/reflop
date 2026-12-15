@@ -128,6 +128,28 @@ class Framer:
     def close(self) -> None:
         self._close()
 
+    def abandon(self) -> None:
+        """In a forked child: let go of the parent's stream without touching
+        it (GH#325). Closing would shut the parent's socket down or kill its
+        ssh, and a buffered write flushed at exit would reach the parent's
+        TLS stream. So the child's copies of the descriptors are pointed at
+        /dev/null, which leaves the parent's open, and close does nothing."""
+        self._close = lambda: None
+        fds = set()
+        for f in (self.rfile, self.wfile):
+            try:
+                fds.add(f.fileno())
+            except (OSError, ValueError):
+                pass  # already closed
+        if not fds:
+            return
+        null = os.open(os.devnull, os.O_RDWR)
+        try:
+            for fd in fds:
+                os.dup2(null, fd)
+        finally:
+            os.close(null)
+
 
 def _check_unknown(msg) -> None:
     from google.protobuf import unknown_fields
@@ -596,6 +618,13 @@ class RemoteConnection(Connection):
         self._finished = False
         self._stop = threading.Event()
         self._pings: set[int] = set()
+
+    def forked_in_child(self) -> None:
+        super().forked_in_child()
+        self._finished = True  # never reconnect
+        fr = getattr(self, "fr", None)
+        if fr is not None:
+            fr.abandon()
 
     def same_identity(self, other: Connection) -> bool:
         return (isinstance(other, RemoteConnection) and self.fp == other.fp

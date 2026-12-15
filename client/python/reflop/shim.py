@@ -34,7 +34,7 @@ def _session0() -> session.Session | None:
 
 
 def _open_session() -> session.Session | None:
-    if _runtime._bad_fork:
+    if _runtime.in_bad_fork():
         return None  # the parent's session: a forked child must not use it
     return _session0()
 

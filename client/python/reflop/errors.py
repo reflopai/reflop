@@ -79,6 +79,17 @@ class SessionLostError(ReflopRemoteError):
     pass
 
 
+class ForkedSessionError(ReflopError):
+    """A forked child used a session its parent opened (GH#325)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "this process was forked while a reFLOP session was open: a forked child cannot use the parent's "
+            "session or its tensors. Open a new session in the child with reflop.device(), or start child "
+            "processes with the 'spawn' method (multiprocessing.set_start_method('spawn'), or "
+            "DataLoader(multiprocessing_context='spawn')).")
+
+
 class ServerKeyMismatch(ReflopError):
     """The server presented a different key than the pinned one."""
 

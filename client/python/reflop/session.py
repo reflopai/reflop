@@ -22,7 +22,7 @@ from . import _opset_generated as opset
 from . import _syncs
 from ._pb import compute_pb2 as cpb
 from ._pb import graph_pb2 as gpb
-from .errors import ReflopError, ReflopRemoteError, SessionLostError
+from .errors import ForkedSessionError, ReflopError, ReflopRemoteError, SessionLostError
 from .trace import CPU, DATASET, HANDLE, NODE, SCALAR, ArgEncoder, GraphBuilder, Trace, Value, tensor_meta
 
 _tensor_value_of = None  # tensor.value_of, set on first use (tensor imports this module)
@@ -42,6 +42,53 @@ _sessions: dict[int, Session] = {}
 _default: list[Session] = []
 _glock = threading.Lock()
 _seed: int | None = None
+_bad_fork = False  # forked from a process that had a session open (GH#325)
+
+
+def in_bad_fork() -> bool:
+    """This process, or one of its ancestors since, was forked while a
+    session was open. Like PyTorch's flag for a CUDA context, it stays set
+    in the child's own children."""
+    return _bad_fork
+
+
+class _ForkedLock:
+    """The locks of a session a forked child inherited: every use raises.
+    Every op, flush, upload and fetch takes the session's lock, so this
+    stops the child at its first use of the session or its tensors. It also
+    keeps the child from waiting on a lock another thread of the parent held
+    when it forked."""
+
+    def acquire(self, *_args, **_kwargs):
+        raise ForkedSessionError()
+
+    __enter__ = acquire
+
+    def release(self) -> None:
+        pass
+
+    def __exit__(self, *_exc) -> None:
+        pass
+
+
+def _after_fork_in_child() -> None:
+    """The child of a fork gets copies of the parent's sessions, which use
+    the parent's connections (GH#325). Take them out of the registry, so
+    reflop.device() opens a session of the child's own and the exit hook
+    closes only those, and make every use of them raise."""
+    global _glock, _bad_fork
+    _glock = threading.Lock()  # another thread may have held it at the fork
+    inherited = {id(s): s for s in (*_sessions.values(), *_default)}
+    _sessions.clear()
+    _default.clear()
+    if inherited:
+        _bad_fork = True
+    for s in inherited.values():
+        s.forked_in_child()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
 def current() -> Session:
@@ -269,6 +316,7 @@ class Session:
     unread_error: BaseException | None = None  # raised once but swallowed by repr (see keep_unread)
     backward_error: BaseException | None = None  # an op failed on the autograd thread (_backward.keep)
     keep_checkpoint_on_close = False  # reflop.resume took over a checkpoint and has not finished (ADR-075)
+    forked = False  # this process is a child forked after the session opened (GH#325)
 
     def __init__(self, conn, device_index: int | None, gdevice: gpb.Device, caps, *,
                  allow_local_fallback: bool = True, make_default: bool = True) -> None:
@@ -344,6 +392,15 @@ class Session:
             self.set_seed(seed)
             applied_seed = seed
         conn.guard_hook = self.confirm_guards
+
+    def forked_in_child(self) -> None:
+        """In a forked child (see _after_fork_in_child): every use raises,
+        and tensors the child drops queue no frees of the parent's handles."""
+        self.forked = True
+        self.lock = self.guard_lock = _ForkedLock()
+        self.release = lambda _h: None
+        self.pending_free = []
+        self.inflight = []
 
     # -------------------------------------------------------------- op recording
 
@@ -1082,6 +1139,8 @@ class AsyncRead:
         a request sent before the read that failed, or the read's own."""
         if self._value is not None:
             return self._value
+        if self._sess.forked and not self._fut.done():
+            raise ForkedSessionError()  # the parent's process receives the reply
         try:
             # Recorded only when it has to wait: the value has not arrived.
             frames = self._fut.result(timeout) if self._fut.done() else _syncs.wait(self._fut, timeout, deferred=True)
