@@ -52,6 +52,9 @@ def check_events(sess, api: str) -> None:
 
 def _request(sess, op: int, *, rng_state: bytes = b"", flush: bool = True, wait: bool = True, **events):
     env = cpb.Envelope(session_runtime=S(op=op, rng_state=rng_state, **events))
+    # Sending runs the guard hook: confirm first (see _confirm_guards). A
+    # caller that holds the lock already confirmed, so this returns at once.
+    _confirm_guards(sess)
     with sess.lock:
         if flush:
             sess.flush()
@@ -80,9 +83,10 @@ def empty_cache(sess) -> None:
 
 
 def _confirm_guards(sess) -> None:
-    """Before taking the session lock for a request that flushes: a failed
-    reflop.gcapture guard runs its call again, whose backward takes the lock
-    on PyTorch's autograd thread (see Session.flush)."""
+    """Before taking the session lock for a request: sending one, or
+    flushing, confirms reflop.gcapture guards, and a failed guard runs its
+    call again, whose backward takes the lock on PyTorch's autograd thread
+    (see Session.flush)."""
     sess.confirm_guards()
 
 
@@ -198,6 +202,7 @@ def record_event(sess, wid: int) -> None:
 
 def elapsed(sess, start: int, end: int) -> float:
     """Milliseconds from timing event `start` to `end`, measured by the worker."""
+    _confirm_guards(sess)
     with sess.lock:
         r = _request(sess, S.OP_EVENT_ELAPSED, event=start, end_event=end, flush=False,
                      free_events=_events(sess).take_frees())

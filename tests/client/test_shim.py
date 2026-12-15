@@ -1253,6 +1253,7 @@ pinned = marked._mark.futs
 assert not marked._mark.queued
 later = q + 1
 sess.flush()
+marked.synchronize()
 assert marked.query() and marked._mark.futs is pinned
 marked.synchronize()
 
@@ -1285,6 +1286,7 @@ assert not table.freed
 import concurrent.futures, types
 done_mark = torch.cuda.Event()
 done_mark.record()
+done_mark.synchronize()
 assert done_mark.query()
 q2 = x * 2  # ops wait for guards in flight: queue this one before the stand-in below
 queued_mark = torch.cuda.Event()
@@ -1297,6 +1299,22 @@ assert not queued_mark.query()  # sending its work would wait for the guard
 sess.guarded.clear()
 queued_mark.synchronize()
 assert queued_mark.query()
+
+# A replay before a mark that passed its guards no longer ties the mark to
+# replays sent after it.
+passed = concurrent.futures.Future()
+passed.set_result(None)
+passed.reflop_guards = passed
+sess.guarded.append(types.SimpleNamespace(fut=passed))
+older = torch.cuda.Event()
+older.record()
+assert older._mark.guards
+later_guard = concurrent.futures.Future()
+later_guard.reflop_guards = concurrent.futures.Future()
+sess.guarded.append(types.SimpleNamespace(fut=later_guard))
+assert older.query() and not older._mark.guards
+older.synchronize()
+sess.guarded.clear()
 
 # A session holds a bounded number of timing events.
 _session_state.EVENTS_MAX = table.next - 1 - table.sent_frees

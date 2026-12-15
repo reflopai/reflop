@@ -325,6 +325,15 @@ class Mark:
         # confirmed: one that fails runs again, and the mark covers the rerun.
         self.guards = guards
 
+    def drop_passed_guards(self) -> None:
+        """Forget the replays whose guards passed: they do not run again."""
+        if self.guards:
+            self.guards = tuple(e for e in self.guards if not _passed(e.fut.reflop_guards))
+
+
+def _passed(fut) -> bool:
+    return fut.done() and not fut.cancelled() and fut.exception() is None
+
 
 class Session:
     unread_error: BaseException | None = None  # raised once but swallowed by repr (see keep_unread)
@@ -754,6 +763,8 @@ class Session:
         error at once. With `until` (a mark), wait only for the requests up
         to that point (torch.cuda.Event.synchronize, ADR-160)."""
         first = None
+        if until is not None:
+            until.drop_passed_guards()
         try:
             # A mark with no guarded replays and no queued work needs no
             # guard: do not wait for replays sent after it.
@@ -825,10 +836,17 @@ class Session:
         """Whether the Owner has answered every request up to `mark`, without
         waiting (torch.cuda.Event.query). Work still queued at the mark is
         sent, so a program that polls sees it finish."""
-        if mark.queued or mark.guards:
-            # Sending the queued work, or settling the replays before the
-            # mark, confirms every guard in flight: wait for none of them.
+        mark.drop_passed_guards()
+        if mark.queued:
+            # Sending the queued work confirms every guard in flight first.
             if any(not e.fut.reflop_guards.done() for e in list(self.guarded)):
+                return False
+            self.confirm_guards()
+        elif mark.guards:
+            # A replay before the mark is unanswered, or failed and must run
+            # again. A failed guard fences the replays after it, so settling
+            # it does not wait for theirs.
+            if any(not e.fut.reflop_guards.done() for e in mark.guards):
                 return False
             self.confirm_guards()
         with self.lock:
