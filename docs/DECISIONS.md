@@ -7677,8 +7677,11 @@ shares it with other tensors, the load raises `ReflopError` before
 uploading anything. The check uses no CUDA-only PyTorch binding.
 TorchScript archives reach `torch.jit.load` with the caller's
 `map_location`.
-Ordinals other than `cuda:0` raise as before. A callable `map_location` is
-left to PyTorch.
+Ordinals other than `cuda:0` raise as before. A `map_location` that cannot
+send a storage to CUDA (a callable, a non-CUDA device, a dictionary without
+CUDA values) goes to PyTorch unchanged. With no `map_location`, a load that
+PyTorch refuses because of the wrapping callable (wrapper subclasses,
+NumPy-backed device tensors) runs again without it.
 
 Inside a DataLoader's pinning step, `Tensor.pin_memory()` on a CPU tensor
 returns the tensor unchanged, so the loader yields pageable batches and

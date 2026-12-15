@@ -14,6 +14,7 @@ loader yields the same data in pageable memory and custom pin hooks still run.
 
 from __future__ import annotations
 
+import os
 import threading
 from collections import Counter
 from collections.abc import Callable
@@ -98,10 +99,12 @@ class _Placement:
         target = self.target()
         placed: dict[int, torch.Tensor] = {}
         for tensors in groups.values():
-            if len(tensors) == 1:
+            if len(tensors) == 1 and (tensors[0].is_conj() or tensors[0].is_neg()):
                 t = tensors[0]
                 placed[id(t)] = self._like(t, t.detach().to(target))
                 continue
+            # Upload the storage, not the tensor: an expanded (stride 0) view
+            # would otherwise copy its full logical size.
             first = tensors[0]
             base = torch.empty(0, dtype=first.dtype, device="cpu").set_(first.untyped_storage()).to(target)
             for t in tensors:
@@ -179,13 +182,28 @@ def install(ordinal: Callable, target: Callable, is_cuda: Callable) -> None:
 
     @wraps(load)
     def load_checkpoint(f, map_location=None, *args, **kwargs):
-        if callable(map_location):
-            return load(f, map_location, *args, **kwargs)
-        if not isinstance(map_location, dict) and is_cuda(map_location):
+        if isinstance(map_location, dict):
+            if not any(is_cuda(dest) for dest in map_location.values()):
+                return load(f, map_location, *args, **kwargs)
+        elif map_location is not None:
+            if not is_cuda(map_location):
+                return load(f, map_location, *args, **kwargs)  # callables too
             ordinal(map_location)  # reject cuda:1 before reading the file
+        start = f.tell() if map_location is None and hasattr(f, "seek") else None
         placement = _Placement(ordinal, target, is_cuda)
-        with placement.rebuilds:
-            loaded = load(f, placement.restore(map_location), *args, **kwargs)
+        try:
+            with placement.rebuilds:
+                loaded = load(f, placement.restore(map_location), *args, **kwargs)
+        except RuntimeError as exc:
+            # Wrapper-subclass and NumPy-backed device tensors refuse a
+            # callable map_location. Without one, load as PyTorch would.
+            if map_location is not None or "Callable map_location" not in str(exc):
+                raise
+            if start is not None:
+                f.seek(start)
+            elif not isinstance(f, (str, os.PathLike)):
+                raise
+            return load(f, None, *args, **kwargs)
         return placement.place(loaded)
 
     torch.load = torch.serialization.load = load_checkpoint

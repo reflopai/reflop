@@ -160,6 +160,15 @@ def saved(obj, tag=None):
     f.seek(0)
     return f
 
+class Wrapper(torch.Tensor):
+    @staticmethod
+    def __new__(cls, size):
+        return torch.Tensor._make_wrapper_subclass(cls, size, dtype=torch.float32)
+
+    @classmethod
+    def __torch_dispatch__(cls, func, types, args=(), kwargs=None):
+        raise NotImplementedError
+
 # Spawned loader workers import this file: keep Batch importable and the
 # work below the main guard.
 class Batch:
@@ -243,6 +252,15 @@ if __name__ == "__main__":
     torch.jit.save(torch.jit.script(torch.nn.Linear(2, 1)), script)
     script.seek(0)
     assert isinstance(torch.load(script, map_location="cpu", weights_only=False), torch.jit.ScriptModule)
+
+    # An expanded tensor uploads its storage, not its logical size.
+    e = torch.load(saved({"e": torch.ones(()).expand(3, 4)}), map_location="cuda", weights_only=True)["e"]
+    assert e.device == torch.device("reflop:0") and e.stride() == (0, 0) and e.cpu().sum().item() == 12
+
+    # Wrapper subclasses refuse a callable map_location; the default load
+    # still works, as natively.
+    w = torch.load(saved({"w": Wrapper((2,)), "t": torch.ones(1)}), weights_only=False)
+    assert type(w["w"]) is Wrapper and w["t"].device.type == "cpu"
 
     # What cannot be placed with its sharing intact raises before any upload.
     sparse = saved({"s": torch.ones(2).to_sparse()})
