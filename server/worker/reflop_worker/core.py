@@ -130,6 +130,21 @@ def device_info(device: torch.device, gd: gpb.Device) -> kpb.DeviceInfo:
         di.name = p.name
         di.total_memory_bytes = p.total_memory
         di.compute_capability_major, di.compute_capability_minor = p.major, p.minor
+        # Static hardware properties only: no UUID or PCI ids (ADR-156).
+        di.multi_processor_count = p.multi_processor_count
+        di.max_threads_per_block = p.max_threads_per_block
+        di.max_threads_per_multi_processor = p.max_threads_per_multi_processor
+        di.warp_size = p.warp_size
+        di.regs_per_multiprocessor = p.regs_per_multiprocessor
+        di.shared_memory_per_block = p.shared_memory_per_block
+        di.shared_memory_per_block_optin = p.shared_memory_per_block_optin
+        di.shared_memory_per_multiprocessor = p.shared_memory_per_multiprocessor
+        di.l2_cache_size = p.L2_cache_size
+        di.clock_rate_khz = p.clock_rate
+        di.memory_clock_rate_khz = p.memory_clock_rate
+        di.memory_bus_width = p.memory_bus_width
+        di.is_integrated = bool(p.is_integrated)
+        di.is_multi_gpu_board = bool(p.is_multi_gpu_board)
         if (p.major, p.minor) >= (8, 9):
             base += [torch.float8_e4m3fn, torch.float8_e5m2]
         if p.major < 8:

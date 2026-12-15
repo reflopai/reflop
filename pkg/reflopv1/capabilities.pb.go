@@ -35,8 +35,25 @@ type DeviceInfo struct {
 	ComputeCapabilityMajor uint32                 `protobuf:"varint,4,opt,name=compute_capability_major,json=computeCapabilityMajor,proto3" json:"compute_capability_major,omitempty"` // CUDA only
 	ComputeCapabilityMinor uint32                 `protobuf:"varint,5,opt,name=compute_capability_minor,json=computeCapabilityMinor,proto3" json:"compute_capability_minor,omitempty"`
 	Dtypes                 []DType                `protobuf:"varint,6,rep,packed,name=dtypes,proto3,enum=reflop.v1.DType" json:"dtypes,omitempty"` // dtypes usable on this device
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	// Static CUDA hardware properties for torch.cuda.get_device_properties
+	// under reflop run (ADR-156). Unset on CPU devices and older workers. No
+	// identifiers (UUID, PCI ids) and no live telemetry.
+	MultiProcessorCount           *uint32 `protobuf:"varint,7,opt,name=multi_processor_count,json=multiProcessorCount,proto3,oneof" json:"multi_processor_count,omitempty"`
+	MaxThreadsPerBlock            *uint32 `protobuf:"varint,8,opt,name=max_threads_per_block,json=maxThreadsPerBlock,proto3,oneof" json:"max_threads_per_block,omitempty"`
+	MaxThreadsPerMultiProcessor   *uint32 `protobuf:"varint,9,opt,name=max_threads_per_multi_processor,json=maxThreadsPerMultiProcessor,proto3,oneof" json:"max_threads_per_multi_processor,omitempty"`
+	WarpSize                      *uint32 `protobuf:"varint,10,opt,name=warp_size,json=warpSize,proto3,oneof" json:"warp_size,omitempty"`
+	RegsPerMultiprocessor         *uint32 `protobuf:"varint,11,opt,name=regs_per_multiprocessor,json=regsPerMultiprocessor,proto3,oneof" json:"regs_per_multiprocessor,omitempty"`
+	SharedMemoryPerBlock          *uint64 `protobuf:"varint,12,opt,name=shared_memory_per_block,json=sharedMemoryPerBlock,proto3,oneof" json:"shared_memory_per_block,omitempty"`
+	SharedMemoryPerBlockOptin     *uint64 `protobuf:"varint,13,opt,name=shared_memory_per_block_optin,json=sharedMemoryPerBlockOptin,proto3,oneof" json:"shared_memory_per_block_optin,omitempty"`
+	SharedMemoryPerMultiprocessor *uint64 `protobuf:"varint,14,opt,name=shared_memory_per_multiprocessor,json=sharedMemoryPerMultiprocessor,proto3,oneof" json:"shared_memory_per_multiprocessor,omitempty"`
+	L2CacheSize                   *uint64 `protobuf:"varint,15,opt,name=l2_cache_size,json=l2CacheSize,proto3,oneof" json:"l2_cache_size,omitempty"`
+	ClockRateKhz                  *uint32 `protobuf:"varint,16,opt,name=clock_rate_khz,json=clockRateKhz,proto3,oneof" json:"clock_rate_khz,omitempty"`
+	MemoryClockRateKhz            *uint32 `protobuf:"varint,17,opt,name=memory_clock_rate_khz,json=memoryClockRateKhz,proto3,oneof" json:"memory_clock_rate_khz,omitempty"`
+	MemoryBusWidth                *uint32 `protobuf:"varint,18,opt,name=memory_bus_width,json=memoryBusWidth,proto3,oneof" json:"memory_bus_width,omitempty"`
+	IsIntegrated                  *bool   `protobuf:"varint,19,opt,name=is_integrated,json=isIntegrated,proto3,oneof" json:"is_integrated,omitempty"`
+	IsMultiGpuBoard               *bool   `protobuf:"varint,20,opt,name=is_multi_gpu_board,json=isMultiGpuBoard,proto3,oneof" json:"is_multi_gpu_board,omitempty"`
+	unknownFields                 protoimpl.UnknownFields
+	sizeCache                     protoimpl.SizeCache
 }
 
 func (x *DeviceInfo) Reset() {
@@ -109,6 +126,104 @@ func (x *DeviceInfo) GetDtypes() []DType {
 		return x.Dtypes
 	}
 	return nil
+}
+
+func (x *DeviceInfo) GetMultiProcessorCount() uint32 {
+	if x != nil && x.MultiProcessorCount != nil {
+		return *x.MultiProcessorCount
+	}
+	return 0
+}
+
+func (x *DeviceInfo) GetMaxThreadsPerBlock() uint32 {
+	if x != nil && x.MaxThreadsPerBlock != nil {
+		return *x.MaxThreadsPerBlock
+	}
+	return 0
+}
+
+func (x *DeviceInfo) GetMaxThreadsPerMultiProcessor() uint32 {
+	if x != nil && x.MaxThreadsPerMultiProcessor != nil {
+		return *x.MaxThreadsPerMultiProcessor
+	}
+	return 0
+}
+
+func (x *DeviceInfo) GetWarpSize() uint32 {
+	if x != nil && x.WarpSize != nil {
+		return *x.WarpSize
+	}
+	return 0
+}
+
+func (x *DeviceInfo) GetRegsPerMultiprocessor() uint32 {
+	if x != nil && x.RegsPerMultiprocessor != nil {
+		return *x.RegsPerMultiprocessor
+	}
+	return 0
+}
+
+func (x *DeviceInfo) GetSharedMemoryPerBlock() uint64 {
+	if x != nil && x.SharedMemoryPerBlock != nil {
+		return *x.SharedMemoryPerBlock
+	}
+	return 0
+}
+
+func (x *DeviceInfo) GetSharedMemoryPerBlockOptin() uint64 {
+	if x != nil && x.SharedMemoryPerBlockOptin != nil {
+		return *x.SharedMemoryPerBlockOptin
+	}
+	return 0
+}
+
+func (x *DeviceInfo) GetSharedMemoryPerMultiprocessor() uint64 {
+	if x != nil && x.SharedMemoryPerMultiprocessor != nil {
+		return *x.SharedMemoryPerMultiprocessor
+	}
+	return 0
+}
+
+func (x *DeviceInfo) GetL2CacheSize() uint64 {
+	if x != nil && x.L2CacheSize != nil {
+		return *x.L2CacheSize
+	}
+	return 0
+}
+
+func (x *DeviceInfo) GetClockRateKhz() uint32 {
+	if x != nil && x.ClockRateKhz != nil {
+		return *x.ClockRateKhz
+	}
+	return 0
+}
+
+func (x *DeviceInfo) GetMemoryClockRateKhz() uint32 {
+	if x != nil && x.MemoryClockRateKhz != nil {
+		return *x.MemoryClockRateKhz
+	}
+	return 0
+}
+
+func (x *DeviceInfo) GetMemoryBusWidth() uint32 {
+	if x != nil && x.MemoryBusWidth != nil {
+		return *x.MemoryBusWidth
+	}
+	return 0
+}
+
+func (x *DeviceInfo) GetIsIntegrated() bool {
+	if x != nil && x.IsIntegrated != nil {
+		return *x.IsIntegrated
+	}
+	return false
+}
+
+func (x *DeviceInfo) GetIsMultiGpuBoard() bool {
+	if x != nil && x.IsMultiGpuBoard != nil {
+		return *x.IsMultiGpuBoard
+	}
+	return false
 }
 
 type Numerics struct {
@@ -594,7 +709,8 @@ var File_reflop_v1_capabilities_proto protoreflect.FileDescriptor
 
 const file_reflop_v1_capabilities_proto_rawDesc = "" +
 	"\n" +
-	"\x1creflop/v1/capabilities.proto\x12\treflop.v1\x1a\x15reflop/v1/graph.proto\"\x97\x02\n" +
+	"\x1creflop/v1/capabilities.proto\x12\treflop.v1\x1a\x15reflop/v1/graph.proto\"\xfc\n" +
+	"\n" +
 	"\n" +
 	"DeviceInfo\x12)\n" +
 	"\x06device\x18\x01 \x01(\v2\x11.reflop.v1.DeviceR\x06device\x12\x12\n" +
@@ -602,7 +718,38 @@ const file_reflop_v1_capabilities_proto_rawDesc = "" +
 	"\x12total_memory_bytes\x18\x03 \x01(\x04R\x10totalMemoryBytes\x128\n" +
 	"\x18compute_capability_major\x18\x04 \x01(\rR\x16computeCapabilityMajor\x128\n" +
 	"\x18compute_capability_minor\x18\x05 \x01(\rR\x16computeCapabilityMinor\x12(\n" +
-	"\x06dtypes\x18\x06 \x03(\x0e2\x10.reflop.v1.DTypeR\x06dtypes\"\x99\x01\n" +
+	"\x06dtypes\x18\x06 \x03(\x0e2\x10.reflop.v1.DTypeR\x06dtypes\x127\n" +
+	"\x15multi_processor_count\x18\a \x01(\rH\x00R\x13multiProcessorCount\x88\x01\x01\x126\n" +
+	"\x15max_threads_per_block\x18\b \x01(\rH\x01R\x12maxThreadsPerBlock\x88\x01\x01\x12I\n" +
+	"\x1fmax_threads_per_multi_processor\x18\t \x01(\rH\x02R\x1bmaxThreadsPerMultiProcessor\x88\x01\x01\x12 \n" +
+	"\twarp_size\x18\n" +
+	" \x01(\rH\x03R\bwarpSize\x88\x01\x01\x12;\n" +
+	"\x17regs_per_multiprocessor\x18\v \x01(\rH\x04R\x15regsPerMultiprocessor\x88\x01\x01\x12:\n" +
+	"\x17shared_memory_per_block\x18\f \x01(\x04H\x05R\x14sharedMemoryPerBlock\x88\x01\x01\x12E\n" +
+	"\x1dshared_memory_per_block_optin\x18\r \x01(\x04H\x06R\x19sharedMemoryPerBlockOptin\x88\x01\x01\x12L\n" +
+	" shared_memory_per_multiprocessor\x18\x0e \x01(\x04H\aR\x1dsharedMemoryPerMultiprocessor\x88\x01\x01\x12'\n" +
+	"\rl2_cache_size\x18\x0f \x01(\x04H\bR\vl2CacheSize\x88\x01\x01\x12)\n" +
+	"\x0eclock_rate_khz\x18\x10 \x01(\rH\tR\fclockRateKhz\x88\x01\x01\x126\n" +
+	"\x15memory_clock_rate_khz\x18\x11 \x01(\rH\n" +
+	"R\x12memoryClockRateKhz\x88\x01\x01\x12-\n" +
+	"\x10memory_bus_width\x18\x12 \x01(\rH\vR\x0ememoryBusWidth\x88\x01\x01\x12(\n" +
+	"\ris_integrated\x18\x13 \x01(\bH\fR\fisIntegrated\x88\x01\x01\x120\n" +
+	"\x12is_multi_gpu_board\x18\x14 \x01(\bH\rR\x0fisMultiGpuBoard\x88\x01\x01B\x18\n" +
+	"\x16_multi_processor_countB\x18\n" +
+	"\x16_max_threads_per_blockB\"\n" +
+	" _max_threads_per_multi_processorB\f\n" +
+	"\n" +
+	"_warp_sizeB\x1a\n" +
+	"\x18_regs_per_multiprocessorB\x1a\n" +
+	"\x18_shared_memory_per_blockB \n" +
+	"\x1e_shared_memory_per_block_optinB#\n" +
+	"!_shared_memory_per_multiprocessorB\x10\n" +
+	"\x0e_l2_cache_sizeB\x11\n" +
+	"\x0f_clock_rate_khzB\x18\n" +
+	"\x16_memory_clock_rate_khzB\x13\n" +
+	"\x11_memory_bus_widthB\x10\n" +
+	"\x0e_is_integratedB\x15\n" +
+	"\x13_is_multi_gpu_board\"\x99\x01\n" +
 	"\bNumerics\x12\x1f\n" +
 	"\vtf32_matmul\x18\x01 \x01(\bR\n" +
 	"tf32Matmul\x12\x1d\n" +
@@ -695,6 +842,7 @@ func file_reflop_v1_capabilities_proto_init() {
 		return
 	}
 	file_reflop_v1_graph_proto_init()
+	file_reflop_v1_capabilities_proto_msgTypes[0].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

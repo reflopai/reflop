@@ -461,9 +461,10 @@ def _signal_name(n: int) -> str:
 RUN_HELP = """\
 Runs the command on this machine with 'cuda' and 'cuda:0' mapped to the
 reflop device. Other CUDA ordinals are rejected.
-For PyTorch checkpoints use map_location="cpu" before moving the model to
-the reFLOP device. Use pin_memory=False on DataLoaders. For CUDA device
-queries use get_device_name() and get_device_capability().
+torch.load(map_location="cuda") places dense checkpoint tensors on the
+reflop device. DataLoader(pin_memory=True) yields unpinned batches.
+torch.cuda.get_device_properties() reports the Owner GPU's static
+properties, without identifiers.
 Run the model eagerly or use reflop.capture() for repeated steps.
 torch.compile() under the shim requires disable=True.
 

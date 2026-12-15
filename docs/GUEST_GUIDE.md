@@ -875,16 +875,32 @@ The shim handles device name, compute capability on a CUDA Owner,
 logical device. CUDA build information still describes the Guest's PyTorch
 binary. An explicit CPU call uses the Guest's PyTorch implementation.
 
-For a trusted model checkpoint, call
-`torch.load(path, map_location="cpu", weights_only=True)`, pass the state
-dict to the CPU model's `load_state_dict()`, then call `model.cuda()` to
-move the model to reFLOP. An explicit CUDA checkpoint destination raises
-`ReflopError`, including when a dictionary maps a saved location to CUDA.
+`torch.load(path, map_location="cuda")` reads the checkpoint on the Guest
+and uploads its dense tensors to `reflop:0`. This also applies to
+`cuda:0`, a `torch.device`, a dictionary that maps a saved location to
+CUDA, and a checkpoint saved on CUDA loaded without `map_location`.
+Tensors that shared storage in the file still share it, a tensor saved
+twice loads as one object, and parameters stay parameters. reFLOP
+places tensors held in dictionaries, lists and tuples. If a CUDA tensor
+is sparse, quantized or held inside another object, or a conjugate view
+shares storage with other tensors, `torch.load` raises `ReflopError`
+before it uploads anything. Load such a checkpoint with
+`map_location="cpu"` and move the model with `model.cuda()`. A destination
+of `cuda:1` raises `ReflopError`.
 
-Use `DataLoader(..., pin_memory=False)`. A loader with `pin_memory=True`
-raises `ReflopError` when iteration starts. For CUDA device queries, use
-`torch.cuda.get_device_name()` and `torch.cuda.get_device_capability()`.
-`torch.cuda.get_device_properties()` requires a native CUDA device.
+`DataLoader(..., pin_memory=True)` yields the same batches from pageable
+Guest memory, and custom `pin_memory()` methods on batches still run. The
+batches report `is_pinned()` as false, because page-locked memory needs a
+local CUDA driver. An explicit `tensor.pin_memory()` outside a loader
+raises `ReflopError`.
+
+`torch.cuda.get_device_properties()` returns a read-only object with the
+Owner GPU's name, compute capability, total memory, SM count, warp size,
+cache and shared-memory sizes, clock rates and bus width. reFLOP does not
+share the GPU's UUID or PCI ids: reading them raises `ReflopError`, which is
+also an `AttributeError`, so `hasattr()` and `getattr()` defaults work. An
+older Owner reports only the name, capability and memory. On a CPU Owner the
+call raises `ReflopError`.
 
 Unsupported calls such as CUDA allocator statistics, CUDA streams and events,
 CUDA graphs, CUDA RNG state and NCCL setup raise `ReflopError`. Use
