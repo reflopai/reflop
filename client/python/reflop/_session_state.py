@@ -16,6 +16,8 @@ cache only releases blocks that nothing uses.
 
 from __future__ import annotations
 
+import operator
+
 import torch
 
 from ._pb import compute_pb2 as cpb
@@ -104,9 +106,12 @@ def set_offset(sess, api: str, offset: int) -> None:
     other thread's state change falls between the read and the write."""
     if sess.gdevice.kind != gpb.DEVICE_CUDA:
         raise RuntimeError("CPU Generator does not use offset")
+    offset = operator.index(offset)
+    if not 0 <= offset < 1 << 64:
+        raise TypeError(f"a Philox offset is an unsigned 64-bit integer, got {offset}")
     if offset % 4:
         raise RuntimeError("offset must be a multiple of 4")
     with sess.lock:
         state = _cuda_state(sess, api)
-        raw = bytes(state[:8].tolist()) + int(offset).to_bytes(8, "little", signed=True)
+        raw = bytes(state[:8].tolist()) + offset.to_bytes(8, "little")
         set_rng_state(sess, api, torch.frombuffer(bytearray(raw), dtype=torch.uint8))

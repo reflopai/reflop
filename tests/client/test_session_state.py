@@ -66,6 +66,12 @@ def test_cuda_rng_state_matches_native_and_its_offset(dev, devname, sess):
     assert state.get_offset(sess, API) == 4096
     with pytest.raises(RuntimeError, match="multiple of 4"):
         state.set_offset(sess, API, 5)
+    for offset in (1 << 63, (1 << 64) - 4):
+        state.set_offset(sess, API, offset)
+        assert state.get_offset(sess, API) == offset
+    for bad in (-4, 1 << 64):
+        with pytest.raises(TypeError, match="unsigned 64-bit"):
+            state.set_offset(sess, API, bad)
 
 
 def test_resets_and_cache_act_on_the_session_allocator(dev, devname, sess):
