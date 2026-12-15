@@ -888,7 +888,8 @@ CUDA build queries describe the Owner's worker, which runs the CUDA work:
 `torch.cuda.nccl.version()` and `torch.backends.cudnn.is_acceptable()`. On
 a CPU Owner they report no cuDNN, no CUDA targets and no NCCL. An Owner
 older than reFLOP 0.8.6 does not report its build, and the calls keep
-PyTorch's answer for the Guest's own binary.
+PyTorch's answer for the Guest's own binary. `torch.version.cuda` always
+describes the Guest's PyTorch build.
 
 The legacy types `torch.cuda.FloatTensor`, `torch.cuda.LongTensor` and the
 others construct tensors on the logical device, match reFLOP tensors of
@@ -955,7 +956,8 @@ restoring it replays the same draws, as on a GPU: a CUDA Owner's state is
 PyTorch's 16-byte CUDA state, a CPU Owner's is its CPU generator's. Each call
 waits for the Owner, a round trip like `.item()`: read the state when you
 save a checkpoint, not every step. `torch.cuda.initial_seed()` follows a
-state you set.
+state you set. An Owner older than reFLOP 0.8.6 cannot read or set the state,
+and these calls raise `ReflopError`.
 
 `torch.cuda.reset_peak_memory_stats()` and the other allocator resets,
 `torch.cuda.empty_cache()` and `torch.cuda.get_allocator_backend()` act on
@@ -964,7 +966,9 @@ statistics (`memory_allocated()`, `max_memory_allocated()`,
 `memory_stats()`, `memory_summary()` and the rest) raise `ReflopError`: an
 exact value would make each call a round trip, which slows a loop that
 logs memory every step about tenfold at 20 ms. `reflop.usage()` gives the
-peak memory recorded for your identity.
+peak memory recorded for your identity. On an Owner older than reFLOP
+0.8.6, the resets and `empty_cache()` do nothing and
+`get_allocator_backend()` raises `ReflopError`.
 
 Unsupported calls such as CUDA allocator statistics, CUDA streams and events,
 CUDA graphs and NCCL setup raise `ReflopError`. Use

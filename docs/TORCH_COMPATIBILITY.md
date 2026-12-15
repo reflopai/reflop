@@ -19,7 +19,8 @@ The error names the API and gives a workaround where one exists. Proposals
 in these lists would require additional work.
 
 Unrelated CPU calls retain PyTorch's behavior. CUDA build queries describe
-the Owner's worker, which runs the CUDA work.
+the Owner's worker, which runs the CUDA work; `torch.version.cuda` still
+describes the Guest's PyTorch build.
 CUDA capture and tuning feature probes report false for the logical device.
 Calls made directly through C++ extensions, private `torch._C` bindings
 and native constructors that the shim cannot intercept can still report
