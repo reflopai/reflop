@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.7 (2026-12-15)
 
 - A process forked while a reFLOP session is open no longer uses the
   parent's session. Before, the child could break the parent's connection,
