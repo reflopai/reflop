@@ -173,6 +173,12 @@ class Batch:
         return self
 
 if __name__ == "__main__":
+    # CPU-only PyTorch builds lack this binding; placement must not need it.
+    # Start the local worker first: it binds the name when it loads.
+    torch.ones(1).cuda()
+    if hasattr(torch._C, "_storage_Use_Count"):
+        del torch._C._storage_Use_Count
+
     # Shared storage stays shared: an in-place write through one tensor shows in
     # its views, and one tensor saved twice loads as one object.
     base = torch.arange(12.0)
@@ -230,6 +236,13 @@ if __name__ == "__main__":
     z = torch.tensor([1 + 2j, 3 - 1j])
     assert torch.load(saved({"c": z.conj()}), map_location="cuda", weights_only=True)["c"].cpu().tolist() == [1 - 2j, 3 + 1j]
     rejects(lambda: torch.load(saved({"z": z, "c": z.conj()}), map_location="cuda", weights_only=True), "conjugate")
+
+    # torch.load hands TorchScript archives to torch.jit.load with the
+    # caller's map_location.
+    script = io.BytesIO()
+    torch.jit.save(torch.jit.script(torch.nn.Linear(2, 1)), script)
+    script.seek(0)
+    assert isinstance(torch.load(script, map_location="cpu", weights_only=False), torch.jit.ScriptModule)
 
     # What cannot be placed with its sharing intact raises before any upload.
     sparse = saved({"s": torch.ones(2).to_sparse()})

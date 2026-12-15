@@ -882,8 +882,9 @@ CUDA, and a checkpoint saved on CUDA loaded without `map_location`.
 Tensors that shared storage in the file still share it, a tensor saved
 twice loads as one object, and parameters stay parameters. reFLOP
 places tensors held in dictionaries, lists and tuples. If a CUDA tensor
-is sparse, quantized or held inside another object, `torch.load` raises
-`ReflopError` before it uploads anything. Load such a checkpoint with
+is sparse, quantized or held inside another object, or a conjugate view
+shares storage with other tensors, `torch.load` raises `ReflopError`
+before it uploads anything. Load such a checkpoint with
 `map_location="cpu"` and move the model with `model.cuda()`. A destination
 of `cuda:1` raises `ReflopError`.
 

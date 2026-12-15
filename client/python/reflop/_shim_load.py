@@ -14,12 +14,13 @@ loader yields the same data in pageable memory and custom pin hooks still run.
 
 from __future__ import annotations
 
-import gc
 import threading
+from collections import Counter
 from collections.abc import Callable
 from functools import wraps
 
 import torch
+from torch.overrides import TorchFunctionMode
 from torch.serialization import default_restore_location
 
 from .errors import ReflopError
@@ -29,6 +30,25 @@ _UNPLACEABLE = (
     'torch.load cannot place every CUDA tensor of this checkpoint on reFLOP: {why}. '
     'Load it with map_location="cpu" and move the tensors to the reFLOP device.'
 )
+
+
+# PyTorch rebuilds every serialized tensor from one of these factories, then
+# sets its storage.
+_REBUILD_FACTORIES = (torch.empty, torch._empty_affine_quantized, torch._empty_per_channel_affine_quantized)
+
+
+class _Rebuilds(TorchFunctionMode):
+    """Records the tensors torch.load rebuilds, on this thread only."""
+
+    def __init__(self):
+        super().__init__()
+        self.tensors: list[torch.Tensor] = []
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        out = func(*args, **(kwargs or {}))
+        if func in _REBUILD_FACTORIES:
+            self.tensors.append(out)
+        return out
 
 
 def _destination(map_location, location: str):
@@ -44,6 +64,7 @@ class _Placement:
     def __init__(self, ordinal: Callable, target: Callable, is_cuda: Callable):
         self.ordinal, self.target, self.is_cuda = ordinal, target, is_cuda
         self.storages: dict[int, torch.UntypedStorage] = {}
+        self.rebuilds = _Rebuilds()
 
     def restore(self, map_location):
         def restore_location(storage, location):
@@ -55,6 +76,9 @@ class _Placement:
                 return storage
             return default_restore_location(storage, str(dest) if isinstance(dest, torch.device) else dest)
 
+        # torch.load hands map_location to torch.jit.load for TorchScript
+        # archives; install() gives it back the caller's value.
+        restore_location._reflop_map_location = map_location
         return restore_location
 
     def place(self, obj):
@@ -63,10 +87,8 @@ class _Placement:
         groups: dict[int, list[torch.Tensor]] = {}
         self._collect(obj, groups, set())
         if self._unreached(groups):
-            gc.collect()  # garbage from unpickling can still hold a tensor
-            if self._unreached(groups):
-                raise ReflopError(_UNPLACEABLE.format(
-                    why="some are sparse, quantized or held inside objects other than dicts, lists and tuples"))
+            raise ReflopError(_UNPLACEABLE.format(
+                why="some are sparse, quantized or held inside objects other than dicts, lists and tuples"))
         for tensors in groups.values():
             if len({t.dtype for t in tensors}) > 1:
                 raise ReflopError(_UNPLACEABLE.format(why="tensors of different dtypes share one storage"))
@@ -90,11 +112,16 @@ class _Placement:
     def _unreached(self, groups) -> bool:
         """Whether a CUDA-bound storage has a tensor that place() cannot replace.
 
-        Each storage is referenced once by self.storages and once by every
-        tensor on it; a tensor _collect did not reach would stay on the CPU.
+        Every tensor the load rebuilt on such a storage must be one that
+        _collect reached; any other would stay on the CPU.
         """
-        return any(torch._C._storage_Use_Count(key) != 1 + len(groups.get(key, ()))
-                   for key in self.storages)
+        rebuilt: Counter[int] = Counter()
+        for t in {id(t): t for t in self.rebuilds.tensors}.values():
+            try:
+                rebuilt[t.untyped_storage()._cdata] += 1
+            except (RuntimeError, NotImplementedError):
+                continue  # no plain storage; its storage has no collected tensor
+        return any(key not in groups or rebuilt[key] != len(groups[key]) for key in self.storages)
 
     @staticmethod
     def _like(t: torch.Tensor, remote: torch.Tensor) -> torch.Tensor:
@@ -157,9 +184,21 @@ def install(ordinal: Callable, target: Callable, is_cuda: Callable) -> None:
         if not isinstance(map_location, dict) and is_cuda(map_location):
             ordinal(map_location)  # reject cuda:1 before reading the file
         placement = _Placement(ordinal, target, is_cuda)
-        return placement.place(load(f, placement.restore(map_location), *args, **kwargs))
+        with placement.rebuilds:
+            loaded = load(f, placement.restore(map_location), *args, **kwargs)
+        return placement.place(loaded)
 
     torch.load = torch.serialization.load = load_checkpoint
+
+    jit_load = torch.jit.load
+
+    @wraps(jit_load)
+    def load_script(f, map_location=None, *args, **kwargs):
+        if hasattr(map_location, "_reflop_map_location"):
+            map_location = map_location._reflop_map_location
+        return jit_load(f, map_location, *args, **kwargs)
+
+    torch.jit.load = load_script
 
     pin_batch = pin_module.pin_memory
 

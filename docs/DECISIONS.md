@@ -7669,9 +7669,14 @@ CUDA (a CUDA string, `torch.device`, dictionary remap, or a CUDA tag with no
 `map_location`) on the Guest CPU while it deserializes. After the load the
 shim walks dictionaries, lists and tuples. It uploads each such storage
 once and rebuilds its tensors as views of the uploaded base, so shared
-storage, views, tied weights and `nn.Parameter` survive. If a marked
-storage has no tensor the shim can reach (sparse, quantized or inside
-another object), it raises `ReflopError` before uploading anything.
+storage, views, tied weights and `nn.Parameter` survive. While the load
+runs, a thread-local function mode records the tensors PyTorch rebuilds.
+If a marked storage has a rebuilt tensor the walk did not reach (sparse,
+quantized or inside another object), or a conjugate or negative-bit view
+shares it with other tensors, the load raises `ReflopError` before
+uploading anything. The check uses no CUDA-only PyTorch binding.
+TorchScript archives reach `torch.jit.load` with the caller's
+`map_location`.
 Ordinals other than `cuda:0` raise as before. A callable `map_location` is
 left to PyTorch.
 
