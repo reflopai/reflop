@@ -111,3 +111,5 @@ def test_accelerator_rng_state_for_the_reflop_device(dev, sess):
     assert torch.equal(s, state.get_rng_state(sess, API))
     with pytest.raises(ReflopError, match="not open"):
         torch.accelerator.random.get_rng_state(120)
+    with pytest.raises(ValueError, match="doesn't match the current accelerator"):
+        torch.accelerator.random.get_rng_state(torch.device("cpu"))  # PyTorch's own answer

@@ -110,8 +110,9 @@ def _install_rng_state() -> None:
         return  # earlier PyTorch
 
     def get_rng_state(device=None, /):
-        if not _reflop_is_current():
-            return orig(device)
+        named = torch.device(device) if isinstance(device, (str, torch.device)) else None
+        if not _reflop_is_current() or (named is not None and named.type != BACKEND):
+            return orig(device)  # another device: PyTorch answers
         from torch.accelerator._utils import _get_device_index
 
         from . import _session_state as state
