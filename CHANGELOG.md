@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- A process forked while a reFLOP session is open no longer uses the
+  parent's session. Before, the child could break the parent's connection,
+  free the parent's tensors or close its session at exit. Now the child
+  gets `ReflopError` when it uses the parent's session or its tensors, and
+  `reflop.device()` in the child opens a session of its own. Fork-start
+  `DataLoader` workers that do CPU work are not affected (GH#325, ADR-159).
+
 ## 0.8.6 (2026-12-15)
 
 - `reflop run` raises `ReflopError` before unsupported CUDA runtime calls

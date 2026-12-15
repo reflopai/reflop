@@ -305,6 +305,16 @@ for 30 seconds while it is sending: a process stopped (Ctrl-Z, a debugger)
 in the middle of a large download loses that request, as on a network loss. A kept session whose client is gone gives up its GPU
 memory as soon as a new session needs it.
 
+A process forked while a session is open (`os.fork()`, or `multiprocessing`
+and `DataLoader` workers with the `fork` start method, the Linux default)
+does not share the parent's session. In the child, the parent's session and
+its tensors raise `ReflopError`, and `reflop.device()` opens a new session
+of the child's own, with its own worker on the server. The parent's session
+is not affected by anything the child does. `DataLoader` workers that only
+load and prepare CPU data need nothing; send the batches to the device in
+the main process. To use reFLOP in worker processes, start them with the
+`spawn` method, as you would with CUDA.
+
 ## Your usage
 
 `reflop usage` shows the compute you have used on a server: device time (how
@@ -909,7 +919,8 @@ a local CUDA runtime; there the message names the code but not CUDA's
 description of it. A process forked while a reFLOP session is open must not
 use the parent's connection: as for a CUDA context inherited through fork,
 CUDA calls in the child raise "Cannot re-initialize CUDA in forked
-subprocess". Use the `spawn` start method, as with CUDA.
+subprocess", and the parent's tensors raise `ReflopError` (see
+[Sessions](#sessions)). Use the `spawn` start method, as with CUDA.
 
 `torch.cuda.set_sync_debug_mode("warn")` or `("error")` reports each
 operation that waits for the server where native PyTorch reports a GPU

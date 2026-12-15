@@ -14,16 +14,38 @@ import itertools
 import os
 import sys
 import threading
+import weakref
 from concurrent.futures import Future
 from typing import TYPE_CHECKING
 
 from . import _syncs
 from ._pb import compute_pb2 as cpb
 from ._pb import data_pb2 as dpb
-from .errors import OutOfMemoryError, ReflopError, ReflopRemoteError, SessionLostError, sanitize
+from .errors import ForkedSessionError, OutOfMemoryError, ReflopError, ReflopRemoteError, SessionLostError, sanitize
 
 if TYPE_CHECKING:
     import torch
+
+# Every connection this process opened, for the fork hook below.
+_live: weakref.WeakSet = weakref.WeakSet()
+
+
+def _refuse_after_fork(*_args, **_kwargs):
+    raise ForkedSessionError()
+
+
+def _after_fork_in_child() -> None:
+    """In a forked child, the parent's connections are copies of objects
+    whose socket (or ssh pipes) the parent still uses (GH#325). Requests on
+    them raise and closing them does nothing, so the child never writes to
+    the parent's stream, never ends its session and never kills its ssh.
+    Set on each object, so the parent pays nothing for the check."""
+    for c in list(_live):
+        c.forked_in_child()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
 def _err(e: cpb.Error) -> ReflopRemoteError:
@@ -219,6 +241,16 @@ class Connection:
         # Called before a request that must not run behind an unconfirmed
         # guarded execute (Session.confirm_guards, ADR-124).
         self.guard_hook = None
+        _live.add(self)
+
+    def forked_in_child(self) -> None:
+        """This process is a child forked from the one that opened this
+        connection (see _after_fork_in_child)."""
+        for name in ("request", "upload", "pack_chunk", "_send", "_send_upload", "_send_pack_chunk",
+                     "_ensure_open"):
+            setattr(self, name, _refuse_after_fork)
+        self.close = lambda keep_checkpoint=False: None
+        self.closed = True
 
     @staticmethod
     def _print_event(ev: cpb.Event) -> None:

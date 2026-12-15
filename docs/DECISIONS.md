@@ -7875,3 +7875,63 @@ does. A Guest can empty its worker's cache, which only slows that worker's
 next allocations. Allocator statistics stay unsupported, and the
 compatibility reference says why. Older Owners: the RNG calls raise, and
 resets and `empty_cache()` do nothing.
+
+## ADR-159: A forked child cannot use the sessions its parent opened
+
+**Context.** GH#325. The client had no fork handling outside the CUDA shim
+(ADR-157). A process forked while a session was open got copies of the
+parent's sessions, and of their connections, which still used the parent's
+socket or ssh pipes. In the child, `reflop.device()` returned the parent's
+session. An op on a tensor made before the fork wrote to the parent's TLS
+stream. The parent then lost its connection ("bad record mac"), and the
+child waited for a reply that the parent's reader thread received. Tensors
+the child dropped queued frees of the parent's handles. A child that ended
+through the interpreter (an `os.fork()` child that returns, not a
+`multiprocessing` worker, which ends with `os._exit`) ran the exit hook,
+which closed every session, the parent's included. With the in-process
+worker, closing also deleted the parent's snapshot and checkpoint
+directory.
+
+**Decision.** `os.register_at_fork` hooks, installed when the client loads,
+act in the child only:
+
+- The session module takes the inherited sessions out of the registry.
+  `reflop.device()` then opens a session of the child's own, and the exit
+  hook closes only those. Each inherited session's lock is replaced by one
+  that raises `ForkedSessionError` (a `ReflopError`) when taken. Every op,
+  flush, upload and fetch takes it, so the child's first use of the session
+  or its tensors raises. Dropping a tensor queues no free.
+  `reflop.fetch_async` results that had not arrived at the fork raise
+  instead of waiting. The registry's own lock is replaced in the child, in
+  case another thread held it at the fork.
+- The connection module marks every connection the parent opened: requests
+  raise `ForkedSessionError`, it never reconnects, and `close()` does
+  nothing, so the child neither ends the parent's session nor shuts its
+  socket down nor kills its ssh. The child's copies of the socket or pipe
+  descriptors are pointed at `/dev/null` with `dup2`. A buffered write
+  flushed at the child's exit cannot reach the parent's stream, and the
+  parent's descriptors stay open.
+- `session.in_bad_fork()` stays true in the child and in its own children,
+  as PyTorch's flag for a CUDA context does. The shim's
+  `torch.cuda._is_in_bad_fork()` and its forked-subprocess errors now read
+  it, so `reflop run` behaves as before (ADR-157).
+
+The child-side checks are attributes set on the inherited objects, so the
+parent runs the same code as before the fix.
+
+**Alternatives.** Comparing `os.getpid()` with the opening process on every
+request and op: one more call on the hot path of every program to catch a
+case that the fork hook already sees. Reconnecting the child to the same
+server session: two processes would then share one worker and its handles.
+Refusing `reflop.device()` in a forked child, as CUDA does: a child that
+wants its own session would have to use `spawn` even though nothing it
+needs is shared. Under `reflop run` the child still gets CUDA's error,
+because the program asked for CUDA semantics.
+
+**Consequences.** A fork-start `DataLoader` whose workers do CPU work keeps
+working, and the parent's session and tensors are intact whatever the child
+does. A child that touches the parent's session or tensors gets an error
+naming `reflop.device()` and the `spawn` start method. Each fork also costs
+one walk over the open sessions and connections. Workers forked from
+`multiprocessing` with a session open can open their own sessions, one
+worker on the Owner each, as `spawn` workers already could.
