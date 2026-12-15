@@ -184,7 +184,7 @@ def _install_sync_debug() -> None:
 
 
 _NO_CUDA_BUILD = kpb.CudaBuild()
-_ARCH_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_ ")
+_ARCH_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_ :+-")  # sm_90a, gfx90a:sramecc+:xnack-
 
 
 def _install_build_probes(target_session, device_info) -> None:

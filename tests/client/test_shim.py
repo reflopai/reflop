@@ -1036,6 +1036,8 @@ assert not torch.backends.cudnn.is_acceptable(x)
 torch.backends.cudnn.enabled = True
 info.cuda_build.nccl_version_suffix = "rc1"
 assert torch.cuda.nccl.version() == (2, 30, 7, "rc1")
+info.cuda_build.arch_flags = "gfx90a:sramecc+:xnack- gfx942"
+assert torch.cuda.get_arch_list() == ["gfx90a:sramecc+:xnack-", "gfx942"]
 info.cuda_build.arch_flags = "sm_80; rm -rf"
 try:
     torch.cuda.get_arch_list()
