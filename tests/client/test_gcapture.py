@@ -278,3 +278,40 @@ def test_a_stream_mark_waits_for_the_calls_a_failed_guard_reran(dev, sess):
     assert step.guard_failures == 1 and not mark.guards and not mark.queued
     assert all(f.done() for f in mark.futs) and not sess.dirty
     assert sess.reached(mark)
+
+
+def test_session_runtime_requests_confirm_guards_before_the_lock(dev, sess):
+    """A timing event or RNG state request behind a failed guard: the guarded
+    call runs again, and its backward takes the session lock on PyTorch's
+    autograd thread, so the request must confirm the guards before it takes
+    the lock (as flush does). It deadlocked before (ADR-160)."""
+    import threading
+
+    import reflop
+    from reflop import _session_state as state
+
+    m, opt = _model(dev)
+
+    @reflop.gcapture
+    def step(x, mask):
+        opt.zero_grad(set_to_none=True)
+        y = m(x) if bool(mask.all()) else m(x * mask) * 0.5
+        loss = (y**2).mean()
+        loss.backward()
+        opt.step()
+        return loss.detach()
+
+    masks, xs = _masks(6, {0, 5}), _xs(6)
+    holder = torch.ones(1)  # stands for the torch.cuda.Event that owns the id
+    for request in (lambda: state.record_event(sess, state.new_event(sess, holder)),
+                    lambda: state.get_rng_state(sess, "test")):
+        for x, k in zip(xs[:5], masks[:5]):
+            step(x.to(dev), k.to(dev))
+        sess.confirm_guards()
+        step(xs[5].to(dev), masks[5].to(dev))  # its guard fails on the worker
+        assert sess.guarded
+        t = threading.Thread(target=request, daemon=True)
+        t.start()
+        t.join(60)
+        assert not t.is_alive(), "the request deadlocked with the rerun's backward"
+        assert not sess.guarded

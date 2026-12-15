@@ -79,10 +79,18 @@ def empty_cache(sess) -> None:
         _request(sess, S.OP_EMPTY_CACHE, flush=False, wait=False)
 
 
+def _confirm_guards(sess) -> None:
+    """Before taking the session lock for a request that flushes: a failed
+    reflop.gcapture guard runs its call again, whose backward takes the lock
+    on PyTorch's autograd thread (see Session.flush)."""
+    sess.confirm_guards()
+
+
 def get_rng_state(sess, api: str) -> torch.Tensor:
     """The state of the generator the session's device uses, as PyTorch's
     get_state returns it: a CPU uint8 tensor."""
     check(sess, api)
+    _confirm_guards(sess)
     with sess.lock:  # the seed recorded is the one of this state
         r = _request(sess, S.OP_GET_RNG_STATE)
         if not 0 < len(r.rng_state) <= RNG_STATE_MAX:
@@ -98,6 +106,7 @@ def set_rng_state(sess, api: str, state) -> None:
         raise RuntimeError("RNG state is wrong size")
     check(sess, api)
     raw = bytes(state.detach().cpu().contiguous().reshape(-1).tolist())
+    _confirm_guards(sess)
     with sess.lock:
         sess.conn.effective_seed = _request(sess, S.OP_SET_RNG_STATE, rng_state=raw).initial_seed
 
@@ -126,6 +135,7 @@ def set_offset(sess, api: str, offset: int) -> None:
         raise TypeError(f"a Philox offset is an unsigned 64-bit integer, got {offset}")
     if offset % 4:
         raise RuntimeError("offset must be a multiple of 4")
+    _confirm_guards(sess)
     with sess.lock:
         state = _cuda_state(sess, api)
         raw = bytes(state[:8].tolist()) + offset.to_bytes(8, "little")
@@ -178,8 +188,12 @@ def new_event(sess, event) -> int:
 
 def record_event(sess, wid: int) -> None:
     """Record timing event `wid` after the ops queued so far."""
+    _confirm_guards(sess)
     with sess.lock:
-        _request(sess, S.OP_RECORD_EVENT, event=wid, free_events=_events(sess).take_frees(), wait=False)
+        sess.flush()
+        # Taken after the flush: a flush that raises an earlier error leaves them queued.
+        _request(sess, S.OP_RECORD_EVENT, event=wid, free_events=_events(sess).take_frees(), flush=False,
+                 wait=False)
 
 
 def elapsed(sess, start: int, end: int) -> float:

@@ -1267,6 +1267,37 @@ gc.collect()
 start.record()
 assert table.sent_frees == before + 3 and not table.freed
 
+# A flush that raises an earlier error before a timing record keeps the
+# dropped events' ids for the next request.
+dropped = torch.cuda.Event(enable_timing=True)
+dropped.record()
+del dropped
+gc.collect()
+assert len(table.freed) == 1
+sess.async_error = RuntimeError("an earlier request failed")
+raises(start.record, RuntimeError, "earlier request")
+assert len(table.freed) == 1
+start.record()
+assert not table.freed
+
+# A guarded replay whose guards have not answered does not hold up an
+# event recorded before it, and query() never waits for one.
+import concurrent.futures, types
+done_mark = torch.cuda.Event()
+done_mark.record()
+assert done_mark.query()
+q2 = x * 2  # ops wait for guards in flight: queue this one before the stand-in below
+queued_mark = torch.cuda.Event()
+queued_mark.record()
+pending = concurrent.futures.Future()
+sess.guarded.append(types.SimpleNamespace(fut=types.SimpleNamespace(reflop_guards=pending)))
+assert done_mark.query()
+done_mark.synchronize()
+assert not queued_mark.query()  # sending its work would wait for the guard
+sess.guarded.clear()
+queued_mark.synchronize()
+assert queued_mark.query()
+
 # A session holds a bounded number of timing events.
 _session_state.EVENTS_MAX = table.next - 1 - table.sent_frees
 raises(lambda: torch.cuda.Event(enable_timing=True).record(), reflop.ReflopError, "at most")

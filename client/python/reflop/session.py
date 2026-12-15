@@ -755,7 +755,10 @@ class Session:
         to that point (torch.cuda.Event.synchronize, ADR-160)."""
         first = None
         try:
-            self.confirm_guards()  # not under the lock (see flush)
+            # A mark with no guarded replays and no queued work needs no
+            # guard: do not wait for replays sent after it.
+            if until is None or until.queued or until.guards:
+                self.confirm_guards()  # not under the lock (see flush)
         except Exception as e:  # noqa: BLE001 - raised after the wait, as below
             first = e
         with self.lock:
@@ -822,9 +825,12 @@ class Session:
         """Whether the Owner has answered every request up to `mark`, without
         waiting (torch.cuda.Event.query). Work still queued at the mark is
         sent, so a program that polls sees it finish."""
-        if any(not e.fut.reflop_guards.done() for e in mark.guards):
-            return False  # a guarded replay before the mark has not passed its guards yet
-        self.confirm_guards()
+        if mark.queued or mark.guards:
+            # Sending the queued work, or settling the replays before the
+            # mark, confirms every guard in flight: wait for none of them.
+            if any(not e.fut.reflop_guards.done() for e in list(self.guarded)):
+                return False
+            self.confirm_guards()
         with self.lock:
             done = all(f.done() for f in self._sent_up_to(mark))
             self.raise_async()
