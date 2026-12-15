@@ -19,6 +19,23 @@ message DeviceInfo {
   uint32 compute_capability_major = 4;   // CUDA only
   uint32 compute_capability_minor = 5;
   repeated DType dtypes = 6;             // dtypes usable on this device
+  // Static CUDA hardware properties for torch.cuda.get_device_properties
+  // under reflop run (ADR-156). Unset on CPU devices and older workers. No
+  // identifiers (UUID, PCI ids) and no live telemetry.
+  optional uint32 multi_processor_count = 7;
+  optional uint32 max_threads_per_block = 8;
+  optional uint32 max_threads_per_multi_processor = 9;
+  optional uint32 warp_size = 10;
+  optional uint32 regs_per_multiprocessor = 11;
+  optional uint64 shared_memory_per_block = 12;
+  optional uint64 shared_memory_per_block_optin = 13;
+  optional uint64 shared_memory_per_multiprocessor = 14;
+  optional uint64 l2_cache_size = 15;
+  optional uint32 clock_rate_khz = 16;
+  optional uint32 memory_clock_rate_khz = 17;
+  optional uint32 memory_bus_width = 18;
+  optional bool is_integrated = 19;
+  optional bool is_multi_gpu_board = 20;
 }
 
 message Numerics {

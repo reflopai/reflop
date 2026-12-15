@@ -9,6 +9,15 @@
   reFLOP tensors also reject local pointers and DLPack sharing (GH#319,
   ADR-155).
 
+- `reflop run` supports the CUDA setup calls it used to reject.
+  `torch.load(map_location="cuda")` places a checkpoint's dense tensors on
+  reFLOP and keeps shared storage, views, tied weights and parameters.
+  `DataLoader(pin_memory=True)` yields unpinned batches.
+  `torch.cuda.get_device_properties()` reports the Owner GPU's static
+  hardware properties, such as the SM count and cache sizes, but not its
+  UUID or PCI ids. Owners need the new reflopd to report the extra
+  properties (GH#316, ADR-156).
+
 ## 0.8.5 (2026-12-15)
 
 - `reflop run` accepts CUDA device queries and guards, the CUDA default

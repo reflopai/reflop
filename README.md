@@ -182,9 +182,8 @@ python reflop_train.py                   # code that imports reflop
 reflop run python train.py               # a single-device CUDA script
 ```
 
-Under `reflop run`, load checkpoints with `map_location="cpu"` before moving
-the model to the reFLOP device, and use `pin_memory=False` on DataLoaders.
-Run the model eagerly or use `reflop.capture` for repeated steps.
+Under `reflop run`, `torch.load(map_location="cuda")` places checkpoints on the
+reFLOP device and pinned DataLoaders work. Run the model eagerly or use `reflop.capture` for repeated steps.
 See the [PyTorch compatibility limits](docs/TORCH_COMPATIBILITY.md) for
 compilation, device queries and other CUDA APIs.
 

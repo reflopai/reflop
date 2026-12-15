@@ -127,12 +127,16 @@ def _run_script(tmp_path, script):
     return p
 
 
-def test_run_reports_unsupported_cuda_setup(tmp_path):
+def test_run_places_cuda_checkpoints_pins_loaders_and_reports_device_properties(tmp_path):
+    """GH#316: torch.load(map_location="cuda"), DataLoader(pin_memory=True)
+    and torch.cuda.get_device_properties() work under reflop run (ADR-156)."""
     _run_script(tmp_path, """
-import io
+import collections, io
 
 import torch
-from reflop import ReflopError
+from reflop import ReflopError, session
+from reflop._pb import graph_pb2 as gpb
+from reflop.shim import MissingDevicePropertyError
 from torch.utils.data import DataLoader
 
 def rejects(call, *parts):
@@ -144,39 +148,105 @@ def rejects(call, *parts):
     else:
         raise AssertionError("expected ReflopError")
 
-checkpoint = io.BytesIO()
-torch.save({"weight": torch.tensor([1, 2])}, checkpoint)
+def saved(obj, tag=None):
+    f = io.BytesIO()
+    location_tag = torch.serialization.location_tag
+    if tag:
+        torch.serialization.location_tag = lambda storage: tag
+    try:
+        torch.save(obj, f)
+    finally:
+        torch.serialization.location_tag = location_tag
+    f.seek(0)
+    return f
+
+# Shared storage stays shared: an in-place write through one tensor shows in
+# its views, and one tensor saved twice loads as one object.
+base = torch.arange(12.0)
+weight = torch.nn.Parameter(torch.ones(2, 3))
+model = torch.nn.Linear(3, 2)
+state = model.state_dict()
+checkpoint = {"state": state, "a": base, "b": base, "view": base[2:8].view(2, 3), "pair": (base[:2], 5),
+              "w": weight, "tied": weight}
 for load in (torch.load, torch.serialization.load):
-    for device in ("cuda", "cuda:0", torch.device("cuda:0")):
-        checkpoint.seek(0)
-        rejects(lambda: load(checkpoint, device, weights_only=True), "torch.load", 'map_location="cpu"')
-        assert checkpoint.tell() == 0
-    rejects(lambda: load(checkpoint, map_location="cuda:1"), "only cuda:0")
-    checkpoint.seek(0)
-    rejects(lambda: load(checkpoint, map_location={"cpu": "cuda:0"}, weights_only=True),
-            "torch.load", 'map_location="cpu"')
-    checkpoint.seek(0)
-    rejects(lambda: load(checkpoint, map_location={"cpu": "cuda:1"}, weights_only=True), "only cuda:0")
-    for location in (None, "cpu", {"cpu": "cpu"}, {"cuda:0": "cuda:1"}, lambda storage, _: storage):
-        checkpoint.seek(0)
-        weights = load(checkpoint, map_location=location, weights_only=True)
-        assert weights["weight"].device.type == "cpu"
-        assert weights["weight"].tolist() == [1, 2]
+    for location in ("cuda", "cuda:0", torch.device("cuda:0"), {"cpu": "cuda"}, {"cpu": "cuda:0"}):
+        r = load(saved(checkpoint), map_location=location, weights_only=True)
+        assert type(r["state"]) is collections.OrderedDict and hasattr(r["state"], "_metadata")
+        assert r["state"]["weight"].device == torch.device("reflop:0")
+        assert torch.equal(r["state"]["weight"].cpu(), state["weight"])
+        assert r["a"] is r["b"] and r["w"] is r["tied"]
+        assert isinstance(r["w"], torch.nn.Parameter) and r["w"].requires_grad
+        assert r["view"].stride() == (3, 1) and r["pair"][1] == 5
+        r["a"].add_(1)
+        assert r["view"].cpu().tolist() == [[3.0, 4.0, 5.0], [6.0, 7.0, 8.0]]
+        assert r["pair"][0].cpu().tolist() == [1.0, 2.0]
+remote = torch.nn.Linear(3, 2).cuda()
+remote.load_state_dict(torch.load(saved(state), map_location="cuda", weights_only=True))
+assert torch.equal(remote.weight.cpu(), state["weight"])
+
+# A checkpoint saved on CUDA loads to reFLOP by default, as natively.
+cuda_saved = saved({"w": torch.ones(2)}, tag="cuda:0")
+assert torch.load(cuda_saved, weights_only=True)["w"].device == torch.device("reflop:0")
+cuda_saved.seek(0)
+assert torch.load(cuda_saved, map_location={"cuda:0": "cpu"}, weights_only=True)["w"].device.type == "cpu"
+cuda_saved.seek(0)
+rejects(lambda: torch.load(cuda_saved, map_location={"cuda:0": "cuda:1"}, weights_only=True), "only cuda:0")
+rejects(lambda: torch.load(saved(state), map_location="cuda:1"), "only cuda:0")
+for location in (None, "cpu", {"cpu": "cpu"}, {"cuda:0": "cuda:1"}, lambda storage, _: storage):
+    assert torch.load(saved(state), map_location=location, weights_only=True)["weight"].device.type == "cpu"
+
+# What cannot be placed with its sharing intact raises before any upload.
+sparse = saved({"s": torch.ones(2).to_sparse()})
+rejects(lambda: torch.load(sparse, map_location="cuda", weights_only=True), "sparse", 'map_location="cpu"')
+
+class Box:
+    pass
+
+box = Box()
+box.t = torch.ones(1)
+rejects(lambda: torch.load(saved(box), map_location="cuda", weights_only=False), 'map_location="cpu"')
+
+# Pinned loaders yield the same batches from pageable memory; custom pin
+# hooks still run. An explicit pin outside a loader still raises.
+class Batch:
+    def __init__(self, items):
+        self.x = torch.stack(items)
+        self.pinned = False
+
+    def pin_memory(self):
+        self.x = self.x.pin_memory()
+        self.pinned = True
+        return self
 
 for workers in (0, 1):
-    loader = DataLoader([torch.ones(1)], pin_memory=True, num_workers=workers)
-    rejects(lambda: next(iter(loader)), "DataLoader", "pin_memory=False")
-assert next(iter(DataLoader([torch.ones(1)], pin_memory=False))).tolist() == [[1.0]]
+    batch = next(iter(DataLoader([torch.ones(2)] * 4, batch_size=2, pin_memory=True, num_workers=workers)))
+    assert batch.tolist() == [[1.0, 1.0], [1.0, 1.0]] and not batch.is_pinned()
+    custom = next(iter(DataLoader([torch.ones(2)] * 2, batch_size=2, pin_memory=True, num_workers=workers,
+                                  collate_fn=Batch)))
+    assert custom.pinned and custom.x.cuda().cpu().tolist() == [[1.0, 1.0], [1.0, 1.0]]
+rejects(lambda: torch.ones(1).pin_memory(), "pin_memory")
 
-for device in (None, 0, "cuda:0"):
-    rejects(lambda: torch.cuda.get_device_properties(device), "get_device_properties",
-            "get_device_name", "get_device_capability")
+# Device properties come from the Owner's negotiated metadata.
 rejects(lambda: torch.cuda.get_device_properties(1), "only cuda:0")
-get_private = getattr(torch.cuda, "_get_device_properties", None)
-if get_private is not None:
-    rejects(lambda: get_private(0), "get_device_properties", "get_device_name")
-
-assert not torch.cuda.is_initialized()
+rejects(lambda: torch.cuda.get_device_properties(), "requires a CUDA Owner device")
+s = session.by_index(0)
+s.gdevice.CopyFrom(gpb.Device(kind=gpb.DEVICE_CUDA, index=0))
+s.caps.devices.add(device=s.gdevice, name="Owner GPU\\x1b[31m", total_memory_bytes=12 << 30,
+                   compute_capability_major=12, compute_capability_minor=0, multi_processor_count=48,
+                   warp_size=32, l2_cache_size=48 << 20, is_integrated=False)
+for device in (None, 0, "cuda", torch.device("cuda:0")):
+    p = torch.cuda.get_device_properties(device)
+    assert (p.name, p.major, p.minor, p.total_memory) == ("Owner GPU", 12, 0, 12 << 30)
+    assert (p.multi_processor_count, p.warp_size, p.L2_cache_size, p.is_integrated) == (48, 32, 48 << 20, False)
+assert repr(p).startswith("_CudaDeviceProperties(name='Owner GPU', major=12, minor=0, total_memory=12288MB")
+assert not hasattr(p, "uuid") and getattr(p, "memory_bus_width", None) is None
+for name in ("uuid", "pci_bus_id", "memory_bus_width"):
+    try:
+        getattr(p, name)
+    except MissingDevicePropertyError as exc:
+        assert isinstance(exc, AttributeError) and name in str(exc)
+    else:
+        raise AssertionError(f"reported {name}")
 """)
 
 

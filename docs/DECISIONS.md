@@ -7655,3 +7655,53 @@ run in a separate process without the shim. The generic stream and event
 constructors still follow PyTorch's native CUDA behavior when a CUDA
 device is passed. The worker continues to validate opset graphs and execute
 them in its sandbox.
+
+## ADR-156: The CUDA shim supports checkpoint placement, pinned loaders and device properties
+
+**Context.** ADR-154 made three CUDA setup calls in GH#316 raise errors:
+`torch.load` with a CUDA destination, `DataLoader(pin_memory=True)` and
+`torch.cuda.get_device_properties()`. Unmodified training scripts use all
+three, so each one needed a code change before the script ran under
+`reflop run`.
+
+**Decision.** `torch.load` keeps every storage that PyTorch would place on
+CUDA (a CUDA string, `torch.device`, dictionary remap, or a CUDA tag with no
+`map_location`) on the Guest CPU while it deserializes. After the load the
+shim walks dictionaries, lists and tuples. It uploads each such storage
+once and rebuilds its tensors as views of the uploaded base, so shared
+storage, views, tied weights and `nn.Parameter` survive. If a marked
+storage has no tensor the shim can reach (sparse, quantized or inside
+another object), it raises `ReflopError` before uploading anything.
+Ordinals other than `cuda:0` raise as before. A callable `map_location` is
+left to PyTorch.
+
+Inside a DataLoader's pinning step, `Tensor.pin_memory()` on a CPU tensor
+returns the tensor unchanged, so the loader yields pageable batches and
+custom `pin_memory()` hooks still run. Explicit pinning outside a loader
+still raises.
+
+`DeviceInfo` gains optional static hardware fields: SM count, thread and
+register limits, warp size, shared-memory and L2 sizes, clock rates, bus
+width, and the integrated and multi-GPU board flags. The worker fills them
+from `torch.cuda.get_device_properties`. The shim returns a read-only object
+with the native attribute names and repr. Reading a field the Owner did not
+report, or a withheld identifier (UUID, PCI ids, LUID, node mask), raises
+`MissingDevicePropertyError`, a `ReflopError` that is also an
+`AttributeError`.
+
+**Alternatives.** Moving each loaded tensor with `.cuda()` breaks shared
+storage and views. A custom unpickler would duplicate PyTorch's
+deserializer and its `weights_only` checks. Allocating pinned pages needs a
+local CUDA driver, which a Guest may lack. Returning a native
+`_CudaDeviceProperties` is not possible without a local CUDA device.
+Sending the UUID or PCI ids would identify the Owner's hardware across
+Guests and sessions without helping any computation.
+
+**Consequences.** Checkpoints still deserialize on the Guest with PyTorch's
+own loader; the Owner receives only tensors, as for any upload, and the
+worker protocol and validation are unchanged. Shared storage costs one upload
+of the base, and views are rebuilt with `as_strided`. Batches report
+`is_pinned()` as false. Guests see the Owner GPU's static hardware
+properties, which add little to the name and capability they already
+received. Older Owners omit the new fields, and reading one raises. The
+property object is not a `_CudaDeviceProperties` instance.

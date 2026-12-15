@@ -3,9 +3,11 @@
 `reflop run` maps CUDA tensor math to an Owner's device. Each remote tensor is a
 client-side wrapper for data in a separate process or on a different machine.
 The [Guest guide](GUEST_GUIDE.md#unmodified-cuda-scripts) describes the supported
-shim APIs. This reference covers 459 entries from the compatibility review
+shim APIs. This reference covers 455 entries from the compatibility review
 for [issue #316](https://github.com/reflopai/reflop/issues/316), including
-namespace aliases and PyTorch private bindings.
+namespace aliases and PyTorch private bindings. CUDA checkpoint
+placement, DataLoader pinning and `torch.cuda.get_device_properties()`
+are supported since that review; the Guest guide describes them.
 
 The calls below describe remote use. The shim raises `ReflopError` at
 unsupported Python entry points it can identify before native CUDA runs.
@@ -22,29 +24,12 @@ Guest pointers and code stay outside the
 
 | Scope | Calls |
 |---|---:|
-| Correctness limits | 123 |
+| Correctness limits | 119 |
 | Features that would require new Owner controls | 132 |
 | Features that would add execution or transport cost | 122 |
 | Native CUDA behavior that reFLOP cannot reproduce | 82 |
 
 ## Correctness limits
-
-### CUDA checkpoint placement
-
-Under `reflop run`, a CUDA string or `torch.device` passed directly as
-`map_location` raises `ReflopError` before PyTorch reads the checkpoint.
-A dictionary remap raises the same error when PyTorch encounters a saved
-location that the dictionary maps to CUDA.
-For a trusted checkpoint, load with `map_location="cpu"` and
-`weights_only=True`, then apply the state dict and move the model to the
-reFLOP device. PyTorch loads the file on the Guest.
-
-PyTorch remaps serialized storage. Future dense checkpoint support would
-need to preserve shared storage, views and object identity.
-
-| PyTorch call |
-|---|
-| `torch.load(..., map_location='cuda')` |
 
 ### Default torch.compile on remote tensors
 
@@ -60,31 +45,6 @@ A dedicated backend can lower supported captured PyTorch regions to validated re
 |---|
 | `torch.compile(fn)(remote_tensor)` |
 | `torch.compile [CUDA factory inside]` |
-
-### DataLoader pinning hint
-
-`DataLoader(..., pin_memory=True)` raises `ReflopError` at the start of
-iteration. Set `pin_memory=False` to load batches from pageable Guest
-memory. An opt-in pageable mode for CUDA scripts would affect reported
-pin status and could skip custom batch pinning hooks. Actual CUDA-pinned
-Guest pages require local CUDA.
-
-| PyTorch call |
-|---|
-| `iter(torch.utils.data.DataLoader(..., pin_memory=True))` |
-
-### CUDA property object
-
-The shim raises `ReflopError` for `get_device_properties` and its private
-binding where PyTorch provides it. Use `torch.cuda.get_device_name()` or
-`torch.cuda.get_device_capability()` for supported queries. The native
-property object contains additional fields, including the SM count, that
-would need separate support.
-
-| PyTorch call |
-|---|
-| `torch.cuda.get_device_properties` |
-| `torch.cuda._get_device_properties` |
 
 ### Explicit CUDA Generator
 

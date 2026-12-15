@@ -163,61 +163,80 @@ def _get_device_capability(device=None) -> tuple[int, int]:
     return info.compute_capability_major, info.compute_capability_minor
 
 
+_PROPERTY_FIELDS = (
+    ("multi_processor_count", "multi_processor_count"),
+    ("max_threads_per_block", "max_threads_per_block"),
+    ("max_threads_per_multi_processor", "max_threads_per_multi_processor"),
+    ("warp_size", "warp_size"),
+    ("regs_per_multiprocessor", "regs_per_multiprocessor"),
+    ("shared_memory_per_block", "shared_memory_per_block"),
+    ("shared_memory_per_block_optin", "shared_memory_per_block_optin"),
+    ("shared_memory_per_multiprocessor", "shared_memory_per_multiprocessor"),
+    ("L2_cache_size", "l2_cache_size"),
+    ("clock_rate", "clock_rate_khz"),
+    ("memory_clock_rate", "memory_clock_rate_khz"),
+    ("memory_bus_width", "memory_bus_width"),
+    ("is_integrated", "is_integrated"),
+    ("is_multi_gpu_board", "is_multi_gpu_board"),
+)
+_WITHHELD_PROPERTIES = {"uuid", "pci_bus_id", "pci_device_id", "pci_domain_id", "luid", "node_mask"}
+
+
+class MissingDevicePropertyError(ReflopError, AttributeError):
+    """A CUDA device property the Owner does not report. It is also an
+    AttributeError, so hasattr() and getattr() with a default keep working."""
+
+
+class _DeviceProperties:
+    """The Owner device's properties in place of torch's native
+    _CudaDeviceProperties, which Python cannot construct."""
+
+    __slots__ = ("_fields",)
+
+    def __init__(self, fields: dict):
+        object.__setattr__(self, "_fields", fields)
+
+    def __getattr__(self, name):
+        fields = object.__getattribute__(self, "_fields")
+        if name in fields:
+            return fields[name]
+        if name in _WITHHELD_PROPERTIES:
+            why = "reFLOP does not share identifiers of the Owner's GPU."
+        elif name.startswith("_"):
+            raise AttributeError(name)
+        else:
+            why = "the reFLOP Owner did not report it."
+        raise MissingDevicePropertyError(f"torch.cuda.get_device_properties().{name} is unavailable: {why}")
+
+    def __setattr__(self, name, value):
+        raise AttributeError(f"torch.cuda.get_device_properties().{name} is read-only")
+
+    def __dir__(self):
+        return sorted(object.__getattribute__(self, "_fields"))
+
+    def __repr__(self):
+        f = object.__getattribute__(self, "_fields")
+        parts = [f"name={f['name']!r}", f"major={f['major']}", f"minor={f['minor']}",
+                 f"total_memory={f['total_memory'] // (1024 * 1024)}MB"]
+        if "multi_processor_count" in f:
+            parts.append(f"multi_processor_count={f['multi_processor_count']}")
+        if "L2_cache_size" in f:
+            parts.append(f"L2_cache_size={f['L2_cache_size'] // (1024 * 1024)}MB")
+        return f"_CudaDeviceProperties({', '.join(parts)})"
+
+
 def _get_device_properties(device=None):
     _ordinal(device)
-    raise ReflopError(
-        "torch.cuda.get_device_properties needs a native CUDA device. "
-        "Under reflop run, use torch.cuda.get_device_name() and torch.cuda.get_device_capability()."
-    )
-
-
-def _check_checkpoint_destination(device) -> None:
-    if _is_cuda_device(device):
-        _ordinal(device)
-        raise ReflopError(
-            'torch.load cannot place checkpoint storage on reFLOP. '
-            'Load with map_location="cpu", then move the model or tensors to the reFLOP device.'
-        )
-
-
-class _CheckpointDeviceMap(dict):
-    def __init__(self, locations):
-        super().__init__(locations)
-        self._locations = locations
-
-    def get(self, location, default=None):
-        destination = self._locations.get(location, default)
-        # PyTorch uses the original saved location as the default.
-        if destination is not default or location in self._locations:
-            _check_checkpoint_destination(destination)
-        return destination
-
-
-def _install_checkpoint_and_loader_errors() -> None:
-    from torch.utils.data import DataLoader
-
-    load = torch.load
-    iter_loader = DataLoader.__iter__
-
-    @wraps(load)
-    def load_checkpoint(f, map_location=None, *args, **kwargs):
-        if isinstance(map_location, dict):
-            # Keep PyTorch's dictionary path so only tags in the checkpoint are resolved.
-            map_location = _CheckpointDeviceMap(map_location)
-        else:
-            _check_checkpoint_destination(map_location)
-        return load(f, map_location, *args, **kwargs)
-
-    @wraps(iter_loader)
-    def iter_batches(self):
-        if self.pin_memory:
-            raise ReflopError(
-                "DataLoader pin_memory=True is unsupported under reflop run. Set pin_memory=False."
-            )
-        return iter_loader(self)
-
-    torch.load = torch.serialization.load = load_checkpoint
-    DataLoader.__iter__ = iter_batches
+    sess = _target_session()
+    if sess.gdevice.kind != gpb.DEVICE_CUDA:
+        raise ReflopError("torch.cuda.get_device_properties requires a CUDA Owner device")
+    info = _device_info(sess)
+    fields = {"name": sanitize(info.name), "major": info.compute_capability_major,
+              "minor": info.compute_capability_minor, "total_memory": info.total_memory_bytes}
+    for attr, pb_field in _PROPERTY_FIELDS:
+        if info.HasField(pb_field):
+            fields[attr] = getattr(info, pb_field)
+    return _DeviceProperties(fields)
 
 
 def _bf16_supported(including_emulation: bool = True) -> bool:
@@ -412,6 +431,7 @@ def install() -> None:
     from torch.cuda import gds
     from torch.cuda import random as cuda_random
 
+    from ._shim_load import install as install_load
     from ._shim_parallel import install as install_parallel
     from ._shim_unsupported import install as install_unsupported
     from ._torch_compat import enable_cuda_generator_error
@@ -451,8 +471,8 @@ def install() -> None:
     _install_amp()
     _install_accelerator()
     _install_default_device()
-    _install_checkpoint_and_loader_errors()
     install_unsupported()
+    install_load(_ordinal, _target, _is_cuda_device)
     install_parallel(_ordinal, _target)
     _install_thread_mode()
     _installed = True
