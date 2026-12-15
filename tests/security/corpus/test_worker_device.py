@@ -104,7 +104,11 @@ def test_device_info_reports_the_cuda_build_without_paths():
     build = device_info(torch.device("cuda", 0), gpb.Device(kind=gpb.DEVICE_CUDA)).cuda_build
     assert build.compiled_cuda_version == torch._C._cuda_getCompiledVersion()
     assert build.arch_flags.split() == torch.cuda.get_arch_list()
-    assert build.cudnn_version == torch.backends.cudnn.version()
+    cudnn = torch.backends.cudnn.version()
+    assert (build.cudnn_version if build.HasField("cudnn_version") else None) == cudnn
     assert build.flash_attention == torch.backends.cuda.is_flash_attention_available()
-    assert build.nccl_version == torch._C._nccl_version()
+    if hasattr(torch._C, "_nccl_version"):
+        assert build.nccl_version == torch._C._nccl_version()
+    else:
+        assert not build.HasField("nccl_version")
     assert "/" not in build.arch_flags and "/" not in build.nccl_version_suffix

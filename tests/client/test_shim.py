@@ -833,9 +833,29 @@ with warnings.catch_warnings():
     assert (z.device.type, z.dtype) == ("reflop", torch.float64)
     torch.set_default_tensor_type("torch.cuda.FloatTensor")
     assert torch.zeros(1).dtype == torch.float32 and torch.zeros(1).device.type == "reflop"
+    p = torch.nn.Parameter(torch.Tensor(2, 3))  # old model code: the default type's device
+    assert (p.device.type, p.dtype, p.shape) == ("reflop", torch.float32, (2, 3))
+    assert torch.Tensor([1, 2]).device.type == "reflop" and torch.Tensor().shape == (0,)
     torch.set_default_tensor_type(torch.FloatTensor)
     z = torch.zeros(2)
     assert (z.device.type, z.dtype) == ("cpu", torch.float32)
+    assert torch.Tensor(2).device.type == "cpu"
+
+    # A default device the program chose stays when the default type changes.
+    torch.set_default_tensor_type(torch.cuda.FloatTensor)
+    torch.set_default_device("cuda")
+    torch.set_default_tensor_type(torch.FloatTensor)
+    assert torch.zeros(1).device.type == "reflop" and torch.Tensor(1).device.type == "cpu"
+    torch.set_default_device("cpu")
+    torch.set_default_tensor_type(torch.cuda.FloatTensor)
+    assert torch.zeros(1).device.type == "cpu" and torch.Tensor(1).device.type == "reflop"
+    torch.set_default_tensor_type(torch.FloatTensor)
+    torch.set_default_device(None)
+
+    class Sub(torch.Tensor):
+        pass
+
+    assert type(Sub(2)) is Sub
     try:
         torch.set_default_tensor_type(torch.cuda.LongTensor)
     except TypeError:

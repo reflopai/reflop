@@ -17,6 +17,8 @@ from functools import wraps
 from operator import index
 
 import torch
+from torch.overrides import _get_current_function_mode_stack
+from torch.utils._device import DeviceContext
 
 from .device import BACKEND
 from .errors import ReflopError
@@ -64,6 +66,9 @@ class _LegacyType(type):
 
     def __call__(cls, *args, device=None):
         _warn_once()
+        return cls._new(args, device)
+
+    def _new(cls, args, device):
         target = cls._check_device(device)
         dtype = cls.dtype
         if not args:
@@ -136,22 +141,58 @@ def install(ordinal, target, is_cuda_device) -> None:
 
     set_type = torch.set_default_tensor_type
     set_device = torch.set_default_device
-    by_legacy = False  # whether the default device came from a legacy CUDA type
+    default_type: _LegacyType | None = None  # the legacy CUDA default type, if one is set
+    owns_device = False  # the default device came from that call, not from set_default_device
+
+    @wraps(set_device)
+    def set_default_device(device):
+        nonlocal owns_device
+        owns_device = False  # an explicit default device: a later default type keeps it
+        return set_device(device)
+
+    def explicit_device() -> bool:
+        return any(isinstance(m, DeviceContext) for m in _get_current_function_mode_stack())
 
     @wraps(set_type)
     def set_default_tensor_type(t):
-        nonlocal by_legacy
+        nonlocal default_type, owns_device
         cls = legacy(t)
         if cls is None:
             set_type(t)
-            if by_legacy:
-                by_legacy = False
+            default_type = None
+            if owns_device:
+                owns_device = False
                 set_device(None)
             return
         # PyTorch's own call checks the type, sets the default dtype and warns
-        # that the function is deprecated. Its device is the logical CUDA one.
+        # that the function is deprecated. Factories go to the logical CUDA
+        # device, unless the program chose a default device itself.
         set_type(f"torch.{cls.__name__}")
-        set_device("cuda")
-        by_legacy = True
+        if not explicit_device():
+            set_device("cuda")
+            owns_device = True
+        default_type = cls
+        install_tensor_new()
 
+    # torch.Tensor(...) takes its device from the default tensor type, which
+    # PyTorch keeps apart from the default device. Wrapped on first use only.
+    installed_new = False
+
+    def install_tensor_new():
+        nonlocal installed_new
+        if installed_new:
+            return
+        installed_new = True
+        base_new = torch._C.TensorBase.__new__
+
+        def tensor_new(cls, *args, device=None, **kwargs):
+            if cls is torch.Tensor and default_type is not None and not kwargs:
+                return default_type._new(args, device)
+            if device is not None:
+                kwargs["device"] = device
+            return base_new(cls, *args, **kwargs)
+
+        torch.Tensor.__new__ = staticmethod(tensor_new)
+
+    torch.set_default_device = set_default_device
     torch.set_default_tensor_type = set_default_tensor_type
