@@ -296,7 +296,8 @@ def _install_accelerator(native_stream) -> None:
         @wraps(current)
         def current_stream(device=None, /):
             if _remote(getattr(device, "device", device)):
-                return torch.cuda.current_stream(None if device is None or isinstance(device, Integral)
+                # An index goes to PyTorch's check: only 0 is the reFLOP device.
+                return torch.cuda.current_stream(device if device is None or isinstance(device, Integral)
                                                  else _cuda_name(device))
             return current(device)
 
@@ -336,8 +337,8 @@ def _install_generic(native_stream, native_event, Stream, Event, ordinal) -> Non
 
         def __new__(cls, device=None, *, priority=0, **kwargs):
             if cls is GenericStream and not kwargs and _remote(device):
-                return Stream(_cuda_name(device) if device is not None and not isinstance(device, Integral)
-                              else None, priority=priority)
+                return Stream(device if device is None or isinstance(device, Integral) else _cuda_name(device),
+                              priority=priority)
             return native_stream.__new__(native_stream if cls is GenericStream else cls,
                                          device, priority=priority, **kwargs)
 

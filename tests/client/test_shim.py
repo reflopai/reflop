@@ -1234,9 +1234,28 @@ assert type(torch.Stream(device="cpu")) is torch._C.Stream
 assert isinstance(torch._C.Event(device="cpu"), torch.Event)
 raises(lambda: torch.Stream(device="cuda:1"), reflop.ReflopError, "cuda:0")
 raises(lambda: torch.Event(device="cuda:1"), reflop.ReflopError, "cuda:0")
+for bad in (lambda: torch.Stream(device=1), lambda: torch.Event(device=1), lambda: torch.cuda.Stream(1),
+            lambda: torch.accelerator.current_stream(1)):
+    raises(bad, reflop.ReflopError, "cuda:0")
+assert type(torch.Stream(device=0)) is torch.cuda.Stream
+assert torch.accelerator.current_stream(0) == torch.cuda.default_stream()
+
+# An event's point is fixed by the flush that sends its work: later work
+# does not move it.
+sess = session.by_index(0)
+q = x * 5
+marked = torch.cuda.Event()
+marked.record()
+assert marked._mark.queued
+sess.flush()
+pinned = marked._mark.futs
+assert not marked._mark.queued
+later = q + 1
+sess.flush()
+assert marked.query() and marked._mark.futs is pinned
+marked.synchronize()
 
 # Dropped timing events are freed with the next event request.
-sess = session.by_index(0)
 table = sess.timing_events
 before = table.sent_frees
 tmp = [torch.cuda.Event(enable_timing=True) for _ in range(3)]
