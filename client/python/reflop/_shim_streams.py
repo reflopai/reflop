@@ -339,8 +339,11 @@ def _install_generic(native_stream, native_event, Stream, Event, ordinal) -> Non
             if cls is GenericStream and not kwargs and _remote(device):
                 return Stream(device if device is None or isinstance(device, Integral) else _cuda_name(device),
                               priority=priority)
-            return native_stream.__new__(native_stream if cls is GenericStream else cls,
-                                         device, priority=priority, **kwargs)
+            target = native_stream if cls is GenericStream else cls
+            if kwargs:  # the stream_id form takes no device
+                args = () if device is None else (device,)
+                return native_stream.__new__(target, *args, **kwargs, **({"priority": priority} if priority else {}))
+            return native_stream.__new__(target, device, priority=priority)
 
     class GenericEvent(native_event, metaclass=_Generic):
         __native__ = native_event

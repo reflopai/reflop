@@ -990,7 +990,10 @@ work on one CUDA stream, in the order your program sent it. A program that
 orders its streams with events or `wait_stream()` gets the same results as on
 a GPU, but work on different streams does not overlap. `query()` and
 `synchronize()` follow `torch.cuda.synchronize()`: they report the work as
-done once the Owner has answered for it. An event made with
+done once the Owner has answered for it, which can be before the GPU has
+finished it. Values you read are always complete, but a clock read on the
+Guest after `synchronize()` does not measure GPU time; use timing events
+for that. An event made with
 `enable_timing=True` is recorded on the Owner's GPU: `record()` sends the work
 queued before it (without waiting), and `elapsed_time()` asks the Owner for
 the GPU time between two such events, a round trip like `.item()`. That time

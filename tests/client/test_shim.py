@@ -1238,6 +1238,7 @@ for bad in (lambda: torch.Stream(device=1), lambda: torch.Event(device=1), lambd
             lambda: torch.accelerator.current_stream(1)):
     raises(bad, reflop.ReflopError, "cuda:0")
 assert type(torch.Stream(device=0)) is torch.cuda.Stream
+assert type(torch.Stream(stream_id=0, device_index=0, device_type=0)) is torch._C.Stream  # PyTorch's id form
 assert torch.accelerator.current_stream(0) == torch.cuda.default_stream()
 
 # An event's point is fixed by the flush that sends its work: later work

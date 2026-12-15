@@ -316,12 +316,14 @@ class Mark:
     """A point in a session's request order (Session.mark, ADR-160): the
     requests that carry the work submitted before it."""
 
-    __slots__ = ("futs", "queued", "recoveries")
+    __slots__ = ("futs", "queued", "guards")
 
-    def __init__(self, futs: tuple, recoveries: int) -> None:
+    def __init__(self, futs: tuple, guards: tuple) -> None:
         self.futs = futs
         self.queued = False  # the work is still in the trace; the next flush sends it
-        self.recoveries = recoveries
+        # reflop.gcapture replays sent before the mark whose guards were not
+        # confirmed: one that fails runs again, and the mark covers the rerun.
+        self.guards = guards
 
 
 class Session:
@@ -375,7 +377,6 @@ class Session:
         # Marks (torch.cuda.Event.record, ADR-160) whose work is still queued:
         # the flush that sends it fixes their requests.
         self.pending_marks: list = []
-        self.guard_recoveries = 0  # guarded calls run again (a mark made before must wait for them)
         self.depth = 0
         self.epoch = 0  # increments at every flush (invalidates cached view replays)
         # Held for every op (tensor.dispatch) and every flush, upload and fetch:
@@ -637,7 +638,6 @@ class Session:
             e.lose(err)
 
     def _recover_guards(self) -> None:
-        self.guard_recoveries += 1
         entries, self.guarded = self.guarded, []
         i = 0
         try:
@@ -788,7 +788,7 @@ class Session:
         """A point in this session's order: the work submitted so far
         (torch.cuda.Event.record and Stream.query, ADR-160). Nothing is sent."""
         with self.lock:
-            m = Mark(tuple(self.inflight), self.guard_recoveries)
+            m = Mark(tuple(self.inflight), tuple(self.guarded))
             if self.dirty:
                 m.queued = True
                 self.pending_marks.append(m)
@@ -805,20 +805,25 @@ class Session:
     def _sent_up_to(self, mark: Mark) -> tuple:
         """The requests that carry the work up to `mark`, sending it first if
         it is still queued. The caller holds the lock."""
-        if mark.queued:
-            self.flush()  # pins the mark
-        if mark.queued or mark.recoveries != self.guard_recoveries:
-            # A guarded call before the mark ran again as new requests (or
-            # the flush failed): wait for everything in flight.
-            mark.futs, mark.queued, mark.recoveries = tuple(self.inflight), False, self.guard_recoveries
+        rerun = any(e.fut.done() and e.fut.exception() is not None for e in mark.guards)
+        if mark.queued or rerun:
+            # A guarded call before the mark that failed its guards ran again
+            # (confirm_guards) as new requests, some maybe still queued.
+            self.flush()  # pins a queued mark
+        if mark.queued or rerun:
+            # The flush failed, or the rerun went out with later work: wait
+            # for everything in flight.
+            mark.futs, mark.queued = tuple(self.inflight), False
+        if rerun:
+            mark.guards = ()
         return mark.futs
 
     def reached(self, mark: Mark) -> bool:
         """Whether the Owner has answered every request up to `mark`, without
         waiting (torch.cuda.Event.query). Work still queued at the mark is
         sent, so a program that polls sees it finish."""
-        if any(not e.fut.reflop_guards.done() for e in list(self.guarded)):
-            return False  # a guarded replay's guards have not answered yet
+        if any(not e.fut.reflop_guards.done() for e in mark.guards):
+            return False  # a guarded replay before the mark has not passed its guards yet
         self.confirm_guards()
         with self.lock:
             done = all(f.done() for f in self._sent_up_to(mark))

@@ -246,3 +246,35 @@ def test_a_failed_guard_reruns_under_the_calls_no_grad(dev, sess):
         y = step(x.to(dev), torch.zeros(8, 4).to(dev))  # replays, and its guard fails
     assert step.last == "replay"
     assert torch.equal(y.cpu(), x * 2 + 3)
+
+
+def test_a_stream_mark_waits_for_the_calls_a_failed_guard_reran(dev, sess):
+    """A torch.cuda.Event recorded behind guarded replays (ADR-160): when one
+    fails its guard, the calls run again as new requests, and the event
+    covers those, not the refused originals."""
+    import reflop
+
+    m, opt = _model(dev)
+
+    @reflop.gcapture
+    def step(x, mask):
+        opt.zero_grad(set_to_none=True)
+        y = m(x) if bool(mask.all()) else m(x * mask) * 0.5
+        loss = (y**2).mean()
+        loss.backward()
+        opt.step()
+        return loss.detach()
+
+    masks = _masks(8, {0, 7})
+    xs = _xs(8)
+    for x, k in zip(xs[:7], masks[:7]):
+        step(x.to(dev), k.to(dev))
+    sess.confirm_guards()
+    step(xs[7].to(dev), masks[7].to(dev))  # its guard fails on the worker
+    assert sess.guarded
+    mark = sess.mark()
+    assert mark.guards
+    sess.synchronize(until=mark)
+    assert step.guard_failures == 1 and not mark.guards and not mark.queued
+    assert all(f.done() for f in mark.futs) and not sess.dirty
+    assert sess.reached(mark)

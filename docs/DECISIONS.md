@@ -7973,12 +7973,22 @@ the native object (the user's call).
 
 A stream or event stands for a point in the session's request order. An
 event's `record()` keeps the work queued so far and the requests in flight,
-and sends nothing. `query()` and `synchronize()` treat the work up to that
-point as done once the Owner has answered every request carrying it, the
-meaning `torch.cuda.synchronize()` already has (ADR-112). If that work is
-still queued on the Guest, `query()` sends it without waiting, so a program
-that polls sees it finish. `Event.synchronize()` waits only for the
-requests up to its point.
+and sends nothing; the flush that later sends that work fixes which
+requests the event covers. `query()` and `synchronize()` treat the work up
+to that point as done once the Owner has answered every request carrying
+it, as the shim's `torch.cuda.synchronize()` does (ADR-112). That is not GPU
+completion: the worker answers an execute once its kernels are queued, so
+these calls can return while the GPU still runs them. Reads and later work
+still come after it, so no value is ever wrong, but a Guest clock read after
+`synchronize()` measures less than on a GPU; timing events measure GPU time.
+The user chose this meaning (2026-12-15) over waiting for the GPU in
+`synchronize()`, which would cost a GPU-bound loop that synchronizes each
+step its overlap and change the shipped `torch.cuda.synchronize()`. If the
+work is still queued on the Guest, `query()` sends it without waiting, so a
+program that polls sees it finish. `Event.synchronize()` waits only for the
+requests up to its point. An event recorded behind `reflop.gcapture()`
+replays whose guards are not confirmed covers the calls a failed guard runs
+again, and `query()` is false until those guards answer.
 
 An event made with `enable_timing=True` is recorded by the worker (the
 user's call). Its `record()` sends the queued ops, then a `SessionRuntime`
