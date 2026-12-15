@@ -14,6 +14,7 @@ loader yields the same data in pageable memory and custom pin hooks still run.
 
 from __future__ import annotations
 
+import gc
 import threading
 from collections.abc import Callable
 from functools import wraps
@@ -61,13 +62,17 @@ class _Placement:
             return obj
         groups: dict[int, list[torch.Tensor]] = {}
         self._collect(obj, groups, set())
-        missing = self.storages.keys() - groups.keys()
-        if missing:
-            raise ReflopError(_UNPLACEABLE.format(
-                why="some are sparse, quantized or held inside objects other than dicts, lists and tuples"))
+        if self._unreached(groups):
+            gc.collect()  # garbage from unpickling can still hold a tensor
+            if self._unreached(groups):
+                raise ReflopError(_UNPLACEABLE.format(
+                    why="some are sparse, quantized or held inside objects other than dicts, lists and tuples"))
         for tensors in groups.values():
             if len({t.dtype for t in tensors}) > 1:
                 raise ReflopError(_UNPLACEABLE.format(why="tensors of different dtypes share one storage"))
+            if len(tensors) > 1 and any(t.is_conj() or t.is_neg() for t in tensors):
+                raise ReflopError(_UNPLACEABLE.format(
+                    why="a view with the conjugate or negative bit shares storage with other tensors"))
         target = self.target()
         placed: dict[int, torch.Tensor] = {}
         for tensors in groups.values():
@@ -76,11 +81,20 @@ class _Placement:
                 placed[id(t)] = self._like(t, t.detach().to(target))
                 continue
             first = tensors[0]
-            base = torch.empty(0, dtype=first.dtype).set_(first.untyped_storage()).to(target)
+            base = torch.empty(0, dtype=first.dtype, device="cpu").set_(first.untyped_storage()).to(target)
             for t in tensors:
                 view = base.as_strided(t.size(), t.stride(), t.storage_offset())
                 placed[id(t)] = self._like(t, view)
         return self._replace(obj, placed, {})
+
+    def _unreached(self, groups) -> bool:
+        """Whether a CUDA-bound storage has a tensor that place() cannot replace.
+
+        Each storage is referenced once by self.storages and once by every
+        tensor on it; a tensor _collect did not reach would stay on the CPU.
+        """
+        return any(torch._C._storage_Use_Count(key) != 1 + len(groups.get(key, ()))
+                   for key in self.storages)
 
     @staticmethod
     def _like(t: torch.Tensor, remote: torch.Tensor) -> torch.Tensor:
@@ -166,8 +180,13 @@ def install(ordinal: Callable, target: Callable, is_cuda: Callable) -> None:
 
     @wraps(tensor_pin)
     def pin_memory(self, device=None):
-        if device is None and self.device.type == "cpu" and getattr(_pinning, "active", False):
-            return self
+        if self.device.type == "cpu" and getattr(_pinning, "active", False):
+            # Older PyTorch passes the loader's pin_memory_device here.
+            if device is None or device == "":
+                return self
+            if is_cuda(device):
+                ordinal(device)
+                return self
         return tensor_pin(self, device)
 
     torch.Tensor.pin_memory = pin_memory
