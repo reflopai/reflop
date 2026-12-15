@@ -872,11 +872,14 @@ device. Device selection and guards validate the ordinal. A call addressing
 The shim handles device name, compute capability on a CUDA Owner,
 `torch.cuda.init()`, synchronization, the CUDA seed aliases and autocast.
 `torch.nn.DataParallel` can place a module and scatter inputs on the one
-logical device. `torch.cuda.comm` and `torch.nn.parallel`'s `broadcast`,
-`scatter`, `gather` and `replicate` work on that device as they do on one
-GPU: a broadcast to the device returns the tensor itself, scatter returns
-views, and gather makes a new tensor. An explicit CPU call uses the Guest's
-PyTorch implementation.
+logical device. An explicit CPU call uses the Guest's PyTorch
+implementation.
+
+`torch.cuda.comm` and `torch.nn.parallel`'s `broadcast`, `scatter`,
+`gather` and `replicate` work on the logical device as they do on one GPU:
+a broadcast to the device returns the tensor itself, scatter returns
+views, and gather makes a new tensor. As on a GPU, a CPU source is copied
+to the device, and a gather to `"cpu"` returns a CPU tensor.
 
 CUDA build queries describe the Owner's worker, which runs the CUDA work:
 `torch.backends.cudnn.is_available()` and `version()`,
