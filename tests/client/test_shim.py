@@ -382,17 +382,17 @@ def rejects(api, *args, **kwargs):
 
 for api in (
     "cuda.memory_allocated", "cuda.memory.memory_allocated", "cuda.mem_get_info", "cuda.memory_summary",
-    "cuda.memory._snapshot", "cuda.MemPool", "cuda.memory.MemPool", "cuda.temperature", "cuda.Stream",
-    "cuda.streams.Stream",
-    "cuda.Event", "cuda.streams.Event", "cuda.default_stream", "cuda.CUDAGraph", "cuda.graphs.CUDAGraph",
+    "cuda.memory._snapshot", "cuda.MemPool", "cuda.memory.MemPool", "cuda.temperature",
+    "cuda.CUDAGraph", "cuda.graphs.CUDAGraph",
     "cuda.graphs.graph_pool_handle", "cuda.host_memory_stats",
-    "accelerator.memory_allocated", "accelerator.current_stream",
+    "accelerator.memory_allocated",
     "cuda.current_blas_handle", "cuda.ipc_collect", "cuda.profiler.start", "cuda.nccl.unique_id",
     "cuda.tunable.read_file", "cuda.graph_annotations.get_kernel_annotations",
 ):
     rejects(api)
 
 rejects("cuda.ExternalStream", 0)
+rejects("cuda.get_stream_from_external", 0)
 rejects("cuda.Event.from_ipc_handle", "cuda:0", b"")
 rejects("cuda.CUDAPluggableAllocator", "no-library.so", "alloc", "free")
 rejects("cuda.gds.GdsFile", "must-not-be-created", os.O_CREAT | os.O_RDWR)
@@ -416,8 +416,9 @@ assert torch.cuda.Stream is torch.cuda.streams.Stream
 assert torch.cuda.Event is torch.cuda.streams.Event
 if hasattr(torch.cuda, "MemPool"):
     assert torch.cuda.MemPool is torch.cuda.memory.MemPool
-assert torch.Stream is torch._C.Stream
-assert torch.Event is torch._C.Event
+# The shim's torch.Stream and torch.Event still accept native objects (ADR-160).
+assert isinstance(torch._C.Stream(device="cpu"), torch.Stream)
+assert issubclass(torch._C.Event, torch.Event)
 assert torch.cuda.is_current_stream_capturing() is False
 assert torch.cuda.is_available()
 assert not torch.cuda.is_initialized()
@@ -442,8 +443,7 @@ remote = cpu.cuda()
 assert remote.cpu().item() == 1
 rejects("from_dlpack", remote)
 rejects("nested.as_nested_tensor", [remote])
-for call in (cpu.pin_memory, remote.data_ptr, remote.__dlpack__, remote.__dlpack_device__,
-             lambda: remote.record_stream(None)):
+for call in (cpu.pin_memory, remote.data_ptr, remote.__dlpack__, remote.__dlpack_device__):
     try:
         call()
     except ReflopError:
@@ -1133,4 +1133,131 @@ except reflop.ReflopError as e:
     assert "reflopd 0.8.6" in str(e)
 else:
     raise AssertionError("an older Owner gave an RNG state")
+""")
+
+
+def test_run_streams_and_events(tmp_path):
+    """GH#316: torch.cuda streams and events work on the logical device
+    (ADR-160). Every stream's work runs in submission order on the worker, so
+    a program that orders its streams gets native results; timing events are
+    recorded by the worker."""
+    _run_script(tmp_path, """
+import gc, threading
+import torch
+import reflop
+from reflop import _session_state, session
+
+def raises(call, err, *parts):
+    try:
+        call()
+    except err as e:
+        assert all(p in str(e) for p in parts), str(e)
+    else:
+        raise AssertionError(f"{call} should raise {err.__name__}")
+
+# Streams need no session.
+s = torch.cuda.Stream()
+high = torch.cuda.Stream(priority=-10)
+assert not torch.cuda.is_initialized()
+assert isinstance(s, torch.cuda.Stream) and isinstance(s, torch.Stream)
+assert torch.cuda.Stream is torch.cuda.streams.Stream and torch.cuda.Event is torch.cuda.streams.Event
+assert s.device == torch.device("cuda", 0) and s.priority == 0 and high.priority == -3
+assert torch.cuda.Stream(priority=7).priority == 0
+assert torch.cuda.Stream.priority_range() == (0, -3)
+assert s != high and s == torch.cuda.Stream(stream_id=s.stream_id, device_index=0, device_type=1)
+assert hash(s) == hash(torch.cuda.Stream(stream_id=s.stream_id, device_index=0, device_type=1))
+assert torch.cuda.current_stream() == torch.cuda.default_stream() and torch.cuda.default_stream().stream_id == 0
+raises(lambda: torch.cuda.Stream("cuda:1"), reflop.ReflopError, "cuda:0")
+raises(lambda: torch.cuda.current_stream(1), reflop.ReflopError, "cuda:0")
+raises(lambda: s.cuda_stream, reflop.ReflopError, "cuda_stream")
+
+# The current stream is per thread, set by stream(), set_stream and the
+# accelerator API, and restored on exit.
+seen = []
+with torch.cuda.stream(s):
+    assert torch.cuda.current_stream() == s and torch.accelerator.current_stream() == s
+    t = threading.Thread(target=lambda: seen.append(torch.cuda.current_stream().stream_id))
+    t.start(); t.join()
+    with high:
+        assert torch.cuda.current_stream() == high
+    assert torch.cuda.current_stream() == s
+assert seen == [0] and torch.cuda.current_stream().stream_id == 0
+torch.accelerator.set_stream(high)
+assert torch.cuda.current_stream() == high
+torch.cuda.set_stream(torch.cuda.default_stream())
+
+# A side-stream producer and a default-stream consumer, ordered the native way.
+x = torch.randn(64, 64, device="cuda")
+side = torch.cuda.Stream()
+side.wait_stream(torch.cuda.current_stream())
+with torch.cuda.stream(side):
+    y = x @ x
+    done = side.record_event()
+torch.cuda.current_stream().wait_event(done)
+y.record_stream(torch.cuda.current_stream())
+z = y + 1
+assert torch.allclose(z.cpu(), x.cpu() @ x.cpu() + 1, atol=1e-4)
+raises(lambda: y.record_stream(3), TypeError)
+
+# Events: query sends queued work, so polling ends; synchronize waits.
+e = torch.cuda.Event()
+assert e.query() and e.device is None and repr(e) == "<torch.cuda.Event uninitialized>"
+e.synchronize()
+w = x * 3
+e.record()
+assert e.device == torch.device("cuda", 0)
+while not e.query():
+    pass
+e.synchronize()
+assert torch.equal(w.cpu(), x.cpu() * 3)
+assert s.query()
+s.synchronize()
+raises(e.ipc_handle, reflop.ReflopError, "ipc_handle")
+raises(lambda: torch.cuda.Event(enable_timing=True, interprocess=True).record(), RuntimeError)
+
+# Timing events: the worker's clock, between the work recorded between them.
+start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+raises(lambda: start.elapsed_time(end), ValueError, "recorded")
+start.record()
+for _ in range(10):
+    x = x @ x / 64
+end.record()
+end.synchronize()
+assert start.elapsed_time(end) > 0
+raises(lambda: e.elapsed_time(end), ValueError, "enable_timing")
+raises(lambda: start.elapsed_time(e), ValueError, "enable_timing")
+
+# The generic classes give the same objects for the reFLOP device.
+assert type(torch.Stream(device="cuda")) is torch.cuda.Stream
+assert type(torch.Event(device="cuda", enable_timing=True)) is torch.cuda.Event
+assert type(torch.Stream(device="cpu")) is torch._C.Stream
+assert isinstance(torch._C.Event(device="cpu"), torch.Event)
+raises(lambda: torch.Stream(device="cuda:1"), reflop.ReflopError, "cuda:0")
+raises(lambda: torch.Event(device="cuda:1"), reflop.ReflopError, "cuda:0")
+
+# Dropped timing events are freed with the next event request.
+sess = session.by_index(0)
+table = sess.timing_events
+before = table.sent_frees
+tmp = [torch.cuda.Event(enable_timing=True) for _ in range(3)]
+for ev in tmp:
+    ev.record()
+del tmp, ev
+gc.collect()
+start.record()
+assert table.sent_frees == before + 3 and not table.freed
+
+# A session holds a bounded number of timing events.
+_session_state.EVENTS_MAX = table.next - 1 - table.sent_frees
+raises(lambda: torch.cuda.Event(enable_timing=True).record(), reflop.ReflopError, "at most")
+
+# An Owner without timing events (reflopd before 0.8.8): the error names
+# the version; other streams and events keep working.
+caps = [c for c in sess.caps.capabilities if c != "session_events"]
+del sess.caps.capabilities[:]
+sess.caps.capabilities.extend(caps)
+raises(lambda: torch.cuda.Event(enable_timing=True).record(), reflop.ReflopError, "reflopd 0.8.8")
+plain = torch.cuda.Event()
+plain.record()
+plain.synchronize()
 """)

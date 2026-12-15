@@ -14,7 +14,7 @@ from .device import BACKEND
 from .errors import ReflopError
 
 _GRAPH = "Use reflop.capture() or reflop.gcapture() to capture reFLOP work."
-_STREAM = "Use torch.cuda.synchronize() to wait for queued work."
+_STREAM = "Use torch.cuda.Stream() for a stream of the reFLOP device."
 _MEMORY = "Use reflop.usage() for the server's recorded peak memory for your identity."
 _PROFILE = "Use CPU profiler activities on the Guest."
 
@@ -133,39 +133,11 @@ def _install_memory(cuda, accelerator):
 
 
 def _install_streams_and_graphs(cuda, accelerator):
-    streams = "The reFLOP session does not expose native CUDA streams or events."
-    for cls in ("Stream", "Event", "ExternalStream"):
-        _reject_constructor(cuda, cls, "__new__", streams, _STREAM)
-    _reject_calls((cuda,), "current_stream default_stream get_stream_from_external", streams, _STREAM)
-    _reject_calls((accelerator,), "current_stream set_stream", streams, _STREAM, accelerator_only=True)
-    # PyTorch uses stream(None) and set_stream(None) as no-ops, including
-    # when it has no accelerator stream to restore.
-    if hasattr(cuda, "StreamContext"):
-        context_init = cuda.StreamContext.__init__
-        reject_context = _unavailable("torch.cuda.stream", streams, _STREAM)
-
-        @wraps(context_init)
-        def init_context(self, stream):
-            if stream is not None:
-                reject_context()
-            self.stream = None
-            self.idx = -1
-            self.src_prev_stream = self.dst_prev_stream = None
-
-        cuda.StreamContext.__init__ = init_context
-    set_stream = cuda.set_stream
-    reject_set_stream = _unavailable("torch.cuda.set_stream", streams, _STREAM)
-
-    @wraps(set_stream)
-    def set_cuda_stream(stream):
-        if stream is not None:
-            reject_set_stream()
-
-    cuda.set_stream = set_cuda_stream
-    if hasattr(cuda.Event, "from_ipc_handle"):
-        cuda.Event.from_ipc_handle = classmethod(
-            _unavailable("torch.cuda.Event.from_ipc_handle", streams, _STREAM)
-        )
+    # Streams and events work (_shim_streams, ADR-160). External streams
+    # wrap a raw CUDA stream pointer from the Guest's process.
+    external = "External CUDA streams are pointers into a local CUDA process."
+    _reject_constructor(cuda, "ExternalStream", "__new__", external, _STREAM)
+    _reject_calls((cuda,), "get_stream_from_external", external, _STREAM)
 
     graphs = "Native CUDA graphs cannot capture work on the Owner."
     _reject_constructor(cuda, "CUDAGraph", "__new__", graphs, _GRAPH)

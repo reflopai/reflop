@@ -317,6 +317,7 @@ class Session:
     backward_error: BaseException | None = None  # an op failed on the autograd thread (_backward.keep)
     keep_checkpoint_on_close = False  # reflop.resume took over a checkpoint and has not finished (ADR-075)
     forked = False  # this process is a child forked after the session opened (GH#325)
+    timing_events = None  # _session_state.TimingEvents, from the first timed torch.cuda.Event (ADR-160)
 
     def __init__(self, conn, device_index: int | None, gdevice: gpb.Device, caps, *,
                  allow_local_fallback: bool = True, make_default: bool = True) -> None:
@@ -727,32 +728,70 @@ class Session:
             sys.stderr.write(f"reflop: an error was not reported before the program ended: "
                              f"{sanitize(str(e))}\n")
 
-    def synchronize(self) -> None:
+    def synchronize(self, until: tuple | None = None) -> None:
         """Wait for every request sent so far, then raise the earliest error.
         An error that has already arrived is raised only after the requests
         still in flight have finished (ADR-112): like
         torch.cuda.synchronize(), nothing is running afterwards, whether
         this returns or raises. Reads (.item(), .cpu()) still raise such an
-        error at once."""
+        error at once. With `until` (a mark), wait only for the requests up
+        to that point (torch.cuda.Event.synchronize, ADR-160)."""
         first = None
         try:
             self.confirm_guards()  # not under the lock (see flush)
         except Exception as e:  # noqa: BLE001 - raised after the wait, as below
             first = e
         with self.lock:
+            futs = self.inflight
             try:
-                self.flush()
+                if until is None:
+                    self.flush()
+                else:
+                    futs = self._sent_up_to(until)
             except Exception as e:  # noqa: BLE001 - an earlier request's error: raised after the wait
                 first = first or e
-            for f in list(self.inflight):
+            for f in list(futs):
                 try:
                     _syncs.wait(f)
                 except Exception:  # noqa: BLE001 - surfaced by raise_async
                     pass
-            self.inflight.clear()
+            if until is None:
+                self.inflight.clear()
+            else:
+                self.inflight = [f for f in self.inflight if not f.done()]
             if first is not None:
                 raise first
             self.raise_async()
+
+    # ------------------------------------------------------- stream points
+
+    def mark(self) -> tuple:
+        """A point in this session's order: the work submitted so far
+        (torch.cuda.Event.record and Stream.query, ADR-160). Nothing is sent."""
+        with self.lock:
+            return self.epoch, bool(self.dirty), tuple(self.inflight)
+
+    def _sent_up_to(self, mark: tuple) -> tuple:
+        """The requests that carry the work up to `mark`, sending it first if
+        it is still queued. The caller holds the lock."""
+        epoch, queued, futs = mark
+        if not queued:
+            return futs
+        if self.epoch == epoch:
+            self.flush()
+        # The work went out in a flush since the mark, with or after the
+        # requests still in flight.
+        return tuple(self.inflight)
+
+    def reached(self, mark: tuple) -> bool:
+        """Whether the Owner has answered every request up to `mark`, without
+        waiting (torch.cuda.Event.query). Work still queued at the mark is
+        sent, so a program that polls sees it finish."""
+        self.confirm_guards()
+        with self.lock:
+            done = all(f.done() for f in self._sent_up_to(mark))
+            self.raise_async()
+            return done
 
     # -------------------------------------------------------------- flush
 

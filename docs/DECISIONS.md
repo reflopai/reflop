@@ -7935,3 +7935,97 @@ naming `reflop.device()` and the `spawn` start method. Each fork also costs
 one walk over the open sessions and connections. Workers forked from
 `multiprocessing` with a session open can open their own sessions, one
 worker on the Owner each, as `spawn` workers already could.
+
+## ADR-160: CUDA streams and events under the shim are names for points in the session's order
+
+**Context.** GH#316 category 4 lists 37 stream and event calls:
+`torch.cuda.Stream` and `Event` with their methods, `torch.cuda.stream()`,
+`current_stream()`, `default_stream()`, `set_stream()`,
+`Tensor.record_stream()`, `torch.Stream`/`torch.Event` with
+`device="cuda"`, the `torch.accelerator` stream calls and the private
+`_cuda_getCurrentStream`, `_cuda_getDefaultStream` and `_cuda_setStream`
+bindings. Under `reflop run` they raised `ReflopError` (ADR-155). A
+session's worker runs every request on one CUDA stream, in the order the
+Guest sent them, and a Guest has no CUDA of its own.
+
+**Decision.** Streams are names on the Guest, and all of a session's work
+runs in submission order on the worker's one stream (the user's call,
+2026-12-15). Every dependency a program can express between streams, with
+an event, `wait_stream()` or a synchronize, points from work submitted
+earlier to work submitted later. Submission order keeps all of them, so a
+program that orders its streams gets native results. `wait_event()`,
+`wait_stream()` and `record_stream()` have nothing left to do and return.
+The current stream is per thread, as in PyTorch. Each priority level hands
+out 32 stream ids in turn, the way PyTorch's stream pool does, and
+priorities are clamped to PyTorch's range (0 to -3).
+
+PyTorch's `torch.cuda.Stream` wraps a native stream even when it is built
+from explicit ids, which needs a CUDA device. The shim replaces
+`torch.cuda.Stream` and `Event` (and their `torch.cuda.streams` names) with
+subclasses of the generic `torch.Stream` and `torch.Event`, which hold only
+ids. PyTorch's own `current_stream()`, `default_stream()`, `set_stream()`
+and `stream()` stay in place and call the shim's `torch._C` bindings.
+`torch.Stream` and `torch.Event` are C types whose constructors cannot be
+changed, so the shim replaces those names with subclasses whose `isinstance`
+and `issubclass` checks answer for the native classes; with a CUDA or
+reFLOP device they return the shim's stream or event, and other devices get
+the native object (the user's call).
+
+A stream or event stands for a point in the session's request order. An
+event's `record()` keeps the work queued so far and the requests in flight,
+and sends nothing. `query()` and `synchronize()` treat the work up to that
+point as done once the Owner has answered every request carrying it, the
+meaning `torch.cuda.synchronize()` already has (ADR-112). If that work is
+still queued on the Guest, `query()` sends it without waiting, so a program
+that polls sees it finish. `Event.synchronize()` waits only for the
+requests up to its point.
+
+An event made with `enable_timing=True` is recorded by the worker (the
+user's call). Its `record()` sends the queued ops, then a `SessionRuntime`
+request (`OP_RECORD_EVENT`, capability `session_events`) that records a
+CUDA event on the worker's stream after them. Neither waits. Its
+`elapsed_time()` asks the worker for the time between two events
+(`OP_EVENT_ELAPSED`), a round trip; the worker synchronizes both events
+first, because CUDA refuses the time of an event the GPU has not reached.
+A CPU Owner reads its clock instead: it runs each kernel before it
+answers. The Guest picks the event ids. The worker keeps at most 65,536 per
+session and refuses an unknown id, and ids of events the program dropped
+ride on the next event request, which the worker frees first. Native
+handles (`cuda_stream`, `cuda_event`, `ipc_handle()`, `from_ipc_handle()`,
+`ExternalStream`, `get_stream_from_external()`) stay unsupported
+(category 5).
+
+Measured on an RTX 5070 through a loopback reflopd, for a small MLP training
+step (median of 7 rounds of 100 steps at 0 ms, 5 rounds of 30 steps at
+20 ms, variants in shuffled order):
+
+| Round trip | `loss.item()` each step | with a timing event pair each step |
+|---|---:|---:|
+| 0 ms | 2.00 ms | 2.10 ms (1.05x) |
+| 20 ms | 24.15 ms | 23.33 ms |
+
+A plain event recorded and waited on each step cost nothing measurable.
+
+**Alternatives.** Real worker streams with dependency markers: work on
+different streams could overlap, but the executor, buffer donation, the
+bounds checks, checkpoint cuts and the worker's CUDA graphs all assume one
+stream, and memory freed on one stream could be reused while another still
+reads it. Timing events read from the Guest's clock: the time would include
+the network, a wrong number. Keeping `elapsed_time()` an error: the group
+would stay open. Leaving `torch.Stream(device="cuda")` alone: it gives a
+native error or an unusable local object. A timing event placed inside the
+graph instead of between executes: no split, but it would need a new
+operator in every executor path and in the worker's captured graphs.
+
+**Consequences.** Programs that use side streams, prefetch on a copy
+stream or time their steps with CUDA events run unchanged and get native
+results; their streams do not overlap on the Owner. A timing event splits
+the queued work into two executes, so inside `reflop.capture()` it ends the
+recorded step and that step runs eagerly. The measured time includes any
+time the GPU waited for the Guest's requests, as a native time includes
+time the GPU waited for the host to launch kernels. Code that compares
+`type(x) is torch.Stream` sees the shim's class. An Owner older than
+reFLOP 0.8.8 cannot record timing events: `record()` on one raises
+`ReflopError`, and other streams and events work. The CUDA allocator
+statistics left unsupported by ADR-158 moved to the policy-limits issue
+(#327).

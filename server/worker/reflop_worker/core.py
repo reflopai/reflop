@@ -52,8 +52,9 @@ def detect_capabilities(device: torch.device, allowed: set[str] | None) -> list[
     # timed_execute and guarded_capture (reflop.guard, the fence and
     # GuardsPassed, ADR-124) are not Tier 2 groups: always understood.
     # session_runtime: SessionRuntime, the allocator and RNG state (ADR-158).
+    # session_events: its timing event ops (ADR-160).
     caps = {"linalg", "complex", "ctc", "cdist_backward", "timed_execute", "rnn_sequence", "guarded_capture",
-            "session_runtime"}
+            "session_runtime", "session_events"}
     if device.type == "cuda":
         caps.add("rnn_fused")  # the _thnn_fused_* cells have CUDA kernels only
         major, minor = torch.cuda.get_device_capability(device)
@@ -124,6 +125,7 @@ def enabled_ops(device: torch.device, caps: list[str], requested: list[int]) -> 
 
 
 RNG_STATE_MAX = 1 << 16  # a CPU generator's state is 5056 bytes, a CUDA one 16
+EVENTS_MAX = 1 << 16  # timing events one session may hold (ADR-160)
 
 
 def cuda_build() -> kpb.CudaBuild:
@@ -249,6 +251,9 @@ class Session:
             self.graphs.busy = self.writer.busy  # no capture while a checkpoint is copied out
         self.executor.cut_active = self.writer.busy  # no handle buffer is donated meanwhile (ADR-120)
         self.fenced = False  # a reflop.guard failed (ADR-124)
+        # Timing events of torch.cuda.Event(enable_timing=True) under reflop
+        # run (ADR-160): CUDA events, or perf_counter_ns stamps on a CPU device.
+        self.events: dict[int, object] = {}
         self.capability_metas = init.capability_metas  # GH#237
 
     def _apply_numerics(self, n: kpb.Numerics) -> None:
@@ -640,6 +645,9 @@ class Session:
         S = cpb.SessionRuntime
         r = cpb.SessionRuntimeReply()
         op = m.op
+        if m.free_events or op in (S.OP_RECORD_EVENT, S.OP_EVENT_ELAPSED, S.OP_FREE_EVENTS):
+            self._events(m, r)
+            return r
         if op in (S.OP_GET_RNG_STATE, S.OP_SET_RNG_STATE):
             gen = torch.cuda.default_generators[self.device.index or 0] if self.device.type == "cuda" \
                 else torch.default_generator
@@ -675,6 +683,48 @@ class Session:
         else:
             raise ReflopError(cpb.ERROR_PROTOCOL, f"unknown session runtime op {op}")
         return r
+
+    def _events(self, m: cpb.SessionRuntime, r: cpb.SessionRuntimeReply) -> None:
+        """Timing events (ADR-160). The Guest records them between its
+        executes, which this worker runs in order on one stream, so an event
+        marks the point after the work sent before it. A CPU device runs each
+        kernel before it answers, so a clock reading marks that point."""
+        S = cpb.SessionRuntime
+        if len(m.free_events) > EVENTS_MAX:
+            raise ReflopError(cpb.ERROR_RESOURCE_LIMIT, f"{len(m.free_events)} timing events freed at once")
+        for i in m.free_events:
+            self.events.pop(i, None)
+        op = m.op
+        if op == S.OP_FREE_EVENTS:
+            return
+        if op == S.OP_RECORD_EVENT:
+            if not m.event:
+                raise ReflopError(cpb.ERROR_BINDING, "a timing event id is nonzero")
+            ev = self.events.get(m.event)
+            if self.device.type != "cuda":
+                if ev is None and len(self.events) >= EVENTS_MAX:
+                    raise ReflopError(cpb.ERROR_RESOURCE_LIMIT, f"a session holds at most {EVENTS_MAX} timing events")
+                self.events[m.event] = time.perf_counter_ns()
+                return
+            if ev is None:
+                if len(self.events) >= EVENTS_MAX:
+                    raise ReflopError(cpb.ERROR_RESOURCE_LIMIT, f"a session holds at most {EVENTS_MAX} timing events")
+                ev = self.events[m.event] = torch.cuda.Event(enable_timing=True)
+            ev.record(torch.cuda.current_stream(self.device))
+            return
+        if op != S.OP_EVENT_ELAPSED:
+            raise ReflopError(cpb.ERROR_PROTOCOL, f"unknown session runtime op {op}")
+        start, end = self.events.get(m.event), self.events.get(m.end_event)
+        if start is None or end is None:
+            raise ReflopError(cpb.ERROR_BINDING, "the timing event is not recorded in this session")
+        if self.device.type != "cuda":
+            r.elapsed_ms = (end - start) / 1e6
+            return
+        # CUDA refuses the time of an event the GPU has not reached yet;
+        # PyTorch's caller synchronizes first. Wait here for both.
+        start.synchronize()
+        end.synchronize()
+        r.elapsed_ms = start.elapsed_time(end)
 
     def stats(self) -> wpb.WorkerStats:
         s = wpb.WorkerStats(handles=len(self.handles), graphs=len(self.programs), executes=self.executes)

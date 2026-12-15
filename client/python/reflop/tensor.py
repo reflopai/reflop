@@ -181,10 +181,10 @@ class RemoteTensor(torch.Tensor):
         raise ReflopError("torch.from_dlpack cannot share reFLOP storage. Move the tensor to the CPU first.")
 
     def record_stream(self, stream):
-        raise ReflopError(
-            "torch.Tensor.record_stream is unavailable for reFLOP tensors. "
-            "Use reflop.synchronize() to wait for queued work."
-        )
+        # The worker runs a session's work in order on one stream and frees
+        # a tensor only after the work sent before the free (ADR-160).
+        if not isinstance(stream, torch.Stream):
+            raise TypeError(f"record_stream expects a torch.Stream, got {type(stream).__name__}")
 
     def __reduce_ex__(self, proto):
         raise TypeError("reflop tensors cannot be pickled; use reflop.fetch(obj, path) to save them locally "

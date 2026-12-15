@@ -70,3 +70,52 @@ def test_an_unknown_op_is_a_protocol_error():
     env = cpb.Envelope(request_id=1, session_runtime=S(op=99))
     with pytest.raises(ProtocolError, match="unknown enum value"):
         check_frame(env)
+
+
+def _ev(sess, op, **fields):
+    out = call(sess, cpb.Envelope(request_id=1, session_runtime=S(op=op, **fields)))
+    assert len(out) == 1
+    return out[0]
+
+
+@pytest.mark.parametrize("device", _devices())
+def test_timing_events_are_bounded_and_scoped_to_the_session(device, monkeypatch):
+    """Timing events (ADR-160) are Guest-numbered entries in a table the
+    worker caps; an unknown or freed id is refused, never looked up elsewhere."""
+    import reflop_worker.core as core
+
+    monkeypatch.setattr(core, "EVENTS_MAX", 3)
+    sess = make_session(device)
+    assert "session_events" in sess.caps
+    for wid in (1, 2, 3):
+        assert _ev(sess, S.OP_RECORD_EVENT, event=wid).WhichOneof("body") == "session_runtime_reply"
+    full = _ev(sess, S.OP_RECORD_EVENT, event=4)
+    assert full.WhichOneof("body") == "error" and full.error.code == cpb.ERROR_RESOURCE_LIMIT
+    # Re-recording a held event needs no new entry.
+    assert _ev(sess, S.OP_RECORD_EVENT, event=3).WhichOneof("body") == "session_runtime_reply"
+    r = _ev(sess, S.OP_EVENT_ELAPSED, event=1, end_event=3)
+    assert r.WhichOneof("body") == "session_runtime_reply" and r.session_runtime_reply.elapsed_ms >= 0
+    # Frees ride on the next request and come first.
+    assert _ev(sess, S.OP_RECORD_EVENT, event=4, free_events=[2]).WhichOneof("body") == "session_runtime_reply"
+    for bad in (dict(event=2, end_event=3), dict(event=1, end_event=9)):
+        r = _ev(sess, S.OP_EVENT_ELAPSED, **bad)
+        assert r.WhichOneof("body") == "error" and r.error.code == cpb.ERROR_BINDING
+    r = _ev(sess, S.OP_RECORD_EVENT, event=0)
+    assert r.WhichOneof("body") == "error" and r.error.code == cpb.ERROR_BINDING
+    for ids in ([1, 3], [4, 77]):  # an unknown id is ignored
+        assert _ev(sess, S.OP_FREE_EVENTS, free_events=ids).WhichOneof("body") == "session_runtime_reply"
+    assert not sess.events
+    r = _ev(sess, S.OP_FREE_EVENTS, free_events=list(range(5)))
+    assert r.WhichOneof("body") == "error" and r.error.code == cpb.ERROR_RESOURCE_LIMIT
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_timing_events_time_the_worker_stream():
+    sess = make_session("cuda")
+    x = torch.randn(1024, 1024, device="cuda")
+    _ev(sess, S.OP_RECORD_EVENT, event=1)
+    for _ in range(50):
+        x = x @ x
+    _ev(sess, S.OP_RECORD_EVENT, event=2)
+    r = _ev(sess, S.OP_EVENT_ELAPSED, event=1, end_event=2)
+    assert r.session_runtime_reply.elapsed_ms > 0

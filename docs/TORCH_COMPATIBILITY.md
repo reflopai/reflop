@@ -3,7 +3,7 @@
 `reflop run` maps CUDA tensor math to an Owner's device. Each remote tensor is a
 client-side wrapper for data in a separate process or on a different machine.
 The [Guest guide](GUEST_GUIDE.md#unmodified-cuda-scripts) describes the supported
-shim APIs. This reference covers the 368 entries from the compatibility review
+shim APIs. This reference covers the 331 entries from the compatibility review
 for [issue #316](https://github.com/reflopai/reflop/issues/316) that are
 still limited, including namespace aliases and PyTorch private bindings.
 Calls supported since that review are in the Guest guide: CUDA checkpoint
@@ -11,7 +11,7 @@ placement, DataLoader pinning, `torch.cuda.get_device_properties()`, the
 CUDA build probes, legacy CUDA tensor types, NVTX, the sync-debug mode,
 the private device bindings, the CUDA status helpers, single-device
 parallel data movement, the CUDA RNG state, the allocator resets,
-`empty_cache()` and `get_allocator_backend()`.
+`empty_cache()`, `get_allocator_backend()`, and CUDA streams and events.
 
 The calls below describe remote use. The shim raises `ReflopError` at
 unsupported Python entry points it can identify before native CUDA runs.
@@ -32,7 +32,7 @@ Guest pointers and code stay outside the
 |---|---:|
 | Correctness limits | 76 |
 | Features that would require new Owner controls | 134 |
-| Features that would add execution or transport cost | 74 |
+| Features that would add execution or transport cost | 37 |
 | Native CUDA behavior that reFLOP cannot reproduce | 84 |
 
 ## Correctness limits
@@ -392,7 +392,10 @@ These calls affect execution-resource assignment on a shared GPU. An Owner could
 
 ### Session allocator statistics
 
-Under `reflop run` these calls raise `ReflopError`. One worker serves each session, so its allocator's statistics are the session's own, but an exact value has to include the ops still queued on the Guest. Each read would flush them and wait for the Owner's answer, a round trip like `.item()`. In a training loop that read the statistics every step, a 20 ms round trip made each step about 10 times slower (ADR-158). The resets, `empty_cache()` and `get_allocator_backend()` work: they need no answer from the Owner.
+These calls are not supported by policy: they fail the project's tradeoff
+limits even if the Owner allowed them, and
+[issue #327](https://github.com/reflopai/reflop/issues/327) tracks what a
+safe design would need. Under `reflop run` these calls raise `ReflopError`. One worker serves each session, so its allocator's statistics are the session's own, but an exact value has to include the ops still queued on the Guest. Each read would flush them and wait for the Owner's answer, a round trip like `.item()`. In a training loop that read the statistics every step, a 20 ms round trip made each step about 10 times slower (ADR-158). The resets, `empty_cache()` and `get_allocator_backend()` work: they need no answer from the Owner.
 
 | PyTorch call |
 |---|
@@ -430,56 +433,6 @@ Under `reflop run` these calls raise `ReflopError`. One worker serves each sessi
 | `torch.cuda.memory.host_memory_stats_as_nested_dict` |
 | `torch._C._cuda_hostMemoryStats` |
 | `torch._C._cuda_memoryStats` |
-
-### Session streams and events
-
-`torch.cuda.Stream` and `torch.cuda.Event` raise `ReflopError` under the
-shim. Use `torch.cuda.synchronize()` to wait for submitted reFLOP work.
-PyTorch's generic `torch.Stream` and `torch.Event` keep their native type
-identity. Passing `device="cuda"` to those constructors bypasses the shim
-and can create an unusable local object or raise a native CUDA error.
-
-Real worker streams, event timestamps and dependency markers could preserve ordering, query and timing for work submitted through the shim. Keep stream/current-stream state per thread and events per session, submit queued work before its markers, and retain allocations used on side streams. Measurements must use worker events. Dependency tracking, flushes and RPCs cost latency and can limit batching. Native pointer or IPC forms are category 5.
-
-| PyTorch call |
-|---|
-| `torch.cuda.Event` |
-| `torch.cuda.Event.elapsed_time` |
-| `torch.cuda.Event.record` |
-| `torch.cuda.streams.Event` |
-| `torch.cuda.streams.Event.elapsed_time` |
-| `torch.cuda.streams.Event.record` |
-| `torch.cuda.current_stream` |
-| `torch.cuda.Event.synchronize` |
-| `torch.cuda.stream` |
-| `torch.cuda.Stream` |
-| `torch.cuda.Stream.synchronize` |
-| `torch.cuda.streams.Event.synchronize` |
-| `torch.cuda.streams.Stream` |
-| `torch.cuda.streams.Stream.synchronize` |
-| `torch.cuda.Stream.record_event` |
-| `torch.cuda.streams.Stream.record_event` |
-| `torch.Tensor.record_stream` |
-| `torch.cuda.default_stream` |
-| `torch.cuda.Event.query` |
-| `torch.cuda.Event.wait` |
-| `torch.cuda.set_stream` |
-| `torch.cuda.Stream.wait_event` |
-| `torch.cuda.Stream.wait_stream` |
-| `torch.cuda.streams.Event.query` |
-| `torch.cuda.streams.Event.wait` |
-| `torch.cuda.streams.Stream.wait_event` |
-| `torch.cuda.streams.Stream.wait_stream` |
-| `torch.Event(device='cuda')` |
-| `torch.Stream(device='cuda')` |
-| `torch.accelerator.current_stream` |
-| `torch.cuda.Stream.query` |
-| `torch.cuda.StreamContext` |
-| `torch.cuda.streams.Stream.query` |
-| `torch.accelerator.set_stream` |
-| `torch._C._cuda_getCurrentStream` |
-| `torch._C._cuda_getDefaultStream` |
-| `torch._C._cuda_setStream` |
 
 ### torch.compile with backend=eager
 
@@ -542,7 +495,7 @@ tensor to the CPU before exporting or sharing it.
 
 ### External CUDA stream pointers
 
-These calls import or use a native stream allocated in the calling process or a cooperating library. The remote worker cannot use that address or observe external stream work. Reuse an ordinary session stream API for reFLOP-managed work.
+These calls import or use a native stream allocated in the calling process or a cooperating library. The remote worker cannot use that address or observe external stream work. Use `torch.cuda.Stream()` for reFLOP work: it is supported.
 
 | PyTorch call |
 |---|

@@ -365,22 +365,28 @@ const (
 	SessionRuntime_OP_RESET_ACCUMULATED_MEMORY      SessionRuntime_Op = 2
 	SessionRuntime_OP_RESET_PEAK_HOST_MEMORY        SessionRuntime_Op = 3
 	SessionRuntime_OP_RESET_ACCUMULATED_HOST_MEMORY SessionRuntime_Op = 4
-	SessionRuntime_OP_EMPTY_CACHE                   SessionRuntime_Op = 5 // release unused cached device memory
-	SessionRuntime_OP_GET_RNG_STATE                 SessionRuntime_Op = 6 // reply: rng_state, initial_seed
-	SessionRuntime_OP_SET_RNG_STATE                 SessionRuntime_Op = 7 // rng_state (checked before use); reply: initial_seed
+	SessionRuntime_OP_EMPTY_CACHE                   SessionRuntime_Op = 5  // release unused cached device memory
+	SessionRuntime_OP_GET_RNG_STATE                 SessionRuntime_Op = 6  // reply: rng_state, initial_seed
+	SessionRuntime_OP_SET_RNG_STATE                 SessionRuntime_Op = 7  // rng_state (checked before use); reply: initial_seed
+	SessionRuntime_OP_RECORD_EVENT                  SessionRuntime_Op = 8  // (re)record timing event `event` after the earlier requests
+	SessionRuntime_OP_EVENT_ELAPSED                 SessionRuntime_Op = 9  // wait for `end_event`; reply: elapsed_ms from `event` to it
+	SessionRuntime_OP_FREE_EVENTS                   SessionRuntime_Op = 10 // only free_events
 )
 
 // Enum value maps for SessionRuntime_Op.
 var (
 	SessionRuntime_Op_name = map[int32]string{
-		0: "OP_INVALID",
-		1: "OP_RESET_PEAK_MEMORY",
-		2: "OP_RESET_ACCUMULATED_MEMORY",
-		3: "OP_RESET_PEAK_HOST_MEMORY",
-		4: "OP_RESET_ACCUMULATED_HOST_MEMORY",
-		5: "OP_EMPTY_CACHE",
-		6: "OP_GET_RNG_STATE",
-		7: "OP_SET_RNG_STATE",
+		0:  "OP_INVALID",
+		1:  "OP_RESET_PEAK_MEMORY",
+		2:  "OP_RESET_ACCUMULATED_MEMORY",
+		3:  "OP_RESET_PEAK_HOST_MEMORY",
+		4:  "OP_RESET_ACCUMULATED_HOST_MEMORY",
+		5:  "OP_EMPTY_CACHE",
+		6:  "OP_GET_RNG_STATE",
+		7:  "OP_SET_RNG_STATE",
+		8:  "OP_RECORD_EVENT",
+		9:  "OP_EVENT_ELAPSED",
+		10: "OP_FREE_EVENTS",
 	}
 	SessionRuntime_Op_value = map[string]int32{
 		"OP_INVALID":                       0,
@@ -391,6 +397,9 @@ var (
 		"OP_EMPTY_CACHE":                   5,
 		"OP_GET_RNG_STATE":                 6,
 		"OP_SET_RNG_STATE":                 7,
+		"OP_RECORD_EVENT":                  8,
+		"OP_EVENT_ELAPSED":                 9,
+		"OP_FREE_EVENTS":                   10,
 	}
 )
 
@@ -2865,10 +2874,14 @@ func (*Reseeded) Descriptor() ([]byte, []int) {
 // run (ADR-158). The worker serves it in order after the session's earlier
 // requests; servers that list the "session_runtime" capability accept it.
 // One worker serves one session, so the state is the session's own.
+// The timing event ops (ADR-160) need the "session_events" capability.
 type SessionRuntime struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Op            SessionRuntime_Op      `protobuf:"varint,1,opt,name=op,proto3,enum=reflop.v1.SessionRuntime_Op" json:"op,omitempty"`
 	RngState      []byte                 `protobuf:"bytes,2,opt,name=rng_state,json=rngState,proto3" json:"rng_state,omitempty"`
+	Event         uint64                 `protobuf:"varint,3,opt,name=event,proto3" json:"event,omitempty"` // a Guest-chosen timing event id, nonzero
+	EndEvent      uint64                 `protobuf:"varint,4,opt,name=end_event,json=endEvent,proto3" json:"end_event,omitempty"`
+	FreeEvents    []uint64               `protobuf:"varint,5,rep,packed,name=free_events,json=freeEvents,proto3" json:"free_events,omitempty"` // timing events the Guest dropped, freed before op
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2917,10 +2930,32 @@ func (x *SessionRuntime) GetRngState() []byte {
 	return nil
 }
 
+func (x *SessionRuntime) GetEvent() uint64 {
+	if x != nil {
+		return x.Event
+	}
+	return 0
+}
+
+func (x *SessionRuntime) GetEndEvent() uint64 {
+	if x != nil {
+		return x.EndEvent
+	}
+	return 0
+}
+
+func (x *SessionRuntime) GetFreeEvents() []uint64 {
+	if x != nil {
+		return x.FreeEvents
+	}
+	return nil
+}
+
 type SessionRuntimeReply struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	RngState      []byte                 `protobuf:"bytes,1,opt,name=rng_state,json=rngState,proto3" json:"rng_state,omitempty"` // the generator of the session's device
 	InitialSeed   uint64                 `protobuf:"varint,2,opt,name=initial_seed,json=initialSeed,proto3" json:"initial_seed,omitempty"`
+	ElapsedMs     float64                `protobuf:"fixed64,3,opt,name=elapsed_ms,json=elapsedMs,proto3" json:"elapsed_ms,omitempty"` // OP_EVENT_ELAPSED
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2965,6 +3000,13 @@ func (x *SessionRuntimeReply) GetRngState() []byte {
 func (x *SessionRuntimeReply) GetInitialSeed() uint64 {
 	if x != nil {
 		return x.InitialSeed
+	}
+	return 0
+}
+
+func (x *SessionRuntimeReply) GetElapsedMs() float64 {
+	if x != nil {
+		return x.ElapsedMs
 	}
 	return 0
 }
@@ -4861,10 +4903,14 @@ const file_reflop_v1_compute_proto_rawDesc = "" +
 	"\x06Reseed\x12\x12\n" +
 	"\x04seed\x18\x01 \x01(\x04R\x04seed\"\n" +
 	"\n" +
-	"\bReseeded\"\xb2\x02\n" +
+	"\bReseeded\"\xc5\x03\n" +
 	"\x0eSessionRuntime\x12,\n" +
 	"\x02op\x18\x01 \x01(\x0e2\x1c.reflop.v1.SessionRuntime.OpR\x02op\x12\x1b\n" +
-	"\trng_state\x18\x02 \x01(\fR\brngState\"\xd4\x01\n" +
+	"\trng_state\x18\x02 \x01(\fR\brngState\x12\x14\n" +
+	"\x05event\x18\x03 \x01(\x04R\x05event\x12\x1b\n" +
+	"\tend_event\x18\x04 \x01(\x04R\bendEvent\x12\x1f\n" +
+	"\vfree_events\x18\x05 \x03(\x04R\n" +
+	"freeEvents\"\x93\x02\n" +
 	"\x02Op\x12\x0e\n" +
 	"\n" +
 	"OP_INVALID\x10\x00\x12\x18\n" +
@@ -4874,10 +4920,16 @@ const file_reflop_v1_compute_proto_rawDesc = "" +
 	" OP_RESET_ACCUMULATED_HOST_MEMORY\x10\x04\x12\x12\n" +
 	"\x0eOP_EMPTY_CACHE\x10\x05\x12\x14\n" +
 	"\x10OP_GET_RNG_STATE\x10\x06\x12\x14\n" +
-	"\x10OP_SET_RNG_STATE\x10\a\"U\n" +
+	"\x10OP_SET_RNG_STATE\x10\a\x12\x13\n" +
+	"\x0fOP_RECORD_EVENT\x10\b\x12\x14\n" +
+	"\x10OP_EVENT_ELAPSED\x10\t\x12\x12\n" +
+	"\x0eOP_FREE_EVENTS\x10\n" +
+	"\"t\n" +
 	"\x13SessionRuntimeReply\x12\x1b\n" +
 	"\trng_state\x18\x01 \x01(\fR\brngState\x12!\n" +
-	"\finitial_seed\x18\x02 \x01(\x04R\vinitialSeed\"\x11\n" +
+	"\finitial_seed\x18\x02 \x01(\x04R\vinitialSeed\x12\x1d\n" +
+	"\n" +
+	"elapsed_ms\x18\x03 \x01(\x01R\telapsedMs\"\x11\n" +
 	"\x0fClearGuardFence\"\x13\n" +
 	"\x11GuardFenceCleared\"\x0e\n" +
 	"\fGuardsPassed\"\n" +
