@@ -147,8 +147,12 @@ class _Placement:
     @staticmethod
     def _like(t: torch.Tensor, remote: torch.Tensor) -> torch.Tensor:
         if isinstance(t, torch.nn.Parameter):
-            return torch.nn.Parameter(remote, requires_grad=t.requires_grad)
-        return remote.requires_grad_() if t.requires_grad else remote
+            out = torch.nn.Parameter(remote, requires_grad=t.requires_grad)
+        else:
+            out = remote.requires_grad_() if t.requires_grad else remote
+        # torch.load restores Python attributes set on a saved tensor.
+        out.__dict__.update(t.__dict__)
+        return out
 
     def _collect(self, x, groups, seen):
         if id(x) in seen:

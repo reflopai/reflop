@@ -192,6 +192,7 @@ if __name__ == "__main__":
     # its views, and one tensor saved twice loads as one object.
     base = torch.arange(12.0)
     weight = torch.nn.Parameter(torch.ones(2, 3))
+    weight.no_decay = True
     model = torch.nn.Linear(3, 2)
     state = model.state_dict()
     checkpoint = {"state": state, "a": base, "b": base, "view": base[2:8].view(2, 3), "pair": (base[:2], 5),
@@ -203,7 +204,7 @@ if __name__ == "__main__":
             assert r["state"]["weight"].device == torch.device("reflop:0")
             assert torch.equal(r["state"]["weight"].cpu(), state["weight"])
             assert r["a"] is r["b"] and r["w"] is r["tied"]
-            assert isinstance(r["w"], torch.nn.Parameter) and r["w"].requires_grad
+            assert isinstance(r["w"], torch.nn.Parameter) and r["w"].requires_grad and r["w"].no_decay
             assert r["view"].stride() == (3, 1) and r["pair"][1] == 5
             r["a"].add_(1)
             assert r["view"].cpu().tolist() == [[3.0, 4.0, 5.0], [6.0, 7.0, 8.0]]
@@ -317,6 +318,7 @@ if __name__ == "__main__":
     del s.caps.devices[-1]
     s.caps.devices.add(device=s.gdevice, name="Owner GPU", total_memory_bytes=1 << 30)
     assert not hasattr(torch.cuda.get_device_properties(), "major")
+    assert "major" not in repr(torch.cuda.get_device_properties())
     for name in ("uuid", "pci_bus_id", "memory_bus_width"):
         try:
             getattr(p, name)

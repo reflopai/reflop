@@ -216,8 +216,10 @@ class _DeviceProperties:
 
     def __repr__(self):
         f = object.__getattribute__(self, "_fields")
-        parts = [f"name={f['name']!r}", f"major={f['major']}", f"minor={f['minor']}",
-                 f"total_memory={f['total_memory'] // (1024 * 1024)}MB"]
+        parts = [f"name={f['name']!r}"]
+        if "major" in f:
+            parts += [f"major={f['major']}", f"minor={f['minor']}"]
+        parts.append(f"total_memory={f['total_memory'] // (1024 * 1024)}MB")
         if "multi_processor_count" in f:
             parts.append(f"multi_processor_count={f['multi_processor_count']}")
         if "L2_cache_size" in f:
