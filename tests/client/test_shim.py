@@ -317,13 +317,13 @@ if __name__ == "__main__":
     assert not hasattr(p, "uuid") and getattr(p, "memory_bus_width", None) is None
     del s.caps.devices[-1]
     s.caps.devices.add(device=s.gdevice, name="Owner GPU", total_memory_bytes=1 << 30)
-    assert not hasattr(torch.cuda.get_device_properties(), "major")
-    assert "major" not in repr(torch.cuda.get_device_properties())
-    for name in ("uuid", "pci_bus_id", "memory_bus_width"):
+    p = torch.cuda.get_device_properties()
+    assert "major" not in repr(p)
+    for name in ("major", "minor", "multi_processor_count", "uuid", "pci_bus_id", "memory_bus_width"):
         try:
             getattr(p, name)
         except MissingDevicePropertyError as exc:
-            assert isinstance(exc, AttributeError) and name in str(exc)
+            assert isinstance(exc, AttributeError) and isinstance(exc, ReflopError) and name in str(exc)
         else:
             raise AssertionError(f"reported {name}")
 """)
