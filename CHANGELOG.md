@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.6 (2026-12-15)
 
 - `reflop run` raises `ReflopError` before unsupported CUDA runtime calls
   reach the Guest driver. `torch.compile` fails before Dynamo traces the
