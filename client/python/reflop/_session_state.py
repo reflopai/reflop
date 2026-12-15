@@ -66,10 +66,11 @@ def get_rng_state(sess, api: str) -> torch.Tensor:
     """The state of the generator the session's device uses, as PyTorch's
     get_state returns it: a CPU uint8 tensor."""
     check(sess, api)
-    r = _request(sess, S.OP_GET_RNG_STATE)
-    if not 0 < len(r.rng_state) <= RNG_STATE_MAX:
-        raise ReflopError(f"the reFLOP Owner sent an RNG state of {len(r.rng_state)} bytes")
-    _note_seed(sess, r.initial_seed)
+    with sess.lock:  # the seed recorded is the one of this state
+        r = _request(sess, S.OP_GET_RNG_STATE)
+        if not 0 < len(r.rng_state) <= RNG_STATE_MAX:
+            raise ReflopError(f"the reFLOP Owner sent an RNG state of {len(r.rng_state)} bytes")
+        sess.conn.effective_seed = r.initial_seed  # torch.cuda.initial_seed() reports it
     return torch.frombuffer(bytearray(r.rng_state), dtype=torch.uint8)
 
 
@@ -80,32 +81,32 @@ def set_rng_state(sess, api: str, state) -> None:
     raw = bytes(state.detach().cpu().contiguous().reshape(-1).tolist())
     if len(raw) > RNG_STATE_MAX:
         raise RuntimeError("RNG state is wrong size")
-    _note_seed(sess, _request(sess, S.OP_SET_RNG_STATE, rng_state=raw).initial_seed)
-
-
-def _note_seed(sess, seed: int) -> None:
-    # torch.cuda.initial_seed() reports the seed in the generator's state.
     with sess.lock:
-        sess.conn.effective_seed = seed
+        sess.conn.effective_seed = _request(sess, S.OP_SET_RNG_STATE, rng_state=raw).initial_seed
+
+
+def _cuda_state(sess, api: str) -> torch.Tensor:
+    if sess.gdevice.kind != gpb.DEVICE_CUDA:
+        raise RuntimeError("CPU Generator does not use offset")
+    state = get_rng_state(sess, api)
+    if state.numel() != 16:
+        raise ReflopError("the reFLOP Owner's CUDA generator state has an unexpected size")
+    return state
 
 
 def get_offset(sess, api: str) -> int:
     """The Philox offset: bytes 8 to 16 of a CUDA generator's state."""
-    if sess.gdevice.kind != gpb.DEVICE_CUDA:
-        raise RuntimeError("CPU Generator does not use offset")
-    state = get_rng_state(sess, api)
-    if state.numel() != 16:
-        raise ReflopError("the reFLOP Owner's CUDA generator state has an unexpected size")
-    return int.from_bytes(bytes(state[8:].tolist()), "little")
+    return int.from_bytes(bytes(_cuda_state(sess, api)[8:].tolist()), "little")
 
 
 def set_offset(sess, api: str, offset: int) -> None:
+    """Rewrite the offset and keep the seed, in one critical section: no
+    other thread's state change falls between the read and the write."""
     if sess.gdevice.kind != gpb.DEVICE_CUDA:
         raise RuntimeError("CPU Generator does not use offset")
-    state = get_rng_state(sess, api)
-    if state.numel() != 16:
-        raise ReflopError("the reFLOP Owner's CUDA generator state has an unexpected size")
     if offset % 4:
         raise RuntimeError("offset must be a multiple of 4")
-    raw = bytes(state[:8].tolist()) + int(offset).to_bytes(8, "little", signed=True)
-    set_rng_state(sess, api, torch.frombuffer(bytearray(raw), dtype=torch.uint8))
+    with sess.lock:
+        state = _cuda_state(sess, api)
+        raw = bytes(state[:8].tolist()) + int(offset).to_bytes(8, "little", signed=True)
+        set_rng_state(sess, api, torch.frombuffer(bytearray(raw), dtype=torch.uint8))
