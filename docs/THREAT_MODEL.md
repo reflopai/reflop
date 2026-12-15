@@ -35,16 +35,19 @@ A Guest can influence the server only through:
 
 1. the handshake (Hello, Pair, Authenticate),
 2. protobuf requests (register graph, execute, upload, fetch, free, datasets, snapshots,
-   checkpoints, session recovery, native baselines, clearing a guard fence),
+   checkpoints, session recovery, native baselines, clearing a guard fence, the
+   session worker's RNG state and allocator resets),
 3. raw tensor bytes with an explicit dtype and shape,
 4. TensorPack uploads (safetensors shards and a JSON manifest).
 
 There is no request that carries code, a file path, a shell command, a package,
 a kernel, or a pickled object. Anything else reaching the server is a defect.
 
-Under `reflop run`, PyTorch checkpoint loading on the CPU runs on the Guest.
-The CUDA shim rejects an explicit CUDA device as a checkpoint destination.
-A later model or tensor transfer uses the existing tensor upload protocol.
+Under `reflop run`, PyTorch checkpoint loading runs on the Guest. A load
+with a CUDA destination deserializes on the Guest CPU, then sends the dense
+tensors through the existing tensor upload protocol, as a later model or
+tensor transfer does (ADR-156). The Owner receives tensor data, never the
+checkpoint file or its pickled objects.
 The shim rejects enabled PyTorch compilation and unsupported CUDA resource
 requests at the Guest's Python entry points. The Owner enforces isolation
 by accepting only validated opset graphs and tensor data.
