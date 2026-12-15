@@ -231,8 +231,9 @@ def _get_device_properties(device=None):
     if sess.gdevice.kind != gpb.DEVICE_CUDA:
         raise ReflopError("torch.cuda.get_device_properties requires a CUDA Owner device")
     info = _device_info(sess)
-    fields = {"name": sanitize(info.name), "major": info.compute_capability_major,
-              "minor": info.compute_capability_minor, "total_memory": info.total_memory_bytes}
+    fields = {"name": sanitize(info.name), "total_memory": info.total_memory_bytes}
+    if info.compute_capability_major:
+        fields["major"], fields["minor"] = info.compute_capability_major, info.compute_capability_minor
     for attr, pb_field in _PROPERTY_FIELDS:
         if info.HasField(pb_field):
             fields[attr] = getattr(info, pb_field)

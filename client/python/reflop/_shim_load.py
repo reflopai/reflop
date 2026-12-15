@@ -14,8 +14,10 @@ loader yields the same data in pageable memory and custom pin hooks still run.
 
 from __future__ import annotations
 
+import gc
 import os
 import threading
+import types
 from collections import Counter
 from collections.abc import Callable
 from functools import wraps
@@ -86,8 +88,9 @@ class _Placement:
         if not self.storages:
             return obj
         groups: dict[int, list[torch.Tensor]] = {}
-        self._collect(obj, groups, set())
-        if self._unreached(groups):
+        seen: set[int] = set()
+        self._collect(obj, groups, seen)
+        if self._unreached(groups) or self._escaped(groups, seen):
             raise ReflopError(_UNPLACEABLE.format(
                 why="some are sparse, quantized or held inside objects other than dicts, lists and tuples"))
         for tensors in groups.values():
@@ -126,6 +129,21 @@ class _Placement:
                 continue  # no plain storage; its storage has no collected tensor
         return any(key not in groups or rebuilt[key] != len(groups[key]) for key in self.storages)
 
+    def _escaped(self, groups, seen) -> bool:
+        """Whether an object place() does not walk also holds a collected tensor.
+
+        place() replaces references only in the dicts, lists and tuples it
+        walked; another holder would keep the CPU tensor.
+        """
+        tensors = [t for ts in groups.values() for t in ts]
+        ours = seen | {id(ts) for ts in groups.values()} | {id(tensors), id(self.rebuilds.tensors)}
+        for _ in range(2):
+            if not any(id(r) not in ours and not isinstance(r, types.FrameType)
+                       for r in gc.get_referrers(*tensors)):
+                return False
+            gc.collect()  # garbage from unpickling can still hold a tensor
+        return True
+
     @staticmethod
     def _like(t: torch.Tensor, remote: torch.Tensor) -> torch.Tensor:
         if isinstance(t, torch.nn.Parameter):
@@ -138,7 +156,7 @@ class _Placement:
         seen.add(id(x))
         if isinstance(x, torch.Tensor):
             if (type(x) in (torch.Tensor, torch.nn.Parameter) and x.device.type == "cpu"
-                    and x.layout == torch.strided):
+                    and x.layout == torch.strided and not x.is_quantized):
                 key = x.untyped_storage()._cdata
                 if key in self.storages:
                     groups.setdefault(key, []).append(x)
@@ -182,14 +200,14 @@ def install(ordinal: Callable, target: Callable, is_cuda: Callable) -> None:
 
     @wraps(load)
     def load_checkpoint(f, map_location=None, *args, **kwargs):
-        if isinstance(map_location, dict):
-            if not any(is_cuda(dest) for dest in map_location.values()):
-                return load(f, map_location, *args, **kwargs)
-        elif map_location is not None:
+        # A dict can leave a saved CUDA location unmapped, so it is staged
+        # like None.
+        staged = map_location is None or isinstance(map_location, dict)
+        if not staged:
             if not is_cuda(map_location):
                 return load(f, map_location, *args, **kwargs)  # callables too
             ordinal(map_location)  # reject cuda:1 before reading the file
-        start = f.tell() if map_location is None and hasattr(f, "seek") else None
+        start = f.tell() if staged and hasattr(f, "seek") else None
         placement = _Placement(ordinal, target, is_cuda)
         try:
             with placement.rebuilds:
@@ -197,13 +215,13 @@ def install(ordinal: Callable, target: Callable, is_cuda: Callable) -> None:
         except RuntimeError as exc:
             # Wrapper-subclass and NumPy-backed device tensors refuse a
             # callable map_location. Without one, load as PyTorch would.
-            if map_location is not None or "Callable map_location" not in str(exc):
+            if not staged or "Callable map_location" not in str(exc):
                 raise
             if start is not None:
                 f.seek(start)
             elif not isinstance(f, (str, os.PathLike)):
                 raise
-            return load(f, None, *args, **kwargs)
+            return load(f, map_location, *args, **kwargs)
         return placement.place(loaded)
 
     torch.load = torch.serialization.load = load_checkpoint

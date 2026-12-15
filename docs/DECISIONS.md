@@ -7672,14 +7672,16 @@ once and rebuilds its tensors as views of the uploaded base, so shared
 storage, views, tied weights and `nn.Parameter` survive. While the load
 runs, a thread-local function mode records the tensors PyTorch rebuilds.
 If a marked storage has a rebuilt tensor the walk did not reach (sparse,
-quantized or inside another object), or a conjugate or negative-bit view
+quantized or inside another object), an object the walk did not visit also
+holds a reached tensor (one `gc.get_referrers` scan), or a conjugate or negative-bit view
 shares it with other tensors, the load raises `ReflopError` before
 uploading anything. The check uses no CUDA-only PyTorch binding.
 TorchScript archives reach `torch.jit.load` with the caller's
 `map_location`.
 Ordinals other than `cuda:0` raise as before. A `map_location` that cannot
-send a storage to CUDA (a callable, a non-CUDA device, a dictionary without
-CUDA values) goes to PyTorch unchanged. With no `map_location`, a load that
+send a storage to CUDA (a callable or a non-CUDA device) goes to PyTorch
+unchanged; a dictionary is always staged, because it can leave a saved CUDA
+location unmapped. With no `map_location` or a dictionary, a load that
 PyTorch refuses because of the wrapping callable (wrapper subclasses,
 NumPy-backed device tensors) runs again without it.
 

@@ -233,6 +233,16 @@ if __name__ == "__main__":
     box.t = shared[1:]
     rejects(lambda: torch.load(saved({"visible": shared, "box": box}), map_location="cuda", weights_only=False),
             'map_location="cpu"')
+    box.t = shared
+    rejects(lambda: torch.load(saved({"visible": shared, "box": box}), map_location="cuda", weights_only=False),
+            'map_location="cpu"')
+    q = torch.quantize_per_tensor(torch.ones(2), 0.5, 0, torch.qint8)
+    rejects(lambda: torch.load(saved({"q": q}), map_location="cuda", weights_only=True), 'map_location="cpu"')
+
+    # A dict without CUDA values still stages a saved CUDA location it
+    # leaves unmapped.
+    unmapped = torch.load(saved({"w": torch.ones(2)}, tag="cuda:0"), map_location={"cuda:1": "cpu"}, weights_only=True)
+    assert unmapped["w"].device == torch.device("reflop:0")
 
     # Views are rebuilt on the CPU even when factories default to CUDA.
     torch.set_default_device("cuda")
@@ -304,6 +314,9 @@ if __name__ == "__main__":
         assert (p.multi_processor_count, p.warp_size, p.L2_cache_size, p.is_integrated) == (48, 32, 48 << 20, False)
     assert repr(p).startswith("_CudaDeviceProperties(name='Owner GPU', major=12, minor=0, total_memory=12288MB")
     assert not hasattr(p, "uuid") and getattr(p, "memory_bus_width", None) is None
+    del s.caps.devices[-1]
+    s.caps.devices.add(device=s.gdevice, name="Owner GPU", total_memory_bytes=1 << 30)
+    assert not hasattr(torch.cuda.get_device_properties(), "major")
     for name in ("uuid", "pci_bus_id", "memory_bus_width"):
         try:
             getattr(p, name)
