@@ -96,6 +96,12 @@ def _install_bindings(ordinal, target_session, open_session, reset_ready) -> Non
     cuda._lazy_init = lazy_init
     cuda.init = lazy_init
     cuda.is_initialized = lambda: open_session() is not None and not _bad_fork
+    # torch.cuda.memory and torch.cuda.random import these names from
+    # torch.cuda when they load: point their copies at the shim's too.
+    for mod in (cuda.memory, cuda.random):
+        for name in ("is_initialized", "_lazy_init", "device_count", "current_device"):
+            if hasattr(mod, name):
+                setattr(mod, name, getattr(cuda, name))
     if hasattr(os, "register_at_fork"):
         os.register_at_fork(after_in_child=lambda: _after_fork_in_child(reset_ready))
 

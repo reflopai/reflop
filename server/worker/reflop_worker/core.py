@@ -51,7 +51,9 @@ def sandboxed_device(d: gpb.Device) -> torch.device:
 def detect_capabilities(device: torch.device, allowed: set[str] | None) -> list[str]:
     # timed_execute and guarded_capture (reflop.guard, the fence and
     # GuardsPassed, ADR-124) are not Tier 2 groups: always understood.
-    caps = {"linalg", "complex", "ctc", "cdist_backward", "timed_execute", "rnn_sequence", "guarded_capture"}
+    # session_runtime: SessionRuntime, the allocator and RNG state (ADR-158).
+    caps = {"linalg", "complex", "ctc", "cdist_backward", "timed_execute", "rnn_sequence", "guarded_capture",
+            "session_runtime"}
     if device.type == "cuda":
         caps.add("rnn_fused")  # the _thnn_fused_* cells have CUDA kernels only
         major, minor = torch.cuda.get_device_capability(device)
@@ -121,6 +123,9 @@ def enabled_ops(device: torch.device, caps: list[str], requested: list[int]) -> 
     return out
 
 
+RNG_STATE_MAX = 1 << 16  # a CPU generator's state is 5056 bytes, a CUDA one 16
+
+
 def cuda_build() -> kpb.CudaBuild:
     """This PyTorch's CUDA build: versions and target architectures, for the
     build probes under reflop run (ADR-157). No paths."""
@@ -165,6 +170,7 @@ def device_info(device: torch.device, gd: gpb.Device) -> kpb.DeviceInfo:
         di.is_integrated = bool(p.is_integrated)
         di.is_multi_gpu_board = bool(p.is_multi_gpu_board)
         di.cuda_build.CopyFrom(cuda_build())
+        di.allocator_backend = torch.cuda.get_allocator_backend()
         if (p.major, p.minor) >= (8, 9):
             base += [torch.float8_e4m3fn, torch.float8_e5m2]
         if p.major < 8:
@@ -294,6 +300,8 @@ class Session:
             elif which == "reseed":
                 torch.manual_seed(env.reseed.seed)
                 send(cpb.Envelope(request_id=rid, end=True, reseeded=cpb.Reseeded()))
+            elif which == "session_runtime":
+                send(cpb.Envelope(request_id=rid, end=True, session_runtime_reply=self.runtime(env.session_runtime)))
             elif which == "clear_guard_fence":
                 self.fenced = False
                 send(cpb.Envelope(request_id=rid, end=True, guard_fence_cleared=cpb.GuardFenceCleared()))
@@ -623,6 +631,50 @@ class Session:
             torch.set_rng_state(states[RNG_CPU_KEY])
         if RNG_CUDA_KEY in states:
             torch.cuda.set_rng_state(states[RNG_CUDA_KEY], self.device)
+
+    def runtime(self, m: cpb.SessionRuntime) -> cpb.SessionRuntimeReply:
+        """The allocator and RNG state of this session's worker for the CUDA
+        calls under reflop run (ADR-158). One worker serves one session, so
+        these are the session's own. The allocator ops need a CUDA device.
+        It reports no allocator statistics (ADR-158)."""
+        S = cpb.SessionRuntime
+        r = cpb.SessionRuntimeReply()
+        op = m.op
+        if op in (S.OP_GET_RNG_STATE, S.OP_SET_RNG_STATE):
+            gen = torch.cuda.default_generators[self.device.index or 0] if self.device.type == "cuda" \
+                else torch.default_generator
+            if op == S.OP_SET_RNG_STATE:
+                raw = m.rng_state
+                if not 0 < len(raw) <= RNG_STATE_MAX:
+                    raise ReflopError(cpb.ERROR_BINDING, f"an RNG state of {len(raw)} bytes is not valid here")
+                state = torch.frombuffer(bytearray(raw), dtype=torch.uint8)
+                # set_state rejects a state it cannot use (a Philox offset
+                # not a multiple of 4, a wrong size): try a scratch generator.
+                try:
+                    torch.Generator(self.device).set_state(state)
+                except RuntimeError as e:
+                    raise ReflopError(cpb.ERROR_BINDING, f"not a valid RNG state for this device: {e}") from None
+                gen.set_state(state)
+            else:
+                r.rng_state = bytes(gen.get_state().tolist())
+            r.initial_seed = gen.initial_seed()
+            return r
+        if self.device.type != "cuda":
+            raise ReflopError(cpb.ERROR_BINDING, "the session's device has no CUDA allocator")
+        dev = self.device
+        if op == S.OP_RESET_PEAK_MEMORY:
+            torch.cuda.reset_peak_memory_stats(dev)
+        elif op == S.OP_RESET_ACCUMULATED_MEMORY:
+            torch.cuda.reset_accumulated_memory_stats(dev)
+        elif op == S.OP_RESET_PEAK_HOST_MEMORY:
+            torch.cuda.reset_peak_host_memory_stats()
+        elif op == S.OP_RESET_ACCUMULATED_HOST_MEMORY:
+            torch.cuda.reset_accumulated_host_memory_stats()
+        elif op == S.OP_EMPTY_CACHE:
+            torch.cuda.empty_cache()
+        else:
+            raise ReflopError(cpb.ERROR_PROTOCOL, f"unknown session runtime op {op}")
+        return r
 
     def stats(self) -> wpb.WorkerStats:
         s = wpb.WorkerStats(handles=len(self.handles), graphs=len(self.programs), executes=self.executes)

@@ -357,6 +357,70 @@ func (Event_Kind) EnumDescriptor() ([]byte, []int) {
 	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{38, 0}
 }
 
+type SessionRuntime_Op int32
+
+const (
+	SessionRuntime_OP_INVALID                       SessionRuntime_Op = 0
+	SessionRuntime_OP_RESET_PEAK_MEMORY             SessionRuntime_Op = 1
+	SessionRuntime_OP_RESET_ACCUMULATED_MEMORY      SessionRuntime_Op = 2
+	SessionRuntime_OP_RESET_PEAK_HOST_MEMORY        SessionRuntime_Op = 3
+	SessionRuntime_OP_RESET_ACCUMULATED_HOST_MEMORY SessionRuntime_Op = 4
+	SessionRuntime_OP_EMPTY_CACHE                   SessionRuntime_Op = 5 // release unused cached device memory
+	SessionRuntime_OP_GET_RNG_STATE                 SessionRuntime_Op = 6 // reply: rng_state, initial_seed
+	SessionRuntime_OP_SET_RNG_STATE                 SessionRuntime_Op = 7 // rng_state (checked before use); reply: initial_seed
+)
+
+// Enum value maps for SessionRuntime_Op.
+var (
+	SessionRuntime_Op_name = map[int32]string{
+		0: "OP_INVALID",
+		1: "OP_RESET_PEAK_MEMORY",
+		2: "OP_RESET_ACCUMULATED_MEMORY",
+		3: "OP_RESET_PEAK_HOST_MEMORY",
+		4: "OP_RESET_ACCUMULATED_HOST_MEMORY",
+		5: "OP_EMPTY_CACHE",
+		6: "OP_GET_RNG_STATE",
+		7: "OP_SET_RNG_STATE",
+	}
+	SessionRuntime_Op_value = map[string]int32{
+		"OP_INVALID":                       0,
+		"OP_RESET_PEAK_MEMORY":             1,
+		"OP_RESET_ACCUMULATED_MEMORY":      2,
+		"OP_RESET_PEAK_HOST_MEMORY":        3,
+		"OP_RESET_ACCUMULATED_HOST_MEMORY": 4,
+		"OP_EMPTY_CACHE":                   5,
+		"OP_GET_RNG_STATE":                 6,
+		"OP_SET_RNG_STATE":                 7,
+	}
+)
+
+func (x SessionRuntime_Op) Enum() *SessionRuntime_Op {
+	p := new(SessionRuntime_Op)
+	*p = x
+	return p
+}
+
+func (x SessionRuntime_Op) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SessionRuntime_Op) Descriptor() protoreflect.EnumDescriptor {
+	return file_reflop_v1_compute_proto_enumTypes[4].Descriptor()
+}
+
+func (SessionRuntime_Op) Type() protoreflect.EnumType {
+	return &file_reflop_v1_compute_proto_enumTypes[4]
+}
+
+func (x SessionRuntime_Op) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SessionRuntime_Op.Descriptor instead.
+func (SessionRuntime_Op) EnumDescriptor() ([]byte, []int) {
+	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{41, 0}
+}
+
 type Error struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Code          ErrorCode              `protobuf:"varint,1,opt,name=code,proto3,enum=reflop.v1.ErrorCode" json:"code,omitempty"`
@@ -2796,6 +2860,115 @@ func (*Reseeded) Descriptor() ([]byte, []int) {
 	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{40}
 }
 
+// SessionRuntime changes the session worker's allocator state or reads and
+// changes its random state, for the CUDA calls that name them under reflop
+// run (ADR-158). The worker serves it in order after the session's earlier
+// requests; servers that list the "session_runtime" capability accept it.
+// One worker serves one session, so the state is the session's own.
+type SessionRuntime struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Op            SessionRuntime_Op      `protobuf:"varint,1,opt,name=op,proto3,enum=reflop.v1.SessionRuntime_Op" json:"op,omitempty"`
+	RngState      []byte                 `protobuf:"bytes,2,opt,name=rng_state,json=rngState,proto3" json:"rng_state,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SessionRuntime) Reset() {
+	*x = SessionRuntime{}
+	mi := &file_reflop_v1_compute_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionRuntime) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionRuntime) ProtoMessage() {}
+
+func (x *SessionRuntime) ProtoReflect() protoreflect.Message {
+	mi := &file_reflop_v1_compute_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SessionRuntime.ProtoReflect.Descriptor instead.
+func (*SessionRuntime) Descriptor() ([]byte, []int) {
+	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *SessionRuntime) GetOp() SessionRuntime_Op {
+	if x != nil {
+		return x.Op
+	}
+	return SessionRuntime_OP_INVALID
+}
+
+func (x *SessionRuntime) GetRngState() []byte {
+	if x != nil {
+		return x.RngState
+	}
+	return nil
+}
+
+type SessionRuntimeReply struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RngState      []byte                 `protobuf:"bytes,1,opt,name=rng_state,json=rngState,proto3" json:"rng_state,omitempty"` // the generator of the session's device
+	InitialSeed   uint64                 `protobuf:"varint,2,opt,name=initial_seed,json=initialSeed,proto3" json:"initial_seed,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SessionRuntimeReply) Reset() {
+	*x = SessionRuntimeReply{}
+	mi := &file_reflop_v1_compute_proto_msgTypes[42]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionRuntimeReply) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionRuntimeReply) ProtoMessage() {}
+
+func (x *SessionRuntimeReply) ProtoReflect() protoreflect.Message {
+	mi := &file_reflop_v1_compute_proto_msgTypes[42]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SessionRuntimeReply.ProtoReflect.Descriptor instead.
+func (*SessionRuntimeReply) Descriptor() ([]byte, []int) {
+	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{42}
+}
+
+func (x *SessionRuntimeReply) GetRngState() []byte {
+	if x != nil {
+		return x.RngState
+	}
+	return nil
+}
+
+func (x *SessionRuntimeReply) GetInitialSeed() uint64 {
+	if x != nil {
+		return x.InitialSeed
+	}
+	return 0
+}
+
 // Guarded capture (reflop.gcapture, ADR-124). When a reflop.guard fails, the
 // session refuses device work (ERROR_GUARD_FENCED) until the client sends
 // ClearGuardFence: requests it pipelined behind the failed execute were built
@@ -2810,7 +2983,7 @@ type ClearGuardFence struct {
 
 func (x *ClearGuardFence) Reset() {
 	*x = ClearGuardFence{}
-	mi := &file_reflop_v1_compute_proto_msgTypes[41]
+	mi := &file_reflop_v1_compute_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2822,7 +2995,7 @@ func (x *ClearGuardFence) String() string {
 func (*ClearGuardFence) ProtoMessage() {}
 
 func (x *ClearGuardFence) ProtoReflect() protoreflect.Message {
-	mi := &file_reflop_v1_compute_proto_msgTypes[41]
+	mi := &file_reflop_v1_compute_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2835,7 +3008,7 @@ func (x *ClearGuardFence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClearGuardFence.ProtoReflect.Descriptor instead.
 func (*ClearGuardFence) Descriptor() ([]byte, []int) {
-	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{41}
+	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{43}
 }
 
 type GuardFenceCleared struct {
@@ -2846,7 +3019,7 @@ type GuardFenceCleared struct {
 
 func (x *GuardFenceCleared) Reset() {
 	*x = GuardFenceCleared{}
-	mi := &file_reflop_v1_compute_proto_msgTypes[42]
+	mi := &file_reflop_v1_compute_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2858,7 +3031,7 @@ func (x *GuardFenceCleared) String() string {
 func (*GuardFenceCleared) ProtoMessage() {}
 
 func (x *GuardFenceCleared) ProtoReflect() protoreflect.Message {
-	mi := &file_reflop_v1_compute_proto_msgTypes[42]
+	mi := &file_reflop_v1_compute_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2871,7 +3044,7 @@ func (x *GuardFenceCleared) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GuardFenceCleared.ProtoReflect.Descriptor instead.
 func (*GuardFenceCleared) Descriptor() ([]byte, []int) {
-	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{42}
+	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{44}
 }
 
 type GuardsPassed struct {
@@ -2882,7 +3055,7 @@ type GuardsPassed struct {
 
 func (x *GuardsPassed) Reset() {
 	*x = GuardsPassed{}
-	mi := &file_reflop_v1_compute_proto_msgTypes[43]
+	mi := &file_reflop_v1_compute_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2894,7 +3067,7 @@ func (x *GuardsPassed) String() string {
 func (*GuardsPassed) ProtoMessage() {}
 
 func (x *GuardsPassed) ProtoReflect() protoreflect.Message {
-	mi := &file_reflop_v1_compute_proto_msgTypes[43]
+	mi := &file_reflop_v1_compute_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2907,7 +3080,7 @@ func (x *GuardsPassed) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GuardsPassed.ProtoReflect.Descriptor instead.
 func (*GuardsPassed) Descriptor() ([]byte, []int) {
-	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{43}
+	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{45}
 }
 
 // GetUsage asks for the calling identity's own cumulative compute usage
@@ -2920,7 +3093,7 @@ type GetUsage struct {
 
 func (x *GetUsage) Reset() {
 	*x = GetUsage{}
-	mi := &file_reflop_v1_compute_proto_msgTypes[44]
+	mi := &file_reflop_v1_compute_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2932,7 +3105,7 @@ func (x *GetUsage) String() string {
 func (*GetUsage) ProtoMessage() {}
 
 func (x *GetUsage) ProtoReflect() protoreflect.Message {
-	mi := &file_reflop_v1_compute_proto_msgTypes[44]
+	mi := &file_reflop_v1_compute_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2945,7 +3118,7 @@ func (x *GetUsage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetUsage.ProtoReflect.Descriptor instead.
 func (*GetUsage) Descriptor() ([]byte, []int) {
-	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{44}
+	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{46}
 }
 
 type DeviceUsage struct {
@@ -2958,7 +3131,7 @@ type DeviceUsage struct {
 
 func (x *DeviceUsage) Reset() {
 	*x = DeviceUsage{}
-	mi := &file_reflop_v1_compute_proto_msgTypes[45]
+	mi := &file_reflop_v1_compute_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2970,7 +3143,7 @@ func (x *DeviceUsage) String() string {
 func (*DeviceUsage) ProtoMessage() {}
 
 func (x *DeviceUsage) ProtoReflect() protoreflect.Message {
-	mi := &file_reflop_v1_compute_proto_msgTypes[45]
+	mi := &file_reflop_v1_compute_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2983,7 +3156,7 @@ func (x *DeviceUsage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeviceUsage.ProtoReflect.Descriptor instead.
 func (*DeviceUsage) Descriptor() ([]byte, []int) {
-	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{45}
+	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *DeviceUsage) GetDevice() string {
@@ -3021,7 +3194,7 @@ type UsageReport struct {
 
 func (x *UsageReport) Reset() {
 	*x = UsageReport{}
-	mi := &file_reflop_v1_compute_proto_msgTypes[46]
+	mi := &file_reflop_v1_compute_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3033,7 +3206,7 @@ func (x *UsageReport) String() string {
 func (*UsageReport) ProtoMessage() {}
 
 func (x *UsageReport) ProtoReflect() protoreflect.Message {
-	mi := &file_reflop_v1_compute_proto_msgTypes[46]
+	mi := &file_reflop_v1_compute_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3046,7 +3219,7 @@ func (x *UsageReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UsageReport.ProtoReflect.Descriptor instead.
 func (*UsageReport) Descriptor() ([]byte, []int) {
-	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{46}
+	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *UsageReport) GetIdentityName() string {
@@ -3149,7 +3322,7 @@ type Ping struct {
 
 func (x *Ping) Reset() {
 	*x = Ping{}
-	mi := &file_reflop_v1_compute_proto_msgTypes[47]
+	mi := &file_reflop_v1_compute_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3161,7 +3334,7 @@ func (x *Ping) String() string {
 func (*Ping) ProtoMessage() {}
 
 func (x *Ping) ProtoReflect() protoreflect.Message {
-	mi := &file_reflop_v1_compute_proto_msgTypes[47]
+	mi := &file_reflop_v1_compute_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3174,7 +3347,7 @@ func (x *Ping) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Ping.ProtoReflect.Descriptor instead.
 func (*Ping) Descriptor() ([]byte, []int) {
-	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{47}
+	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *Ping) GetNonce() uint64 {
@@ -3193,7 +3366,7 @@ type Pong struct {
 
 func (x *Pong) Reset() {
 	*x = Pong{}
-	mi := &file_reflop_v1_compute_proto_msgTypes[48]
+	mi := &file_reflop_v1_compute_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3205,7 +3378,7 @@ func (x *Pong) String() string {
 func (*Pong) ProtoMessage() {}
 
 func (x *Pong) ProtoReflect() protoreflect.Message {
-	mi := &file_reflop_v1_compute_proto_msgTypes[48]
+	mi := &file_reflop_v1_compute_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3218,7 +3391,7 @@ func (x *Pong) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Pong.ProtoReflect.Descriptor instead.
 func (*Pong) Descriptor() ([]byte, []int) {
-	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{48}
+	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *Pong) GetNonce() uint64 {
@@ -3240,7 +3413,7 @@ type Unpair struct {
 
 func (x *Unpair) Reset() {
 	*x = Unpair{}
-	mi := &file_reflop_v1_compute_proto_msgTypes[49]
+	mi := &file_reflop_v1_compute_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3252,7 +3425,7 @@ func (x *Unpair) String() string {
 func (*Unpair) ProtoMessage() {}
 
 func (x *Unpair) ProtoReflect() protoreflect.Message {
-	mi := &file_reflop_v1_compute_proto_msgTypes[49]
+	mi := &file_reflop_v1_compute_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3265,7 +3438,7 @@ func (x *Unpair) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Unpair.ProtoReflect.Descriptor instead.
 func (*Unpair) Descriptor() ([]byte, []int) {
-	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{49}
+	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{51}
 }
 
 type Unpaired struct {
@@ -3277,7 +3450,7 @@ type Unpaired struct {
 
 func (x *Unpaired) Reset() {
 	*x = Unpaired{}
-	mi := &file_reflop_v1_compute_proto_msgTypes[50]
+	mi := &file_reflop_v1_compute_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3289,7 +3462,7 @@ func (x *Unpaired) String() string {
 func (*Unpaired) ProtoMessage() {}
 
 func (x *Unpaired) ProtoReflect() protoreflect.Message {
-	mi := &file_reflop_v1_compute_proto_msgTypes[50]
+	mi := &file_reflop_v1_compute_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3302,7 +3475,7 @@ func (x *Unpaired) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Unpaired.ProtoReflect.Descriptor instead.
 func (*Unpaired) Descriptor() ([]byte, []int) {
-	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{50}
+	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *Unpaired) GetIdentityName() string {
@@ -3330,7 +3503,7 @@ type NativeBaseline struct {
 
 func (x *NativeBaseline) Reset() {
 	*x = NativeBaseline{}
-	mi := &file_reflop_v1_compute_proto_msgTypes[51]
+	mi := &file_reflop_v1_compute_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3342,7 +3515,7 @@ func (x *NativeBaseline) String() string {
 func (*NativeBaseline) ProtoMessage() {}
 
 func (x *NativeBaseline) ProtoReflect() protoreflect.Message {
-	mi := &file_reflop_v1_compute_proto_msgTypes[51]
+	mi := &file_reflop_v1_compute_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3355,7 +3528,7 @@ func (x *NativeBaseline) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NativeBaseline.ProtoReflect.Descriptor instead.
 func (*NativeBaseline) Descriptor() ([]byte, []int) {
-	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{51}
+	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *NativeBaseline) GetWorkload() string {
@@ -3388,7 +3561,7 @@ type NativeBaselineResult struct {
 
 func (x *NativeBaselineResult) Reset() {
 	*x = NativeBaselineResult{}
-	mi := &file_reflop_v1_compute_proto_msgTypes[52]
+	mi := &file_reflop_v1_compute_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3400,7 +3573,7 @@ func (x *NativeBaselineResult) String() string {
 func (*NativeBaselineResult) ProtoMessage() {}
 
 func (x *NativeBaselineResult) ProtoReflect() protoreflect.Message {
-	mi := &file_reflop_v1_compute_proto_msgTypes[52]
+	mi := &file_reflop_v1_compute_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3413,7 +3586,7 @@ func (x *NativeBaselineResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NativeBaselineResult.ProtoReflect.Descriptor instead.
 func (*NativeBaselineResult) Descriptor() ([]byte, []int) {
-	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{52}
+	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *NativeBaselineResult) GetWorkload() string {
@@ -3507,6 +3680,7 @@ type Envelope struct {
 	//	*Envelope_DescribeSnapshot
 	//	*Envelope_NativeBaseline
 	//	*Envelope_ClearGuardFence
+	//	*Envelope_SessionRuntime
 	//	*Envelope_Error
 	//	*Envelope_HelloResponse
 	//	*Envelope_AuthResult
@@ -3536,6 +3710,7 @@ type Envelope struct {
 	//	*Envelope_NativeBaselineResult
 	//	*Envelope_GuardFenceCleared
 	//	*Envelope_GuardsPassed
+	//	*Envelope_SessionRuntimeReply
 	Body          isEnvelope_Body `protobuf_oneof:"body"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -3543,7 +3718,7 @@ type Envelope struct {
 
 func (x *Envelope) Reset() {
 	*x = Envelope{}
-	mi := &file_reflop_v1_compute_proto_msgTypes[53]
+	mi := &file_reflop_v1_compute_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3555,7 +3730,7 @@ func (x *Envelope) String() string {
 func (*Envelope) ProtoMessage() {}
 
 func (x *Envelope) ProtoReflect() protoreflect.Message {
-	mi := &file_reflop_v1_compute_proto_msgTypes[53]
+	mi := &file_reflop_v1_compute_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3568,7 +3743,7 @@ func (x *Envelope) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Envelope.ProtoReflect.Descriptor instead.
 func (*Envelope) Descriptor() ([]byte, []int) {
-	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{53}
+	return file_reflop_v1_compute_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *Envelope) GetRequestId() uint64 {
@@ -3853,6 +4028,15 @@ func (x *Envelope) GetClearGuardFence() *ClearGuardFence {
 	return nil
 }
 
+func (x *Envelope) GetSessionRuntime() *SessionRuntime {
+	if x != nil {
+		if x, ok := x.Body.(*Envelope_SessionRuntime); ok {
+			return x.SessionRuntime
+		}
+	}
+	return nil
+}
+
 func (x *Envelope) GetError() *Error {
 	if x != nil {
 		if x, ok := x.Body.(*Envelope_Error); ok {
@@ -4114,6 +4298,15 @@ func (x *Envelope) GetGuardsPassed() *GuardsPassed {
 	return nil
 }
 
+func (x *Envelope) GetSessionRuntimeReply() *SessionRuntimeReply {
+	if x != nil {
+		if x, ok := x.Body.(*Envelope_SessionRuntimeReply); ok {
+			return x.SessionRuntimeReply
+		}
+	}
+	return nil
+}
+
 type isEnvelope_Body interface {
 	isEnvelope_Body()
 }
@@ -4235,6 +4428,10 @@ type Envelope_ClearGuardFence struct {
 	ClearGuardFence *ClearGuardFence `protobuf:"bytes,38,opt,name=clear_guard_fence,json=clearGuardFence,proto3,oneof"`
 }
 
+type Envelope_SessionRuntime struct {
+	SessionRuntime *SessionRuntime `protobuf:"bytes,39,opt,name=session_runtime,json=sessionRuntime,proto3,oneof"`
+}
+
 type Envelope_Error struct {
 	// server → client
 	Error *Error `protobuf:"bytes,100,opt,name=error,proto3,oneof"`
@@ -4352,6 +4549,10 @@ type Envelope_GuardsPassed struct {
 	GuardsPassed *GuardsPassed `protobuf:"bytes,128,opt,name=guards_passed,json=guardsPassed,proto3,oneof"`
 }
 
+type Envelope_SessionRuntimeReply struct {
+	SessionRuntimeReply *SessionRuntimeReply `protobuf:"bytes,129,opt,name=session_runtime_reply,json=sessionRuntimeReply,proto3,oneof"`
+}
+
 func (*Envelope_Hello) isEnvelope_Body() {}
 
 func (*Envelope_Authenticate) isEnvelope_Body() {}
@@ -4410,6 +4611,8 @@ func (*Envelope_NativeBaseline) isEnvelope_Body() {}
 
 func (*Envelope_ClearGuardFence) isEnvelope_Body() {}
 
+func (*Envelope_SessionRuntime) isEnvelope_Body() {}
+
 func (*Envelope_Error) isEnvelope_Body() {}
 
 func (*Envelope_HelloResponse) isEnvelope_Body() {}
@@ -4467,6 +4670,8 @@ func (*Envelope_NativeBaselineResult) isEnvelope_Body() {}
 func (*Envelope_GuardFenceCleared) isEnvelope_Body() {}
 
 func (*Envelope_GuardsPassed) isEnvelope_Body() {}
+
+func (*Envelope_SessionRuntimeReply) isEnvelope_Body() {}
 
 var File_reflop_v1_compute_proto protoreflect.FileDescriptor
 
@@ -4656,7 +4861,23 @@ const file_reflop_v1_compute_proto_rawDesc = "" +
 	"\x06Reseed\x12\x12\n" +
 	"\x04seed\x18\x01 \x01(\x04R\x04seed\"\n" +
 	"\n" +
-	"\bReseeded\"\x11\n" +
+	"\bReseeded\"\xb2\x02\n" +
+	"\x0eSessionRuntime\x12,\n" +
+	"\x02op\x18\x01 \x01(\x0e2\x1c.reflop.v1.SessionRuntime.OpR\x02op\x12\x1b\n" +
+	"\trng_state\x18\x02 \x01(\fR\brngState\"\xd4\x01\n" +
+	"\x02Op\x12\x0e\n" +
+	"\n" +
+	"OP_INVALID\x10\x00\x12\x18\n" +
+	"\x14OP_RESET_PEAK_MEMORY\x10\x01\x12\x1f\n" +
+	"\x1bOP_RESET_ACCUMULATED_MEMORY\x10\x02\x12\x1d\n" +
+	"\x19OP_RESET_PEAK_HOST_MEMORY\x10\x03\x12$\n" +
+	" OP_RESET_ACCUMULATED_HOST_MEMORY\x10\x04\x12\x12\n" +
+	"\x0eOP_EMPTY_CACHE\x10\x05\x12\x14\n" +
+	"\x10OP_GET_RNG_STATE\x10\x06\x12\x14\n" +
+	"\x10OP_SET_RNG_STATE\x10\a\"U\n" +
+	"\x13SessionRuntimeReply\x12\x1b\n" +
+	"\trng_state\x18\x01 \x01(\fR\brngState\x12!\n" +
+	"\finitial_seed\x18\x02 \x01(\x04R\vinitialSeed\"\x11\n" +
 	"\x0fClearGuardFence\"\x13\n" +
 	"\x11GuardFenceCleared\"\x0e\n" +
 	"\fGuardsPassed\"\n" +
@@ -4703,7 +4924,7 @@ const file_reflop_v1_compute_proto_rawDesc = "" +
 	"\vzoo_version\x18\x06 \x01(\rR\n" +
 	"zooVersion\x12\x16\n" +
 	"\x06cached\x18\a \x01(\bR\x06cached\x12#\n" +
-	"\rmeasured_unix\x18\b \x01(\x03R\fmeasuredUnix\"\xc6\x1b\n" +
+	"\rmeasured_unix\x18\b \x01(\x03R\fmeasuredUnix\"\xe3\x1c\n" +
 	"\bEnvelope\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\x04R\trequestId\x12\x10\n" +
@@ -4742,7 +4963,8 @@ const file_reflop_v1_compute_proto_rawDesc = "" +
 	"\x0frecover_session\x18# \x01(\v2\x19.reflop.v1.RecoverSessionH\x00R\x0erecoverSession\x12J\n" +
 	"\x11describe_snapshot\x18$ \x01(\v2\x1b.reflop.v1.DescribeSnapshotH\x00R\x10describeSnapshot\x12D\n" +
 	"\x0fnative_baseline\x18% \x01(\v2\x19.reflop.v1.NativeBaselineH\x00R\x0enativeBaseline\x12H\n" +
-	"\x11clear_guard_fence\x18& \x01(\v2\x1a.reflop.v1.ClearGuardFenceH\x00R\x0fclearGuardFence\x12(\n" +
+	"\x11clear_guard_fence\x18& \x01(\v2\x1a.reflop.v1.ClearGuardFenceH\x00R\x0fclearGuardFence\x12D\n" +
+	"\x0fsession_runtime\x18' \x01(\v2\x19.reflop.v1.SessionRuntimeH\x00R\x0esessionRuntime\x12(\n" +
 	"\x05error\x18d \x01(\v2\x10.reflop.v1.ErrorH\x00R\x05error\x12A\n" +
 	"\x0ehello_response\x18e \x01(\v2\x18.reflop.v1.HelloResponseH\x00R\rhelloResponse\x128\n" +
 	"\vauth_result\x18f \x01(\v2\x15.reflop.v1.AuthResultH\x00R\n" +
@@ -4775,7 +4997,8 @@ const file_reflop_v1_compute_proto_rawDesc = "" +
 	"\x14snapshot_description\x18} \x01(\v2\x1e.reflop.v1.SnapshotDescriptionH\x00R\x13snapshotDescription\x12W\n" +
 	"\x16native_baseline_result\x18~ \x01(\v2\x1f.reflop.v1.NativeBaselineResultH\x00R\x14nativeBaselineResult\x12N\n" +
 	"\x13guard_fence_cleared\x18\x7f \x01(\v2\x1c.reflop.v1.GuardFenceClearedH\x00R\x11guardFenceCleared\x12?\n" +
-	"\rguards_passed\x18\x80\x01 \x01(\v2\x17.reflop.v1.GuardsPassedH\x00R\fguardsPassedB\x06\n" +
+	"\rguards_passed\x18\x80\x01 \x01(\v2\x17.reflop.v1.GuardsPassedH\x00R\fguardsPassed\x12U\n" +
+	"\x15session_runtime_reply\x18\x81\x01 \x01(\v2\x1e.reflop.v1.SessionRuntimeReplyH\x00R\x13sessionRuntimeReplyB\x06\n" +
 	"\x04body*\xc4\x05\n" +
 	"\tErrorCode\x12\x11\n" +
 	"\rERROR_INVALID\x10\x00\x12\x12\n" +
@@ -4835,174 +5058,180 @@ func file_reflop_v1_compute_proto_rawDescGZIP() []byte {
 	return file_reflop_v1_compute_proto_rawDescData
 }
 
-var file_reflop_v1_compute_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_reflop_v1_compute_proto_msgTypes = make([]protoimpl.MessageInfo, 54)
+var file_reflop_v1_compute_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
+var file_reflop_v1_compute_proto_msgTypes = make([]protoimpl.MessageInfo, 56)
 var file_reflop_v1_compute_proto_goTypes = []any{
 	(ErrorCode)(0),               // 0: reflop.v1.ErrorCode
 	(ValidationStage)(0),         // 1: reflop.v1.ValidationStage
 	(OutputSpec_Kind)(0),         // 2: reflop.v1.OutputSpec.Kind
 	(Event_Kind)(0),              // 3: reflop.v1.Event.Kind
-	(*Error)(nil),                // 4: reflop.v1.Error
-	(*Hello)(nil),                // 5: reflop.v1.Hello
-	(*HelloResponse)(nil),        // 6: reflop.v1.HelloResponse
-	(*OpenSession)(nil),          // 7: reflop.v1.OpenSession
-	(*SessionOpened)(nil),        // 8: reflop.v1.SessionOpened
-	(*CloseSession)(nil),         // 9: reflop.v1.CloseSession
-	(*SessionClosed)(nil),        // 10: reflop.v1.SessionClosed
-	(*RegisterGraph)(nil),        // 11: reflop.v1.RegisterGraph
-	(*GraphRegistered)(nil),      // 12: reflop.v1.GraphRegistered
-	(*InlineScalar)(nil),         // 13: reflop.v1.InlineScalar
-	(*DatasetBinding)(nil),       // 14: reflop.v1.DatasetBinding
-	(*Binding)(nil),              // 15: reflop.v1.Binding
-	(*OutputSpec)(nil),           // 16: reflop.v1.OutputSpec
-	(*Execute)(nil),              // 17: reflop.v1.Execute
-	(*TensorData)(nil),           // 18: reflop.v1.TensorData
-	(*ExecuteResult)(nil),        // 19: reflop.v1.ExecuteResult
-	(*UploadTensor)(nil),         // 20: reflop.v1.UploadTensor
-	(*Uploaded)(nil),             // 21: reflop.v1.Uploaded
-	(*Fetch)(nil),                // 22: reflop.v1.Fetch
-	(*FetchChunk)(nil),           // 23: reflop.v1.FetchChunk
-	(*Free)(nil),                 // 24: reflop.v1.Free
-	(*Freed)(nil),                // 25: reflop.v1.Freed
-	(*HandleMeta)(nil),           // 26: reflop.v1.HandleMeta
-	(*Snapshot)(nil),             // 27: reflop.v1.Snapshot
-	(*SnapshotSaved)(nil),        // 28: reflop.v1.SnapshotSaved
-	(*Restore)(nil),              // 29: reflop.v1.Restore
-	(*Restored)(nil),             // 30: reflop.v1.Restored
-	(*DescribeSnapshot)(nil),     // 31: reflop.v1.DescribeSnapshot
-	(*SnapshotDescription)(nil),  // 32: reflop.v1.SnapshotDescription
-	(*ListSnapshots)(nil),        // 33: reflop.v1.ListSnapshots
-	(*SnapshotInfo)(nil),         // 34: reflop.v1.SnapshotInfo
-	(*SnapshotList)(nil),         // 35: reflop.v1.SnapshotList
-	(*DeleteSnapshot)(nil),       // 36: reflop.v1.DeleteSnapshot
-	(*Checkpoint)(nil),           // 37: reflop.v1.Checkpoint
-	(*CheckpointSaved)(nil),      // 38: reflop.v1.CheckpointSaved
-	(*RecoverSession)(nil),       // 39: reflop.v1.RecoverSession
-	(*SessionRecovered)(nil),     // 40: reflop.v1.SessionRecovered
-	(*SubscribeEvents)(nil),      // 41: reflop.v1.SubscribeEvents
-	(*Event)(nil),                // 42: reflop.v1.Event
-	(*Reseed)(nil),               // 43: reflop.v1.Reseed
-	(*Reseeded)(nil),             // 44: reflop.v1.Reseeded
-	(*ClearGuardFence)(nil),      // 45: reflop.v1.ClearGuardFence
-	(*GuardFenceCleared)(nil),    // 46: reflop.v1.GuardFenceCleared
-	(*GuardsPassed)(nil),         // 47: reflop.v1.GuardsPassed
-	(*GetUsage)(nil),             // 48: reflop.v1.GetUsage
-	(*DeviceUsage)(nil),          // 49: reflop.v1.DeviceUsage
-	(*UsageReport)(nil),          // 50: reflop.v1.UsageReport
-	(*Ping)(nil),                 // 51: reflop.v1.Ping
-	(*Pong)(nil),                 // 52: reflop.v1.Pong
-	(*Unpair)(nil),               // 53: reflop.v1.Unpair
-	(*Unpaired)(nil),             // 54: reflop.v1.Unpaired
-	(*NativeBaseline)(nil),       // 55: reflop.v1.NativeBaseline
-	(*NativeBaselineResult)(nil), // 56: reflop.v1.NativeBaselineResult
-	(*Envelope)(nil),             // 57: reflop.v1.Envelope
-	(*Device)(nil),               // 58: reflop.v1.Device
-	(*Numerics)(nil),             // 59: reflop.v1.Numerics
-	(*Graph)(nil),                // 60: reflop.v1.Graph
-	(*TensorMeta)(nil),           // 61: reflop.v1.TensorMeta
-	(*ComplexValue)(nil),         // 62: reflop.v1.ComplexValue
-	(*SmallTensor)(nil),          // 63: reflop.v1.SmallTensor
-	(*Authenticate)(nil),         // 64: reflop.v1.Authenticate
-	(*Pair)(nil),                 // 65: reflop.v1.Pair
-	(*PackBegin)(nil),            // 66: reflop.v1.PackBegin
-	(*PackChunk)(nil),            // 67: reflop.v1.PackChunk
-	(*PackCommit)(nil),           // 68: reflop.v1.PackCommit
-	(*ListDatasets)(nil),         // 69: reflop.v1.ListDatasets
-	(*DeleteDataset)(nil),        // 70: reflop.v1.DeleteDataset
-	(*AuthResult)(nil),           // 71: reflop.v1.AuthResult
-	(*PairResult)(nil),           // 72: reflop.v1.PairResult
-	(*PackStatus)(nil),           // 73: reflop.v1.PackStatus
-	(*DatasetInfo)(nil),          // 74: reflop.v1.DatasetInfo
-	(*DatasetList)(nil),          // 75: reflop.v1.DatasetList
-	(*DatasetDeleted)(nil),       // 76: reflop.v1.DatasetDeleted
+	(SessionRuntime_Op)(0),       // 4: reflop.v1.SessionRuntime.Op
+	(*Error)(nil),                // 5: reflop.v1.Error
+	(*Hello)(nil),                // 6: reflop.v1.Hello
+	(*HelloResponse)(nil),        // 7: reflop.v1.HelloResponse
+	(*OpenSession)(nil),          // 8: reflop.v1.OpenSession
+	(*SessionOpened)(nil),        // 9: reflop.v1.SessionOpened
+	(*CloseSession)(nil),         // 10: reflop.v1.CloseSession
+	(*SessionClosed)(nil),        // 11: reflop.v1.SessionClosed
+	(*RegisterGraph)(nil),        // 12: reflop.v1.RegisterGraph
+	(*GraphRegistered)(nil),      // 13: reflop.v1.GraphRegistered
+	(*InlineScalar)(nil),         // 14: reflop.v1.InlineScalar
+	(*DatasetBinding)(nil),       // 15: reflop.v1.DatasetBinding
+	(*Binding)(nil),              // 16: reflop.v1.Binding
+	(*OutputSpec)(nil),           // 17: reflop.v1.OutputSpec
+	(*Execute)(nil),              // 18: reflop.v1.Execute
+	(*TensorData)(nil),           // 19: reflop.v1.TensorData
+	(*ExecuteResult)(nil),        // 20: reflop.v1.ExecuteResult
+	(*UploadTensor)(nil),         // 21: reflop.v1.UploadTensor
+	(*Uploaded)(nil),             // 22: reflop.v1.Uploaded
+	(*Fetch)(nil),                // 23: reflop.v1.Fetch
+	(*FetchChunk)(nil),           // 24: reflop.v1.FetchChunk
+	(*Free)(nil),                 // 25: reflop.v1.Free
+	(*Freed)(nil),                // 26: reflop.v1.Freed
+	(*HandleMeta)(nil),           // 27: reflop.v1.HandleMeta
+	(*Snapshot)(nil),             // 28: reflop.v1.Snapshot
+	(*SnapshotSaved)(nil),        // 29: reflop.v1.SnapshotSaved
+	(*Restore)(nil),              // 30: reflop.v1.Restore
+	(*Restored)(nil),             // 31: reflop.v1.Restored
+	(*DescribeSnapshot)(nil),     // 32: reflop.v1.DescribeSnapshot
+	(*SnapshotDescription)(nil),  // 33: reflop.v1.SnapshotDescription
+	(*ListSnapshots)(nil),        // 34: reflop.v1.ListSnapshots
+	(*SnapshotInfo)(nil),         // 35: reflop.v1.SnapshotInfo
+	(*SnapshotList)(nil),         // 36: reflop.v1.SnapshotList
+	(*DeleteSnapshot)(nil),       // 37: reflop.v1.DeleteSnapshot
+	(*Checkpoint)(nil),           // 38: reflop.v1.Checkpoint
+	(*CheckpointSaved)(nil),      // 39: reflop.v1.CheckpointSaved
+	(*RecoverSession)(nil),       // 40: reflop.v1.RecoverSession
+	(*SessionRecovered)(nil),     // 41: reflop.v1.SessionRecovered
+	(*SubscribeEvents)(nil),      // 42: reflop.v1.SubscribeEvents
+	(*Event)(nil),                // 43: reflop.v1.Event
+	(*Reseed)(nil),               // 44: reflop.v1.Reseed
+	(*Reseeded)(nil),             // 45: reflop.v1.Reseeded
+	(*SessionRuntime)(nil),       // 46: reflop.v1.SessionRuntime
+	(*SessionRuntimeReply)(nil),  // 47: reflop.v1.SessionRuntimeReply
+	(*ClearGuardFence)(nil),      // 48: reflop.v1.ClearGuardFence
+	(*GuardFenceCleared)(nil),    // 49: reflop.v1.GuardFenceCleared
+	(*GuardsPassed)(nil),         // 50: reflop.v1.GuardsPassed
+	(*GetUsage)(nil),             // 51: reflop.v1.GetUsage
+	(*DeviceUsage)(nil),          // 52: reflop.v1.DeviceUsage
+	(*UsageReport)(nil),          // 53: reflop.v1.UsageReport
+	(*Ping)(nil),                 // 54: reflop.v1.Ping
+	(*Pong)(nil),                 // 55: reflop.v1.Pong
+	(*Unpair)(nil),               // 56: reflop.v1.Unpair
+	(*Unpaired)(nil),             // 57: reflop.v1.Unpaired
+	(*NativeBaseline)(nil),       // 58: reflop.v1.NativeBaseline
+	(*NativeBaselineResult)(nil), // 59: reflop.v1.NativeBaselineResult
+	(*Envelope)(nil),             // 60: reflop.v1.Envelope
+	(*Device)(nil),               // 61: reflop.v1.Device
+	(*Numerics)(nil),             // 62: reflop.v1.Numerics
+	(*Graph)(nil),                // 63: reflop.v1.Graph
+	(*TensorMeta)(nil),           // 64: reflop.v1.TensorMeta
+	(*ComplexValue)(nil),         // 65: reflop.v1.ComplexValue
+	(*SmallTensor)(nil),          // 66: reflop.v1.SmallTensor
+	(*Authenticate)(nil),         // 67: reflop.v1.Authenticate
+	(*Pair)(nil),                 // 68: reflop.v1.Pair
+	(*PackBegin)(nil),            // 69: reflop.v1.PackBegin
+	(*PackChunk)(nil),            // 70: reflop.v1.PackChunk
+	(*PackCommit)(nil),           // 71: reflop.v1.PackCommit
+	(*ListDatasets)(nil),         // 72: reflop.v1.ListDatasets
+	(*DeleteDataset)(nil),        // 73: reflop.v1.DeleteDataset
+	(*AuthResult)(nil),           // 74: reflop.v1.AuthResult
+	(*PairResult)(nil),           // 75: reflop.v1.PairResult
+	(*PackStatus)(nil),           // 76: reflop.v1.PackStatus
+	(*DatasetInfo)(nil),          // 77: reflop.v1.DatasetInfo
+	(*DatasetList)(nil),          // 78: reflop.v1.DatasetList
+	(*DatasetDeleted)(nil),       // 79: reflop.v1.DatasetDeleted
 }
 var file_reflop_v1_compute_proto_depIdxs = []int32{
 	0,  // 0: reflop.v1.Error.code:type_name -> reflop.v1.ErrorCode
 	1,  // 1: reflop.v1.Error.stage:type_name -> reflop.v1.ValidationStage
-	58, // 2: reflop.v1.OpenSession.device:type_name -> reflop.v1.Device
-	59, // 3: reflop.v1.OpenSession.numerics:type_name -> reflop.v1.Numerics
-	59, // 4: reflop.v1.SessionOpened.numerics:type_name -> reflop.v1.Numerics
-	60, // 5: reflop.v1.RegisterGraph.graph:type_name -> reflop.v1.Graph
-	61, // 6: reflop.v1.GraphRegistered.output_meta:type_name -> reflop.v1.TensorMeta
-	62, // 7: reflop.v1.InlineScalar.c:type_name -> reflop.v1.ComplexValue
-	63, // 8: reflop.v1.Binding.inline:type_name -> reflop.v1.SmallTensor
-	13, // 9: reflop.v1.Binding.scalar:type_name -> reflop.v1.InlineScalar
-	14, // 10: reflop.v1.Binding.dataset:type_name -> reflop.v1.DatasetBinding
+	61, // 2: reflop.v1.OpenSession.device:type_name -> reflop.v1.Device
+	62, // 3: reflop.v1.OpenSession.numerics:type_name -> reflop.v1.Numerics
+	62, // 4: reflop.v1.SessionOpened.numerics:type_name -> reflop.v1.Numerics
+	63, // 5: reflop.v1.RegisterGraph.graph:type_name -> reflop.v1.Graph
+	64, // 6: reflop.v1.GraphRegistered.output_meta:type_name -> reflop.v1.TensorMeta
+	65, // 7: reflop.v1.InlineScalar.c:type_name -> reflop.v1.ComplexValue
+	66, // 8: reflop.v1.Binding.inline:type_name -> reflop.v1.SmallTensor
+	14, // 9: reflop.v1.Binding.scalar:type_name -> reflop.v1.InlineScalar
+	15, // 10: reflop.v1.Binding.dataset:type_name -> reflop.v1.DatasetBinding
 	2,  // 11: reflop.v1.OutputSpec.kind:type_name -> reflop.v1.OutputSpec.Kind
-	15, // 12: reflop.v1.Execute.bindings:type_name -> reflop.v1.Binding
-	16, // 13: reflop.v1.Execute.outputs:type_name -> reflop.v1.OutputSpec
-	61, // 14: reflop.v1.TensorData.meta:type_name -> reflop.v1.TensorMeta
-	18, // 15: reflop.v1.ExecuteResult.returned:type_name -> reflop.v1.TensorData
-	61, // 16: reflop.v1.UploadTensor.meta:type_name -> reflop.v1.TensorMeta
-	61, // 17: reflop.v1.FetchChunk.meta:type_name -> reflop.v1.TensorMeta
-	61, // 18: reflop.v1.SnapshotDescription.metas:type_name -> reflop.v1.TensorMeta
-	34, // 19: reflop.v1.SnapshotList.snapshots:type_name -> reflop.v1.SnapshotInfo
-	61, // 20: reflop.v1.SessionRecovered.metas:type_name -> reflop.v1.TensorMeta
+	16, // 12: reflop.v1.Execute.bindings:type_name -> reflop.v1.Binding
+	17, // 13: reflop.v1.Execute.outputs:type_name -> reflop.v1.OutputSpec
+	64, // 14: reflop.v1.TensorData.meta:type_name -> reflop.v1.TensorMeta
+	19, // 15: reflop.v1.ExecuteResult.returned:type_name -> reflop.v1.TensorData
+	64, // 16: reflop.v1.UploadTensor.meta:type_name -> reflop.v1.TensorMeta
+	64, // 17: reflop.v1.FetchChunk.meta:type_name -> reflop.v1.TensorMeta
+	64, // 18: reflop.v1.SnapshotDescription.metas:type_name -> reflop.v1.TensorMeta
+	35, // 19: reflop.v1.SnapshotList.snapshots:type_name -> reflop.v1.SnapshotInfo
+	64, // 20: reflop.v1.SessionRecovered.metas:type_name -> reflop.v1.TensorMeta
 	3,  // 21: reflop.v1.Event.kind:type_name -> reflop.v1.Event.Kind
-	49, // 22: reflop.v1.UsageReport.by_device:type_name -> reflop.v1.DeviceUsage
-	5,  // 23: reflop.v1.Envelope.hello:type_name -> reflop.v1.Hello
-	64, // 24: reflop.v1.Envelope.authenticate:type_name -> reflop.v1.Authenticate
-	65, // 25: reflop.v1.Envelope.pair:type_name -> reflop.v1.Pair
-	7,  // 26: reflop.v1.Envelope.open_session:type_name -> reflop.v1.OpenSession
-	9,  // 27: reflop.v1.Envelope.close_session:type_name -> reflop.v1.CloseSession
-	11, // 28: reflop.v1.Envelope.register_graph:type_name -> reflop.v1.RegisterGraph
-	17, // 29: reflop.v1.Envelope.execute:type_name -> reflop.v1.Execute
-	20, // 30: reflop.v1.Envelope.upload_tensor:type_name -> reflop.v1.UploadTensor
-	22, // 31: reflop.v1.Envelope.fetch:type_name -> reflop.v1.Fetch
-	24, // 32: reflop.v1.Envelope.free:type_name -> reflop.v1.Free
-	66, // 33: reflop.v1.Envelope.pack_begin:type_name -> reflop.v1.PackBegin
-	67, // 34: reflop.v1.Envelope.pack_chunk:type_name -> reflop.v1.PackChunk
-	68, // 35: reflop.v1.Envelope.pack_commit:type_name -> reflop.v1.PackCommit
-	69, // 36: reflop.v1.Envelope.list_datasets:type_name -> reflop.v1.ListDatasets
-	70, // 37: reflop.v1.Envelope.delete_dataset:type_name -> reflop.v1.DeleteDataset
-	27, // 38: reflop.v1.Envelope.snapshot:type_name -> reflop.v1.Snapshot
-	29, // 39: reflop.v1.Envelope.restore:type_name -> reflop.v1.Restore
-	41, // 40: reflop.v1.Envelope.subscribe_events:type_name -> reflop.v1.SubscribeEvents
-	51, // 41: reflop.v1.Envelope.ping:type_name -> reflop.v1.Ping
-	33, // 42: reflop.v1.Envelope.list_snapshots:type_name -> reflop.v1.ListSnapshots
-	36, // 43: reflop.v1.Envelope.delete_snapshot:type_name -> reflop.v1.DeleteSnapshot
-	43, // 44: reflop.v1.Envelope.reseed:type_name -> reflop.v1.Reseed
-	48, // 45: reflop.v1.Envelope.get_usage:type_name -> reflop.v1.GetUsage
-	53, // 46: reflop.v1.Envelope.unpair:type_name -> reflop.v1.Unpair
-	37, // 47: reflop.v1.Envelope.checkpoint:type_name -> reflop.v1.Checkpoint
-	39, // 48: reflop.v1.Envelope.recover_session:type_name -> reflop.v1.RecoverSession
-	31, // 49: reflop.v1.Envelope.describe_snapshot:type_name -> reflop.v1.DescribeSnapshot
-	55, // 50: reflop.v1.Envelope.native_baseline:type_name -> reflop.v1.NativeBaseline
-	45, // 51: reflop.v1.Envelope.clear_guard_fence:type_name -> reflop.v1.ClearGuardFence
-	4,  // 52: reflop.v1.Envelope.error:type_name -> reflop.v1.Error
-	6,  // 53: reflop.v1.Envelope.hello_response:type_name -> reflop.v1.HelloResponse
-	71, // 54: reflop.v1.Envelope.auth_result:type_name -> reflop.v1.AuthResult
-	72, // 55: reflop.v1.Envelope.pair_result:type_name -> reflop.v1.PairResult
-	8,  // 56: reflop.v1.Envelope.session_opened:type_name -> reflop.v1.SessionOpened
-	10, // 57: reflop.v1.Envelope.session_closed:type_name -> reflop.v1.SessionClosed
-	12, // 58: reflop.v1.Envelope.graph_registered:type_name -> reflop.v1.GraphRegistered
-	19, // 59: reflop.v1.Envelope.execute_result:type_name -> reflop.v1.ExecuteResult
-	21, // 60: reflop.v1.Envelope.uploaded:type_name -> reflop.v1.Uploaded
-	23, // 61: reflop.v1.Envelope.fetch_chunk:type_name -> reflop.v1.FetchChunk
-	25, // 62: reflop.v1.Envelope.freed:type_name -> reflop.v1.Freed
-	73, // 63: reflop.v1.Envelope.pack_status:type_name -> reflop.v1.PackStatus
-	74, // 64: reflop.v1.Envelope.dataset_info:type_name -> reflop.v1.DatasetInfo
-	75, // 65: reflop.v1.Envelope.dataset_list:type_name -> reflop.v1.DatasetList
-	76, // 66: reflop.v1.Envelope.dataset_deleted:type_name -> reflop.v1.DatasetDeleted
-	28, // 67: reflop.v1.Envelope.snapshot_saved:type_name -> reflop.v1.SnapshotSaved
-	30, // 68: reflop.v1.Envelope.restored:type_name -> reflop.v1.Restored
-	42, // 69: reflop.v1.Envelope.event:type_name -> reflop.v1.Event
-	52, // 70: reflop.v1.Envelope.pong:type_name -> reflop.v1.Pong
-	35, // 71: reflop.v1.Envelope.snapshot_list:type_name -> reflop.v1.SnapshotList
-	44, // 72: reflop.v1.Envelope.reseeded:type_name -> reflop.v1.Reseeded
-	50, // 73: reflop.v1.Envelope.usage_report:type_name -> reflop.v1.UsageReport
-	54, // 74: reflop.v1.Envelope.unpaired:type_name -> reflop.v1.Unpaired
-	38, // 75: reflop.v1.Envelope.checkpoint_saved:type_name -> reflop.v1.CheckpointSaved
-	40, // 76: reflop.v1.Envelope.session_recovered:type_name -> reflop.v1.SessionRecovered
-	32, // 77: reflop.v1.Envelope.snapshot_description:type_name -> reflop.v1.SnapshotDescription
-	56, // 78: reflop.v1.Envelope.native_baseline_result:type_name -> reflop.v1.NativeBaselineResult
-	46, // 79: reflop.v1.Envelope.guard_fence_cleared:type_name -> reflop.v1.GuardFenceCleared
-	47, // 80: reflop.v1.Envelope.guards_passed:type_name -> reflop.v1.GuardsPassed
-	81, // [81:81] is the sub-list for method output_type
-	81, // [81:81] is the sub-list for method input_type
-	81, // [81:81] is the sub-list for extension type_name
-	81, // [81:81] is the sub-list for extension extendee
-	0,  // [0:81] is the sub-list for field type_name
+	4,  // 22: reflop.v1.SessionRuntime.op:type_name -> reflop.v1.SessionRuntime.Op
+	52, // 23: reflop.v1.UsageReport.by_device:type_name -> reflop.v1.DeviceUsage
+	6,  // 24: reflop.v1.Envelope.hello:type_name -> reflop.v1.Hello
+	67, // 25: reflop.v1.Envelope.authenticate:type_name -> reflop.v1.Authenticate
+	68, // 26: reflop.v1.Envelope.pair:type_name -> reflop.v1.Pair
+	8,  // 27: reflop.v1.Envelope.open_session:type_name -> reflop.v1.OpenSession
+	10, // 28: reflop.v1.Envelope.close_session:type_name -> reflop.v1.CloseSession
+	12, // 29: reflop.v1.Envelope.register_graph:type_name -> reflop.v1.RegisterGraph
+	18, // 30: reflop.v1.Envelope.execute:type_name -> reflop.v1.Execute
+	21, // 31: reflop.v1.Envelope.upload_tensor:type_name -> reflop.v1.UploadTensor
+	23, // 32: reflop.v1.Envelope.fetch:type_name -> reflop.v1.Fetch
+	25, // 33: reflop.v1.Envelope.free:type_name -> reflop.v1.Free
+	69, // 34: reflop.v1.Envelope.pack_begin:type_name -> reflop.v1.PackBegin
+	70, // 35: reflop.v1.Envelope.pack_chunk:type_name -> reflop.v1.PackChunk
+	71, // 36: reflop.v1.Envelope.pack_commit:type_name -> reflop.v1.PackCommit
+	72, // 37: reflop.v1.Envelope.list_datasets:type_name -> reflop.v1.ListDatasets
+	73, // 38: reflop.v1.Envelope.delete_dataset:type_name -> reflop.v1.DeleteDataset
+	28, // 39: reflop.v1.Envelope.snapshot:type_name -> reflop.v1.Snapshot
+	30, // 40: reflop.v1.Envelope.restore:type_name -> reflop.v1.Restore
+	42, // 41: reflop.v1.Envelope.subscribe_events:type_name -> reflop.v1.SubscribeEvents
+	54, // 42: reflop.v1.Envelope.ping:type_name -> reflop.v1.Ping
+	34, // 43: reflop.v1.Envelope.list_snapshots:type_name -> reflop.v1.ListSnapshots
+	37, // 44: reflop.v1.Envelope.delete_snapshot:type_name -> reflop.v1.DeleteSnapshot
+	44, // 45: reflop.v1.Envelope.reseed:type_name -> reflop.v1.Reseed
+	51, // 46: reflop.v1.Envelope.get_usage:type_name -> reflop.v1.GetUsage
+	56, // 47: reflop.v1.Envelope.unpair:type_name -> reflop.v1.Unpair
+	38, // 48: reflop.v1.Envelope.checkpoint:type_name -> reflop.v1.Checkpoint
+	40, // 49: reflop.v1.Envelope.recover_session:type_name -> reflop.v1.RecoverSession
+	32, // 50: reflop.v1.Envelope.describe_snapshot:type_name -> reflop.v1.DescribeSnapshot
+	58, // 51: reflop.v1.Envelope.native_baseline:type_name -> reflop.v1.NativeBaseline
+	48, // 52: reflop.v1.Envelope.clear_guard_fence:type_name -> reflop.v1.ClearGuardFence
+	46, // 53: reflop.v1.Envelope.session_runtime:type_name -> reflop.v1.SessionRuntime
+	5,  // 54: reflop.v1.Envelope.error:type_name -> reflop.v1.Error
+	7,  // 55: reflop.v1.Envelope.hello_response:type_name -> reflop.v1.HelloResponse
+	74, // 56: reflop.v1.Envelope.auth_result:type_name -> reflop.v1.AuthResult
+	75, // 57: reflop.v1.Envelope.pair_result:type_name -> reflop.v1.PairResult
+	9,  // 58: reflop.v1.Envelope.session_opened:type_name -> reflop.v1.SessionOpened
+	11, // 59: reflop.v1.Envelope.session_closed:type_name -> reflop.v1.SessionClosed
+	13, // 60: reflop.v1.Envelope.graph_registered:type_name -> reflop.v1.GraphRegistered
+	20, // 61: reflop.v1.Envelope.execute_result:type_name -> reflop.v1.ExecuteResult
+	22, // 62: reflop.v1.Envelope.uploaded:type_name -> reflop.v1.Uploaded
+	24, // 63: reflop.v1.Envelope.fetch_chunk:type_name -> reflop.v1.FetchChunk
+	26, // 64: reflop.v1.Envelope.freed:type_name -> reflop.v1.Freed
+	76, // 65: reflop.v1.Envelope.pack_status:type_name -> reflop.v1.PackStatus
+	77, // 66: reflop.v1.Envelope.dataset_info:type_name -> reflop.v1.DatasetInfo
+	78, // 67: reflop.v1.Envelope.dataset_list:type_name -> reflop.v1.DatasetList
+	79, // 68: reflop.v1.Envelope.dataset_deleted:type_name -> reflop.v1.DatasetDeleted
+	29, // 69: reflop.v1.Envelope.snapshot_saved:type_name -> reflop.v1.SnapshotSaved
+	31, // 70: reflop.v1.Envelope.restored:type_name -> reflop.v1.Restored
+	43, // 71: reflop.v1.Envelope.event:type_name -> reflop.v1.Event
+	55, // 72: reflop.v1.Envelope.pong:type_name -> reflop.v1.Pong
+	36, // 73: reflop.v1.Envelope.snapshot_list:type_name -> reflop.v1.SnapshotList
+	45, // 74: reflop.v1.Envelope.reseeded:type_name -> reflop.v1.Reseeded
+	53, // 75: reflop.v1.Envelope.usage_report:type_name -> reflop.v1.UsageReport
+	57, // 76: reflop.v1.Envelope.unpaired:type_name -> reflop.v1.Unpaired
+	39, // 77: reflop.v1.Envelope.checkpoint_saved:type_name -> reflop.v1.CheckpointSaved
+	41, // 78: reflop.v1.Envelope.session_recovered:type_name -> reflop.v1.SessionRecovered
+	33, // 79: reflop.v1.Envelope.snapshot_description:type_name -> reflop.v1.SnapshotDescription
+	59, // 80: reflop.v1.Envelope.native_baseline_result:type_name -> reflop.v1.NativeBaselineResult
+	49, // 81: reflop.v1.Envelope.guard_fence_cleared:type_name -> reflop.v1.GuardFenceCleared
+	50, // 82: reflop.v1.Envelope.guards_passed:type_name -> reflop.v1.GuardsPassed
+	47, // 83: reflop.v1.Envelope.session_runtime_reply:type_name -> reflop.v1.SessionRuntimeReply
+	84, // [84:84] is the sub-list for method output_type
+	84, // [84:84] is the sub-list for method input_type
+	84, // [84:84] is the sub-list for extension type_name
+	84, // [84:84] is the sub-list for extension extendee
+	0,  // [0:84] is the sub-list for field type_name
 }
 
 func init() { file_reflop_v1_compute_proto_init() }
@@ -5026,7 +5255,7 @@ func file_reflop_v1_compute_proto_init() {
 		(*Binding_Scalar)(nil),
 		(*Binding_Dataset)(nil),
 	}
-	file_reflop_v1_compute_proto_msgTypes[53].OneofWrappers = []any{
+	file_reflop_v1_compute_proto_msgTypes[55].OneofWrappers = []any{
 		(*Envelope_Hello)(nil),
 		(*Envelope_Authenticate)(nil),
 		(*Envelope_Pair)(nil),
@@ -5056,6 +5285,7 @@ func file_reflop_v1_compute_proto_init() {
 		(*Envelope_DescribeSnapshot)(nil),
 		(*Envelope_NativeBaseline)(nil),
 		(*Envelope_ClearGuardFence)(nil),
+		(*Envelope_SessionRuntime)(nil),
 		(*Envelope_Error)(nil),
 		(*Envelope_HelloResponse)(nil),
 		(*Envelope_AuthResult)(nil),
@@ -5085,14 +5315,15 @@ func file_reflop_v1_compute_proto_init() {
 		(*Envelope_NativeBaselineResult)(nil),
 		(*Envelope_GuardFenceCleared)(nil),
 		(*Envelope_GuardsPassed)(nil),
+		(*Envelope_SessionRuntimeReply)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_reflop_v1_compute_proto_rawDesc), len(file_reflop_v1_compute_proto_rawDesc)),
-			NumEnums:      4,
-			NumMessages:   54,
+			NumEnums:      5,
+			NumMessages:   56,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

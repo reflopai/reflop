@@ -92,6 +92,7 @@ def main():
             "cudnn_version": lambda: torch.backends.cudnn.version(),
             "comm_broadcast": lambda: _comm_broadcast(torch),
             "private_device_count": lambda: torch._C._cuda_getDeviceCount(),
+            "allocator_backend": lambda: torch.cuda.get_allocator_backend(),
         }
         for k, f in probes.items():
             try:

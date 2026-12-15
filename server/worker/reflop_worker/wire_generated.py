@@ -19,10 +19,11 @@ _E2 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 1
 _E3 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8, 9})  # reflop.v1.ValidationStage
 _E4 = frozenset({0, 1, 2, 3, 4})  # reflop.v1.OutputSpec.Kind
 _E5 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8})  # reflop.v1.Event.Kind
-_E6 = frozenset({0, 1, 2})  # reflop.v1.DeviceKind
-_E7 = frozenset({0, 1, 2, 3, 4})  # reflop.v1.GraphInput.Kind
-_E8 = frozenset({0, 1, 2, 3, 4})  # reflop.v1.MemoryFormat
-_E9 = frozenset({0, 1})  # reflop.v1.Layout
+_E6 = frozenset({0, 1, 2, 3, 4, 5, 6, 7})  # reflop.v1.SessionRuntime.Op
+_E7 = frozenset({0, 1, 2})  # reflop.v1.DeviceKind
+_E8 = frozenset({0, 1, 2, 3, 4})  # reflop.v1.GraphInput.Kind
+_E9 = frozenset({0, 1, 2, 3, 4})  # reflop.v1.MemoryFormat
+_E10 = frozenset({0, 1})  # reflop.v1.Layout
 
 
 def _m_reflop_v1_Authenticate(m, u, e):
@@ -355,6 +356,19 @@ def _m_reflop_v1_Reseeded(m, u, e):
         raise ProtocolError("unknown fields in reflop.v1.Reseeded")
 
 
+def _m_reflop_v1_SessionRuntime(m, u, e):
+    if u and len(_uf.UnknownFieldSet(m)):
+        raise ProtocolError("unknown fields in reflop.v1.SessionRuntime")
+    if e:
+        if m.op not in _E6:
+            raise ProtocolError(f"unknown enum value {m.op} for reflop.v1.SessionRuntime.op")
+
+
+def _m_reflop_v1_SessionRuntimeReply(m, u, e):
+    if u and len(_uf.UnknownFieldSet(m)):
+        raise ProtocolError("unknown fields in reflop.v1.SessionRuntimeReply")
+
+
 def _m_reflop_v1_ClearGuardFence(m, u, e):
     if u and len(_uf.UnknownFieldSet(m)):
         raise ProtocolError("unknown fields in reflop.v1.ClearGuardFence")
@@ -479,6 +493,8 @@ def _m_reflop_v1_Envelope(m, u, e):
         _m_reflop_v1_NativeBaseline(m.native_baseline, u, e)
     elif w == "clear_guard_fence":
         _m_reflop_v1_ClearGuardFence(m.clear_guard_fence, u, e)
+    elif w == "session_runtime":
+        _m_reflop_v1_SessionRuntime(m.session_runtime, u, e)
     elif w == "error":
         _m_reflop_v1_Error(m.error, u, e)
     elif w == "hello_response":
@@ -537,6 +553,8 @@ def _m_reflop_v1_Envelope(m, u, e):
         _m_reflop_v1_GuardFenceCleared(m.guard_fence_cleared, u, e)
     elif w == "guards_passed":
         _m_reflop_v1_GuardsPassed(m.guards_passed, u, e)
+    elif w == "session_runtime_reply":
+        _m_reflop_v1_SessionRuntimeReply(m.session_runtime_reply, u, e)
 
 
 def _m_reflop_v1_PackBegin(m, u, e):
@@ -606,7 +624,7 @@ def _m_reflop_v1_Device(m, u, e):
     if u and len(_uf.UnknownFieldSet(m)):
         raise ProtocolError("unknown fields in reflop.v1.Device")
     if e:
-        if m.kind not in _E6:
+        if m.kind not in _E7:
             raise ProtocolError(f"unknown enum value {m.kind} for reflop.v1.Device.kind")
 
 
@@ -622,7 +640,7 @@ def _m_reflop_v1_GraphInput(m, u, e):
     if u and len(_uf.UnknownFieldSet(m)):
         raise ProtocolError("unknown fields in reflop.v1.GraphInput")
     if e:
-        if m.kind not in _E7:
+        if m.kind not in _E8:
             raise ProtocolError(f"unknown enum value {m.kind} for reflop.v1.GraphInput.kind")
     if m.HasField("meta"):
         _m_reflop_v1_TensorMeta(m.meta, u, e)
@@ -681,9 +699,9 @@ def _m_reflop_v1_Arg(m, u, e):
     if e:
         if m.dtype not in _E1:
             raise ProtocolError(f"unknown enum value {m.dtype} for reflop.v1.Arg.dtype")
-        if m.memory_format not in _E8:
+        if m.memory_format not in _E9:
             raise ProtocolError(f"unknown enum value {m.memory_format} for reflop.v1.Arg.memory_format")
-        if m.layout not in _E9:
+        if m.layout not in _E10:
             raise ProtocolError(f"unknown enum value {m.layout} for reflop.v1.Arg.layout")
     w = m.WhichOneof("value")
     if w == "tensor":
@@ -905,6 +923,8 @@ CHECKS = {
     compute_pb2.Event: _m_reflop_v1_Event,
     compute_pb2.Reseed: _m_reflop_v1_Reseed,
     compute_pb2.Reseeded: _m_reflop_v1_Reseeded,
+    compute_pb2.SessionRuntime: _m_reflop_v1_SessionRuntime,
+    compute_pb2.SessionRuntimeReply: _m_reflop_v1_SessionRuntimeReply,
     compute_pb2.ClearGuardFence: _m_reflop_v1_ClearGuardFence,
     compute_pb2.GuardFenceCleared: _m_reflop_v1_GuardFenceCleared,
     compute_pb2.GuardsPassed: _m_reflop_v1_GuardsPassed,

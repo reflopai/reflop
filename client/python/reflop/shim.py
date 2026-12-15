@@ -456,6 +456,7 @@ def install() -> None:
     from ._shim_legacy import install as install_legacy
     from ._shim_load import install as install_load
     from ._shim_parallel import install as install_parallel
+    from ._shim_session import install as install_session
     from ._shim_unsupported import install as install_unsupported
     from ._torch_compat import enable_cuda_generator_error
     from .device import register
@@ -491,6 +492,7 @@ def install() -> None:
     install_unsupported()
     install_legacy(_ordinal, _target, _is_cuda_device)
     _runtime.install(_ordinal, _target_session, _open_session, _reset_ready, _device_info)
+    install_session(_ordinal, _target_session, _open_session, _device_info, _accelerator_session)
     install_load(_ordinal, _target, _is_cuda_device)
     install_parallel(_ordinal, _target)
     _install_thread_mode()

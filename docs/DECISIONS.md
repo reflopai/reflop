@@ -7799,3 +7799,79 @@ reports (THREAT_MODEL residual risks). Older Owners keep the Guest's
 answers until they update. `tensor.type()` without an argument still names
 the reflop device, like `tensor.device`. No call adds work to the placement
 or dispatch fast paths while the sync-debug mode is off.
+
+## ADR-158: The CUDA shim reaches the session worker's RNG state and allocator, but not its statistics
+
+**Context.** GH#316 category 4 lists the CUDA RNG state (11 calls),
+`empty_cache()` (3) and the session allocator's counters, resets and backend
+(53). Under `reflop run` they raised `ReflopError` (ADR-155). One worker
+serves each session (PLAN.md), so the worker's default generator and its
+CUDA caching allocator are the session's own. A call that reads one of
+them must come after the ops the program queued before it, which means
+flushing those ops and waiting for the Owner's answer.
+
+**Decision.** A new request, `SessionRuntime`, carries one fixed operation
+to the session's worker, which serves it in order after the session's
+earlier requests. Servers that list the `session_runtime` capability
+accept it. reflopd forwards it like `Reseed`. The operations are:
+
+- **Get and set the RNG state** of the generator the session's device uses
+  (the CUDA default generator, or the CPU one on a CPU Owner). The Guest
+  flushes its queued ops and waits for the answer. The worker refuses a
+  state over 64 KiB before making a tensor, tries every state on a scratch
+  generator before the session's generator takes it, and returns the
+  generator's initial seed, which the client keeps for
+  `torch.cuda.initial_seed()`. The shim replaces `torch.cuda.get_rng_state`
+  and `set_rng_state`; PyTorch's `_all` forms call them through the module.
+  `_get_rng_state_offset` and `_set_rng_state_offset` read and rewrite bytes
+  8 to 16 of the 16-byte CUDA state. `torch.accelerator.random.get_rng_state`
+  answers for a reflop device with or without the shim.
+- **Reset** the peak or accumulated device or host statistics, and **empty
+  the cache**. These neither flush nor wait: the Guest cannot read the
+  statistics (below), so a reset's place in the order is not observable,
+  and emptying the cache releases only blocks nothing uses. A CPU device,
+  or an Owner without the capability, has nothing to reset or empty.
+
+`DeviceInfo.allocator_backend` reports the worker's allocator for
+`torch.cuda.get_allocator_backend()`, with no request. The shim provides
+the `torch._C` bindings that PyTorch's Python functions call, so their
+argument checks and deprecation warnings stay PyTorch's.
+`torch.cuda.memory` and `torch.cuda.random` import `is_initialized`,
+`_lazy_init`, `device_count` and `current_device` by value. The shim points
+those copies at its own functions too.
+
+The allocator statistics (`memory_allocated()`, `max_memory_allocated()`,
+`memory_reserved()`, `memory_stats()`, `memory_summary()`, the host
+statistics and the `torch.accelerator` equivalents) keep raising
+`ReflopError`. An exact value includes the queued ops, so each read is a
+round trip, like `.item()`. Measured on an RTX 5070 through a loopback
+reflopd, for a small MLP training step (median of 7 rounds of 100 steps at
+0 ms, 5 rounds of 30 steps at 20 ms, variants in shuffled order):
+
+| Round trip | No query | `memory_allocated()` each step | `.item()` each step |
+|---|---:|---:|---:|
+| 0 ms | 1.58 ms | 2.52 ms (1.59x) | 2.11 ms (1.34x) |
+| 20 ms | 2.31 ms | 24.26 ms (10.5x) | 23.99 ms (10.4x) |
+
+A loop that logs memory every step would be more than 1.5 times slower,
+the project's limit for a supported call, so the user chose to leave the
+statistics out (2026-12-15).
+
+**Alternatives.** Exact statistics with a round trip per read (the table
+above): rejected for the slowdown. The last statistics the worker reported,
+without a wait: fast, but the number would miss queued ops, a wrong
+result. Statistics piggybacked on every execute result: every workload
+would pay for them. A Python generator object standing in for the CUDA
+generator: `torch.cuda.default_generators` must hold PyTorch's C++ type, and
+independent generators are a separate GH#316 group. Flushing before a reset:
+it would cut the Guest's batching for an effect nobody can observe.
+
+**Consequences.** Saving and restoring the CUDA RNG state, for example in a
+checkpoint, replays the same random draws as on a GPU: a state set on the
+worker reproduced native CUDA's dropout mask bit for bit. Each RNG read or
+write costs one round trip. The worker's CUDA graph replay (ADR-076)
+picks up a state set between replays, as PyTorch's graph-safe generator
+does. A Guest can empty its worker's cache, which only slows that worker's
+next allocations. Allocator statistics stay unsupported, and the
+compatibility reference says why. Older Owners: the RNG calls raise, and
+resets and `empty_cache()` do nothing.

@@ -16,7 +16,6 @@ from .errors import ReflopError
 _GRAPH = "Use reflop.capture() or reflop.gcapture() to capture reFLOP work."
 _STREAM = "Use torch.cuda.synchronize() to wait for queued work."
 _MEMORY = "Use reflop.usage() for the server's recorded peak memory for your identity."
-_RNG = "Use torch.cuda.manual_seed() to seed the session, or a CPU generator for local state."
 _PROFILE = "Use CPU profiler activities on the Guest."
 
 
@@ -91,15 +90,15 @@ def _install_compile():
 
 def _install_memory(cuda, accelerator):
     feature = "The CUDA allocator state belongs to the Owner."
+    # Resets, the cache and the allocator backend work (_shim_session,
+    # ADR-158). Statistics stay: each read would be a round trip.
     _reject_calls(
         (cuda, cuda.memory),
         """
         mem_get_info get_per_process_memory_fraction set_per_process_memory_fraction
-        empty_cache memory_allocated memory_reserved max_memory_allocated max_memory_reserved
+        memory_allocated memory_reserved max_memory_allocated max_memory_reserved
         memory_cached max_memory_cached memory_stats memory_stats_as_nested_dict memory_summary
-        memory_snapshot get_allocator_backend host_memory_stats host_memory_stats_as_nested_dict
-        reset_accumulated_memory_stats reset_peak_memory_stats reset_max_memory_allocated reset_max_memory_cached
-        reset_accumulated_host_memory_stats reset_peak_host_memory_stats
+        memory_snapshot host_memory_stats host_memory_stats_as_nested_dict
         caching_allocator_enable caching_allocator_disabled _dump_snapshot _record_memory_history _snapshot
         """,
         feature, _MEMORY,
@@ -194,13 +193,6 @@ def _install_streams_and_graphs(cuda, accelerator):
 
 
 def _install_cuda_runtime_calls(cuda, accelerator):
-    rng_names = "get_rng_state get_rng_state_all set_rng_state set_rng_state_all _get_rng_state_offset _set_rng_state_offset"
-    rng_feature = "CUDA RNG state belongs to the Owner's generator."
-    _reject_calls((cuda, cuda.random), rng_names, rng_feature, _RNG)
-    _reject_calls(
-        (getattr(accelerator, "random", None),), "get_rng_state get_rng_state_all",
-        rng_feature, _RNG, accelerator_only=True,
-    )
     _reject_calls(
         (cuda,),
         "ipc_collect current_blas_handle current_solver_handle cudart _sleep",
