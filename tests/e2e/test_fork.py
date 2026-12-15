@@ -43,6 +43,9 @@ dropped = x + 1
 assert z.sum().item() == 18 and dropped.sum().item() == 10
 pending = reflop.fetch_async(x * 5)
 parent = session.by_index(0)
+if SHIM:
+    event = torch.cuda.Event(enable_timing=True)
+    event.record()
 
 
 def refuses(call):
@@ -95,6 +98,15 @@ def inherited():
             assert "forked subprocess" in str(e), e
         else:
             raise AssertionError("the child opened a CUDA session under reflop run")
+        # An event the parent recorded, like CUDA's, is the parent's (ADR-160).
+        for call in (event.query, event.synchronize, event.record, lambda: event.elapsed_time(event),
+                     lambda: torch.cuda.current_stream(), torch.cuda.Stream().query):
+            try:
+                call()
+            except RuntimeError as e:
+                assert "forked subprocess" in str(e), e
+            else:
+                raise AssertionError(f"{call} used the parent's session")
 
 
 def own_session():

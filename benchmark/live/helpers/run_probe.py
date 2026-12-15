@@ -79,7 +79,7 @@ def main():
             "compile": lambda: torch.compile(torch.nn.Linear(2, 2)),
             "rng_state": lambda: torch.cuda.get_rng_state(),
             "stream": lambda: str(torch.cuda.Stream()),
-            "event_timing": lambda: torch.cuda.Event(enable_timing=True).record(),
+            "event_timing": lambda: _event_timing(torch),
             "amp_autocast_cuda_fp16": lambda: _autocast(torch, torch.float16),
             "amp_autocast_cuda_bf16": lambda: _autocast(torch, torch.bfloat16),
             "grad_scaler_cuda": lambda: str(torch.amp.GradScaler("cuda").get_scale()),
@@ -126,6 +126,19 @@ def _invalid_device(torch):
     except ReflopError:
         return "rejected"
     raise AssertionError("cuda:1 was accepted")
+
+
+def _event_timing(torch):
+    side = torch.cuda.Stream()
+    start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+    x = torch.randn(256, 256, device="cuda")
+    with torch.cuda.stream(side):
+        start.record()
+        y = x @ x
+        end.record()
+    torch.cuda.current_stream().wait_stream(side)
+    end.synchronize()
+    return start.elapsed_time(end) > 0 and torch.allclose(y.cpu(), x.cpu() @ x.cpu(), atol=1e-3)
 
 
 def _comm_broadcast(torch):

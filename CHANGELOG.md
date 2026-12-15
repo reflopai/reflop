@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- `reflop run` supports CUDA streams and events (GH#316, ADR-160).
+  `torch.cuda.Stream`, `torch.cuda.stream()`, `current_stream()`,
+  `set_stream()`, `wait_stream()`, `wait_event()`, `record_stream()` and
+  `torch.cuda.Event` with `record()`, `query()` and `synchronize()` work, as
+  do `torch.Stream(device="cuda")`, `torch.Event(device="cuda")` and
+  `torch.accelerator.current_stream()`. The session's worker runs every
+  stream's work in the order the program sent it, so a program that orders
+  its streams gets the same results as on a GPU, without overlap.
+  `Event(enable_timing=True)` is recorded on the Owner's GPU and
+  `elapsed_time()` reports the GPU time between two events. `query()` and
+  `synchronize()`, like `torch.cuda.synchronize()` under the shim, report
+  work as done once the Owner has answered for it, which can be before the
+  GPU finishes, so a Guest clock read after them is not GPU time. Owners
+  need the new reflopd for timing events. The CUDA allocator statistics stay
+  unsupported on purpose (#327).
+
 ## 0.8.7 (2026-12-15)
 
 - A process forked while a reFLOP session is open no longer uses the

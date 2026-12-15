@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The allocator and RNG state of a session's worker (ADR-158).
+"""The allocator, RNG state and timing events of a session's worker (ADR-158, ADR-160).
 
 One worker serves one session, so its CUDA caching allocator and its
 generator are the session's own. PyTorch's allocator and RNG calls for the
@@ -12,11 +12,18 @@ call come before it. Resets and emptying the cache neither flush nor wait.
 The Guest cannot read the allocator's statistics (each read would be such a
 round trip), so the order of a reset is not observable, and emptying the
 cache only releases blocks that nothing uses.
+
+A timing event (torch.cuda.Event(enable_timing=True)) has an id the Guest
+picks per session. Recording it sends the queued ops, then asks the worker to
+record a CUDA event after them, without waiting. Reading the time between two
+is a round trip. Ids of events the program dropped ride along on the next
+event request, so the worker frees them.
 """
 
 from __future__ import annotations
 
 import operator
+import weakref
 
 import torch
 
@@ -26,7 +33,9 @@ from .errors import ReflopError
 
 S = cpb.SessionRuntime
 CAPABILITY = "session_runtime"
+EVENTS = "session_events"
 RNG_STATE_MAX = 1 << 16
+EVENTS_MAX = 1 << 16  # timing events a session may hold at once (the worker's limit)
 
 
 def check(sess, api: str) -> None:
@@ -35,8 +44,17 @@ def check(sess, api: str) -> None:
         raise ReflopError(f"{api} needs reflopd 0.8.6 or newer on the Owner")
 
 
-def _request(sess, op: int, *, rng_state: bytes = b"", flush: bool = True, wait: bool = True):
-    env = cpb.Envelope(session_runtime=S(op=op, rng_state=rng_state))
+def check_events(sess, api: str) -> None:
+    """The session's Owner keeps timing events."""
+    if EVENTS not in sess.caps.capabilities:
+        raise ReflopError(f"{api} needs reflopd 0.8.8 or newer on the Owner")
+
+
+def _request(sess, op: int, *, rng_state: bytes = b"", flush: bool = True, wait: bool = True, **events):
+    env = cpb.Envelope(session_runtime=S(op=op, rng_state=rng_state, **events))
+    # Sending runs the guard hook: confirm first (see _confirm_guards). A
+    # caller that holds the lock already confirmed, so this returns at once.
+    _confirm_guards(sess)
     with sess.lock:
         if flush:
             sess.flush()
@@ -64,10 +82,19 @@ def empty_cache(sess) -> None:
         _request(sess, S.OP_EMPTY_CACHE, flush=False, wait=False)
 
 
+def _confirm_guards(sess) -> None:
+    """Before taking the session lock for a request: sending one, or
+    flushing, confirms reflop.gcapture guards, and a failed guard runs its
+    call again, whose backward takes the lock on PyTorch's autograd thread
+    (see Session.flush)."""
+    sess.confirm_guards()
+
+
 def get_rng_state(sess, api: str) -> torch.Tensor:
     """The state of the generator the session's device uses, as PyTorch's
     get_state returns it: a CPU uint8 tensor."""
     check(sess, api)
+    _confirm_guards(sess)
     with sess.lock:  # the seed recorded is the one of this state
         r = _request(sess, S.OP_GET_RNG_STATE)
         if not 0 < len(r.rng_state) <= RNG_STATE_MAX:
@@ -83,6 +110,7 @@ def set_rng_state(sess, api: str, state) -> None:
         raise RuntimeError("RNG state is wrong size")
     check(sess, api)
     raw = bytes(state.detach().cpu().contiguous().reshape(-1).tolist())
+    _confirm_guards(sess)
     with sess.lock:
         sess.conn.effective_seed = _request(sess, S.OP_SET_RNG_STATE, rng_state=raw).initial_seed
 
@@ -111,7 +139,71 @@ def set_offset(sess, api: str, offset: int) -> None:
         raise TypeError(f"a Philox offset is an unsigned 64-bit integer, got {offset}")
     if offset % 4:
         raise RuntimeError("offset must be a multiple of 4")
+    _confirm_guards(sess)
     with sess.lock:
         state = _cuda_state(sess, api)
         raw = bytes(state[:8].tolist()) + offset.to_bytes(8, "little")
         set_rng_state(sess, api, torch.frombuffer(bytearray(raw), dtype=torch.uint8))
+
+
+class TimingEvents:
+    """A session's timing event ids. Dropped events' ids collect in `freed`
+    from whichever thread runs the GC, without the lock; the requests below
+    take them from the front only, so an append is never lost."""
+
+    def __init__(self) -> None:
+        self.next = 1
+        self.sent_frees = 0
+        self.freed: list[int] = []
+
+    def take_frees(self) -> list[int]:
+        n = len(self.freed)
+        taken = self.freed[:n]
+        del self.freed[:n]
+        self.sent_frees += n
+        return taken
+
+
+def _events(sess) -> TimingEvents:
+    table = sess.timing_events
+    if table is None:
+        table = sess.timing_events = TimingEvents()
+    return table
+
+
+def _dropped(table_ref, wid: int) -> None:
+    table = table_ref()
+    if table is not None:
+        table.freed.append(wid)
+
+
+def new_event(sess, event) -> int:
+    """A new timing event id in this session, freed when `event` is dropped."""
+    with sess.lock:
+        table = _events(sess)
+        if table.next - 1 - table.sent_frees - len(table.freed) >= EVENTS_MAX:
+            raise ReflopError(f"a reFLOP session holds at most {EVENTS_MAX} timing events at once; "
+                              "drop the torch.cuda.Event objects you no longer need")
+        wid = table.next
+        table.next += 1
+    weakref.finalize(event, _dropped, weakref.ref(table), wid)
+    return wid
+
+
+def record_event(sess, wid: int) -> None:
+    """Record timing event `wid` after the ops queued so far."""
+    _confirm_guards(sess)
+    with sess.lock:
+        sess.flush()
+        # Taken after the flush: a flush that raises an earlier error leaves them queued.
+        _request(sess, S.OP_RECORD_EVENT, event=wid, free_events=_events(sess).take_frees(), flush=False,
+                 wait=False)
+
+
+def elapsed(sess, start: int, end: int) -> float:
+    """Milliseconds from timing event `start` to `end`, measured by the worker."""
+    _confirm_guards(sess)
+    with sess.lock:
+        r = _request(sess, S.OP_EVENT_ELAPSED, event=start, end_event=end, flush=False,
+                     free_events=_events(sess).take_frees())
+    return r.elapsed_ms

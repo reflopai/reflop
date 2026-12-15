@@ -981,9 +981,32 @@ peak memory recorded for your identity. On an Owner older than reFLOP
 0.8.6, the resets and `empty_cache()` do nothing and
 `get_allocator_backend()` raises `ReflopError`.
 
-Unsupported calls such as CUDA allocator statistics, CUDA streams and events,
-CUDA graphs and NCCL setup raise `ReflopError`. Use
-`torch.cuda.synchronize()` to wait for queued reFLOP work. For repeated steps, use
+CUDA streams and events work: `torch.cuda.Stream()`, `torch.cuda.stream()`,
+`current_stream()`, `set_stream()`, `wait_stream()`, `wait_event()`,
+`record_stream()`, `torch.cuda.Event()` with `record()`, `query()`,
+`synchronize()` and `elapsed_time()`, and the generic `torch.Stream` and
+`torch.Event` with `device="cuda"`. Your session's worker runs all of its
+work on one CUDA stream, in the order your program sent it. A program that
+orders its streams with events or `wait_stream()` gets the same results as on
+a GPU, but work on different streams does not overlap. `query()` and
+`synchronize()` follow `torch.cuda.synchronize()`: they report the work as
+done once the Owner has answered for it, which can be before the GPU has
+finished it. Values you read are always complete, but a clock read on the
+Guest after `synchronize()` does not measure GPU time; use timing events
+for that. An event made with
+`enable_timing=True` is recorded on the Owner's GPU: `record()` sends the work
+queued before it (without waiting), and `elapsed_time()` asks the Owner for
+the GPU time between two such events, a round trip like `.item()`. That time
+includes any time the GPU waited for your requests to arrive. Inside a
+`reflop.capture()` step, a timing event splits the step, so that step runs
+eagerly. A session holds at most 65,536 timing events at once. Native stream
+and event handles (`cuda_stream`, `ipc_handle()`, `ExternalStream`) raise
+`ReflopError`. An Owner older than reFLOP 0.8.8 cannot record timing events:
+`record()` on one raises `ReflopError`, and other streams and events work.
+
+Unsupported calls such as CUDA allocator statistics, CUDA graphs and NCCL
+setup raise `ReflopError`. Use `torch.cuda.synchronize()` to wait for queued
+reFLOP work. For repeated steps, use
 `reflop.capture()` or `reflop.gcapture()`. Run CPU-only compilation outside
 `reflop run`.
 See the [PyTorch compatibility limits](TORCH_COMPATIBILITY.md) for details.

@@ -312,11 +312,35 @@ class GuardRec:
                 self.params[id(x)] = x
 
 
+class Mark:
+    """A point in a session's request order (Session.mark, ADR-160): the
+    requests that carry the work submitted before it."""
+
+    __slots__ = ("futs", "queued", "guards")
+
+    def __init__(self, futs: tuple, guards: tuple) -> None:
+        self.futs = futs
+        self.queued = False  # the work is still in the trace; the next flush sends it
+        # reflop.gcapture replays sent before the mark whose guards were not
+        # confirmed: one that fails runs again, and the mark covers the rerun.
+        self.guards = guards
+
+    def drop_passed_guards(self) -> None:
+        """Forget the replays whose guards passed: they do not run again."""
+        if self.guards:
+            self.guards = tuple(e for e in self.guards if not _passed(e.fut.reflop_guards))
+
+
+def _passed(fut) -> bool:
+    return fut.done() and not fut.cancelled() and fut.exception() is None
+
+
 class Session:
     unread_error: BaseException | None = None  # raised once but swallowed by repr (see keep_unread)
     backward_error: BaseException | None = None  # an op failed on the autograd thread (_backward.keep)
     keep_checkpoint_on_close = False  # reflop.resume took over a checkpoint and has not finished (ADR-075)
     forked = False  # this process is a child forked after the session opened (GH#325)
+    timing_events = None  # _session_state.TimingEvents, from the first timed torch.cuda.Event (ADR-160)
 
     def __init__(self, conn, device_index: int | None, gdevice: gpb.Device, caps, *,
                  allow_local_fallback: bool = True, make_default: bool = True) -> None:
@@ -359,6 +383,9 @@ class Session:
         self.async_error: BaseException | None = None
         self.async_what = ""  # the request kind async_error came from (see _ASYNC_WHAT)
         self.inflight: list = []
+        # Marks (torch.cuda.Event.record, ADR-160) whose work is still queued:
+        # the flush that sends it fixes their requests.
+        self.pending_marks: list = []
         self.depth = 0
         self.epoch = 0  # increments at every flush (invalidates cached view replays)
         # Held for every op (tensor.dispatch) and every flush, upload and fetch:
@@ -727,32 +754,105 @@ class Session:
             sys.stderr.write(f"reflop: an error was not reported before the program ended: "
                              f"{sanitize(str(e))}\n")
 
-    def synchronize(self) -> None:
+    def synchronize(self, until: tuple | None = None) -> None:
         """Wait for every request sent so far, then raise the earliest error.
         An error that has already arrived is raised only after the requests
         still in flight have finished (ADR-112): like
         torch.cuda.synchronize(), nothing is running afterwards, whether
         this returns or raises. Reads (.item(), .cpu()) still raise such an
-        error at once."""
+        error at once. With `until` (a mark), wait only for the requests up
+        to that point (torch.cuda.Event.synchronize, ADR-160)."""
         first = None
+        if until is not None:
+            until.drop_passed_guards()
         try:
-            self.confirm_guards()  # not under the lock (see flush)
+            # A mark with no guarded replays and no queued work needs no
+            # guard: do not wait for replays sent after it.
+            if until is None or until.queued or until.guards:
+                self.confirm_guards()  # not under the lock (see flush)
         except Exception as e:  # noqa: BLE001 - raised after the wait, as below
             first = e
         with self.lock:
+            futs = None
             try:
-                self.flush()
+                if until is None:
+                    self.flush()
+                else:
+                    futs = self._sent_up_to(until)
             except Exception as e:  # noqa: BLE001 - an earlier request's error: raised after the wait
                 first = first or e
-            for f in list(self.inflight):
+            if futs is None:
+                futs = self.inflight  # read after the flush: _track may have replaced the list
+            for f in list(futs):
                 try:
                     _syncs.wait(f)
                 except Exception:  # noqa: BLE001 - surfaced by raise_async
                     pass
-            self.inflight.clear()
+            if until is None:
+                self.inflight.clear()
+            else:
+                self.inflight = [f for f in self.inflight if not f.done()]
             if first is not None:
                 raise first
             self.raise_async()
+
+    # ------------------------------------------------------- stream points
+
+    def mark(self) -> Mark:
+        """A point in this session's order: the work submitted so far
+        (torch.cuda.Event.record and Stream.query, ADR-160). Nothing is sent."""
+        with self.lock:
+            m = Mark(tuple(self.inflight), tuple(self.guarded))
+            if self.dirty:
+                m.queued = True
+                self.pending_marks.append(m)
+            return m
+
+    def _pin_marks(self) -> None:
+        """After a flush sent the queued work: the requests in flight now
+        carry it, and later work does not move the marks made before."""
+        futs = tuple(self.inflight)
+        for m in self.pending_marks:
+            m.futs, m.queued = futs, False
+        self.pending_marks.clear()
+
+    def _sent_up_to(self, mark: Mark) -> tuple:
+        """The requests that carry the work up to `mark`, sending it first if
+        it is still queued. The caller holds the lock."""
+        rerun = any(e.fut.done() and e.fut.exception() is not None for e in mark.guards)
+        if mark.queued or rerun:
+            # A guarded call before the mark that failed its guards ran again
+            # (confirm_guards) as new requests, some maybe still queued.
+            self.flush()  # pins a queued mark
+        if mark.queued or rerun:
+            # The flush failed, or the rerun went out with later work: wait
+            # for everything in flight.
+            mark.futs, mark.queued = tuple(self.inflight), False
+        if rerun:
+            mark.guards = ()
+        return mark.futs
+
+    def reached(self, mark: Mark) -> bool:
+        """Whether the Owner has answered every request up to `mark`, without
+        waiting (torch.cuda.Event.query). Work still queued at the mark is
+        sent, so a program that polls sees it finish."""
+        mark.drop_passed_guards()
+        if mark.queued:
+            # Sending the queued work confirms every guard in flight first.
+            if any(not e.fut.reflop_guards.done() for e in list(self.guarded)):
+                return False
+            self.confirm_guards()
+        elif mark.guards:
+            # A replay before the mark is unanswered, or failed and must run
+            # again. A failed guard fences the replays after it, so settling
+            # it does not wait for theirs.
+            if any(not e.fut.reflop_guards.done() for e in mark.guards):
+                return False
+            self.confirm_guards()
+        with self.lock:
+            done = all(f.done() for f in self._sent_up_to(mark))
+            self.raise_async()
+            return done
 
     # -------------------------------------------------------------- flush
 
@@ -844,6 +944,8 @@ class Session:
                                   plan=plan)
                 self.trace = Trace()
                 self.epoch += 1
+                if self.pending_marks:
+                    self._pin_marks()
                 if plan is not None:
                     plan["freed"] = set(self.pending_free) | plan.get("freed_early", set())
                     plan.setdefault("specs", specs)

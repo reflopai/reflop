@@ -67,7 +67,7 @@ def cuda_api_map():
             "current_device", "get_device_name", "set_device", "default_device", "invalid_device",
             "get_device_properties", "checkpoint_placement", "dataloader_pinning", "legacy_tensor_type", "nvtx",
             "sync_debug_mode", "cudnn_version", "comm_broadcast", "private_device_count", "rng_state", "empty_cache",
-            "allocator_backend"]
+            "allocator_backend", "stream", "event_timing"]
     bad = [k for k in core if not j[k]["ok"]]
     check(not bad, f"documented shim mappings failed: { {k: j[k] for k in bad} }")
     check(j["current_device"]["value"] == "0", f"unexpected current device: {j['current_device']}")
@@ -76,12 +76,11 @@ def cuda_api_map():
     check(j["sync_debug_mode"]["value"] == repr("called a synchronizing CUDA operation"),
           f"sync debug mode: {j['sync_debug_mode']}")
     check(j["private_device_count"]["value"] == "1", f"device count binding: {j['private_device_count']}")
+    check(j["event_timing"]["value"] == "True", f"timing events: {j['event_timing']}")
     for name, prefix in (
         ("compile", "torch.compile"),
         ("memory_allocated", "torch.cuda.memory_allocated"),
         ("max_memory_allocated", "torch.cuda.max_memory_allocated"),
-        ("stream", "torch.cuda.Stream"),
-        ("event_timing", "torch.cuda.Event"),
         ("pin_memory", "torch.Tensor.pin_memory"),
         ("cuda_graph", "torch.cuda.CUDAGraph"),
     ):
