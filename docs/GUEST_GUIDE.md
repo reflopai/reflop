@@ -947,10 +947,28 @@ also an `AttributeError`, so `hasattr()` and `getattr()` defaults work. An
 older Owner reports only the name, capability and memory. On a CPU Owner the
 call raises `ReflopError`.
 
+`torch.cuda.get_rng_state()` and `set_rng_state()` (and the `_all` forms
+and `torch.accelerator.random.get_rng_state()`) read and set the state of
+the Owner worker's generator, which draws your session's random numbers.
+The state comes after every random op your program ran before the call, so
+restoring it replays the same draws, as on a GPU: a CUDA Owner's state is
+PyTorch's 16-byte CUDA state, a CPU Owner's is its CPU generator's. Each call
+waits for the Owner, a round trip like `.item()`: read the state when you
+save a checkpoint, not every step. `torch.cuda.initial_seed()` follows a
+state you set.
+
+`torch.cuda.reset_peak_memory_stats()` and the other allocator resets,
+`torch.cuda.empty_cache()` and `torch.cuda.get_allocator_backend()` act on
+your session's own worker. They do not wait for the Owner. The allocator
+statistics (`memory_allocated()`, `max_memory_allocated()`,
+`memory_stats()`, `memory_summary()` and the rest) raise `ReflopError`: an
+exact value would make each call a round trip, which slows a loop that
+logs memory every step about tenfold at 20 ms. `reflop.usage()` gives the
+peak memory recorded for your identity.
+
 Unsupported calls such as CUDA allocator statistics, CUDA streams and events,
-CUDA graphs, CUDA RNG state and NCCL setup raise `ReflopError`. Use
-`torch.cuda.synchronize()` to wait for queued reFLOP work and `reflop.usage()`
-for the peak memory recorded for your identity. For repeated steps, use
+CUDA graphs and NCCL setup raise `ReflopError`. Use
+`torch.cuda.synchronize()` to wait for queued reFLOP work. For repeated steps, use
 `reflop.capture()` or `reflop.gcapture()`. Run CPU-only compilation outside
 `reflop run`.
 See the [PyTorch compatibility limits](TORCH_COMPATIBILITY.md) for details.
@@ -1487,8 +1505,8 @@ Does not work:
 - sparse, nested or quantized tensors
 - multi-GPU training, `torch.distributed`
 - device generators: `torch.Generator(device=dev)` raises a `ReflopError` (also a
-  `NotImplementedError`), because reFLOP keeps no random-number generators on
-  the server, and PyTorch 2.15 lets only C++ backends provide them. Seed with
+  `NotImplementedError`), because the server keeps one generator per session,
+  not independent ones, and PyTorch 2.15 lets only C++ backends provide them. Seed with
   `reflop.seed(n)` or `torch.manual_seed(n)`, or make a CPU generator
   (`torch.Generator()`), draw on the CPU and move the result. timm's
   `ModelEmaV3` makes one on the model's device; use `ModelEmaV2`
@@ -1497,7 +1515,9 @@ Does not work:
   `ReflopError`: the memory is on the Owner's server. `reflop.usage()` reports
   your peak. `torch.accelerator.empty_cache()` and the `reset_` functions do
   nothing, and `torch.accelerator.synchronize()` waits like
-  `reflop.synchronize()`, so accelerate and `Trainer` start as usual
+  `reflop.synchronize()`, so accelerate and `Trainer` start as usual.
+  `torch.accelerator.random.get_rng_state(dev)` returns the state of the
+  session's generator on the Owner
 - `as_strided` on a `conj()` view (call `.conj_physical()` or `.clone()`
   first). A `conj()` view of a reFLOP tensor is already conjugated, so
   `is_conj()` returns `False`.

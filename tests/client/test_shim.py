@@ -381,12 +381,12 @@ def rejects(api, *args, **kwargs):
         raise AssertionError(f"{api} should raise a reFLOP error")
 
 for api in (
-    "cuda.memory_allocated", "cuda.memory.memory_allocated", "cuda.empty_cache", "cuda.mem_get_info",
+    "cuda.memory_allocated", "cuda.memory.memory_allocated", "cuda.mem_get_info", "cuda.memory_summary",
     "cuda.memory._snapshot", "cuda.MemPool", "cuda.memory.MemPool", "cuda.temperature", "cuda.Stream",
     "cuda.streams.Stream",
     "cuda.Event", "cuda.streams.Event", "cuda.default_stream", "cuda.CUDAGraph", "cuda.graphs.CUDAGraph",
-    "cuda.graphs.graph_pool_handle", "cuda.get_rng_state", "cuda.random.get_rng_state_all",
-    "accelerator.random.get_rng_state", "accelerator.memory_allocated", "accelerator.current_stream",
+    "cuda.graphs.graph_pool_handle", "cuda.host_memory_stats",
+    "accelerator.memory_allocated", "accelerator.current_stream",
     "cuda.current_blas_handle", "cuda.ipc_collect", "cuda.profiler.start", "cuda.nccl.unique_id",
     "cuda.tunable.read_file", "cuda.graph_annotations.get_kernel_annotations",
 ):
@@ -1050,4 +1050,87 @@ info.ClearField("cuda_build")  # an older Owner: PyTorch's own answers
 for probe in (torch.backends.cudnn.is_available, torch.backends.cuda.is_flash_attention_available,
               torch.cuda.get_arch_list):
     assert probe() == probe.__wrapped__()
+""")
+
+
+def test_run_rng_state_resets_and_cache(tmp_path):
+    """GH#316: torch.cuda's RNG state, allocator resets, empty_cache and
+    get_allocator_backend work on the logical device's session worker
+    (ADR-158). The allocator statistics still raise."""
+    _run_script(tmp_path, """
+import warnings
+import torch
+import reflop
+from reflop import session
+
+# Before a session: nothing to reset or empty, and no session opens.
+torch.cuda.empty_cache()
+torch.cuda.reset_peak_memory_stats()
+assert not torch.cuda.is_initialized()
+
+torch.cuda.manual_seed(5)
+x = torch.rand(32, device="cuda")
+s = torch.cuda.get_rng_state()
+assert s.dtype == torch.uint8 and s.device.type == "cpu" and torch.cuda.initial_seed() == 5
+a = torch.rand(4, device="cuda").cpu()
+torch.cuda.set_rng_state(s)
+assert torch.equal(torch.rand(4, device="cuda").cpu(), a)
+states = torch.cuda.get_rng_state_all()
+assert len(states) == 1 and torch.equal(states[0], torch.cuda.random.get_rng_state("cuda:0"))
+b = torch.rand(4, device="cuda").cpu()
+torch.cuda.random.set_rng_state_all(states)
+assert torch.equal(torch.rand(4, device="cuda").cpu(), b)
+assert torch.equal(torch.accelerator.random.get_rng_state("cuda"), torch.cuda.get_rng_state())
+assert len(torch.accelerator.random.get_rng_state_all()) == 1
+for bad, err in ((lambda: torch.cuda.get_rng_state(1), reflop.ReflopError),
+                 (lambda: torch.cuda.set_rng_state(s, "cuda:1"), reflop.ReflopError),
+                 (lambda: torch.cuda.set_rng_state(torch.ones(4)), TypeError),
+                 (lambda: torch.cuda._get_rng_state_offset(), RuntimeError)):  # a CPU generator has none
+    try:
+        bad()
+    except err:
+        pass
+    else:
+        raise AssertionError("accepted a bad RNG call")
+
+torch.cuda.reset_peak_memory_stats()
+torch.cuda.memory.reset_accumulated_memory_stats("cuda:0")
+torch.cuda.reset_peak_host_memory_stats()
+torch.cuda.reset_accumulated_host_memory_stats()
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore", FutureWarning)
+    torch.cuda.reset_max_memory_allocated()
+    torch.cuda.reset_max_memory_cached()
+torch.cuda.empty_cache()
+torch.cuda.memory.empty_cache()
+torch._C._cuda_emptyCache()
+try:
+    torch.cuda.reset_peak_memory_stats(1)
+except reflop.ReflopError:
+    pass
+else:
+    raise AssertionError("accepted cuda:1")
+for api in (torch.cuda.memory_allocated, torch.cuda.memory_stats, torch.cuda.memory_summary,
+            torch.cuda.get_allocator_backend):  # statistics raise; a CPU device has no backend
+    try:
+        api()
+    except reflop.ReflopError:
+        pass
+    else:
+        raise AssertionError(f"{api.__name__} should raise")
+assert x.sum().item() > 0
+
+# An Owner without SessionRuntime (older reflopd).
+sess = session.by_index(0)
+caps = [c for c in sess.caps.capabilities if c != "session_runtime"]
+del sess.caps.capabilities[:]
+sess.caps.capabilities.extend(caps)
+torch.cuda.reset_peak_memory_stats()
+torch.cuda.empty_cache()
+try:
+    torch.cuda.get_rng_state()
+except reflop.ReflopError as e:
+    assert "reflopd 0.8.6" in str(e)
+else:
+    raise AssertionError("an older Owner gave an RNG state")
 """)

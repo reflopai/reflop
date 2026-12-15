@@ -363,6 +363,31 @@ message Event {
 message Reseed { uint64 seed = 1; }
 message Reseeded {}
 
+// SessionRuntime changes the session worker's allocator state or reads and
+// changes its random state, for the CUDA calls that name them under reflop
+// run (ADR-158). The worker serves it in order after the session's earlier
+// requests; servers that list the "session_runtime" capability accept it.
+// One worker serves one session, so the state is the session's own.
+message SessionRuntime {
+  enum Op {
+    OP_INVALID = 0;
+    OP_RESET_PEAK_MEMORY = 1;
+    OP_RESET_ACCUMULATED_MEMORY = 2;
+    OP_RESET_PEAK_HOST_MEMORY = 3;
+    OP_RESET_ACCUMULATED_HOST_MEMORY = 4;
+    OP_EMPTY_CACHE = 5;                     // release unused cached device memory
+    OP_GET_RNG_STATE = 6;                   // reply: rng_state, initial_seed
+    OP_SET_RNG_STATE = 7;                   // rng_state (checked before use); reply: initial_seed
+  }
+  Op op = 1;
+  bytes rng_state = 2;
+}
+
+message SessionRuntimeReply {
+  bytes rng_state = 1;      // the generator of the session's device
+  uint64 initial_seed = 2;
+}
+
 // Guarded capture (reflop.gcapture, ADR-124). When a reflop.guard fails, the
 // session refuses device work (ERROR_GUARD_FENCED) until the client sends
 // ClearGuardFence: requests it pipelined behind the failed execute were built
@@ -471,6 +496,7 @@ message Envelope {
     DescribeSnapshot describe_snapshot = 36;
     NativeBaseline native_baseline = 37;
     ClearGuardFence clear_guard_fence = 38;
+    SessionRuntime session_runtime = 39;
 
     // server → client
     Error error = 100;
@@ -502,5 +528,6 @@ message Envelope {
     NativeBaselineResult native_baseline_result = 126;
     GuardFenceCleared guard_fence_cleared = 127;
     GuardsPassed guards_passed = 128;
+    SessionRuntimeReply session_runtime_reply = 129;
   }
 }

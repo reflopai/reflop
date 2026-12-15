@@ -3,14 +3,15 @@
 `reflop run` maps CUDA tensor math to an Owner's device. Each remote tensor is a
 client-side wrapper for data in a separate process or on a different machine.
 The [Guest guide](GUEST_GUIDE.md#unmodified-cuda-scripts) describes the supported
-shim APIs. This reference covers the 401 entries from the compatibility review
+shim APIs. This reference covers the 368 entries from the compatibility review
 for [issue #316](https://github.com/reflopai/reflop/issues/316) that are
 still limited, including namespace aliases and PyTorch private bindings.
 Calls supported since that review are in the Guest guide: CUDA checkpoint
 placement, DataLoader pinning, `torch.cuda.get_device_properties()`, the
 CUDA build probes, legacy CUDA tensor types, NVTX, the sync-debug mode,
-the private device bindings, the CUDA status helpers and single-device
-parallel data movement.
+the private device bindings, the CUDA status helpers, single-device
+parallel data movement, the CUDA RNG state, the allocator resets,
+`empty_cache()` and `get_allocator_backend()`.
 
 The calls below describe remote use. The shim raises `ReflopError` at
 unsupported Python entry points it can identify before native CUDA runs.
@@ -30,7 +31,7 @@ Guest pointers and code stay outside the
 |---|---:|
 | Correctness limits | 76 |
 | Features that would require new Owner controls | 134 |
-| Features that would add execution or transport cost | 107 |
+| Features that would add execution or transport cost | 74 |
 | Native CUDA behavior that reFLOP cannot reproduce | 84 |
 
 ## Correctness limits
@@ -388,19 +389,9 @@ These calls affect execution-resource assignment on a shared GPU. An Owner could
 
 ## Features that would add execution or transport cost
 
-### Empty unused allocator cache
+### Session allocator statistics
 
-A worker can clear its own unused blocks through a dedicated session call. Pending work and graph pool ownership must stay consistent. A faithful call needs an RPC, can interrupt batching and can make later allocations more expensive.
-
-| PyTorch call |
-|---|
-| `torch.cuda.empty_cache()` |
-| `torch.cuda.memory.empty_cache` |
-| `torch._C._cuda_emptyCache` |
-
-### Session allocator counters and resets
-
-The worker already samples allocated/reserved bytes for Owner status. Per-session counters, peaks, resets, host counters and allocator-backend queries need an ordered worker endpoint. Preserve the distinction between allocated, reserved, peak and cumulative values. Query/reset boundaries add control traffic and may need to submit queued work. Strip addresses and avoid using device-wide telemetry to fill gaps.
+Under `reflop run` these calls raise `ReflopError`. One worker serves each session, so its allocator's statistics are the session's own, but an exact value has to include the ops still queued on the Guest. Each read would flush them and wait for the Owner's answer, a round trip like `.item()`. In a training loop that read the statistics every step, a 20 ms round trip made each step about 10 times slower (ADR-158). The resets, `empty_cache()` and `get_allocator_backend()` work: they need no answer from the Owner.
 
 | PyTorch call |
 |---|
@@ -413,11 +404,9 @@ The worker already samples allocated/reserved bytes for Owner status. Per-sessio
 | `torch.cuda.memory.memory_reserved` |
 | `torch.cuda.memory.memory_stats` |
 | `torch.cuda.memory.memory_summary` |
-| `torch.cuda.memory.reset_peak_memory_stats` |
 | `torch.cuda.memory_reserved` |
 | `torch.cuda.memory_stats` |
 | `torch.cuda.memory_summary` |
-| `torch.cuda.reset_peak_memory_stats` |
 | `torch.accelerator.max_memory_allocated` |
 | `torch.accelerator.memory.max_memory_allocated` |
 | `torch.accelerator.memory.memory_allocated` |
@@ -428,35 +417,18 @@ The worker already samples allocated/reserved bytes for Owner status. Per-sessio
 | `torch.accelerator.memory.memory_stats` |
 | `torch.accelerator.memory_reserved` |
 | `torch.accelerator.memory_stats` |
-| `torch.cuda.memory.reset_accumulated_memory_stats` |
-| `torch.cuda.memory.reset_max_memory_allocated` |
-| `torch.cuda.reset_accumulated_memory_stats` |
-| `torch.cuda.reset_max_memory_allocated` |
 | `torch.cuda.max_memory_cached` |
 | `torch.cuda.memory.max_memory_cached` |
 | `torch.cuda.memory.memory_cached` |
 | `torch.cuda.memory.memory_stats_as_nested_dict` |
-| `torch.cuda.memory.reset_max_memory_cached` |
 | `torch.cuda.memory_cached` |
 | `torch.cuda.memory_stats_as_nested_dict` |
-| `torch.cuda.reset_max_memory_cached` |
-| `torch.cuda.get_allocator_backend` |
 | `torch.cuda.host_memory_stats` |
 | `torch.cuda.host_memory_stats_as_nested_dict` |
-| `torch.cuda.memory.get_allocator_backend` |
 | `torch.cuda.memory.host_memory_stats` |
 | `torch.cuda.memory.host_memory_stats_as_nested_dict` |
-| `torch._C._cuda_getAllocatorBackend` |
 | `torch._C._cuda_hostMemoryStats` |
 | `torch._C._cuda_memoryStats` |
-| `torch._C._cuda_resetAccumulatedHostMemoryStats` |
-| `torch._C._cuda_resetAccumulatedMemoryStats` |
-| `torch._C._cuda_resetPeakHostMemoryStats` |
-| `torch._C._cuda_resetPeakMemoryStats` |
-| `torch.cuda.memory.reset_accumulated_host_memory_stats` |
-| `torch.cuda.memory.reset_peak_host_memory_stats` |
-| `torch.cuda.reset_accumulated_host_memory_stats` |
-| `torch.cuda.reset_peak_host_memory_stats` |
 
 ### Session streams and events
 
@@ -507,24 +479,6 @@ Real worker streams, event timestamps and dependency markers could preserve orde
 | `torch._C._cuda_getCurrentStream` |
 | `torch._C._cuda_getDefaultStream` |
 | `torch._C._cuda_setStream` |
-
-### Current worker RNG state
-
-State get/set and offset need an ordered worker operation so queued random nodes land on the correct side of the boundary. CUDA state must be device/runtime compatible. Validate bytes into a scratch generator before committing and coordinate recovery/checkpoints. A one-device all form uses a one-element list. The worker already has validated checkpoint RNG machinery. Each explicit query or mutation can cost a flush and RPC.
-
-| PyTorch call |
-|---|
-| `torch.cuda.get_rng_state` |
-| `torch.cuda.get_rng_state_all()` |
-| `torch.cuda.random.get_rng_state` |
-| `torch.cuda.random.get_rng_state_all` |
-| `torch.cuda.random.set_rng_state` |
-| `torch.cuda.random.set_rng_state_all` |
-| `torch.cuda.set_rng_state` |
-| `torch.cuda.set_rng_state_all` |
-| `torch.accelerator.random.get_rng_state` |
-| `torch.accelerator.random.get_rng_state_all` |
-| `torch.cuda._get_rng_state_offset` |
 
 ### torch.compile with backend=eager
 

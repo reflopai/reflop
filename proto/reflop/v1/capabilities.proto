@@ -40,6 +40,10 @@ message DeviceInfo {
   // (torch.backends.cudnn.version() and similar, ADR-157). Unset on CPU
   // devices and older workers.
   CudaBuild cuda_build = 21;
+  // The worker's CUDA allocator, "native" or "cudaMallocAsync", for
+  // torch.cuda.get_allocator_backend() under reflop run (ADR-158). Empty on
+  // CPU devices and older workers.
+  string allocator_backend = 22;
 }
 
 // Versions and targets of the worker PyTorch's CUDA build. Static; no paths.

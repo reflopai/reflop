@@ -56,7 +56,8 @@ reflop run python train.py
 
 Under the shim, `torch.load(map_location="cuda")` places checkpoints on the
 reFLOP device and pinned DataLoaders work. CUDA build queries such as
-`torch.backends.cudnn.version()` describe the Owner's worker. Disable `torch.compile` or use `reflop.capture` for repeated steps.
+`torch.backends.cudnn.version()` describe the Owner's worker, and `torch.cuda.get_rng_state()`
+uses the session's generator on the Owner. Disable `torch.compile` or use `reflop.capture` for repeated steps.
 
 ## Links
 

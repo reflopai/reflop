@@ -55,9 +55,13 @@ type DeviceInfo struct {
 	// The worker PyTorch's CUDA build, for the build probes under reflop run
 	// (torch.backends.cudnn.version() and similar, ADR-157). Unset on CPU
 	// devices and older workers.
-	CudaBuild     *CudaBuild `protobuf:"bytes,21,opt,name=cuda_build,json=cudaBuild,proto3" json:"cuda_build,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	CudaBuild *CudaBuild `protobuf:"bytes,21,opt,name=cuda_build,json=cudaBuild,proto3" json:"cuda_build,omitempty"`
+	// The worker's CUDA allocator, "native" or "cudaMallocAsync", for
+	// torch.cuda.get_allocator_backend() under reflop run (ADR-158). Empty on
+	// CPU devices and older workers.
+	AllocatorBackend string `protobuf:"bytes,22,opt,name=allocator_backend,json=allocatorBackend,proto3" json:"allocator_backend,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *DeviceInfo) Reset() {
@@ -235,6 +239,13 @@ func (x *DeviceInfo) GetCudaBuild() *CudaBuild {
 		return x.CudaBuild
 	}
 	return nil
+}
+
+func (x *DeviceInfo) GetAllocatorBackend() string {
+	if x != nil {
+		return x.AllocatorBackend
+	}
+	return ""
 }
 
 // Versions and targets of the worker PyTorch's CUDA build. Static; no paths.
@@ -813,7 +824,7 @@ var File_reflop_v1_capabilities_proto protoreflect.FileDescriptor
 
 const file_reflop_v1_capabilities_proto_rawDesc = "" +
 	"\n" +
-	"\x1creflop/v1/capabilities.proto\x12\treflop.v1\x1a\x15reflop/v1/graph.proto\"\xb1\v\n" +
+	"\x1creflop/v1/capabilities.proto\x12\treflop.v1\x1a\x15reflop/v1/graph.proto\"\xde\v\n" +
 	"\n" +
 	"DeviceInfo\x12)\n" +
 	"\x06device\x18\x01 \x01(\v2\x11.reflop.v1.DeviceR\x06device\x12\x12\n" +
@@ -839,7 +850,8 @@ const file_reflop_v1_capabilities_proto_rawDesc = "" +
 	"\ris_integrated\x18\x13 \x01(\bH\fR\fisIntegrated\x88\x01\x01\x120\n" +
 	"\x12is_multi_gpu_board\x18\x14 \x01(\bH\rR\x0fisMultiGpuBoard\x88\x01\x01\x123\n" +
 	"\n" +
-	"cuda_build\x18\x15 \x01(\v2\x14.reflop.v1.CudaBuildR\tcudaBuildB\x18\n" +
+	"cuda_build\x18\x15 \x01(\v2\x14.reflop.v1.CudaBuildR\tcudaBuild\x12+\n" +
+	"\x11allocator_backend\x18\x16 \x01(\tR\x10allocatorBackendB\x18\n" +
 	"\x16_multi_processor_countB\x18\n" +
 	"\x16_max_threads_per_blockB\"\n" +
 	" _max_threads_per_multi_processorB\f\n" +

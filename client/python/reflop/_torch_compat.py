@@ -98,6 +98,34 @@ def _install_accelerator() -> None:
         setattr(torch.accelerator, name, fn)
         if memory is not None and hasattr(memory, name):
             setattr(memory, name, fn)
+    _install_rng_state()
+
+
+def _install_rng_state() -> None:
+    """torch.accelerator.random.get_rng_state for the reflop device: the
+    state of its session worker's generator (ADR-158)."""
+    rnd = getattr(torch.accelerator, "random", None)
+    orig = getattr(rnd, "get_rng_state", None)
+    if orig is None:
+        return  # earlier PyTorch
+
+    def get_rng_state(device=None, /):
+        if not _reflop_is_current():
+            return orig(device)
+        from torch.accelerator._utils import _get_device_index
+
+        from . import _session_state as state
+        from . import session
+
+        index = _get_device_index(device, optional=True)
+        try:
+            sess = session.of_device(index)
+        except ValueError:
+            raise ReflopError(f"reflop:{index} is not open: reflop.device() opens it") from None
+        return state.get_rng_state(sess, "torch.accelerator.random.get_rng_state")
+
+    # get_rng_state_all calls it through the module.
+    rnd.get_rng_state = _like(get_rng_state, orig)
 
 
 class _GeneratorMeta(type(torch._C.Generator)):

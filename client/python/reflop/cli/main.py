@@ -466,6 +466,8 @@ reflop device. DataLoader(pin_memory=True) yields unpinned batches.
 torch.cuda.get_device_properties() reports the Owner GPU's static
 properties, without identifiers. CUDA build queries such as
 torch.backends.cudnn.version() describe the Owner's worker.
+torch.cuda.get_rng_state() and set_rng_state() use the session's generator
+on the Owner.
 Run the model eagerly or use reflop.capture() for repeated steps.
 torch.compile() under the shim requires disable=True.
 

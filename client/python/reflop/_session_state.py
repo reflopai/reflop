@@ -1,0 +1,111 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The allocator and RNG state of a session's worker (ADR-158).
+
+One worker serves one session, so its CUDA caching allocator and its
+generator are the session's own. PyTorch's allocator and RNG calls for the
+reflop device change or read them here, with SessionRuntime requests that
+the worker serves after the session's earlier requests.
+
+Reading or setting the RNG state flushes the queued ops and waits for the
+answer, a round trip like `.item()`: random ops the program ran before the
+call come before it. Resets and emptying the cache neither flush nor wait.
+The Guest cannot read the allocator's statistics (each read would be such a
+round trip), so the order of a reset is not observable, and emptying the
+cache only releases blocks that nothing uses.
+"""
+
+from __future__ import annotations
+
+import torch
+
+from ._pb import compute_pb2 as cpb
+from ._pb import graph_pb2 as gpb
+from .errors import ReflopError
+
+S = cpb.SessionRuntime
+CAPABILITY = "session_runtime"
+RNG_STATE_MAX = 1 << 16
+
+
+def check(sess, api: str) -> None:
+    """The session's Owner serves SessionRuntime."""
+    if CAPABILITY not in sess.caps.capabilities:
+        raise ReflopError(f"{api} needs reflopd 0.8.6 or newer on the Owner")
+
+
+def _request(sess, op: int, *, rng_state: bytes = b"", flush: bool = True, wait: bool = True):
+    env = cpb.Envelope(session_runtime=S(op=op, rng_state=rng_state))
+    with sess.lock:
+        if flush:
+            sess.flush()
+        if not wait:
+            sess._track(sess.conn.request(env), S.Op.Name(op))
+            return None
+        return sess.conn.call(env).session_runtime_reply
+
+
+def _has_allocator(sess) -> bool:
+    return CAPABILITY in sess.caps.capabilities and sess.gdevice.kind == gpb.DEVICE_CUDA
+
+
+def reset(sess, op: int) -> None:
+    """Reset peak or accumulated statistics. The Guest cannot read them, so
+    the reset need not wait for queued ops. Without a CUDA allocator there
+    is nothing to reset."""
+    if _has_allocator(sess):
+        _request(sess, op, flush=False, wait=False)
+
+
+def empty_cache(sess) -> None:
+    """Release the worker's unused cached blocks. A CPU device has no cache."""
+    if _has_allocator(sess):
+        _request(sess, S.OP_EMPTY_CACHE, flush=False, wait=False)
+
+
+def get_rng_state(sess, api: str) -> torch.Tensor:
+    """The state of the generator the session's device uses, as PyTorch's
+    get_state returns it: a CPU uint8 tensor."""
+    check(sess, api)
+    r = _request(sess, S.OP_GET_RNG_STATE)
+    if not 0 < len(r.rng_state) <= RNG_STATE_MAX:
+        raise ReflopError(f"the reFLOP Owner sent an RNG state of {len(r.rng_state)} bytes")
+    _note_seed(sess, r.initial_seed)
+    return torch.frombuffer(bytearray(r.rng_state), dtype=torch.uint8)
+
+
+def set_rng_state(sess, api: str, state) -> None:
+    if not isinstance(state, torch.Tensor) or state.dtype != torch.uint8:
+        raise TypeError("RNG state must be a torch.ByteTensor")
+    check(sess, api)
+    raw = bytes(state.detach().cpu().contiguous().reshape(-1).tolist())
+    if len(raw) > RNG_STATE_MAX:
+        raise RuntimeError("RNG state is wrong size")
+    _note_seed(sess, _request(sess, S.OP_SET_RNG_STATE, rng_state=raw).initial_seed)
+
+
+def _note_seed(sess, seed: int) -> None:
+    # torch.cuda.initial_seed() reports the seed in the generator's state.
+    with sess.lock:
+        sess.conn.effective_seed = seed
+
+
+def get_offset(sess, api: str) -> int:
+    """The Philox offset: bytes 8 to 16 of a CUDA generator's state."""
+    if sess.gdevice.kind != gpb.DEVICE_CUDA:
+        raise RuntimeError("CPU Generator does not use offset")
+    state = get_rng_state(sess, api)
+    if state.numel() != 16:
+        raise ReflopError("the reFLOP Owner's CUDA generator state has an unexpected size")
+    return int.from_bytes(bytes(state[8:].tolist()), "little")
+
+
+def set_offset(sess, api: str, offset: int) -> None:
+    if sess.gdevice.kind != gpb.DEVICE_CUDA:
+        raise RuntimeError("CPU Generator does not use offset")
+    state = get_rng_state(sess, api)
+    if state.numel() != 16:
+        raise ReflopError("the reFLOP Owner's CUDA generator state has an unexpected size")
+    if offset % 4:
+        raise RuntimeError("offset must be a multiple of 4")
+    raw = bytes(state[:8].tolist()) + int(offset).to_bytes(8, "little", signed=True)
+    set_rng_state(sess, api, torch.frombuffer(bytearray(raw), dtype=torch.uint8))

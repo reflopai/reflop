@@ -32,6 +32,18 @@
   gets PyTorch's forked-subprocess error instead of the parent's
   connection. Owners need the new reflopd to report their CUDA build.
 
+- `reflop run` supports the CUDA RNG state and the allocator calls that need
+  no answer from the Owner (GH#316, ADR-158). `torch.cuda.get_rng_state()`,
+  `set_rng_state()`, their `_all` forms and
+  `torch.accelerator.random.get_rng_state()` read and set the state of the
+  session's generator on the Owner, so restoring a state replays the same
+  draws. Each such call waits for the Owner, like `.item()`.
+  `torch.cuda.reset_peak_memory_stats()` and the other resets,
+  `torch.cuda.empty_cache()` and `torch.cuda.get_allocator_backend()` act on
+  the session's own worker without waiting. Allocator statistics such as
+  `torch.cuda.memory_allocated()` still raise: each read would be a round
+  trip to the Owner. Owners need the new reflopd.
+
 ## 0.8.5 (2026-12-15)
 
 - `reflop run` accepts CUDA device queries and guards, the CUDA default
