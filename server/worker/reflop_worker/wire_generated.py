@@ -64,6 +64,13 @@ def _m_reflop_v1_DeviceInfo(m, u, e):
                 raise ProtocolError(f"unknown enum value {x} for reflop.v1.DeviceInfo.dtypes")
     if m.HasField("device"):
         _m_reflop_v1_Device(m.device, u, e)
+    if m.HasField("cuda_build"):
+        _m_reflop_v1_CudaBuild(m.cuda_build, u, e)
+
+
+def _m_reflop_v1_CudaBuild(m, u, e):
+    if u and len(_uf.UnknownFieldSet(m)):
+        raise ProtocolError("unknown fields in reflop.v1.CudaBuild")
 
 
 def _m_reflop_v1_Numerics(m, u, e):
@@ -852,6 +859,7 @@ CHECKS = {
     auth_pb2.PairResult: _m_reflop_v1_PairResult,
     auth_pb2.InviteCode: _m_reflop_v1_InviteCode,
     capabilities_pb2.DeviceInfo: _m_reflop_v1_DeviceInfo,
+    capabilities_pb2.CudaBuild: _m_reflop_v1_CudaBuild,
     capabilities_pb2.Numerics: _m_reflop_v1_Numerics,
     capabilities_pb2.Limits: _m_reflop_v1_Limits,
     capabilities_pb2.RuntimeInfo: _m_reflop_v1_RuntimeInfo,

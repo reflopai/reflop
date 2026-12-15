@@ -36,6 +36,21 @@ message DeviceInfo {
   optional uint32 memory_bus_width = 18;
   optional bool is_integrated = 19;
   optional bool is_multi_gpu_board = 20;
+  // The worker PyTorch's CUDA build, for the build probes under reflop run
+  // (torch.backends.cudnn.version() and similar, ADR-157). Unset on CPU
+  // devices and older workers.
+  CudaBuild cuda_build = 21;
+}
+
+// Versions and targets of the worker PyTorch's CUDA build. Static; no paths.
+message CudaBuild {
+  uint32 compiled_cuda_version = 1;      // torch._C._cuda_getCompiledVersion(), e.g. 13020
+  string arch_flags = 2;                 // torch._C._cuda_getArchFlags(), e.g. "sm_80 sm_90"
+  optional uint32 cudnn_version = 3;     // torch.backends.cudnn.version(); unset without cuDNN
+  bool flash_attention = 4;              // torch.backends.cuda.is_flash_attention_available()
+  optional uint64 nccl_version = 5;      // torch._C._nccl_version(); unset without NCCL
+  string nccl_version_suffix = 6;
+  optional uint64 hipblaslt_version = 7; // ROCm builds only
 }
 
 message Numerics {

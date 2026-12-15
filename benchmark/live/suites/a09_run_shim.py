@@ -64,15 +64,18 @@ def cuda_api_map():
     check(r.returncode == 0, tail(r.stdout + r.stderr))
     j = last_json(r.stdout)
     core = ["is_available", "tensor_cuda", "to_cuda", "device_kw", "device_obj", "module_cuda", "manual_seed",
-            "current_device", "get_device_name", "set_device", "default_device", "invalid_device"]
+            "current_device", "get_device_name", "set_device", "default_device", "invalid_device",
+            "get_device_properties", "checkpoint_placement", "dataloader_pinning", "legacy_tensor_type", "nvtx",
+            "sync_debug_mode", "cudnn_version", "comm_broadcast", "private_device_count"]
     bad = [k for k in core if not j[k]["ok"]]
     check(not bad, f"documented shim mappings failed: { {k: j[k] for k in bad} }")
     check(j["current_device"]["value"] == "0", f"unexpected current device: {j['current_device']}")
     check(j["default_device"]["value"] == repr("reflop:0"), f"unexpected default device: {j['default_device']}")
+    check(j["legacy_tensor_type"]["value"] == repr("reflop:0"), f"legacy type placed: {j['legacy_tensor_type']}")
+    check(j["sync_debug_mode"]["value"] == repr("called a synchronizing CUDA operation"),
+          f"sync debug mode: {j['sync_debug_mode']}")
+    check(j["private_device_count"]["value"] == "1", f"device count binding: {j['private_device_count']}")
     for name, prefix in (
-        ("get_device_properties", "torch.cuda.get_device_properties"),
-        ("checkpoint_placement", "torch.load"),
-        ("dataloader_pinning", "DataLoader pin_memory=True"),
         ("compile", "torch.compile"),
         ("rng_state", "torch.cuda.get_rng_state"),
         ("memory_allocated", "torch.cuda.memory_allocated"),

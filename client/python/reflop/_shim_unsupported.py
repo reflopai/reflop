@@ -203,13 +203,8 @@ def _install_cuda_runtime_calls(cuda, accelerator):
     )
     _reject_calls(
         (cuda,),
-        "ipc_collect current_blas_handle current_solver_handle cudart _sleep get_sync_debug_mode set_sync_debug_mode",
+        "ipc_collect current_blas_handle current_solver_handle cudart _sleep",
         "This operation requires a process-local CUDA runtime.",
-    )
-    _reject_calls(
-        (cuda,), "_lazy_init",
-        "This operation needs native CUDA initialization on the Guest.",
-        'Use torch.cuda.init() for the logical device or modern factories such as torch.tensor(..., device="cuda").',
     )
     _reject_calls(
         (cuda.profiler,), "profile start stop cudart",
@@ -265,42 +260,15 @@ def _remote_device(device):
     return isinstance(device, str) and device.split(":", 1)[0] in ("cuda", BACKEND)
 
 
-def _install_legacy_types(cuda):
-    reject_type = _unavailable(
-        "torch.set_default_tensor_type", "Legacy CUDA tensor types require local CUDA.",
-        'Use torch.set_default_dtype() and torch.set_default_device("cuda").',
-    )
-    original = torch.set_default_tensor_type
-    types = {}
+def _install_legacy_storages(cuda):
+    # The legacy tensor types work (_shim_legacy); their storages do not.
     for dtype in ("BFloat16", "Bool", "Byte", "Char", "ComplexDouble", "ComplexFloat", "Double", "Float",
                   "Half", "Int", "Long", "Short"):
-        name = f"{dtype}Tensor"
-        cls = getattr(cuda, name, None)
-        if cls is not None:
-            types[f"torch.cuda.{name}"] = cls
         _reject_constructor(
             cuda, f"{dtype}Storage", "__new__",
             "Legacy CUDA storage requires local CUDA memory.",
             "Use dense tensors on the reFLOP device.",
         )
-
-    @wraps(original)
-    def set_default_tensor_type(t):
-        if (isinstance(t, str) and t in types) or any(t is cls for cls in types.values()):
-            reject_type()
-        return original(t)
-
-    torch.set_default_tensor_type = set_default_tensor_type
-
-
-def _install_parallel_calls(cuda):
-    parallel = torch.nn.parallel
-    feature = "Use torch.nn.DataParallel for a single logical CUDA device, or move tensors explicitly."
-    _reject_calls(
-        (getattr(cuda, "comm", None), parallel.comm),
-        "broadcast broadcast_coalesced gather scatter reduce_add reduce_add_coalesced",
-        feature,
-    )
 
 
 def _install_layout_calls():
@@ -426,7 +394,6 @@ def install():
     _install_memory(cuda, accelerator)
     _install_streams_and_graphs(cuda, accelerator)
     _install_cuda_runtime_calls(cuda, accelerator)
-    _install_legacy_types(cuda)
-    _install_parallel_calls(cuda)
+    _install_legacy_storages(cuda)
     _install_layout_calls()
     _install_mixed_calls()

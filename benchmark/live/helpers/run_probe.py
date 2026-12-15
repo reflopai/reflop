@@ -86,6 +86,12 @@ def main():
             "pin_memory": lambda: torch.ones(2).pin_memory().is_pinned(),
             "non_blocking": lambda: str(torch.ones(2).to("cuda", non_blocking=True).device),
             "cuda_graph": lambda: str(torch.cuda.CUDAGraph()),
+            "legacy_tensor_type": lambda: str(torch.cuda.FloatTensor([1, 2]).device),
+            "nvtx": lambda: torch.cuda.nvtx.range_push("probe") == torch.cuda.nvtx.range_pop(),
+            "sync_debug_mode": lambda: _sync_debug_mode(torch),
+            "cudnn_version": lambda: torch.backends.cudnn.version(),
+            "comm_broadcast": lambda: _comm_broadcast(torch),
+            "private_device_count": lambda: torch._C._cuda_getDeviceCount(),
         }
         for k, f in probes.items():
             try:
@@ -119,6 +125,24 @@ def _invalid_device(torch):
     except ReflopError:
         return "rejected"
     raise AssertionError("cuda:1 was accepted")
+
+
+def _comm_broadcast(torch):
+    from torch.cuda import comm
+
+    return str(comm.broadcast(torch.ones(2), [0])[0].device)
+
+
+def _sync_debug_mode(torch):
+    x = torch.ones(2, device="cuda")
+    torch.cuda.set_sync_debug_mode("error")
+    try:
+        x.sum().item()
+    except RuntimeError as e:
+        return str(e)
+    finally:
+        torch.cuda.set_sync_debug_mode(0)
+    raise AssertionError(".item() did not report a synchronization")
 
 
 def _autocast(torch, dt):

@@ -3,18 +3,22 @@
 `reflop run` maps CUDA tensor math to an Owner's device. Each remote tensor is a
 client-side wrapper for data in a separate process or on a different machine.
 The [Guest guide](GUEST_GUIDE.md#unmodified-cuda-scripts) describes the supported
-shim APIs. This reference covers 455 entries from the compatibility review
-for [issue #316](https://github.com/reflopai/reflop/issues/316), including
-namespace aliases and PyTorch private bindings. CUDA checkpoint
-placement, DataLoader pinning and `torch.cuda.get_device_properties()`
-are supported since that review; the Guest guide describes them.
+shim APIs. This reference covers the 401 entries from the compatibility review
+for [issue #316](https://github.com/reflopai/reflop/issues/316) that are
+still limited, including namespace aliases and PyTorch private bindings.
+Calls supported since that review are in the Guest guide: CUDA checkpoint
+placement, DataLoader pinning, `torch.cuda.get_device_properties()`, the
+CUDA build probes, legacy CUDA tensor types, NVTX, the sync-debug mode,
+the private device bindings, the CUDA status helpers and single-device
+parallel data movement.
 
 The calls below describe remote use. The shim raises `ReflopError` at
 unsupported Python entry points it can identify before native CUDA runs.
 The error names the API and gives a workaround where one exists. Proposals
 in these lists would require additional work.
 
-Unrelated CPU calls and Guest build queries retain PyTorch's behavior.
+Unrelated CPU calls retain PyTorch's behavior. CUDA build queries describe
+the Owner's worker, which runs the CUDA work.
 CUDA capture and tuning feature probes report false for the logical device.
 Calls made directly through C++ extensions, private `torch._C` bindings
 and native constructors that the shim cannot intercept can still report
@@ -24,10 +28,10 @@ Guest pointers and code stay outside the
 
 | Scope | Calls |
 |---|---:|
-| Correctness limits | 119 |
-| Features that would require new Owner controls | 132 |
-| Features that would add execution or transport cost | 122 |
-| Native CUDA behavior that reFLOP cannot reproduce | 82 |
+| Correctness limits | 76 |
+| Features that would require new Owner controls | 134 |
+| Features that would add execution or transport cost | 107 |
+| Native CUDA behavior that reFLOP cannot reproduce | 84 |
 
 ## Correctness limits
 
@@ -54,22 +58,6 @@ The current protocol binds the worker's default generator. Independent native-st
 |---|
 | `torch.Generator(device='cuda')` |
 
-### Runtime and build identity probes
-
-Guest build predicates and worker availability answer different questions. Real worker build/library data can be reported as scoped metadata when the Owner exposes it. CPU shadow answers or substituting the worker build for Guest linkage can cause callers to choose unusable local code paths. Preserve the native build meaning and expose the worker view explicitly.
-
-| PyTorch call |
-|---|
-| `torch.backends.cudnn.is_available` |
-| `torch.backends.cuda.is_flash_attention_available` |
-| `torch.backends.cudnn.version` |
-| `torch.cuda.get_arch_list` |
-| `torch.cuda.nccl.version` |
-| `torch.cuda.get_gencode_flags` |
-| `torch._C._cuda_getArchFlags` |
-| `torch._C._cuda_getCompiledVersion` |
-| `torch._C._cuda_getHipblasltVersion` |
-
 ### Per-tensor backend eligibility
 
 These predicates depend on the actual tensors, shapes, strides, dtype, layout, runtime and policy. An enabled op or hardware version alone cannot answer. A reFLOP-scoped query must evaluate the same decision the worker will use, including fallback and numerical policy. A conservative False is safe but can select a different algorithm, and a remote exact query also costs time.
@@ -79,7 +67,6 @@ These predicates depend on the actual tensors, shapes, strides, dtype, layout, r
 | `torch.backends.cuda.can_use_flash_attention` |
 | `torch.backends.cuda.can_use_cudnn_attention` |
 | `torch.backends.cuda.can_use_efficient_attention` |
-| `torch.backends.cudnn.is_acceptable` |
 
 ### CUDA Graph capture, replay, pools and hooks
 
@@ -140,19 +127,6 @@ reFLOP capture/gcapture can record and replay validated ops and the worker can b
 | `torch.cuda.graphs.register_graph_replay_end_hook` |
 | `torch.cuda.graphs.register_graph_replay_start_hook` |
 
-### NVTX annotations
-
-Guest-local markers can measure Python dispatch spans. Accurate Owner-side ranges need a separate mapping onto executed operations, which can be batched or replayed. Guest markers alone change which process and work the trace describes. Any labels crossing the wire must be bounded and scrubbed.
-
-| PyTorch call |
-|---|
-| `torch.cuda.nvtx.range_pop` |
-| `torch.cuda.nvtx.range_push` |
-| `torch.cuda.nvtx.mark` |
-| `torch.cuda.nvtx.range` |
-| `torch.cuda.nvtx.range_end` |
-| `torch.cuda.nvtx.range_start` |
-
 ### CUDA profiling and kernel annotations
 
 Correlate a Guest trace with opt-in, session-scoped worker GPU timings. Guest-only traces miss GPU activity and Owner-only traces miss Guest Python stacks. Supporting the native combined timeline, schedule and annotation behavior requires clock correlation, provenance and an explicit trace schema. Returning raw worker stacks or driver diagnostics is a separate security decision.
@@ -166,24 +140,6 @@ Correlate a Guest trace with opt-in, session-scoped worker GPU timings. Guest-on
 | `torch.cuda.profiler.stop` |
 | `torch.cuda.graph_annotations.get_kernel_py_stacks` |
 | `torch.cuda.graph_annotations.mark_kernels` |
-
-### Legacy CUDA tensor constructors and defaults
-
-The common dense factories can construct reFLOP tensors of equivalent dtype. Legacy classes, constructor overloads, default tensor-type behavior and class identity are observable. Offer an explicitly scoped compatibility path or point to modern factories and torch.set_default_device. Raw legacy storages are a different API.
-
-| PyTorch call |
-|---|
-| `torch.cuda.FloatTensor` |
-| `torch.set_default_tensor_type(torch.cuda.FloatTensor)` |
-| `torch.cuda.BFloat16Tensor` |
-| `torch.cuda.BoolTensor` |
-| `torch.cuda.ByteTensor` |
-| `torch.cuda.CharTensor` |
-| `torch.cuda.DoubleTensor` |
-| `torch.cuda.HalfTensor` |
-| `torch.cuda.IntTensor` |
-| `torch.cuda.LongTensor` |
-| `torch.cuda.ShortTensor` |
 
 ### Sparse, nested and quantized layouts
 
@@ -205,43 +161,6 @@ The existing client records conjugation as conj_physical in a view chain. It del
 |---|
 | `torch.as_strided [conjugate view]` |
 | `torch.is_conj [conjugate view]` |
-
-### CUDA synchronization debugging
-
-Translate a documented subset of sync-debug behavior to reFLOP waits and trace flushes. The Guest cannot observe every implicit synchronization in the Owner runtime through the same thread-local hooks. Keep the scope explicit so debug mode does not miss waits silently.
-
-| PyTorch call |
-|---|
-| `torch.cuda.get_sync_debug_mode` |
-| `torch.cuda.set_sync_debug_mode` |
-| `torch._C._cuda_get_sync_debug_mode` |
-| `torch._C._cuda_set_sync_debug_mode` |
-
-### Private initialization and device bindings with a logical analogue
-
-Public device selection, state and barriers can express some of these requests. Private CUDA bindings have version-specific native side effects, process/fork checks or native ordinal behavior. A Python alias can provide only a documented shim view, including valid logical ordinals and a real session barrier. A fake CUDA initialized flag is unsafe for callers that next enter PyTorch C++ CUDA.
-
-| PyTorch call |
-|---|
-| `torch._C._cuda_exchangeDevice` |
-| `torch._C._cuda_getDevice` |
-| `torch._C._cuda_getDeviceCount` |
-| `torch._C._cuda_hasPrimaryContext` |
-| `torch._C._cuda_isInBadFork` |
-| `torch._C._cuda_maybeExchangeDevice` |
-| `torch._C._cuda_setDevice` |
-| `torch._C._cuda_synchronize` |
-| `torch.cuda._lazy_init` |
-
-### CUDA status-to-error helpers
-
-Mapping a known numeric success code and constructing a reFLOP diagnostic can work without initializing CUDA. Exact native exception type and CUDA runtime result interpretation depend on the binding version. Keep errors from remote execution in reFLOP's structured error path.
-
-| PyTorch call |
-|---|
-| `torch.cuda.check_error` |
-| `torch.cuda.CudaError` |
-| `torch.cuda.profiler.check_error` |
 
 ### Graph annotation metadata
 
@@ -409,6 +328,8 @@ Expose only fixed, bounded settings and results for permitted worker operations.
 | `torch.cuda.tunable.get_validators` |
 | `torch.cuda.tunable.record_untuned_enable` |
 | `torch.cuda.tunable.record_untuned_is_enabled` |
+| `torch._C._cuda_record_untuned_enable` |
+| `torch._C._cuda_record_untuned_is_enabled` |
 | `torch.cuda.tunable.set_cublaslt_requested_algo_count` |
 | `torch.cuda.tunable.set_filename` |
 | `torch.cuda.tunable.set_max_tuning_duration` |
@@ -532,8 +453,6 @@ The worker already samples allocated/reserved bytes for Owner status. Per-sessio
 | `torch._C._cuda_resetAccumulatedMemoryStats` |
 | `torch._C._cuda_resetPeakHostMemoryStats` |
 | `torch._C._cuda_resetPeakMemoryStats` |
-| `torch.cuda.memory.caching_allocator_delete` |
-| `torch.cuda.memory.CUDAPluggableAllocator` |
 | `torch.cuda.memory.reset_accumulated_host_memory_stats` |
 | `torch.cuda.memory.reset_peak_host_memory_stats` |
 | `torch.cuda.reset_accumulated_host_memory_stats` |
@@ -619,24 +538,6 @@ Keep Dynamo capture and execute its FX program on the Guest through ordinary reF
 | `torch.compile [eager with CUDA factory inside]` |
 | `torch.compile [eager]` |
 
-### Single-device parallel data movement
-
-Scatter, gather and broadcast have feasible one-device cases via supported tensor operations, with correct views, strides, gradient routing, and replication aliasing. Crossing CPU and the Owner requires tensor transfers and possibly synchronization. Invalid additional devices need a reFLOP error. Real multi-device collective forms are category 5.
-
-| PyTorch call |
-|---|
-| `torch.cuda.comm.scatter` |
-| `torch.nn.parallel.comm.scatter` |
-| `torch.nn.parallel.gather` |
-| `torch.nn.parallel.replicate` |
-| `torch.nn.parallel.scatter` |
-| `torch.cuda.comm.broadcast` |
-| `torch.cuda.comm.gather` |
-| `torch.nn.parallel.comm.broadcast` |
-| `torch.nn.parallel.comm.gather` |
-| `torch.cuda.comm.broadcast_coalesced` |
-| `torch.nn.parallel.comm.broadcast_coalesced` |
-
 ### Clearing worker cuBLAS workspaces
 
 A session-scoped maintenance operation could clear that worker’s disposable workspaces after checking in-flight work. It needs a control call and may cause workspace reallocation. The literal private binding remains a local CUDA binding.
@@ -644,15 +545,6 @@ A session-scoped maintenance operation could clear that worker’s disposable wo
 | PyTorch call |
 |---|
 | `torch._C._cuda_clearCublasWorkspaces` |
-
-### Reset worker host allocator counters
-
-Ordered calls could reset the worker’s cumulative and peak host-memory counters. These are worker staging allocations. They do not measure CUDA-pinned memory in the Guest. Reset boundaries require worker control traffic.
-
-| PyTorch call |
-|---|
-| `torch._C._cuda_record_untuned_enable` |
-| `torch._C._cuda_record_untuned_is_enabled` |
 
 ## Native CUDA behavior that reFLOP cannot reproduce
 
@@ -787,7 +679,9 @@ Raw alloc/free and allocator access return or consume process-local addresses an
 | `torch.cuda.caching_allocator_delete` |
 | `torch.cuda.change_current_allocator` |
 | `torch.cuda.CUDAPluggableAllocator` |
+| `torch.cuda.memory.caching_allocator_delete` |
 | `torch.cuda.memory.change_current_allocator` |
+| `torch.cuda.memory.CUDAPluggableAllocator` |
 
 ### Native initialization and the misspelled binding
 

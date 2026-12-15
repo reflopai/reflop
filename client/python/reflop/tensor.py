@@ -23,7 +23,7 @@ from typing import Any
 
 import torch
 
-from . import _backward
+from . import _backward, _syncs
 from . import _opset_generated as opset
 from . import _outmeta_generated as outmeta
 from . import _placement as placement
@@ -149,6 +149,8 @@ class RemoteTensor(torch.Tensor):
     def __repr__(self, *, tensor_contents=None) -> str:
         try:
             body = repr(self.cpu())
+        except _syncs.SyncDebugError:
+            raise  # torch.cuda.set_sync_debug_mode("error"): native repr raises too
         except Exception as e:  # noqa: BLE001 - repr must not raise
             body = f"<unavailable: {e}>"
             if isinstance(e, ReflopError):

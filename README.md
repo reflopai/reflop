@@ -183,7 +183,8 @@ reflop run python train.py               # a single-device CUDA script
 ```
 
 Under `reflop run`, `torch.load(map_location="cuda")` places checkpoints on the
-reFLOP device and pinned DataLoaders work. Run the model eagerly or use `reflop.capture` for repeated steps.
+reFLOP device and pinned DataLoaders work. CUDA build queries such as
+`torch.backends.cudnn.version()` describe the Owner's worker. Run the model eagerly or use `reflop.capture` for repeated steps.
 See the [PyTorch compatibility limits](docs/TORCH_COMPATIBILITY.md) for
 compilation, device queries and other CUDA APIs.
 

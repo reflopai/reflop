@@ -18,6 +18,20 @@
   UUID or PCI ids. Owners need the new reflopd to report the extra
   properties (GH#316, ADR-156).
 
+- `reflop run` supports more CUDA calls that have a meaning on one logical
+  device (GH#316, ADR-157). CUDA build queries such as
+  `torch.backends.cudnn.version()`, `torch.cuda.get_arch_list()` and
+  `torch.cuda.nccl.version()` describe the Owner's worker. Legacy types
+  such as `torch.cuda.FloatTensor` construct reFLOP tensors and work with
+  `tensor.type()` and `torch.set_default_tensor_type()`. `torch.cuda.comm`
+  and `torch.nn.parallel` broadcast, scatter, gather and replicate work on
+  the one device. `torch.cuda.set_sync_debug_mode()` reports operations
+  that wait for the server. NVTX markers, `torch.cuda.check_error()`, the
+  private device bindings such as `torch._C._cuda_getDeviceCount()` and
+  `torch.cuda._lazy_init()` also work. A process forked with a session open
+  gets PyTorch's forked-subprocess error instead of the parent's
+  connection. Owners need the new reflopd to report their CUDA build.
+
 ## 0.8.5 (2026-12-15)
 
 - `reflop run` accepts CUDA device queries and guards, the CUDA default
