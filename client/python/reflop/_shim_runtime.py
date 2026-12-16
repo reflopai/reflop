@@ -70,6 +70,13 @@ def _install_bindings(ordinal, target_session, open_session, reset_ready) -> Non
         if sess is not None:
             sess.synchronize()
 
+    def clear_cublas_workspaces():
+        # The worker's environment never sets TORCH_CUBLAS_WORKSPACE_CACHE,
+        # so its PyTorch keeps no cached cuBLAS workspaces and a clear there
+        # frees nothing (ADR-161). Native PyTorch does not initialize CUDA
+        # for it either.
+        return None
+
     bindings = {
         "_cuda_getDevice": lambda: 0,
         "_cuda_getDeviceCount": lambda: 1,
@@ -79,6 +86,7 @@ def _install_bindings(ordinal, target_session, open_session, reset_ready) -> Non
         "_cuda_hasPrimaryContext": has_primary_context,
         "_cuda_isInBadFork": in_bad_fork,
         "_cuda_synchronize": synchronize,
+        "_cuda_clearCublasWorkspaces": clear_cublas_workspaces,
     }
     for name, fn in bindings.items():
         fn.__name__ = fn.__qualname__ = name

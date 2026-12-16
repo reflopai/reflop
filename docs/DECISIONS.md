@@ -8039,3 +8039,51 @@ reFLOP 0.8.8 cannot record timing events: `record()` on one raises
 `ReflopError`, and other streams and events work. The CUDA allocator
 statistics left unsupported by ADR-158 moved to the policy-limits issue
 (#327).
+
+## ADR-161: Clearing cuBLAS workspaces under the shim does nothing, because the worker caches none
+
+**Context.** GH#316 category 4 lists `torch._C._cuda_clearCublasWorkspaces`.
+PyTorch's `torch.compile` CUDA-graph trees call it before and after
+recording, and a Guest may call it to release memory. Under `reflop run` a
+CPU-only Guest PyTorch has no such binding, so the call raised
+`AttributeError`; a CUDA build cleared the Guest's own, unused caches. The
+worker's CUDA graphs (ADR-076) warm up on one side stream and then capture
+on the same stream. The question was whether a clear on the worker could
+free memory such a graph still uses.
+
+In PyTorch 2.15 (`d0f2af8b66`) the clear empties two maps of cached
+workspaces, one for cuBLAS and one for cuBLASLt, keyed by handle and
+stream. They are filled only when `TORCH_CUBLAS_WORKSPACE_CACHE=1`. By
+default every cuBLAS and cuBLASLt call allocates its own workspace from the
+caching allocator (during capture, from the graph's private pool, which the
+graph keeps), so there is nothing cached to clear. The worker's environment
+is built by `supervisor.Env` and never sets the variable, nor passes on the
+Owner's. On an RTX 5070, the worker's own capture path (warm-up and
+capture of an `addmm` on its side stream) left nothing for the clear to free
+in the worker's environment, and left one block with the cache turned on. A
+script repeating those steps showed what that block is: the 32 MiB workspace
+the warm-up cached on the capture stream, which the recorded graph had baked
+in. After the clear, a tensor allocated on that stream got the same address,
+and replays of the graph overwrote 106,496 of its float32 values.
+
+**Decision.** The shim's `torch._C._cuda_clearCublasWorkspaces()` returns
+without sending anything (the user's call, 2026-12-16). On the worker the
+clear would free nothing, so the result is the same, and like native
+PyTorch it does not initialize CUDA or open a session. A test runs the
+worker's own capture path in a process with the worker's environment and
+checks that a clear frees nothing; as a control, the same run with the
+cache on must free a block. A Go test checks that `supervisor.Env` sets no
+`TORCH_CUBLAS*` variable even when the Owner's environment does.
+
+**Alternatives.** Forward the clear to the worker as an ordered
+`SessionRuntime` request without a reply, like `empty_cache()`: the same
+result today, but a new request a Guest can send, which would become the
+memory overwrite above if the worker's PyTorch ever cached workspaces.
+Forward it and drop the session's recorded graphs first: safe, but every
+call would make the worker record its graphs again. Keep the error:
+programs that call it, such as `torch.compile`'s CUDA-graph trees, fail.
+
+**Consequences.** One call leaves category 4; what remains there is
+`torch.compile(backend="eager")` (W6). If a future PyTorch caches cuBLAS
+workspaces by default, the worker test fails and this decision has to be
+made again. Owners need no update: nothing is sent.

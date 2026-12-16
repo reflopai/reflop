@@ -706,6 +706,8 @@ assert C._cuda_exchangeDevice(0) == 0 and C._cuda_maybeExchangeDevice(0) == 0
 assert C._cuda_exchangeDevice(-1) == -1 and C._cuda_maybeExchangeDevice(-1) == -1
 assert C._cuda_isInBadFork() is False
 assert C._cuda_hasPrimaryContext(0) is False and not torch.cuda.is_initialized()
+# Nothing to clear on the worker (ADR-161), and like native it opens nothing.
+assert C._cuda_clearCublasWorkspaces() is None and not torch.cuda.is_initialized()
 C._cuda_setDevice(0)
 C._cuda_synchronize()
 for bad in (lambda: C._cuda_setDevice(1), lambda: C._cuda_exchangeDevice(1), lambda: C._cuda_hasPrimaryContext(1)):
