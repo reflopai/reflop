@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import subprocess
 import sys
 import warnings
@@ -260,7 +261,8 @@ def _references(path):
         except RuntimeError:
             # PyTorch 2.10 and 2.11 fail mse_loss's backward with a float64
             # target natively: nothing to compare with (GH#337).
-            if tuple(int(x) for x in torch.__version__.split(".")[:2]) >= (2, 12):
+            m = re.match(r"(\d+)\.(\d+)", torch.__version__)  # as device.torch_version(): "2.11rc1" is (2, 11)
+            if m is None or (int(m[1]), int(m[2])) >= (2, 12):
                 raise
             failed.append(n)
     torch.save({"out": out, "failed": failed}, path)
