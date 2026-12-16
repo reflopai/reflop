@@ -51,17 +51,27 @@ def test_allocator_ops_need_a_cuda_device():
         assert r.WhichOneof("body") == "error" and r.error.code == cpb.ERROR_BINDING
 
 
+def _segment_holding(ptr):
+    return any(s["address"] <= ptr < s["address"] + s["total_size"] for s in torch.cuda.memory_snapshot())
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 def test_allocator_ops_act_on_the_worker_allocator():
     sess = make_session("cuda")
-    t = torch.empty(1 << 22, device="cuda")
+    # Follow one cached block, not the process-wide cache: earlier tests leave
+    # small tensors in partly used segments that empty_cache cannot release.
+    # A new stream has no cached blocks, so this one gets a segment of its own.
+    with torch.cuda.stream(torch.cuda.Stream()):
+        t = torch.empty(1 << 22, device="cuda")
+    ptr = t.data_ptr()
     del t
+    assert _segment_holding(ptr)
     for op in (S.OP_RESET_PEAK_MEMORY, S.OP_RESET_ACCUMULATED_MEMORY, S.OP_RESET_PEAK_HOST_MEMORY,
                S.OP_RESET_ACCUMULATED_HOST_MEMORY, S.OP_EMPTY_CACHE):
         r = _rt(sess, op)
         assert r.WhichOneof("body") == "session_runtime_reply" and not r.session_runtime_reply.rng_state
     assert torch.cuda.memory_stats()["allocated_bytes.all.freed"] == 0
-    assert torch.cuda.memory_reserved() - torch.cuda.memory_allocated() < 1 << 22
+    assert not _segment_holding(ptr)
 
 
 def test_an_unknown_op_is_a_protocol_error():
