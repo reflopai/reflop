@@ -229,7 +229,7 @@ CASES = {
     # grad_output PyTorch 2.11's meta kernel gave channels-last gradients
     # where the CPU kernel's are contiguous, which differ only in the
     # strides of size-1 dims, which _layout compares for convolutions.
-    "conv2d 1x1 weight cl": _conv(T(2, 8, 4, 4), CL(2, 8, 1, 1)),
+    "conv2d 1x1 weight cl": _conv(T(2, 8, 4, 4), T(2, 8, 1, 1).to(memory_format=torch.channels_last)),
     "conv_bw cl grad 1x1 weight": _conv_bw(CL(2, 2, 6, 6), T(2, 8, 4, 4), T(2, 8, 1, 1)),
     "bn_bw cl train": _bn_bw_4d(CL(2, 3, 4, 4), T(2, 3, 4, 4), True),
     "bn_bw cl eval": _bn_bw_4d(CL(2, 3, 4, 4), CL(2, 3, 4, 4), False),
@@ -277,6 +277,12 @@ def _on(v, dev):
     if isinstance(v, dict):  # keyword-only arguments; "device" is the device under test
         return {k: dev if x == "device" else x for k, x in v.items()}
     return v
+
+
+def test_the_1x1_weight_case_has_channels_last_size1_strides():
+    # contiguous(memory_format=...) keeps a [2, 8, 1, 1] tensor's strides,
+    # since they already pass as channels-last; to() sets them.
+    assert CASES["conv2d 1x1 weight cl"][1][1].stride() == (8, 1, 8, 8)
 
 
 def _layout(t, exact=False):

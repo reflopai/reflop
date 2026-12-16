@@ -797,6 +797,7 @@ class Executor:
         hs: dict = {}  # graph input -> the handle bound to it (Executor.donatable)
         copies: dict = {}  # id(bound tensor) -> its contiguous copy or view (_contiguous, _canonical)
         size1 = prog._size1
+        canon: dict = {}  # id(bound tensor) -> its view with new-tensor strides (_canonical)
         for i, (spec, b) in enumerate(zip(prog.inputs, ex.bindings)):
             which = b.WhichOneof("value")
             kind = spec.kind
@@ -823,7 +824,8 @@ class Executor:
                     if i in prog._direct:
                         t = self._contiguous(prog, i, t, copies)
                 elif size1 and i in size1 and t.stride() != size1[i]:
-                    t = self._canonical(t, size1[i], copies)
+                    v = canon[id(t)] = self._canonical(t, size1[i], copies)
+                    t = v
                 env[i] = t
             elif kind == _IN_SCALAR:
                 if which != "scalar":
@@ -852,6 +854,15 @@ class Executor:
                 if t.dtype != spec.dtype or tuple(t.shape) != spec.shape:
                     raise binding_error(f"input {i}: dataset tensor does not match the graph")
                 env[i] = t
+        if canon:
+            # An input read only through as_strided and bound to the same
+            # tensor reads the view too: it addresses the same storage, and
+            # a kernel that writes the view (writes.adopt) then updates
+            # every slot that reads it.
+            for k in prog._viewed:
+                v = canon.get(id(env[k]))
+                if v is not None:
+                    env[k] = v
         seen = set()
         rebound = set()
         returned = 0

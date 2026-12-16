@@ -8317,7 +8317,10 @@ read by a later convolution. It fails closed: no wrong values.
   view keeps an integer tensor's verified value range and is registered
   like ADR-126's copies: one view for a tensor bound to several inputs, a
   write to it is committed to the handle that holds the original, and the
-  CUDA graph cache copies it in.
+  CUDA graph cache copies it in. An input bound to the same tensor but read
+  only through `as_strided` gets the view too: it addresses the same
+  storage, and a kernel that writes the view's copy then updates every slot
+  that reads it, as when all of them held the handle's tensor.
 - The convolution rules in `outmeta.py` give their outputs the exact
   strides of a new tensor in the memory format the kernel writes, size-1
   dims included, as the CPU and CUDA kernels do. On PyTorch 2.11 the client

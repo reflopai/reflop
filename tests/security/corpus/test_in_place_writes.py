@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import pytest
 import torch
-from helpers import NONE, B, F, I, graph, make_session, register, tin, tnode
+from helpers import INTS, NONE, B, F, I, graph, make_session, register, tin, tnode
 from reflop_worker import natives, writes
 from reflop_worker._pb import compute_pb2 as cpb
 from reflop_worker.errors import ReflopError
@@ -133,6 +133,30 @@ def test_statistics_bound_through_a_size1_strided_view_still_update_the_handles(
     assert torch.equal(old_m.cpu(), rm)
     torch.testing.assert_close(sess.handles.get(HM).cpu(), want_m)
     torch.testing.assert_close(sess.handles.get(HV).cpu(), want_v)
+
+
+def test_a_size1_strided_handle_read_through_as_strided_after_a_write_reads_the_update(sess):
+    # The same handle is bound to the statistics (read directly, bound as a
+    # view, GH#340) and to an input read only through as_strided after the
+    # kernel wrote them: both slots hold the view, so the read sees the
+    # update, as it did when both held the handle's tensor.
+    x = torch.randn(4, 1, 5, generator=torch.Generator().manual_seed(0))
+    rm, rv = torch.tensor([0.3]), torch.tensor([1.5])
+    want_m = rm.clone()
+    A.native_batch_norm.default(x, None, None, want_m, rv.clone(), True, 0.1, 1e-5)
+    sess.handles.put_new(HM, torch.empty_strided((1,), (4,), device=sess.device).copy_(rm))
+    sess.handles.put_new(HV, rv.to(sess.device))
+    nodes = [(BN, [tin(0), NONE, NONE, tin(1), tin(2), B(True), F(0.1), F(1e-5)]),
+             ("aten.as_strided.default", [tin(3), INTS(1), INTS(1), I(0)]),
+             ("aten.clone.default", [tnode(1), NONE])]
+    g = graph(sess, [(F32, (4, 1, 5)), (F32, (1,)), (F32, (1,)), (F32, (1,))], nodes, [(F32, (1,))],
+              outputs=[(2, 0)])
+    e = _execute(sess, g, [x, HM, HV, HM], [(cpb.OutputSpec.KIND_RETURN, None)])
+    assert e.WhichOneof("body") == "execute_result", e
+    from helpers import decode
+
+    torch.testing.assert_close(decode(e.execute_result.returned[0]), want_m)
+    torch.testing.assert_close(sess.handles.get(HM).cpu(), want_m)
 
 
 def test_eval_batch_norm_keeps_the_same_tensors(sess):
