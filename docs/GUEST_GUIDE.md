@@ -1006,8 +1006,40 @@ and event handles (`cuda_stream`, `ipc_handle()`, `ExternalStream`) raise
 `ReflopError`. An Owner older than reFLOP 0.8.8 cannot record timing events:
 `record()` on one raises `ReflopError`, and other streams and events work.
 
-Unsupported calls such as CUDA allocator statistics, CUDA graphs and NCCL
-setup raise `ReflopError`. Use `torch.cuda.synchronize()` to wait for queued
+CUDA graphs work: `torch.cuda.CUDAGraph`, `torch.cuda.graph()`,
+`torch.cuda.make_graphed_callables()`, `torch.accelerator.Graph`,
+`graph_pool_handle()`, `is_current_stream_capturing()` and the graph
+lifecycle hooks. A capture records the work and runs none of it; its end
+sends the recorded work to the Owner as one graph. Each `replay()` runs it
+once, a single request. As on a GPU, a replay reads the tensors the graph
+reads as they are at that moment (copy new data into the static input
+first), and writes the tensors the capture made and every tensor it changed
+in place, such as parameters, gradients and optimizer state. Until the
+first replay those tensors keep the values they had before the capture, and
+tensors the capture made are zeros. Random ops draw new numbers at every
+replay. A whole training step can be captured with a `capturable=True`
+optimizer, as on a GPU.
+
+Some things differ from a GPU. Reading a value on the host inside a capture
+(`.item()`, `.cpu()`, printing), `torch.cuda.synchronize()`, a seed or RNG
+state call, a timing event and a `reflop.capture()` step raise
+`ReflopError`, where native CUDA raises "operation not permitted when stream
+is capturing"; the capture then fails and changes nothing. A CPU tensor
+uploaded inside the capture becomes a constant of the graph. Work on every
+stream goes into the graph, since all streams run in order on the worker.
+A graph keeps the tensors it reads alive, and a shared pool never makes two
+graphs share memory, so a replay never reads freed or reused memory, which
+native CUDA leaves undefined. A graph holds at most the Owner's `max_nodes`
+operations (1,000,000 by default). `debug_dump()` and `get_graph_data()`
+describe the reFLOP graph that your Guest built, one node per operation, not
+the CUDA kernels the Owner runs. Graph annotations behave as on a machine
+without `cuda-bindings`: `torch.cuda.graph_annotations.is_available()` is
+false and `mark_kernels()` records nothing. Raw CUDA graph handles and
+`register_generator_state()` raise `ReflopError`. Random ops on the default
+generator need no registration.
+
+Unsupported calls such as CUDA allocator statistics and NCCL setup raise
+`ReflopError`. Use `torch.cuda.synchronize()` to wait for queued
 reFLOP work. For repeated steps, use
 `reflop.capture()` or `reflop.gcapture()`. Run CPU-only compilation outside
 `reflop run`.

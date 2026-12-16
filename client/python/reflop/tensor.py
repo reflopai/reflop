@@ -768,7 +768,10 @@ def value_of(t: RemoteTensor) -> Value:
     if st.poison is not None:
         raise st.poison
     if st.value is None:
-        st.set(filled_value(sess, st.meta))
+        if sess.graph_capture is not None:
+            sess.graph_capture.fill(st)  # zeros made before a CUDA graph capture stay outside it
+        else:
+            st.set(filled_value(sess, st.meta))
     if not t._rf_chain:
         return st.value
     # Cached replays are only valid within one trace: node values from an

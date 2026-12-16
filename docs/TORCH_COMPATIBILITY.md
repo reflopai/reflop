@@ -3,7 +3,7 @@
 `reflop run` maps CUDA tensor math to an Owner's device. Each remote tensor is a
 client-side wrapper for data in a separate process or on a different machine.
 The [Guest guide](GUEST_GUIDE.md#unmodified-cuda-scripts) describes the supported
-shim APIs. This reference covers the 330 entries from the compatibility review
+shim APIs. This reference covers the 268 entries from the compatibility review
 for [issue #316](https://github.com/reflopai/reflop/issues/316) that are
 still limited, including namespace aliases and PyTorch private bindings.
 Calls supported since that review are in the Guest guide: CUDA checkpoint
@@ -11,8 +11,9 @@ placement, DataLoader pinning, `torch.cuda.get_device_properties()`, the
 CUDA build probes, legacy CUDA tensor types, NVTX, the sync-debug mode,
 the private device bindings, the CUDA status helpers, single-device
 parallel data movement, the CUDA RNG state, the allocator resets,
-`empty_cache()`, `get_allocator_backend()`, CUDA streams and events, and
-`torch._C._cuda_clearCublasWorkspaces()`.
+`empty_cache()`, `get_allocator_backend()`, CUDA streams and events,
+`torch._C._cuda_clearCublasWorkspaces()`, and CUDA graphs with their pools,
+hooks, debug data and annotations.
 
 The calls below describe remote use. The shim raises `ReflopError` at
 unsupported Python entry points it can identify before native CUDA runs.
@@ -22,7 +23,7 @@ in these lists would require additional work.
 Unrelated CPU calls retain PyTorch's behavior. CUDA build queries describe
 the Owner's worker, which runs the CUDA work; `torch.version.cuda` still
 describes the Guest's PyTorch build.
-CUDA capture and tuning feature probes report false for the logical device.
+Tuning feature probes report false for the logical device.
 Calls made directly through C++ extensions, private `torch._C` bindings
 and native constructors that the shim cannot intercept can still report
 PyTorch errors. APIs absent from the installed PyTorch version stay absent.
@@ -31,8 +32,8 @@ Guest pointers and code stay outside the
 
 | Scope | Calls |
 |---|---:|
-| Correctness limits | 76 |
-| Features that would require new Owner controls | 134 |
+| Correctness limits | 20 |
+| Features that would require new Owner controls | 128 |
 | Features that would add execution or transport cost | 36 |
 | Native CUDA behavior that reFLOP cannot reproduce | 84 |
 
@@ -55,11 +56,13 @@ A dedicated backend can lower supported captured PyTorch regions to validated re
 
 ### Explicit CUDA Generator
 
-The current protocol binds the worker's default generator. Independent native-style generators need per-session generator IDs, state/version checks, lifetime and checkpoint support, and integration with PyTorch's C++ Generator binding. A Python proxy or CPU generator fails native type, sequence or placement expectations. Never share the default RNG between pretend independent instances.
+The current protocol binds the worker's default generator. Independent native-style generators need per-session generator IDs, state/version checks, lifetime and checkpoint support, and integration with PyTorch's C++ Generator binding. A Python proxy or CPU generator fails native type, sequence or placement expectations. Never share the default RNG between pretend independent instances. Without such a generator, `CUDAGraph.register_generator_state()` has nothing to register: random ops on the default generator already draw new values at every graph replay.
 
 | PyTorch call |
 |---|
 | `torch.Generator(device='cuda')` |
+| `torch.cuda.CUDAGraph.register_generator_state` |
+| `torch.cuda.graphs.CUDAGraph.register_generator_state` |
 
 ### Per-tensor backend eligibility
 
@@ -71,68 +74,9 @@ These predicates depend on the actual tensors, shapes, strides, dtype, layout, r
 | `torch.backends.cuda.can_use_cudnn_attention` |
 | `torch.backends.cuda.can_use_efficient_attention` |
 
-### CUDA Graph capture, replay, pools and hooks
-
-reFLOP capture/gcapture can record and replay validated ops and the worker can build its own CUDA graph. A shim subset could offer capture state, replay, scoped pool tokens, generator registration and Guest-side lifecycle hooks. CUDA's stable addresses, external dependencies, pool reuse, in-place outputs and hook timing need separate guarantees. Keep native raw graph handles out of the API and retain validation before every replay.
-
-| PyTorch call |
-|---|
-| `torch.cuda.CUDAGraph` |
-| `torch.cuda.CUDAGraph.capture_begin` |
-| `torch.cuda.CUDAGraph.capture_end` |
-| `torch.cuda.CUDAGraph.replay` |
-| `torch.cuda.graph` |
-| `torch.cuda.graphs.CUDAGraph` |
-| `torch.cuda.graphs.CUDAGraph.capture_begin` |
-| `torch.cuda.graphs.CUDAGraph.capture_end` |
-| `torch.cuda.graphs.CUDAGraph.replay` |
-| `torch.cuda.graphs.graph` |
-| `torch.cuda.graphs.is_current_stream_capturing` |
-| `torch.cuda.graphs.make_graphed_callables` |
-| `torch.cuda.is_current_stream_capturing` |
-| `torch.cuda.make_graphed_callables` |
-| `torch.cuda.graph_pool_handle` |
-| `torch.cuda.graphs.graph_pool_handle` |
-| `torch.accelerator.Graph` |
-| `torch.cuda.CUDAGraph.capture_end_post` |
-| `torch.cuda.CUDAGraph.capture_end_pre` |
-| `torch.cuda.CUDAGraph.instantiate` |
-| `torch.cuda.CUDAGraph.pool` |
-| `torch.cuda.CUDAGraph.pools` |
-| `torch.cuda.CUDAGraph.register_capture_end_hook` |
-| `torch.cuda.CUDAGraph.register_capture_start_hook` |
-| `torch.cuda.CUDAGraph.register_destroy_callback` |
-| `torch.cuda.CUDAGraph.register_generator_state` |
-| `torch.cuda.CUDAGraph.register_post_instantiate_hook` |
-| `torch.cuda.CUDAGraph.register_replay_end_hook` |
-| `torch.cuda.CUDAGraph.register_replay_start_hook` |
-| `torch.cuda.CUDAGraph.reset` |
-| `torch.cuda.CUDAGraph.retain_object` |
-| `torch.cuda.graphs.CUDAGraph.capture_end_post` |
-| `torch.cuda.graphs.CUDAGraph.capture_end_pre` |
-| `torch.cuda.graphs.CUDAGraph.instantiate` |
-| `torch.cuda.graphs.CUDAGraph.pool` |
-| `torch.cuda.graphs.CUDAGraph.pools` |
-| `torch.cuda.graphs.CUDAGraph.register_capture_end_hook` |
-| `torch.cuda.graphs.CUDAGraph.register_capture_start_hook` |
-| `torch.cuda.graphs.CUDAGraph.register_destroy_callback` |
-| `torch.cuda.graphs.CUDAGraph.register_generator_state` |
-| `torch.cuda.graphs.CUDAGraph.register_post_instantiate_hook` |
-| `torch.cuda.graphs.CUDAGraph.register_replay_end_hook` |
-| `torch.cuda.graphs.CUDAGraph.register_replay_start_hook` |
-| `torch.cuda.graphs.CUDAGraph.reset` |
-| `torch.cuda.graphs.CUDAGraph.retain_object` |
-| `torch._C._cuda_isCurrentStreamCapturing` |
-| `torch.cuda.graphs.register_graph_capture_end_hook` |
-| `torch.cuda.graphs.register_graph_capture_start_hook` |
-| `torch.cuda.graphs.register_graph_destroy_hook` |
-| `torch.cuda.graphs.register_graph_instantiate_hook` |
-| `torch.cuda.graphs.register_graph_replay_end_hook` |
-| `torch.cuda.graphs.register_graph_replay_start_hook` |
-
 ### CUDA profiling and kernel annotations
 
-Correlate a Guest trace with opt-in, session-scoped worker GPU timings. Guest-only traces miss GPU activity and Owner-only traces miss Guest Python stacks. Supporting the native combined timeline, schedule and annotation behavior requires clock correlation, provenance and an explicit trace schema. Returning raw worker stacks or driver diagnostics is a separate security decision.
+Correlate a Guest trace with opt-in, session-scoped worker GPU timings. Guest-only traces miss GPU activity and Owner-only traces miss Guest Python stacks. Supporting the native combined timeline and schedule behavior requires clock correlation, provenance and an explicit trace schema. Returning raw worker stacks or driver diagnostics is a separate security decision.
 
 | PyTorch call |
 |---|
@@ -141,8 +85,6 @@ Correlate a Guest trace with opt-in, session-scoped worker GPU timings. Guest-on
 | `torch.cuda.profiler.profile` |
 | `torch.cuda.profiler.start` |
 | `torch.cuda.profiler.stop` |
-| `torch.cuda.graph_annotations.get_kernel_py_stacks` |
-| `torch.cuda.graph_annotations.mark_kernels` |
 
 ### Sparse, nested and quantized layouts
 
@@ -164,17 +106,6 @@ The existing client records conjugation as conj_physical in a view chain. It del
 |---|
 | `torch.as_strided [conjugate view]` |
 | `torch.is_conj [conjugate view]` |
-
-### Graph annotation metadata
-
-Keep Guest-side labels in a scoped graph object and map them to validated regions where possible. Native metadata describes CUDA kernel nodes and their launch stacks. A reFLOP graph ID is not a native kernel node, and remote traces cannot promise the same shape or stack fidelity.
-
-| PyTorch call |
-|---|
-| `torch.cuda.graph_annotations.clear_kernel_annotations` |
-| `torch.cuda.graph_annotations.dump_kernel_py_stacks` |
-| `torch.cuda.graph_annotations.get_kernel_annotations` |
-| `torch.cuda.graph_annotations.is_available` |
 
 ## Features that would require new Owner controls
 
@@ -270,19 +201,6 @@ A fixed session command could change or query its allocator policy. Disabling ca
 | `torch._C._cuda_cudaCachingAllocator_is_enabled` |
 | `torch.cuda.caching_allocator_disabled` |
 | `torch.cuda.memory.caching_allocator_disabled` |
-
-### Graph debug data and dumps
-
-Only scoped, sanitized graph diagnostics can be exported. Native dumps can leak Owner addresses, trace metadata and filesystem paths. Write files on the Guest using the Guest's chosen path. Returning raw CUDA graph objects remains category 5.
-
-| PyTorch call |
-|---|
-| `torch.cuda.CUDAGraph.debug_dump` |
-| `torch.cuda.CUDAGraph.enable_debug_mode` |
-| `torch.cuda.CUDAGraph.get_graph_data` |
-| `torch.cuda.graphs.CUDAGraph.debug_dump` |
-| `torch.cuda.graphs.CUDAGraph.enable_debug_mode` |
-| `torch.cuda.graphs.CUDAGraph.get_graph_data` |
 
 ### Worker tuning and numerical controls
 

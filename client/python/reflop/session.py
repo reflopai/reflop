@@ -341,6 +341,7 @@ class Session:
     keep_checkpoint_on_close = False  # reflop.resume took over a checkpoint and has not finished (ADR-075)
     forked = False  # this process is a child forked after the session opened (GH#325)
     timing_events = None  # _session_state.TimingEvents, from the first timed torch.cuda.Event (ADR-160)
+    graph_capture = None  # _shim_graphs.Capture while a torch.cuda.CUDAGraph captures (ADR-162)
 
     def __init__(self, conn, device_index: int | None, gdevice: gpb.Device, caps, *,
                  allow_local_fallback: bool = True, make_default: bool = True) -> None:
@@ -1036,6 +1037,10 @@ class Session:
                 # values they check were read already.
                 plan["built_guarded"] = GraphBuilder(self.trace, self.gdevice, outputs + plan["guards"],
                                                      as_strided="aten.as_strided.default" in self.enabled).build()
+        if plan is not None and plan.get("record_only"):
+            # torch.cuda.CUDAGraph.capture_end: the graph is registered by
+            # instantiate() and runs at each replay(), not now (ADR-162).
+            return
         self.stats["flushes"] += 1
         reg = None
         if built.graph_hash not in self.registered:
