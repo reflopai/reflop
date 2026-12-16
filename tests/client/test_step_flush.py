@@ -92,3 +92,20 @@ def test_a_captured_step_is_not_split(dev, sess, monkeypatch):
     for _ in range(5):
         captured()
     assert captured.replays >= 3
+
+
+def test_a_cpu_optimizer_does_not_flush_a_session(dev, sess):
+    """The hook acts only on the sessions holding the optimizer's parameters."""
+    m, step = _loop(dev)
+    for _ in range(40):
+        step()  # leaves up to STEP_FLUSH_NODES nodes queued
+    x = torch.ones(1000, device=dev)
+    for _ in range(400):
+        x = x + 1  # well past STEP_FLUSH_NODES, below FLUSH_NODES
+    cpu = nn.Linear(2, 2)
+    opt = torch.optim.SGD(cpu.parameters(), lr=0.1)
+    cpu(torch.ones(1, 2)).sum().backward()
+    epoch = sess.epoch
+    opt.step()
+    assert sess.epoch == epoch
+    assert x[0].item() == 401

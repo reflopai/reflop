@@ -8188,7 +8188,8 @@ or any cut at the same point of every step, recovered all of it.
 
 **Decision.** The client registers a global `torch.optim` step post-hook
 when its first session opens. At the end of each optimizer step, a session
-flushes its trace when no flush other than a length cut happened during the
+that holds the optimizer's parameters (so a CPU optimizer's step never raises
+another session's error) flushes its trace when no flush other than a length cut happened during the
 step (the program read nothing) and either 300 nodes are pending
 (`STEP_FLUSH_NODES`, `REFLOP_STEP_FLUSH_NODES`) or a length cut happened
 inside the step (a step longer than `FLUSH_NODES`, whose cuts then fall at

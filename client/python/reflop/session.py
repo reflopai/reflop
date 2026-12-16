@@ -191,8 +191,16 @@ def _register_atexit() -> None:
 
 
 def _after_optimizer_step(optimizer, args, kwargs) -> None:
-    for sess in list(_sessions.values()):
-        sess.optimizer_step_done()
+    """Only the sessions that hold the optimizer's parameters: a CPU
+    optimizer's step must not raise another session's error. One parameter
+    per group tells (a group's parameters live on one device)."""
+    seen = set()
+    for group in optimizer.param_groups:
+        for p in group["params"][:1]:
+            st = getattr(p, "_rf_storage", None)
+            if st is not None and id(st.session) not in seen:
+                seen.add(id(st.session))
+                st.session.optimizer_step_done()
 
 
 # How long the exit hook waits for requests that are still in flight.
