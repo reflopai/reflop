@@ -10,15 +10,14 @@ _HEADING = re.compile(r"#{1,6}[ \t]+(.*)")
 _BOX = re.compile(r"[-*+][ \t]+\[([ xX])\][ \t]+(.*)")
 
 NOTICE = (
-    "🤖 **Please answer the AI Usage section** of the pull request description by ticking exactly one box:\n\n"
+    "🤖 **Please add the AI Usage section** to the pull request description:\n\n"
     "```markdown\n"
     "### AI Usage\n"
-    "- [ ] No AI tools were used in this PR.\n"
-    "- [ ] AI tools were used to generate/assist with code, tests, or documentation "
-    "(please briefly describe how).\n"
+    "- [ ] AI tools were used in this PR (briefly describe how).\n"
     "```\n\n"
-    "AI-assisted contributions are welcome when you have reviewed, understood and tested what you submit. "
-    "If you tick the second box, say briefly how you used them.\n\n"
+    "Tick the box if AI tools helped with code, tests or documentation, and say briefly how. Leave it "
+    "unticked if they did not. AI-assisted contributions are welcome when you have reviewed, understood "
+    "and tested what you submit.\n\n"
     "ℹ️ This comment goes away once you edit the description. See the "
     "[contribution guide](https://github.com/reflopai/reflop/blob/main/CONTRIBUTING.md#pull-requests)."
 )
@@ -38,7 +37,8 @@ def _without_comments(text):
 
 
 def answer(body):
-    """NONE or USED when exactly one box of the AI Usage section is ticked, else None."""
+    """USED when the AI Usage section's box is ticked, NONE when the section is there and unticked,
+    None when the description has no AI Usage section."""
     lines = _without_comments(body or "").splitlines()
     section = None
     for line in lines:
@@ -52,7 +52,7 @@ def answer(body):
         if section is not None:
             box = _BOX.fullmatch(line.strip())
             if box and box.group(1) != " ":
-                section.append(box.group(2).lower())
-    if section is None or len(section) != 1:
+                section.append(box.group(2))
+    if section is None:
         return None
-    return NONE if section[0].startswith("no ai") else USED
+    return USED if section else NONE
