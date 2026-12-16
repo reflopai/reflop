@@ -3,7 +3,7 @@
 `reflop run` maps CUDA tensor math to an Owner's device. Each remote tensor is a
 client-side wrapper for data in a separate process or on a different machine.
 The [Guest guide](GUEST_GUIDE.md#unmodified-cuda-scripts) describes the supported
-shim APIs. This reference covers the 331 entries from the compatibility review
+shim APIs. This reference covers the 330 entries from the compatibility review
 for [issue #316](https://github.com/reflopai/reflop/issues/316) that are
 still limited, including namespace aliases and PyTorch private bindings.
 Calls supported since that review are in the Guest guide: CUDA checkpoint
@@ -11,7 +11,8 @@ placement, DataLoader pinning, `torch.cuda.get_device_properties()`, the
 CUDA build probes, legacy CUDA tensor types, NVTX, the sync-debug mode,
 the private device bindings, the CUDA status helpers, single-device
 parallel data movement, the CUDA RNG state, the allocator resets,
-`empty_cache()`, `get_allocator_backend()`, and CUDA streams and events.
+`empty_cache()`, `get_allocator_backend()`, CUDA streams and events, and
+`torch._C._cuda_clearCublasWorkspaces()`.
 
 The calls below describe remote use. The shim raises `ReflopError` at
 unsupported Python entry points it can identify before native CUDA runs.
@@ -32,7 +33,7 @@ Guest pointers and code stay outside the
 |---|---:|
 | Correctness limits | 76 |
 | Features that would require new Owner controls | 134 |
-| Features that would add execution or transport cost | 37 |
+| Features that would add execution or transport cost | 36 |
 | Native CUDA behavior that reFLOP cannot reproduce | 84 |
 
 ## Correctness limits
@@ -445,14 +446,6 @@ Keep Dynamo capture and execute its FX program on the Guest through ordinary reF
 |---|
 | `torch.compile [eager with CUDA factory inside]` |
 | `torch.compile [eager]` |
-
-### Clearing worker cuBLAS workspaces
-
-A session-scoped maintenance operation could clear that worker’s disposable workspaces after checking in-flight work. It needs a control call and may cause workspace reallocation. The literal private binding remains a local CUDA binding.
-
-| PyTorch call |
-|---|
-| `torch._C._cuda_clearCublasWorkspaces` |
 
 ## Native CUDA behavior that reFLOP cannot reproduce
 

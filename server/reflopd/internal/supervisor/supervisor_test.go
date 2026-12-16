@@ -85,3 +85,26 @@ func unixPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
 	}
 	return conn(fds[0]), conn(fds[1])
 }
+
+// The worker's PyTorch must keep no cached cuBLAS workspaces: with
+// TORCH_CUBLAS_WORKSPACE_CACHE=1 a cached workspace is baked into the
+// worker's CUDA graphs, and the Guest's torch._C._cuda_clearCublasWorkspaces,
+// which the shim treats as a no-op, would be unsafe to forward (ADR-161).
+// The Owner's own setting must not reach the worker either.
+func TestWorkerEnvLeavesCuBLASWorkspacesUncached(t *testing.T) {
+	t.Setenv("TORCH_CUBLAS_WORKSPACE_CACHE", "1")
+	t.Setenv("TORCH_CUBLASLT_UNIFIED_WORKSPACE", "1")
+	env := Env(Spec{Scratch: t.TempDir()})
+	found := false
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "TORCH_CUBLAS") {
+			t.Errorf("worker env sets %s", kv)
+		}
+		if kv == "CUBLAS_WORKSPACE_CONFIG=:4096:8" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("worker env lacks CUBLAS_WORKSPACE_CONFIG=:4096:8: %v", env)
+	}
+}

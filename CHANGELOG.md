@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Under `reflop run`, `torch._C._cuda_clearCublasWorkspaces()` returns
+  without doing anything, as it would on the Owner's worker, which keeps no
+  cached cuBLAS workspaces (GH#316, ADR-161). Before, it raised
+  `AttributeError` on a Guest whose PyTorch has no CUDA, such as macOS.
+
 ## 0.8.8 (2026-12-16)
 
 - `reflop run` supports CUDA streams and events (GH#316, ADR-160).

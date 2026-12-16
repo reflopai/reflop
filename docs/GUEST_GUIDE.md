@@ -914,7 +914,9 @@ attached. A Guest cannot attach one to the Owner's GPU. The private
 bindings `torch._C._cuda_getDevice`, `_cuda_getDeviceCount`,
 `_cuda_setDevice`, `_cuda_exchangeDevice`, `_cuda_hasPrimaryContext`,
 `_cuda_synchronize` and `torch.cuda._lazy_init()` act on the logical
-device. `torch.cuda.check_error()` and `torch.cuda.CudaError` work without
+device. `torch._C._cuda_clearCublasWorkspaces()` returns without doing
+anything: the Owner's worker keeps no cached cuBLAS workspaces, so a clear
+there would free nothing either. `torch.cuda.check_error()` and `torch.cuda.CudaError` work without
 a local CUDA runtime; there the message names the code but not CUDA's
 description of it. A process forked while a reFLOP session is open must not
 use the parent's connection: as for a CUDA context inherited through fork,
