@@ -51,17 +51,38 @@ def test_allocator_ops_need_a_cuda_device():
         assert r.WhichOneof("body") == "error" and r.error.code == cpb.ERROR_BINDING
 
 
+def _segment_holding(ptr):
+    for s in torch.cuda.memory_snapshot():
+        if s["address"] <= ptr < s["address"] + s["total_size"]:
+            return s
+    return None
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 def test_allocator_ops_act_on_the_worker_allocator():
+    if torch.cuda.get_allocator_backend() != "native":
+        pytest.skip("memory_snapshot needs the native caching allocator")
     sess = make_session("cuda")
-    t = torch.empty(1 << 22, device="cuda")
+    # Follow one cached block, not the process-wide cache: earlier tests leave
+    # small tensors in partly used segments that empty_cache cannot release.
+    # A block larger than every free hole in such a segment gets a segment
+    # with nothing else in it.
+    holes = [b["size"] for s in torch.cuda.memory_snapshot() if s["active_size"]
+             for b in s["blocks"] if b["state"] == "inactive"]
+    nbytes = max([16 << 20, *holes]) + (2 << 20)
+    t = torch.empty(nbytes, device="cuda", dtype=torch.uint8)
+    ptr = t.data_ptr()
+    seg = _segment_holding(ptr)
+    live = [b for b in seg["blocks"] if b["state"] != "inactive"]
+    assert len(live) == 1 and live[0]["address"] == ptr, "precondition: no other live block in t's segment"
     del t
+    assert _segment_holding(ptr) is not None
     for op in (S.OP_RESET_PEAK_MEMORY, S.OP_RESET_ACCUMULATED_MEMORY, S.OP_RESET_PEAK_HOST_MEMORY,
                S.OP_RESET_ACCUMULATED_HOST_MEMORY, S.OP_EMPTY_CACHE):
         r = _rt(sess, op)
         assert r.WhichOneof("body") == "session_runtime_reply" and not r.session_runtime_reply.rng_state
     assert torch.cuda.memory_stats()["allocated_bytes.all.freed"] == 0
-    assert torch.cuda.memory_reserved() - torch.cuda.memory_allocated() < 1 << 22
+    assert _segment_holding(ptr) is None
 
 
 def test_an_unknown_op_is_a_protocol_error():
