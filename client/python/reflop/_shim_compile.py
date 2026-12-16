@@ -131,6 +131,11 @@ def _traceable_device_mode(mode, logical_device) -> None:
         for value in (*args[1:], kwargs.get("device")) if to else (kwargs.get("device"),):
             device = value
             if isinstance(device, str) and (device == "cuda" or device.startswith("cuda:")):
+                # Check the digits first: torch.device keeps the index in a
+                # signed byte, so "cuda:256" would become cuda:0 (as _ordinal).
+                suffix = device.removeprefix("cuda:")
+                if suffix != "0" and suffix.isascii() and suffix.isdecimal():
+                    raise ReflopError(f"reFLOP exposes only cuda:0, got {value!r}")
                 device = torch.device(device)
             if isinstance(device, torch.device) and device.type == "cuda":
                 if device.index not in (None, 0):

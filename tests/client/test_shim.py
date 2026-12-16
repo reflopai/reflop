@@ -482,13 +482,16 @@ drop = torch.compile(lambda a: torch.nn.functional.dropout(a, 0.5))
 ones = torch.ones(1000, device="cuda")
 assert not torch.equal(drop(ones).cpu(), drop(ones).cpu())
 
-# Invalid ordinals raise the shim's error inside a compiled function too.
-try:
-    torch.compile(lambda: torch.ones(1, device="cuda:1"))()
-except ReflopError as exc:
-    assert "cuda:1" in str(exc), str(exc)
-else:
-    raise AssertionError("compiled cuda:1")
+# Invalid ordinals raise the shim's error inside a compiled function too,
+# also one that torch.device would wrap to 0.
+for name in ("cuda:1", "cuda:256"):
+    torch._dynamo.reset()
+    try:
+        torch.compile(lambda: torch.ones(1, device=name))()
+    except ReflopError as exc:
+        assert name in str(exc), str(exc)
+    else:
+        raise AssertionError(f"compiled {name}")
 
 # Every reFLOP tensor is reflop:0 to Dynamo's guards: a tensor of another
 # session must not reuse a graph traced in the CUDA device's session.
