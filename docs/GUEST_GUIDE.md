@@ -162,6 +162,7 @@ as one graph when a value has to leave the server:
 | `reflop.fetch_async(t)` | runs the pending work, starts fetching `t`, returns at once |
 | `torch.nonzero`, boolean-mask indexing | counts on the server first, then continues (two round trips) |
 | `torch.bincount` on a non-empty tensor | finds the output length on the server first, then continues (two round trips) |
+| `optimizer.step()` (any `torch.optim` optimizer), when nothing was read during the step and at least 300 operations are pending | runs the pending work |
 | every 20,000 recorded operations | runs the pending work |
 
 Execution is asynchronous: your loop keeps recording step N+1 while the server
@@ -173,9 +174,15 @@ instead of returning data (see [Errors](#errors)).
 Identical steps produce identical graphs, so after the first step or two only
 the graph's hash and the step's inputs are sent. Learning rates, step counts and
 other Python floats are sent as inputs, not baked into the graph, so they do not
-force a new graph each step. A step that never reads a value (no `.item()`)
-merges with the next one into a larger graph until something forces a flush;
-call `reflop.step_boundary()` at the end of each step to keep one graph per step.
+force a new graph each step. A training loop that never reads a value (no
+`.item()`) is sent at the end of an optimizer step once 300 operations are
+pending, so every flush holds the same whole steps and replays a graph the
+server already has (`REFLOP_STEP_FLUSH_NODES` sets the 300). Before 0.8.9 such
+a loop was cut every 20,000 operations, at a different point of the step each
+time, and ran about three times slower than one that read every step. A loop
+that reads during the step is sent by the read and is not flushed again. For a
+loop without a `torch.optim` optimizer, call `reflop.step_boundary()` at the
+end of each step to keep its graphs repeating.
 `reflop.stats()` shows flushes, graph registrations, executes and tensor bytes
 sent and received (tensor payloads only, not protocol framing).
 
