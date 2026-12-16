@@ -251,9 +251,19 @@ CPU_ONLY = {n for n in CASES if n.startswith(("layer_norm", "group_norm")) and n
 
 
 def _references(path):
-    out = {n: [t.detach().cpu() for t in f(torch.device(DEVICE))]
-           for n, f in CASES.items() if DEVICE == "cpu" or n not in CPU_ONLY}
-    torch.save(out, path)
+    out, failed = {}, []
+    for n, f in CASES.items():
+        if DEVICE != "cpu" and n in CPU_ONLY:
+            continue
+        try:
+            out[n] = [t.detach().cpu() for t in f(torch.device(DEVICE))]
+        except RuntimeError:
+            # PyTorch 2.10 and 2.11 fail mse_loss's backward with a float64
+            # target natively: nothing to compare with (GH#337).
+            if tuple(int(x) for x in torch.__version__.split(".")[:2]) >= (2, 12):
+                raise
+            failed.append(n)
+    torch.save({"out": out, "failed": failed}, path)
 
 
 @pytest.fixture(scope="module")
@@ -265,7 +275,8 @@ def reference(tmp_path_factory):
             "m = u.module_from_spec(s); s.loader.exec_module(m); m._references(sys.argv[2])")
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
     subprocess.run([sys.executable, "-c", code, __file__, str(path)], env=env, check=True, timeout=600)
-    return torch.load(path, weights_only=True)
+    ref = torch.load(path, weights_only=True)
+    return {**ref["out"], **{n: None for n in ref["failed"]}}
 
 
 @pytest.mark.filterwarnings(f"error:{RESIZED}:UserWarning")
@@ -274,6 +285,8 @@ def test_matches_pytorch(dev, reference, case):
     if case in CPU_ONLY and DEVICE != "cpu":
         pytest.skip("PyTorch refuses it on CUDA")
     want = reference[case]
+    if want is None:
+        pytest.skip(f"PyTorch {torch.__version__} fails it natively")
     got = CASES[case](dev)
     assert len(got) == len(want)
     for i, (g, w) in enumerate(zip(got, want, strict=True)):

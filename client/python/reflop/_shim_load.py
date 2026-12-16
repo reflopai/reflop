@@ -26,6 +26,7 @@ import torch
 from torch.overrides import TorchFunctionMode
 from torch.serialization import default_restore_location
 
+from .device import BACKEND
 from .errors import ReflopError
 
 _pinning = threading.local()
@@ -270,6 +271,10 @@ def install(ordinal: Callable, target: Callable, is_cuda: Callable) -> None:
                 return self
             if is_cuda(device):
                 ordinal(device)
+                return self
+            # PyTorch 2.10 pins for the current accelerator, which is reflop
+            # under the shim (GH#337).
+            if device == BACKEND:
                 return self
         return tensor_pin(self, device)
 

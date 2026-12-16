@@ -237,7 +237,18 @@ def _install_build_probes(target_session, device_info) -> None:
     backends_cuda.is_flash_attention_available = answer(
         backends_cuda.is_flash_attention_available, lambda b: b.flash_attention)
     # get_gencode_flags() reads torch.cuda.get_arch_list at call time.
-    cuda.get_arch_list = answer(cuda.get_arch_list, lambda b: arch_flags(b).split())
+    arch_list = cuda.get_arch_list
+    has_arch_flags = hasattr(torch._C, "_cuda_getArchFlags")
+
+    @wraps(arch_list)
+    def native_arch_list():
+        # A PyTorch without CUDA has no architectures. From 2.13 its own
+        # get_arch_list says so (it checks _is_compiled()); before, it checks
+        # is_available(), True under the shim, and then calls the CUDA
+        # binding it does not have (GH#337).
+        return arch_list() if has_arch_flags else []
+
+    cuda.get_arch_list = answer(native_arch_list, lambda b: arch_flags(b).split())
 
     def nccl_version(build):
         if not build.HasField("nccl_version"):

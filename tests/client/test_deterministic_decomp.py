@@ -19,6 +19,7 @@ import types
 
 import pytest
 import torch
+import torch._decomp.decompositions
 import torch.nn.functional as F
 from reflop import determinism
 from reflop._pb import graph_pb2 as gpb
@@ -46,8 +47,9 @@ CASES = [
     ("trilinear", lambda t: F.interpolate(t, scale_factor=(2, 1.5, 2), mode="trilinear"), (1, 2, 3, 4, 4),
      "upsample_trilinear3d", True),
     ("replicate", lambda t: F.pad(t, (1, 2, 3, 1), mode="replicate"), (2, 3, 5, 6), "replication_pad2d", True),
+    # PyTorch 2.13 added the decomposition and the branch that takes it (GH#337).
     ("max_pool3d", lambda t: F.max_pool3d(t, 2, return_indices=True)[0], (1, 2, 4, 6, 6),
-     "max_pool3d_with_indices", True),
+     "max_pool3d_with_indices", hasattr(torch._decomp.decompositions, "max_pool3d_with_indices")),
     ("nearest", lambda t: F.interpolate(t, scale_factor=2), (2, 3, 5, 6), "upsample_nearest2d", False),
     ("linear", lambda t: F.interpolate(t, scale_factor=2, mode="linear"), (2, 3, 5), "upsample_linear1d", False),
     ("bilinear-aa", lambda t: F.interpolate(t, scale_factor=2, mode="bilinear", antialias=True), (2, 3, 5, 6),

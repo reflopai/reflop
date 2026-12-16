@@ -1696,6 +1696,9 @@ With `deterministic` on a GPU session, `F.interpolate` (bilinear,
 trilinear, bicubic), `F.pad(mode="replicate")` and
 `F.max_pool3d(return_indices=True)` run the slower deterministic
 decompositions that native PyTorch uses on CUDA, so their backward repeats.
+PyTorch added the `F.max_pool3d` decomposition in 2.13; with an older
+PyTorch on your machine it runs the fused kernel, as native PyTorch of that
+version does.
 
 An in-process session (`local=`) sets these switches for each of its
 requests and puts yours back afterwards, so it does not change the
