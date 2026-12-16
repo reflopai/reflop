@@ -8175,3 +8175,40 @@ what a `reflop.capture` replay costs: one `Execute`. Outside a capture,
 ordinary work pays three attribute checks: two per flush (a capture that
 began while the flush waited for the lock, and the record-only plan) and one
 when a lazily zero tensor is first read. Per operation it pays nothing.
+
+## ADR-163: A loop that reads nothing back is flushed at the end of an optimizer step
+
+**Context.** #329: a training loop with no host read ran 2.5–5x slower
+than the same loop reading `loss.item()` every step. Without a read, the
+trace was flushed only at `FLUSH_NODES` (20,000), which cuts the steps at a
+different point every time, so each flush was a graph the worker had never
+seen. A new graph costs about 100 µs per node to register on the worker,
+82% of it V4 meta inference. A flush size that is a multiple of the step,
+or any cut at the same point of every step, recovered all of it.
+
+**Decision.** The client registers a global `torch.optim` step post-hook
+when its first session opens. At the end of each optimizer step, a session
+flushes its trace when no flush other than a length cut happened during the
+step (the program read nothing) and either 300 nodes are pending
+(`STEP_FLUSH_NODES`, `REFLOP_STEP_FLUSH_NODES`) or a length cut happened
+inside the step (a step longer than `FLUSH_NODES`, whose cuts then fall at
+the same points of every step). Nothing is flushed while `reflop.capture`,
+`reflop.gcapture` or a CUDA graph capture records. 300 was the fastest of
+1 (every step), 300, 1000, 3000 and 10,000 on the CPU worker; on an RTX 5070
+loopback, 300 beat 1000 by 0.1–0.2 ms per step.
+
+**Alternatives.** Memoize per-node meta inference in the worker: it would
+also speed up programs whose graphs never repeat, but it sits in the
+validation path, where only structural results may be reused and never a
+per-execute check; it remains a separate idea in `PERFORMANCE.md`. Flush
+after every optimizer step: about 15% slower than 300 for small steps (one
+request per step). Detect the step period from the trace: more code for the
+same result as the optimizer hook.
+
+**Consequences.** Measured on the RTX 5070 loopback (MLP 256-512-512-10,
+batch 64, median of 5 shuffled rounds, ms per step): no read with SGD 5.80 →
+1.13, with Adam 8.82 → 1.90; `loss.item()` every step 1.74 → 1.71, every 5
+steps 1.32 → 1.33 (unchanged: those loops are flushed by their reads and
+the hook does nothing). The hook costs one Python call per optimizer step.
+Loops without a `torch.optim` optimizer are not covered; they can call
+`reflop.step_boundary()`. Nothing changes on the Owner.

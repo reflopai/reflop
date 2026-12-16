@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- A training loop that never reads a value back (no `.item()` or `.cpu()`)
+  is about 3–5x faster (#329, ADR-163). Its work used to be sent every
+  20,000 operations, cutting the steps at a different point each time, so
+  every send was a graph the server had to check and compile from scratch.
+  It is now sent at the end of an optimizer step once 300 operations are
+  pending (`REFLOP_STEP_FLUSH_NODES`), so every send repeats a graph the
+  server already has. On an RTX 5070, a small MLP step went from 5.8 to
+  1.1 ms with SGD and from 8.8 to 1.9 ms with Adam. Loops that read a value
+  every step are unchanged.
+
 - `reflop run` supports CUDA graphs (GH#316, ADR-162):
   `torch.cuda.CUDAGraph`, `torch.cuda.graph()`,
   `torch.cuda.make_graphed_callables()`, `torch.accelerator.Graph`,

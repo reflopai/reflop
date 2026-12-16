@@ -28,6 +28,9 @@ from .trace import CPU, DATASET, HANDLE, NODE, SCALAR, ArgEncoder, GraphBuilder,
 _tensor_value_of = None  # tensor.value_of, set on first use (tensor imports this module)
 
 FLUSH_NODES = int(os.environ.get("REFLOP_FLUSH_NODES", "20000"))
+# A loop that reads nothing back is flushed at the end of an optimizer step
+# once its trace holds at least this many nodes (GH#329).
+STEP_FLUSH_NODES = int(os.environ.get("REFLOP_STEP_FLUSH_NODES", "300"))
 MAX_DEVICE_INDEX = 127  # PyTorch stores device indexes as signed 8-bit integers.
 # How raise_async names the request whose error it reports.
 _ASYNC_WHAT = {"upload": "uploading a tensor", "free": "freeing tensors", "register": "checking a graph",
@@ -182,6 +185,14 @@ def _register_atexit() -> None:
     if not _atexit_done:
         _atexit_done = True
         atexit.register(_close_at_exit)
+        from torch.optim.optimizer import register_optimizer_step_post_hook
+
+        register_optimizer_step_post_hook(_after_optimizer_step)
+
+
+def _after_optimizer_step(optimizer, args, kwargs) -> None:
+    for sess in list(_sessions.values()):
+        sess.optimizer_step_done()
 
 
 # How long the exit hook waits for requests that are still in flight.
@@ -389,6 +400,9 @@ class Session:
         self.pending_marks: list = []
         self.depth = 0
         self.epoch = 0  # increments at every flush (invalidates cached view replays)
+        self.size_flushes = 0  # flushes made because the trace reached FLUSH_NODES (GH#329)
+        self.step_reads = -1  # flushes not made for length, at the last optimizer step's end
+        self.step_sizes = 0  # size_flushes at the last optimizer step's end
         # Held for every op (tensor.dispatch) and every flush, upload and fetch:
         # threads that share a session record and flush one at a time, so an
         # op's values and the trace it appends to come from one trace (#6).
@@ -863,6 +877,7 @@ class Session:
             return
         if self.upload_log is None:
             if len(self.trace) >= FLUSH_NODES:
+                self.size_flushes += 1
                 self.flush()
             return
         # reflop.capture is recording a step: it can replay only a step that
@@ -871,6 +886,27 @@ class Session:
         if len(self.trace) >= limit:
             self.capture_split = "long"
             self.flush()
+
+    def optimizer_step_done(self) -> None:
+        """An optimizer step ended (GH#329). A loop that reads nothing back
+        would otherwise be flushed only when its trace reaches FLUSH_NODES,
+        at a different point of the step each time: every flush a graph the
+        worker has never seen, validated and compiled from scratch. Flushed
+        here, every flush holds the same whole steps and replays a graph the
+        worker already has. A loop that read a value during the step was
+        flushed by that read and is left alone, as is a step being recorded
+        by reflop.capture or a CUDA graph capture."""
+        if self.upload_log is not None or self.gcap_rec is not None or self.graph_capture is not None:
+            return
+        reads = self.epoch - self.size_flushes  # flushes other than for length
+        quiet = reads == self.step_reads
+        # A step longer than FLUSH_NODES was cut inside: flush its rest too, so
+        # the next step's cuts fall where this step's did.
+        cut = self.size_flushes != self.step_sizes
+        self.step_reads, self.step_sizes = reads, self.size_flushes
+        if quiet and (cut or len(self.trace) >= STEP_FLUSH_NODES):
+            self.flush()
+            self.step_reads = self.epoch - self.size_flushes
 
     def flush(self, returns: list[Value] | None = None, plan: dict | None = None,
               defer: bool = False) -> list:
