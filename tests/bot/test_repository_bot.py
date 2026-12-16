@@ -614,13 +614,13 @@ class AiUsageTests(unittest.TestCase):
         self.assertIsNone(disclosure.answer(TEMPLATE))
         self.assertEqual(disclosure.answer(NO_AI), disclosure.NONE)
         self.assertEqual(disclosure.answer(USED_AI), disclosure.USED)
-        self.assertIsNone(disclosure.answer(TEMPLATE.replace("- [ ]", "- [x]")))  # both, and the checklist
+        self.assertIsNone(disclosure.answer(TEMPLATE.replace("- [ ]", "- [x]")))  # both
         self.assertIsNone(disclosure.answer(""))
         self.assertIsNone(disclosure.answer(None))
         self.assertIsNone(disclosure.answer("Fixes the worker.\n- [x] No AI tools were used in this PR."))
         self.assertEqual(disclosure.answer("## AI usage:\n* [X] AI tools helped with docs\n"), disclosure.USED)
-        # The template's other checkboxes and a box in an HTML comment do not count.
-        self.assertIsNone(disclosure.answer(TEMPLATE.replace("- [ ] Every bug", "- [x] Every bug")))
+        # Boxes outside the section and a box in an HTML comment do not count.
+        self.assertIsNone(disclosure.answer(TEMPLATE.replace("- Every bug", "- [x] No AI tools; every bug")))
         self.assertIsNone(disclosure.answer("### AI Usage\n<!-- - [x] No AI tools -->\n- [ ] No AI tools\n"))
         self.assertIsNone(disclosure.answer("### AI Usage\n<!-- - [x] No AI tools\n"))
         # The section ends at the next heading.
@@ -633,8 +633,10 @@ class AiUsageTests(unittest.TestCase):
         self.assertLess(time.perf_counter() - start, 1.0)
 
     def test_notice_quotes_the_template_section(self):
-        section = TEMPLATE[TEMPLATE.index("### AI Usage"):].strip()
-        self.assertIn(section, disclosure.NOTICE)
+        section = disclosure._without_comments(TEMPLATE[TEMPLATE.index("### AI Usage"):])
+        self.assertIn("\n".join(line for line in section.splitlines() if line.strip()), disclosure.NOTICE)
+        # The template's only checkboxes are the AI Usage pair, so its task count has one rule.
+        self.assertEqual(TEMPLATE.count("- [ ]"), 2)
         self.assertIn("CONTRIBUTING.md#pull-requests", disclosure.NOTICE)
 
     def test_external_pr_without_an_answer_gets_the_notice(self):
