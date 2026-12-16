@@ -109,3 +109,21 @@ def test_a_cpu_optimizer_does_not_flush_a_session(dev, sess):
     opt.step()
     assert sess.epoch == epoch
     assert x[0].item() == 401
+
+
+def test_a_group_mixing_cpu_and_reflop_parameters_is_flushed(dev, sess):
+    torch.manual_seed(0)
+    cpu = nn.Parameter(torch.zeros(2))
+    m = nn.Linear(16, 16).to(dev)
+    opt = torch.optim.SGD([cpu, *m.parameters()], lr=1e-2)
+    x = torch.randn(8, 16).to(dev)
+
+    def step():
+        opt.zero_grad()
+        m(x).square().mean().backward()
+        cpu.grad = torch.ones(2)
+        opt.step()
+
+    _delta(sess, step, 60)
+    d = _delta(sess, step, 200)
+    assert d["registers"] == 0 and d["flushes"] >= 5, d

@@ -190,17 +190,28 @@ def _register_atexit() -> None:
         register_optimizer_step_post_hook(_after_optimizer_step)
 
 
+# optimizer -> (its groups' sizes, the sessions its parameters live in)
+_optimizer_sessions: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
 def _after_optimizer_step(optimizer, args, kwargs) -> None:
     """Only the sessions that hold the optimizer's parameters: a CPU
-    optimizer's step must not raise another session's error. One parameter
-    per group tells (a group's parameters live on one device)."""
-    seen = set()
-    for group in optimizer.param_groups:
-        for p in group["params"][:1]:
-            st = getattr(p, "_rf_storage", None)
-            if st is not None and id(st.session) not in seen:
-                seen.add(id(st.session))
-                st.session.optimizer_step_done()
+    optimizer's step must not raise another session's error. They are found
+    once per optimizer, not every step, and again when its groups change."""
+    shape = tuple(len(g["params"]) for g in optimizer.param_groups)
+    hit = _optimizer_sessions.get(optimizer)
+    if hit is None or hit[0] != shape:
+        found = {}
+        for g in optimizer.param_groups:
+            for p in g["params"]:
+                st = getattr(p, "_rf_storage", None)
+                if st is not None:
+                    found.setdefault(id(st.session), weakref.ref(st.session))
+        hit = _optimizer_sessions[optimizer] = (shape, tuple(found.values()))
+    for ref in hit[1]:
+        sess = ref()
+        if sess is not None:
+            sess.optimizer_step_done()
 
 
 # How long the exit hook waits for requests that are still in flight.

@@ -8210,6 +8210,7 @@ same result as the optimizer hook.
 batch 64, median of 5 shuffled rounds, ms per step): no read with SGD 5.80 →
 1.13, with Adam 8.82 → 1.90; `loss.item()` every step 1.74 → 1.71, every 5
 steps 1.32 → 1.33 (unchanged: those loops are flushed by their reads and
-the hook does nothing). The hook costs one Python call per optimizer step.
+the hook does nothing). The hook costs one Python call per optimizer step; the sessions of an
+optimizer's parameters are found once and kept until its groups change.
 Loops without a `torch.optim` optimizer are not covered; they can call
 `reflop.step_boundary()`. Nothing changes on the Owner.
