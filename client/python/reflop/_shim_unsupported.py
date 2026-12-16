@@ -13,7 +13,6 @@ from torch.utils._device import DeviceContext
 from .device import BACKEND
 from .errors import ReflopError
 
-_GRAPH = "Use reflop.capture() or reflop.gcapture() to capture reFLOP work."
 _STREAM = "Use torch.cuda.Stream() for a stream of the reFLOP device."
 _MEMORY = "Use reflop.usage() for the server's recorded peak memory for your identity."
 _PROFILE = "Use CPU profiler activities on the Guest."
@@ -132,36 +131,14 @@ def _install_memory(cuda, accelerator):
     )
 
 
-def _install_streams_and_graphs(cuda, accelerator):
+def _install_streams(cuda):
     # Streams and events work (_shim_streams, ADR-160). External streams
     # wrap a raw CUDA stream pointer from the Guest's process.
     external = "External CUDA streams are pointers into a local CUDA process."
     _reject_constructor(cuda, "ExternalStream", "__new__", external, _STREAM)
     _reject_calls((cuda,), "get_stream_from_external", external, _STREAM)
 
-    graphs = "Native CUDA graphs cannot capture work on the Owner."
-    _reject_constructor(cuda, "CUDAGraph", "__new__", graphs, _GRAPH)
-    _reject_constructor(cuda, "graph", "__init__", graphs, _GRAPH)
-    _reject_constructor(accelerator, "Graph", "__new__", graphs, _GRAPH)
-    _reject_calls((cuda, cuda.graphs), "graph_pool_handle make_graphed_callables", graphs, _GRAPH)
-    # Graph capture in the worker is independent of a Guest CUDA stream.
-    for namespace in (cuda, cuda.graphs):
-        _false_if_present(namespace, "is_current_stream_capturing")
-    _reject_calls(
-        (cuda.graphs,),
-        """
-        register_graph_capture_end_hook register_graph_capture_start_hook register_graph_destroy_hook
-        register_graph_instantiate_hook register_graph_replay_end_hook register_graph_replay_start_hook
-        """,
-        graphs, _GRAPH,
-    )
-    annotations = getattr(cuda, "graph_annotations", None)
-    _reject_calls(
-        (annotations,),
-        "get_kernel_py_stacks mark_kernels clear_kernel_annotations dump_kernel_py_stacks get_kernel_annotations",
-        graphs, _GRAPH,
-    )
-    _false_if_present(annotations, "is_available")
+    # CUDA graphs, their hooks and annotations work (_shim_graphs, ADR-162).
 
 
 def _install_cuda_runtime_calls(cuda, accelerator):
@@ -356,7 +333,7 @@ def install():
     accelerator = torch.accelerator
     _install_compile()
     _install_memory(cuda, accelerator)
-    _install_streams_and_graphs(cuda, accelerator)
+    _install_streams(cuda)
     _install_cuda_runtime_calls(cuda, accelerator)
     _install_legacy_storages(cuda)
     _install_layout_calls()

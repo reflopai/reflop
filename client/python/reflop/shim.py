@@ -453,6 +453,7 @@ def install() -> None:
     from torch.cuda import gds
     from torch.cuda import random as cuda_random
 
+    from ._shim_graphs import install as install_graphs
     from ._shim_legacy import install as install_legacy
     from ._shim_load import install as install_load
     from ._shim_parallel import install as install_parallel
@@ -498,5 +499,6 @@ def install() -> None:
     install_parallel(_ordinal, _target)
     install_streams(_ordinal, _target_session, _open_session, _synchronize, _runtime.in_bad_fork,
                     _runtime._FORK_ERROR)
+    install_graphs(_target_session, _open_session, _runtime.in_bad_fork, _runtime._FORK_ERROR)
     _install_thread_mode()
     _installed = True

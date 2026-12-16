@@ -85,7 +85,8 @@ def main():
             "grad_scaler_cuda": lambda: str(torch.amp.GradScaler("cuda").get_scale()),
             "pin_memory": lambda: torch.ones(2).pin_memory().is_pinned(),
             "non_blocking": lambda: str(torch.ones(2).to("cuda", non_blocking=True).device),
-            "cuda_graph": lambda: str(torch.cuda.CUDAGraph()),
+            "cuda_graph": lambda: _cuda_graph(torch),
+            "adam_step": lambda: _adam_step(torch),
             "legacy_tensor_type": lambda: str(torch.cuda.FloatTensor([1, 2]).device),
             "nvtx": lambda: torch.cuda.nvtx.range_push("probe") == torch.cuda.nvtx.range_pop(),
             "sync_debug_mode": lambda: _sync_debug_mode(torch),
@@ -139,6 +140,31 @@ def _event_timing(torch):
     torch.cuda.current_stream().wait_stream(side)
     end.synchronize()
     return start.elapsed_time(end) > 0 and torch.allclose(y.cpu(), x.cpu() @ x.cpu(), atol=1e-3)
+
+
+def _cuda_graph(torch):
+    x = torch.ones(4, device="cuda")
+    w = torch.zeros(4, device="cuda")
+    g = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(g):
+        y = x * 2 + w
+        w.add_(1)
+    before = w.sum().item()
+    x.fill_(3)
+    g.replay()
+    g.replay()
+    return before == 0 and y.cpu().tolist() == [7.0] * 4 and w.sum().item() == 8
+
+
+def _adam_step(torch):
+    m = torch.nn.Linear(4, 2).cuda()
+    with torch.no_grad():
+        m.weight.fill_(1.0)
+    opt = torch.optim.Adam(m.parameters(), lr=0.1)
+    m(torch.ones(3, 4, device="cuda")).sum().backward()
+    opt.step()
+    # Adam's first step moves each weight by lr against its gradient's sign.
+    return torch.allclose(m.weight.cpu(), torch.full((2, 4), 0.9), atol=1e-5)
 
 
 def _comm_broadcast(torch):

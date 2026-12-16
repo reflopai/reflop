@@ -383,11 +383,9 @@ def rejects(api, *args, **kwargs):
 for api in (
     "cuda.memory_allocated", "cuda.memory.memory_allocated", "cuda.mem_get_info", "cuda.memory_summary",
     "cuda.memory._snapshot", "cuda.MemPool", "cuda.memory.MemPool", "cuda.temperature",
-    "cuda.CUDAGraph", "cuda.graphs.CUDAGraph",
-    "cuda.graphs.graph_pool_handle", "cuda.host_memory_stats",
-    "accelerator.memory_allocated",
+    "cuda.host_memory_stats", "accelerator.memory_allocated",
     "cuda.current_blas_handle", "cuda.ipc_collect", "cuda.profiler.start", "cuda.nccl.unique_id",
-    "cuda.tunable.read_file", "cuda.graph_annotations.get_kernel_annotations",
+    "cuda.tunable.read_file",
 ):
     rejects(api)
 
@@ -1331,4 +1329,481 @@ raises(lambda: torch.cuda.Event(enable_timing=True).record(), reflop.ReflopError
 plain = torch.cuda.Event()
 plain.record()
 plain.synchronize()
+""")
+
+
+def test_run_adam_step_asks_the_logical_stream_whether_it_captures(tmp_path):
+    """torch 2.15's optimizers call torch.accelerator.current_stream()
+    .is_capturing() in every step(). On the logical stream it reached native
+    CUDA, so Adam.step() failed under reflop run (ADR-162)."""
+    _run_script(tmp_path, """
+import torch
+
+m = torch.nn.Linear(4, 2).cuda()
+before = m.weight.cpu().clone()
+opt = torch.optim.Adam(m.parameters(), lr=0.1)
+m(torch.ones(3, 4, device="cuda")).sum().backward()
+opt.step()
+assert not torch.equal(m.weight.cpu(), before)
+assert torch.accelerator.current_stream().is_capturing() is False
+assert torch.cuda.Stream().is_capturing() is False
+""")
+
+
+def test_run_cuda_graph_capture_and_replay(tmp_path):
+    """GH#316: torch.cuda.CUDAGraph and torch.cuda.graph (ADR-162). A
+    capture records and runs nothing; each replay is one execute that reads
+    the tensors the graph reads as they are then and writes every tensor the
+    capture wrote."""
+    _run_script(tmp_path, """
+import gc, threading, warnings
+import torch
+import reflop
+
+def raises(call, err, part=""):
+    try:
+        call()
+    except err as e:
+        assert part in str(e), str(e)
+    else:
+        raise AssertionError(f"{call} should raise {err.__name__}")
+
+torch.manual_seed(0)
+x = torch.randn(4, 3, device="cuda")
+w = torch.randn(3, 2, device="cuda")
+w0 = w.cpu()
+g = torch.cuda.CUDAGraph()
+assert isinstance(g, torch.cuda.CUDAGraph) and torch.cuda.graphs.CUDAGraph is torch.cuda.CUDAGraph
+assert not torch.cuda.is_current_stream_capturing()
+with torch.cuda.graph(g):
+    assert torch.cuda.is_current_stream_capturing() and torch._C._cuda_isCurrentStreamCapturing()
+    assert torch.cuda.current_stream().is_capturing()
+    assert not torch.cuda.default_stream().is_capturing()
+    y = x @ w + 1
+    w.add_(1)
+assert not torch.cuda.is_current_stream_capturing()
+# Capturing ran nothing: w kept its value and the static output is zeros.
+assert torch.equal(w.cpu(), w0) and torch.equal(y.cpu(), torch.zeros(4, 2))
+g.replay()
+assert torch.allclose(y.cpu(), x.cpu() @ w0 + 1) and torch.allclose(w.cpu(), w0 + 1)
+x.copy_(torch.ones(4, 3))  # from the CPU: x gets a new server handle
+g.replay()
+assert torch.allclose(y.cpu(), torch.ones(4, 3) @ (w0 + 1) + 1) and torch.allclose(w.cpu(), w0 + 2)
+t = threading.Thread(target=g.replay)
+t.start(); t.join()
+assert torch.allclose(w.cpu(), w0 + 3)
+
+# A lazily zero tensor made before the capture is read, not re-zeroed, by replays.
+sx = torch.zeros(3, device="cuda")
+acc = torch.zeros(3, device="cuda")
+g1 = torch.cuda.CUDAGraph()
+with torch.cuda.graph(g1):
+    out = sx * 2
+    acc.copy_(out + 1)
+assert acc.cpu().tolist() == [0, 0, 0]
+sx.copy_(torch.tensor([1.0, 2.0, 3.0]))
+g1.replay()
+assert out.cpu().tolist() == [2, 4, 6] and acc.cpu().tolist() == [3, 5, 7]
+
+# A CPU tensor uploaded inside the capture is a constant; a tensor dropped
+# inside it stays alive for the graph.
+t = torch.full((3,), 2.0, device="cuda")
+g2 = torch.cuda.CUDAGraph()
+with torch.cuda.graph(g2):
+    tmp = t * 2
+    out2 = tmp + torch.tensor([1.0, 2.0, 3.0], device="cuda")
+    del tmp
+del t
+g2.replay()
+assert out2.cpu().tolist() == [5, 6, 7]
+
+# Random ops draw new values at every replay.
+z = torch.ones(1000, device="cuda")
+g3 = torch.cuda.CUDAGraph()
+with torch.cuda.graph(g3):
+    r = torch.nn.functional.dropout(z, 0.5)
+g3.replay(); r1 = r.cpu().clone(); g3.replay()
+assert not torch.equal(r1, r.cpu())
+
+# Host reads and waits raise, as natively; the capture then fails and
+# leaves every tensor as it was.
+p = torch.ones(2, device="cuda")
+g4 = torch.cuda.CUDAGraph()
+try:
+    with torch.cuda.graph(g4):
+        p.add_(10)
+        p.sum().item()
+except reflop.ReflopError as e:
+    assert "operation not permitted when stream is capturing" in str(e)
+else:
+    raise AssertionError("a read inside a capture was accepted")
+assert p.cpu().tolist() == [1, 1] and not torch.cuda.is_current_stream_capturing()
+raises(g4.replay, RuntimeError, "without a preceding successful capture")
+g5 = torch.cuda.CUDAGraph()
+g5.capture_begin()
+raises(torch.cuda.synchronize, reflop.ReflopError, "cannot wait")
+raises(g5.capture_end, reflop.ReflopError, "the capture failed")
+try:
+    with torch.cuda.graph(g5):
+        p.add_(1)
+        raise KeyError("inside")
+except KeyError:
+    pass
+assert p.cpu().tolist() == [1, 1]
+
+# One capture at a time; it ends on the stream it began on.
+g6, g7 = torch.cuda.CUDAGraph(), torch.cuda.CUDAGraph()
+g6.capture_begin()
+raises(g7.capture_begin, RuntimeError, "Another CUDA graph capture")
+with torch.cuda.stream(torch.cuda.Stream()):
+    raises(g6.capture_end, RuntimeError, "same stream")
+q = p + 1
+g6.capture_end()
+raises(g6.capture_begin, RuntimeError, "already owns")
+g6.replay()
+assert q.cpu().tolist() == [2, 2]
+g6.reset()
+with torch.cuda.graph(g6):
+    q2 = p + 2
+g6.replay()
+assert q2.cpu().tolist() == [3, 3]
+raises(lambda: g6.capture_begin(capture_error_mode="nope"), RuntimeError, "Unknown capture error mode")
+
+# A reflop.capture step cannot replay inside a capture.
+step = reflop.capture(lambda a: a * 2)
+for _ in range(3):
+    step(p)
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore", RuntimeWarning)
+    try:
+        with torch.cuda.graph(torch.cuda.CUDAGraph()):
+            step(p)
+    except reflop.ReflopError as e:
+        assert "reflop.capture" in str(e)
+    else:
+        raise AssertionError("a reflop.capture replay ran inside a CUDA graph capture")
+assert step(p).cpu().tolist() == [2, 2]
+
+# An empty capture warns, as natively; replaying it does nothing.
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    g8 = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(g8):
+        pass
+    g8.replay()
+assert any("The CUDA Graph is empty" in str(c.message) for c in caught)
+
+# A graph replayed inside another capture would run at once: refused.
+try:
+    with torch.cuda.graph(torch.cuda.CUDAGraph()):
+        g6.replay()
+except reflop.ReflopError as e:
+    assert "inside a CUDA graph capture" in str(e)
+else:
+    raise AssertionError("a graph replay ran inside a capture")
+assert q2.cpu().tolist() == [3, 3]
+
+# An empty-capture warning turned into an error leaves a finished graph.
+g10 = torch.cuda.CUDAGraph()
+with warnings.catch_warnings():
+    warnings.simplefilter("error", UserWarning)
+    g10.capture_begin()
+    raises(g10.capture_end_pre, UserWarning, "empty")
+g10.instantiate(); g10.replay()
+
+# A flush that began before the capture (here, the session's own method,
+# which an earlier frame still runs) does not run the captured work.
+from reflop import session as rsession
+sess = rsession.by_index(0)
+g11 = torch.cuda.CUDAGraph()
+g11.capture_begin()
+p.add_(5)
+raises(lambda: rsession.Session.flush(sess), reflop.ReflopError, "cannot wait")
+g11._abort()
+assert p.cpu().tolist() == [1, 1]
+
+# A cleanup failure while a capture unwinds keeps the error raised inside it
+# and leaves the graph reusable.
+g12 = torch.cuda.CUDAGraph()
+send = rsession.Session._send_frees
+calls = []
+def broken(self, keep=None):
+    calls.append(keep)
+    raise ConnectionError("cleanup")
+try:
+    with torch.cuda.graph(g12):
+        rsession.Session._send_frees = broken
+        raise KeyError("inside")
+except KeyError:
+    pass
+finally:
+    rsession.Session._send_frees = send
+assert calls and g12._state == "empty" and not torch.cuda.is_current_stream_capturing()
+with torch.cuda.graph(g12):
+    r12 = p + 7
+g12.replay()
+assert r12.cpu().tolist() == [8, 8]
+
+# A lazily zero tensor made before the capture and read inside it stays a
+# readable zero tensor afterwards.
+lz = torch.empty(3, device="cuda")  # valueless until used: reads as zeros
+g13 = torch.cuda.CUDAGraph()
+with torch.cuda.graph(g13):
+    lo = lz + 1
+assert lz.cpu().tolist() == [0, 0, 0]
+g13.replay()
+assert lo.cpu().tolist() == [1, 1, 1]
+
+# A first replay that fails on the worker stores its outputs again next time.
+src = torch.arange(4.0, device="cuda")
+idx = torch.zeros(1, dtype=torch.long, device="cuda")
+g14 = torch.cuda.CUDAGraph()
+with torch.cuda.graph(g14):
+    picked = src[idx]
+idx.fill_(10)
+g14.replay()
+try:
+    picked.cpu()
+except reflop.ReflopError as e:
+    assert "index" in str(e).lower(), str(e)
+else:
+    raise AssertionError("an out-of-bounds index was accepted")
+try:
+    torch.cuda.synchronize()  # the failed execute is also reported once at the next wait, if not yet
+except reflop.ReflopError:
+    pass
+idx.fill_(2)
+g14.replay()
+assert picked.cpu().tolist() == [2.0]
+
+# An event recorded inside a capture is not tied to the requests sent before it.
+ev = torch.cuda.Event()
+g15 = torch.cuda.CUDAGraph()
+with torch.cuda.graph(g15):
+    w15 = p * 4
+    ev.record()
+assert ev._mark.queued  # not tied to the requests sent before the capture
+g15.replay()
+ev.synchronize()  # waits for the work queued since, which now includes the replay
+assert ev.query() and w15.cpu().tolist() == [4, 4]
+
+# A global-mode capture ends on the thread that began it.
+g16 = torch.cuda.CUDAGraph()
+g16.capture_begin()
+errors = []
+def end_elsewhere():
+    try:
+        g16.capture_end()
+    except RuntimeError as e:
+        errors.append(str(e))
+t = threading.Thread(target=end_elsewhere)
+t.start(); t.join()
+assert errors and "thread that began it" in errors[0]
+g16.capture_end()
+
+# The built graph must fit the Owner's max_nodes.
+limit = sess.limits.max_nodes
+sess.limits.max_nodes = 3
+g17 = torch.cuda.CUDAGraph()
+g17.capture_begin()
+chain = p
+for _ in range(5):
+    chain = chain + 1
+raises(g17.capture_end, reflop.ReflopError, "more than 3 operations")
+sess.limits.max_nodes = limit
+assert g17._state == "empty" and p.cpu().tolist() == [1, 1]
+
+# A graph dropped while it captures ends its capture.
+def abandon():
+    torch.cuda.CUDAGraph().capture_begin()
+abandon()
+gc.collect()
+assert not torch.cuda.is_current_stream_capturing() and p.cpu().tolist() == [1, 1]
+
+# keep_graph=True: instantiate() registers it, or the first replay does.
+g9 = torch.cuda.CUDAGraph(keep_graph=True)
+with torch.cuda.graph(g9):
+    k = p * 3
+assert not g9._has_graph_exec
+g9.replay()
+assert g9._has_graph_exec and k.cpu().tolist() == [3, 3]
+
+# torch.accelerator.Graph with a stream context.
+v = torch.zeros(2, device="cuda")
+ag = torch.accelerator.Graph()
+with torch.cuda.Stream(), ag:
+    v += 1
+ag.replay(); ag.replay()
+assert v.cpu().tolist() == [2, 2]
+raises(g.raw_cuda_graph, reflop.ReflopError, "raw_cuda_graph")
+raises(g.raw_cuda_graph_exec, reflop.ReflopError, "raw_cuda_graph_exec")
+raises(lambda: g.register_generator_state(torch.Generator()), RuntimeError, "'cuda' device type")
+""")
+
+
+def test_run_cuda_graph_training_matches_native(tmp_path):
+    """A whole training step captured once (capturable Adam) and replayed,
+    and make_graphed_callables, give the numbers native CPU PyTorch gives."""
+    _run_script(tmp_path, """
+import copy
+import torch
+import torch.nn as nn
+
+def make():
+    torch.manual_seed(1)
+    return nn.Sequential(nn.Linear(8, 16), nn.ReLU(), nn.Linear(16, 4))
+
+torch.manual_seed(0)
+data = [(torch.randn(5, 8), torch.randn(5, 4)) for _ in range(6)]
+ref = make()
+opt = torch.optim.Adam(ref.parameters(), lr=0.1)
+for xb, yb in data:
+    opt.zero_grad(set_to_none=True)
+    ref_loss = nn.functional.mse_loss(ref(xb), yb)  # before this step's update, as the static loss
+    ref_loss.backward()
+    opt.step()
+
+model = make().cuda()
+opt = torch.optim.Adam(model.parameters(), lr=0.1, capturable=True)
+sx, sy = data[0][0].cuda(), data[0][1].cuda()
+for xb, yb in data[:3]:
+    sx.copy_(xb); sy.copy_(yb)
+    opt.zero_grad(set_to_none=True)
+    nn.functional.mse_loss(model(sx), sy).backward()
+    opt.step()
+g = torch.cuda.CUDAGraph()
+opt.zero_grad(set_to_none=True)
+with torch.cuda.graph(g):
+    loss = nn.functional.mse_loss(model(sx), sy)
+    loss.backward()
+    opt.step()
+for xb, yb in data[3:]:
+    sx.copy_(xb); sy.copy_(yb)
+    g.replay()
+for a, b in zip(model.parameters(), ref.parameters()):
+    assert torch.allclose(a.cpu(), b, atol=1e-5), (a.cpu() - b).abs().max()
+# The static loss is the last replay's, computed before that replay's update.
+assert torch.allclose(loss.cpu(), ref_loss.detach(), atol=1e-5), (loss.cpu(), ref_loss)
+
+# make_graphed_callables: forward and backward graphs, the inputs copied in.
+torch.manual_seed(2)
+m1 = nn.Linear(8, 8)
+m2 = copy.deepcopy(m1)
+graphed = torch.cuda.make_graphed_callables(m1.cuda(), (torch.randn(3, 8, device="cuda", requires_grad=True),))
+for _ in range(2):
+    # As natively, .grad may alias the backward graph's static output:
+    # reset it every step (set_to_none), as PyTorch's docs do.
+    m1.zero_grad(set_to_none=True)
+    m2.zero_grad(set_to_none=True)
+    x = torch.randn(3, 8, requires_grad=True)
+    xc = x.detach().cuda().requires_grad_()
+    out = graphed(xc)
+    out.sum().backward()
+    native = m2(x)
+    native.sum().backward()
+    assert torch.allclose(out.cpu(), native, atol=1e-5)
+    assert torch.allclose(xc.grad.cpu(), x.grad, atol=1e-5)
+    assert torch.allclose(m1.weight.grad.cpu(), m2.weight.grad, atol=1e-5)
+fn = torch.cuda.make_graphed_callables(lambda a: a.sin(), (torch.randn(4, device="cuda", requires_grad=True),))
+a = torch.randn(4, device="cuda", requires_grad=True)
+fn(a).sum().backward()
+assert torch.allclose(a.grad.cpu(), a.detach().cpu().cos(), atol=1e-6)
+""")
+
+
+def test_run_cuda_graph_hooks_pools_debug_and_annotations(tmp_path):
+    """Graph lifecycle hooks fire in native order; pools are tokens; debug
+    data describes the Guest's own reFLOP graph; annotations behave as
+    natively without cuda-bindings (ADR-162)."""
+    _run_script(tmp_path, """
+import gc, gzip, json
+import torch
+
+events = []
+# Global hooks and annotations are absent from older PyTorch (the client supports 2.6 and newer).
+GLOBAL = hasattr(torch.cuda.graphs, "register_graph_capture_start_hook")
+handles = [] if not GLOBAL else [
+    torch.cuda.graphs.register_graph_capture_start_hook(lambda g: events.append("global capture start")),
+    torch.cuda.graphs.register_graph_capture_end_hook(lambda g: events.append("global capture end")),
+    torch.cuda.graphs.register_graph_instantiate_hook(lambda g: events.append("global instantiate")),
+    torch.cuda.graphs.register_graph_replay_start_hook(lambda g: events.append("global replay start")),
+    torch.cuda.graphs.register_graph_replay_end_hook(lambda g: events.append("global replay end")),
+    torch.cuda.graphs.register_graph_destroy_hook(lambda ids: events.append(("global destroy", ids))),
+]
+g = torch.cuda.CUDAGraph(keep_graph=True)
+g.register_capture_start_hook(lambda gr: events.append("capture start"))
+g.register_capture_end_hook(lambda gr: (events.append("capture end"), gr.debug_dump("hook.dot")))
+g.register_post_instantiate_hook(lambda gr: events.append("instantiate"))
+g.register_replay_start_hook(lambda gr: events.append("replay start"))
+g.register_replay_end_hook(lambda gr: events.append("replay end"))
+g.register_destroy_callback(lambda: events.append("destroy"), synchronize_before_release=True)
+kept = object()
+g.retain_object(kept)
+pool = torch.cuda.graph_pool_handle()
+a = torch.ones(4, device="cuda")
+with torch.cuda.graph(g, pool=pool):
+    b = (a * 3).relu()
+g.instantiate()
+g.replay()
+assert b.cpu().tolist() == [3, 3, 3, 3]
+assert g.pool() == pool and g.pools() == [pool] and torch.cuda.graph_pool_handle() != pool
+g.debug_dump("g.dot")
+dot = open("g.dot").read()
+assert dot.startswith("digraph") and "aten.mul.Tensor" in dot and "aten.relu.default" in dot
+assert "aten.mul.Tensor" in open("hook.dot").read()
+data = g.get_graph_data()
+names = [n["kernel_name"] for n in data["nodes"]]
+assert names == ["aten.mul.Tensor", "aten.relu.default"], names
+assert data["edges"] == [{"from": 0, "to": 1, "from_port": 0, "to_port": 0, "type": 0}]
+assert data["nodes"][1]["dependencies"] == [0] and data["nodes"][0]["dependents"] == [1]
+assert data["nodes"][0]["grid_dim"] is None and data["exec_graph_id"] == data["nodes"][0]["graph_id"]
+g.reset()
+expect = ["global capture start", "capture start", "global capture end", "capture end",
+          "global instantiate", "instantiate", "global replay start", "replay start",
+          "global replay end", "replay end", ("global destroy", set()), "destroy"]
+if not GLOBAL:
+    expect = [e for e in expect if not (isinstance(e, tuple) or e.startswith("global"))]
+assert events == expect, events
+for h in handles:
+    h.remove()
+
+# Without keep_graph the graph's debug data is gone after the capture.
+g2 = torch.cuda.CUDAGraph()
+with torch.cuda.graph(g2):
+    c = a + 1
+try:
+    g2.debug_dump("x.dot")
+except RuntimeError as e:
+    assert "keep_graph=True" in str(e)
+else:
+    raise AssertionError("debug_dump without keep_graph")
+g2.enable_debug_mode()
+g2.reset()
+with torch.cuda.graph(g2):
+    c = a + 1
+g2.replay()
+assert "aten.add.Tensor" in (g2.debug_dump("y.dot") or open("y.dot").read())
+
+# Annotations: unavailable, as natively without cuda-bindings.
+if hasattr(torch.cuda, "graph_annotations"):
+    from torch.cuda import graph_annotations as ga
+    assert ga.is_available() is False
+    g3 = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(g3, enable_annotations=True):
+        with ga.mark_kernels("phase"):
+            d = a * 5
+    g3.replay()
+    assert d.cpu().tolist() == [5, 5, 5, 5]
+    assert dict(ga.get_kernel_annotations()) == {} and dict(ga.get_kernel_py_stacks()) == {}
+    ga.clear_kernel_annotations()
+    ga.dump_kernel_py_stacks("stacks.json.gz")
+    assert json.load(gzip.open("stacks.json.gz", "rt")) == {}
+    try:
+        torch.cuda.graph(torch.cuda.CUDAGraph(), enable_annotations=True,
+                         annotation_config={"key_by": "source"}).__enter__()
+    except RuntimeError as e:
+        assert "sourceGraphNodeId" in str(e)
+    else:
+        raise AssertionError("key_by='source' was accepted without CUPTI")
+assert not torch.cuda.is_current_stream_capturing()
 """)

@@ -8087,3 +8087,91 @@ programs that call it, such as `torch.compile`'s CUDA-graph trees, fail.
 `torch.compile(backend="eager")` (W6). If a future PyTorch caches cuBLAS
 workspaces by default, the worker test fails and this decision has to be
 made again. Owners need no update: nothing is sent.
+
+## ADR-162: A CUDA graph under the shim is the session's recorded work, registered at capture end and executed at each replay
+
+**Context.** GH#316 category 2 lists 52 calls of `torch.cuda.CUDAGraph`,
+`torch.cuda.graph`, `make_graphed_callables`, graph pools and graph
+lifecycle hooks, and 4 graph annotation calls. Category 3 lists 6 graph debug
+calls (`enable_debug_mode`, `debug_dump`, `get_graph_data`). Under
+`reflop run` they raised `ReflopError`, and `is_current_stream_capturing()`
+always returned false. A Guest has no CUDA, but the client already records
+device work and sends it later as one graph (FlopIR). Natively, a capture
+runs nothing; a replay reads the memory of the tensors the graph reads as it
+is then, and writes the tensors the capture made and those it changed in
+place. While testing, an existing bug turned up: torch 2.15's optimizers call
+`torch.accelerator.current_stream().is_capturing()` on every `step()`, which
+reached native CUDA on the shim's logical stream (ADR-160), so `Adam.step()`
+raised under `reflop run` with torch 2.15 (and raised `ReflopError` before
+0.8.8; #333).
+
+**Decision.** The user's calls (2026-12-16), each the first of three
+options:
+
+1. A capture is the session's recording with the sending left out.
+   `capture_begin()` flushes earlier work and puts the session in capture
+   mode: its flush, fetch and free paths are replaced by ones that refuse or
+   hold, as instance attributes, so the ordinary paths carry no check.
+   `Storage.set` is swapped for the same span and keeps the value each tensor
+   made before the capture had at its first write. `capture_end()` builds the
+   trace with the ordinary flush, marked record-only, so no `Execute` is sent;
+   then every tensor gets back its pre-capture value, and tensors the capture
+   made become lazily zero (or keep an uploaded handle). `instantiate()`
+   registers the graph. `replay()` flushes queued work, then sends one
+   `Execute`: each input bound to its tensor's current handle, each written
+   tensor rebound (or stored, the first time). A lazily zero tensor made before
+   the capture that the capture reads is filled outside the graph, so replays
+   read it instead of zeroing it. A tensor dropped inside the capture that the
+   graph reads keeps its handle until the graph is reset or destroyed.
+   `make_graphed_callables` is PyTorch 2.15's code with reFLOP tensor identity
+   in place of `data_ptr()`. Hooks, pools, `keep_graph`, `reset()` and
+   `torch.accelerator.Graph` follow PyTorch's Python. The logical streams get
+   `is_capturing()`, which fixes the optimizer bug above.
+2. Graph debug data comes from the Guest's own reFLOP graph: `debug_dump()`
+   writes Graphviz DOT, one node per operation, and `get_graph_data()` returns
+   PyTorch's layout with one `kernel` node per operation, the op's name as
+   `kernel_name` and no launch dimensions. The `keep_graph` rules are
+   PyTorch's.
+3. Graph annotations behave as natively without `cuda-bindings`:
+   `is_available()` is false, `mark_kernels()` records nothing, the
+   registries stay empty, and `torch.cuda.graph(enable_annotations=True)`
+   captures without them; options that need CUPTI raise PyTorch's errors.
+
+Inside a capture, host reads, waits (`synchronize()`, seeds, RNG state,
+timing events) and `reflop.capture` replays raise `ReflopError`, as native
+CUDA raises "operation not permitted when stream is capturing"; the capture
+then fails and changes nothing. One capture is underway at a time, and it
+ends on the logical stream it began on, and on the thread that began it
+unless `capture_error_mode` is `"relaxed"`. Raw graph handles stay category 5.
+`register_generator_state()` raises: it needs explicit CUDA generators (W8),
+and random ops on the default generator draw new values at every replay.
+
+**Alternatives.** For the core design: build on `reflop.capture`, which runs
+the step while recording it, so a captured `optimizer.step()` would be
+applied once more than natively (correctness 2, security 5, performance 4;
+recommendation 1); or keep the error (2/5/5, 1). For debug data: dump the
+worker's real CUDA graph behind a W7 Owner opt-in, a new request that
+exposes worker addresses and kernels, and the worker does not always make a
+CUDA graph (4/3/4, 2); or keep the error and move the calls to #327
+(2/5/5, 2). For annotations: record Guest-side annotations keyed by reFLOP
+node index, keys no profiler knows (3/5/4, 2); or keep the error (2/5/5, 1).
+
+**Consequences.** 62 calls leave categories 2 and 3; the two
+`register_generator_state` entries move to the explicit-generator group
+(W8). `docs/TORCH_COMPATIBILITY.md` lists 268 entries (20 / 128 / 36 / 84).
+Nothing changes on the Owner: no request kind, no capability, and an older
+reflopd runs the graphs. Known differences from a GPU, documented in the
+Guest guide: a CPU tensor uploaded inside a capture is a constant of the
+graph; work on every stream goes into the graph (ADR-160 runs all streams in
+order); tensors the capture made read as zeros before the first replay
+(natively, undefined); pools never make graphs share memory, and a graph
+keeps the tensors it reads alive (natively, a later read may see reused or
+freed memory); the built graph holds at most `max_nodes` operations, and
+the trace recorded during a capture, dead operations included, at most
+the larger of that and the client's flush size (20,000), so a capture
+with many discarded results may need splitting even when its graph would
+fit. A replay costs
+what a `reflop.capture` replay costs: one `Execute`. Outside a capture,
+ordinary work pays three attribute checks: two per flush (a capture that
+began while the flush waited for the lock, and the record-only plan) and one
+when a lazily zero tensor is first read. Per operation it pays nothing.

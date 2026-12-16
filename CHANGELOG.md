@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- `reflop run` supports CUDA graphs (GH#316, ADR-162):
+  `torch.cuda.CUDAGraph`, `torch.cuda.graph()`,
+  `torch.cuda.make_graphed_callables()`, `torch.accelerator.Graph`,
+  `graph_pool_handle()`, `is_current_stream_capturing()`, the graph
+  lifecycle hooks, `debug_dump()` and `get_graph_data()`. A capture records
+  the work without running it and sends it to the Owner as one graph; each
+  `replay()` runs it with a single request, reading the graph's inputs as
+  they are then and writing every tensor the capture wrote, as on a GPU. A
+  whole training step with a `capturable=True` optimizer can be captured.
+  Reading a value or synchronizing inside a capture raises `ReflopError`.
+  Debug data describes the reFLOP graph the Guest built, not the Owner's CUDA
+  kernels, and graph annotations behave as on a machine without
+  `cuda-bindings`. Owners need no update.
+
+- Under `reflop run` with PyTorch 2.15, `Adam.step()` and the other
+  optimizers that check for CUDA graph capture work. Each `step()` asks the
+  current CUDA stream whether it is capturing, and on the logical stream that
+  question raised a CUDA error (`ReflopError` before 0.8.8) (#333).
+
 - Under `reflop run`, `torch._C._cuda_clearCublasWorkspaces()` returns
   without doing anything, as it would on the Owner's worker, which keeps no
   cached cuBLAS workspaces (GH#316, ADR-161). Before, it raised
