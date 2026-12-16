@@ -236,15 +236,16 @@ def install(ordinal: Callable, target: Callable, is_cuda: Callable) -> None:
 
     torch.load = torch.serialization.load = load_checkpoint
 
-    jit_load = torch.jit.load
+    # PyTorch 2.16 removed torch.jit.load (GH#343).
+    jit_load = getattr(torch.jit, "load", None)
+    if jit_load is not None:
+        @wraps(jit_load)
+        def load_script(f, map_location=None, *args, **kwargs):
+            if hasattr(map_location, "_reflop_map_location"):
+                map_location = map_location._reflop_map_location
+            return jit_load(f, map_location, *args, **kwargs)
 
-    @wraps(jit_load)
-    def load_script(f, map_location=None, *args, **kwargs):
-        if hasattr(map_location, "_reflop_map_location"):
-            map_location = map_location._reflop_map_location
-        return jit_load(f, map_location, *args, **kwargs)
-
-    torch.jit.load = load_script
+        torch.jit.load = load_script
 
     pin_batch = pin_module.pin_memory
 

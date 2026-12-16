@@ -258,11 +258,14 @@ if __name__ == "__main__":
     rejects(lambda: torch.load(saved({"z": z, "c": z.conj()}), map_location="cuda", weights_only=True), "conjugate")
 
     # torch.load hands TorchScript archives to torch.jit.load with the
-    # caller's map_location.
-    script = io.BytesIO()
-    torch.jit.save(torch.jit.script(torch.nn.Linear(2, 1)), script)
-    script.seek(0)
-    assert isinstance(torch.load(script, map_location="cpu", weights_only=False), torch.jit.ScriptModule)
+    # caller's map_location. PyTorch 2.16 removed torch.jit.save and load.
+    if hasattr(torch.jit, "save"):
+        script = io.BytesIO()
+        torch.jit.save(torch.jit.script(torch.nn.Linear(2, 1)), script)
+        script.seek(0)
+        assert isinstance(torch.load(script, map_location="cpu", weights_only=False), torch.jit.ScriptModule)
+    else:
+        assert not hasattr(torch.jit, "load")
 
     # An expanded tensor uploads its storage, not its logical size.
     e = torch.load(saved({"e": torch.ones(()).expand(3, 4)}), map_location="cuda", weights_only=True)["e"]
@@ -1968,3 +1971,23 @@ if hasattr(torch.cuda, "graph_annotations"):
         raise AssertionError("key_by='source' was accepted without CUPTI")
 assert not torch.cuda.is_current_stream_capturing()
 """)
+
+
+def test_the_shim_installs_without_torch_jit_load():
+    # PyTorch 2.16 removed torch.jit.load and save; the shim wrapped load
+    # when it installed, so `reflop run` failed to start (GH#343).
+    script = """
+import torch
+for name in ("load", "save"):
+    if hasattr(torch.jit, name):
+        delattr(torch.jit, name)
+from reflop import _shim_load
+load = torch.load
+_shim_load.install(lambda d: 0, lambda: "cpu", lambda d: False)
+assert not hasattr(torch.jit, "load") and torch.load is not load
+print("ok")
+"""
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT / "client/python"), str(ROOT / "server/worker")]),
+               REFLOP_NO_KEYCHAIN="1", CUDA_VISIBLE_DEVICES="")
+    p = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60)
+    assert p.returncode == 0 and p.stdout.strip() == "ok", p.stderr

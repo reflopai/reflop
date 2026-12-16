@@ -1704,6 +1704,12 @@ An in-process session (`local=`) sets these switches for each of its
 requests and puts yours back afterwards, so it does not change the
 numerics of the rest of your program.
 
+An in-process session runs the server's checks on your own PyTorch. Those
+checks follow the PyTorch that Owners run (2.15), so with a newer one on
+your machine it refuses a few calls that native PyTorch accepts, as an
+Owner would: on PyTorch 2.16, `torch.arange` with a complex dtype and
+`huber_loss`'s backward with mixed float32 and float64 arguments (ADR-166).
+
 ## Troubleshooting
 
 **The program crashed.** `reflop run` names the signal that killed it. Python
