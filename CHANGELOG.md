@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The client now requires PyTorch 2.10 or newer, the oldest version it
+  works with (GH#337). It declared 2.6, so pip and uv would install it next
+  to PyTorch 2.6–2.9, and then `import reflop` failed with an `ImportError`
+  for a private PyTorch function that did not say which PyTorch it needed.
+  With an older PyTorch already installed, `import reflop` now succeeds,
+  `reflop.device()` raises a `ReflopError` that names the version it needs,
+  and `reflop doctor` reports the failure. CI also runs the client tests on
+  PyTorch 2.10, so a change that breaks the oldest supported version is
+  caught.
+
 - `reflop run` supports `torch.compile` (GH#316, ADR-164), with any
   backend, as a decorator, through `torch.compiler.compile()` and through
   `nn.Module.compile()`. Dynamo traces the function as on a GPU (guards,

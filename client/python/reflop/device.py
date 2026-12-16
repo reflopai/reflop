@@ -10,13 +10,42 @@ wrappers whose data lives on the server.
 
 from __future__ import annotations
 
+import re
 import threading
 
 import torch
 
+from .errors import ReflopError
+
 BACKEND = "reflop"
 _lock = threading.Lock()
 _registered = False
+
+# The oldest PyTorch the client works with: the Python backend setup below
+# (`_setup_privateuseone_for_python_backend`) first appears in 2.10 (GH#337).
+# Keep pyproject.toml's `torch>=` and the docs in step (test_torch_floor.py).
+MIN_TORCH = (2, 10)
+
+
+def torch_version() -> tuple[int, int]:
+    """(major, minor) of the imported PyTorch; "2.10.0a0+git…" is (2, 10)."""
+    m = re.match(r"(\d+)\.(\d+)", torch.__version__)
+    if m is None:
+        raise ReflopError(f"cannot read the PyTorch version {torch.__version__!r}")
+    return int(m[1]), int(m[2])
+
+
+def torch_supported() -> bool:
+    return torch_version() >= MIN_TORCH
+
+
+def _check_torch() -> None:
+    if not torch_supported():
+        need = ".".join(map(str, MIN_TORCH))
+        raise ReflopError(
+            f"reflop needs PyTorch {need} or newer; this is torch {torch.__version__}. "
+            f'Upgrade it, e.g. `uv add "torch>={need}"` or `pip install -U "torch>={need}"`'
+        )
 
 
 class _BackendModule:
@@ -75,6 +104,7 @@ def register() -> None:
     with _lock:
         if _registered:
             return
+        _check_torch()
         name = torch._C._get_privateuse1_backend_name()
         if name not in ("privateuseone", BACKEND):
             raise RuntimeError(
@@ -128,8 +158,13 @@ def register_early() -> None:
     accelerator its count already covers reflop:0, and registering would make
     reflop PyTorch's accelerator and break local CUDA backward (GH#55), so
     that waits for `reflop.device()` as before. A PrivateUse1 backend that is
-    not reflop is left alone here; `reflop.device()` reports it."""
+    not reflop is left alone here; `reflop.device()` reports it. So is a
+    PyTorch older than MIN_TORCH: the import succeeds, so `reflop doctor`
+    and `reflop update` still run, and `reflop.device()` says which PyTorch
+    it needs (GH#337)."""
     if _registered or torch._C._get_privateuse1_backend_name() not in ("privateuseone", BACKEND):
+        return
+    if not torch_supported():
         return
     if not _another_accelerator():
         register()

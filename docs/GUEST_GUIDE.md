@@ -38,8 +38,11 @@ reflop test --transformer       # optional: your speed over this connection
 ```
 
 `reflop` on PyPI is the library you import and the `reflop` command. Install it
-where your training code runs, so `import reflop` works there. Every version on
-PyPI is uploaded from the signed GitHub release, after its signature is checked.
+where your training code runs, so `import reflop` works there. It needs Python
+3.10 or newer and PyTorch 2.10 or newer; a CPU-only PyTorch is enough. With an
+older PyTorch, `reflop.device()` raises an error that names the version it
+needs, and `reflop doctor` reports it. Every version on PyPI is uploaded from
+the signed GitHub release, after its signature is checked.
 
 The install script does the same from the GitHub release and checks the
 signature on your machine:

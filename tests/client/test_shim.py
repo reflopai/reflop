@@ -1874,7 +1874,7 @@ import gc, gzip, json
 import torch
 
 events = []
-# Global hooks and annotations are absent from older PyTorch (the client supports 2.6 and newer).
+# Global hooks and annotations are absent from older PyTorch (the client supports 2.10 and newer).
 GLOBAL = hasattr(torch.cuda.graphs, "register_graph_capture_start_hook")
 handles = [] if not GLOBAL else [
     torch.cuda.graphs.register_graph_capture_start_hook(lambda g: events.append("global capture start")),

@@ -17,7 +17,7 @@ uv add reflop          # or: pip install reflop
 That installs both the library (`import reflop`) and the `reflop` command in
 that environment. Update with `reflop update`, or `pip install -U reflop`.
 
-Requires Python 3.10+ and PyTorch 2.6+, on macOS or Linux.
+Requires Python 3.10+ and PyTorch 2.10+, on macOS or Linux.
 
 ## Use
 
