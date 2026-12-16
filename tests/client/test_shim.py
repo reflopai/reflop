@@ -293,11 +293,12 @@ if __name__ == "__main__":
                                       collate_fn=Batch)))
         assert custom.pinned and custom.x.cuda().cpu().tolist() == [[1.0, 1.0], [1.0, 1.0]]
     rejects(lambda: torch.ones(1).pin_memory(), "pin_memory")
-    # Older PyTorch passes the loader's pin_memory_device to Tensor.pin_memory.
+    # Older PyTorch passes the loader's pin_memory_device to Tensor.pin_memory;
+    # 2.10's is the current accelerator, reflop under the shim (GH#337).
     from reflop import _shim_load
     _shim_load._pinning.active = True
     cpu = torch.ones(1)
-    assert cpu.pin_memory("cuda") is cpu and cpu.pin_memory("") is cpu
+    assert cpu.pin_memory("cuda") is cpu and cpu.pin_memory("") is cpu and cpu.pin_memory("reflop") is cpu
     rejects(lambda: cpu.pin_memory("cuda:1"), "only cuda:0")
     _shim_load._pinning.active = False
 
@@ -733,7 +734,8 @@ for alias in (torch.cuda.seed, torch.cuda.seed_all, torch.cuda.random.seed, torc
     alias()
     effective = torch.cuda.random.initial_seed()
     assert effective != previous
-    assert torch.accelerator.random.initial_seed("cuda:0") == effective
+    if hasattr(torch.accelerator, "random"):  # PyTorch 2.14 and newer
+        assert torch.accelerator.random.initial_seed("cuda:0") == effective
     fresh = draw()
     torch.cuda.manual_seed(effective)
     assert torch.equal(draw(), fresh)
@@ -819,8 +821,9 @@ def test_run_without_optional_accelerator_apis(tmp_path):
     # newer APIs, without removing them from the pytest process.
     (tmp_path / "sitecustomize.py").write_text(
         "import torch\n"
-        "del torch.accelerator.get_device_capability\n"
-        "del torch.accelerator.random\n"
+        "for name in ('get_device_capability', 'random'):\n"
+        "    if hasattr(torch.accelerator, name):\n"
+        "        delattr(torch.accelerator, name)\n"
     )
     _run_script(tmp_path, """
 import torch
@@ -1234,8 +1237,9 @@ assert len(states) == 1 and torch.equal(states[0], torch.cuda.random.get_rng_sta
 b = torch.rand(4, device="cuda").cpu()
 torch.cuda.random.set_rng_state_all(states)
 assert torch.equal(torch.rand(4, device="cuda").cpu(), b)
-assert torch.equal(torch.accelerator.random.get_rng_state("cuda"), torch.cuda.get_rng_state())
-assert len(torch.accelerator.random.get_rng_state_all()) == 1
+if hasattr(torch.accelerator, "random"):  # PyTorch 2.14 and newer
+    assert torch.equal(torch.accelerator.random.get_rng_state("cuda"), torch.cuda.get_rng_state())
+    assert len(torch.accelerator.random.get_rng_state_all()) == 1
 for bad, err in ((lambda: torch.cuda.get_rng_state(1), reflop.ReflopError),
                  (lambda: torch.cuda.set_rng_state(s, "cuda:1"), reflop.ReflopError),
                  (lambda: torch.cuda.set_rng_state(torch.ones(4)), TypeError),
@@ -1782,13 +1786,14 @@ assert not g9._has_graph_exec
 g9.replay()
 assert g9._has_graph_exec and k.cpu().tolist() == [3, 3]
 
-# torch.accelerator.Graph with a stream context.
-v = torch.zeros(2, device="cuda")
-ag = torch.accelerator.Graph()
-with torch.cuda.Stream(), ag:
-    v += 1
-ag.replay(); ag.replay()
-assert v.cpu().tolist() == [2, 2]
+# torch.accelerator.Graph (PyTorch 2.12 and newer) with a stream context.
+if hasattr(torch.accelerator, "Graph"):
+    v = torch.zeros(2, device="cuda")
+    ag = torch.accelerator.Graph()
+    with torch.cuda.Stream(), ag:
+        v += 1
+    ag.replay(); ag.replay()
+    assert v.cpu().tolist() == [2, 2]
 raises(g.raw_cuda_graph, reflop.ReflopError, "raw_cuda_graph")
 raises(g.raw_cuda_graph_exec, reflop.ReflopError, "raw_cuda_graph_exec")
 raises(lambda: g.register_generator_state(torch.Generator()), RuntimeError, "'cuda' device type")
@@ -1874,7 +1879,7 @@ import gc, gzip, json
 import torch
 
 events = []
-# Global hooks and annotations are absent from older PyTorch (the client supports 2.6 and newer).
+# Global hooks and annotations are absent from older PyTorch (the client supports 2.10 and newer).
 GLOBAL = hasattr(torch.cuda.graphs, "register_graph_capture_start_hook")
 handles = [] if not GLOBAL else [
     torch.cuda.graphs.register_graph_capture_start_hook(lambda g: events.append("global capture start")),
@@ -1948,10 +1953,12 @@ if hasattr(torch.cuda, "graph_annotations"):
             d = a * 5
     g3.replay()
     assert d.cpu().tolist() == [5, 5, 5, 5]
-    assert dict(ga.get_kernel_annotations()) == {} and dict(ga.get_kernel_py_stacks()) == {}
+    assert dict(ga.get_kernel_annotations()) == {}
     ga.clear_kernel_annotations()
-    ga.dump_kernel_py_stacks("stacks.json.gz")
-    assert json.load(gzip.open("stacks.json.gz", "rt")) == {}
+    if hasattr(ga, "get_kernel_py_stacks"):  # PyTorch 2.15 and newer
+        assert dict(ga.get_kernel_py_stacks()) == {}
+        ga.dump_kernel_py_stacks("stacks.json.gz")
+        assert json.load(gzip.open("stacks.json.gz", "rt")) == {}
     try:
         torch.cuda.graph(torch.cuda.CUDAGraph(), enable_annotations=True,
                          annotation_config={"key_by": "source"}).__enter__()

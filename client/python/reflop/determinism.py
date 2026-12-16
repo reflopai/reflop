@@ -5,7 +5,8 @@ With torch.use_deterministic_algorithms(True) on, a few torch.nn.functional
 calls on a CUDA tensor do not call their fused kernel, whose backward adds
 with atomics, but a slower decomposition whose backward uses index_put:
 F.interpolate in the bilinear, trilinear and bicubic modes,
-F.pad(mode="replicate") and F.max_pool3d(return_indices=True). PyTorch picks
+F.pad(mode="replicate") and F.max_pool3d(return_indices=True) (PyTorch 2.13
+and newer; before, its fused kernel runs, here too). PyTorch picks
 the branch in Python, on the Guest. A session opened with
 numerics={"deterministic": True} switches the flag on the worker only, so
 the Guest would record the fused kernel and the backward would not repeat.
@@ -99,6 +100,10 @@ def _pad(b):
 
 
 def _max_pool3d(b):
+    # PyTorch 2.10-2.12 have neither the decomposition nor the branch that
+    # takes it: native CUDA runs the fused kernel there, and so does reFLOP.
+    if not hasattr(_d(), "max_pool3d_with_indices"):
+        return NotImplemented
     a = b.arguments
     stride = a.get("stride")
     return _d().max_pool3d_with_indices(a["input"], a["kernel_size"], [] if stride is None else stride,

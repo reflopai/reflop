@@ -13,6 +13,7 @@ def doctor(server: str | None = None) -> int:
 
     from . import __version__, keys
     from .config import ClientConfig, config_dir
+    from .device import MIN_TORCH, torch_supported
     from .errors import sanitize
 
     bad = 0
@@ -24,8 +25,8 @@ def doctor(server: str | None = None) -> int:
         print(f"  {'WARN' if warn else 'ok  ' if ok else 'FAIL'} {msg}")
 
     print(f"reflop {__version__}, python {sys.version.split()[0]}, {platform.system()} {platform.machine()}")
-    tv = tuple(int(x) for x in torch.__version__.split("+")[0].split(".")[:2])
-    line(tv >= (2, 6), f"torch {torch.__version__} (reflop needs ≥ 2.6; no CUDA needed on this machine)")
+    need = ".".join(map(str, MIN_TORCH))
+    line(torch_supported(), f"torch {torch.__version__} (reflop needs ≥ {need}; no CUDA needed on this machine)")
     openmp(line, sys.platform)
     try:
         k = keys.load_or_create()

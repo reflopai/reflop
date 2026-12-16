@@ -1,5 +1,5 @@
 # The live suite's dependencies besides reflop (setup.sh installs reflop from this checkout or PyPI).
-torch>=2.6
+torch>=2.10
 torchvision
 numpy
 psutil

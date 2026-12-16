@@ -74,7 +74,7 @@ python3 train.py
 | | Guest: `reflop` | Owner: `reflopd` |
 |---|---|---|
 | **Platform** | macOS or Linux | Linux x86_64 or aarch64, glibc ≥ 2.28 |
-| **Requires** | Python ≥ 3.10, PyTorch ≥ 2.6 | NVIDIA driver ≥ 525 |
+| **Requires** | Python ≥ 3.10, PyTorch ≥ 2.10 | NVIDIA driver ≥ 525 |
 
 **Guest**
 

@@ -20,6 +20,7 @@ belongs here when its answer could change reFLOP's shape: if it succeeds, the de
 | [content-addressing/](content-addressing/PLAN.md) | What changes if every result and every hosted file gets an identity computed from how it was made? | Plan written; nothing built |
 | [multi-owner/](multi-owner/PLAN.md) | Can jobs move from Owner to Owner directly, and can several Owners train one model? | Plan written; scope decision (PLAN N3) first |
 | [multi-gpu/](multi-gpu/PLAN.md) | Can a Guest spread a model that does not fit one GPU over all their paired GPUs with one call, and move tensors between GPUs of one machine without the network? | Plan written (X6 spike planned); direction chosen by the user (fitting, not speed) |
+| [older-pytorch/](older-pytorch/PLAN.md) | Can the client run on PyTorch 2.6–2.9, which cannot register a Python device backend, by loading a small C++ guard library? | Plan written (X8 spike planned); the user wants 2.6 if feasible |
 | [wasm-tier/](wasm-tier/PLAN.md) | Should a sandboxed WebAssembly tier run the non-tensor parts of a bounded program? | Placeholder; changes I1, the user's decision alone |
 
 ### Completed
@@ -116,7 +117,7 @@ Where remote compute is stuck today (written against 0.6.1; the numbers are reFL
 | Uploads run at link speed | reFLOP matches plain ssh; the link is the limit (GH#108) | content-addressing |
 | The Guest must trust the Owner's results and with its data | Results are trusted by design (PLAN §12; `reflop verify` is a diagnostic). N1: the server sees plaintext | Audited results (GH#166); confidentiality rejected below |
 | Recurrent layers are slow on the GPU | cuDNN's RNN is banned (ADR-051), so the worker runs a cell kernel per timestep: a captured LSTM step keeps the GPU busy 1.52 ms against 0.60 ms native, GRU 1.56 against 0.33 | native-library section 13 |
-| PyTorch on both ends | `torch>=2.6` on the client; a pinned PyTorch in the worker; 592 operators to validate; worker start 1.36 s; a Python loop per node | native-library |
+| PyTorch on both ends | `torch>=2.10` on the client; a pinned PyTorch in the worker; 592 operators to validate; worker start 1.36 s; a Python loop per node | native-library |
 
 Pipelining already hides the RTT for captured steps that read nothing. The topics target what pipelining cannot
 hide.

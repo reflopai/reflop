@@ -105,6 +105,8 @@ def test_an_older_owner(dev, sess):
 
 
 def test_accelerator_rng_state_for_the_reflop_device(dev, sess):
+    if not hasattr(torch.accelerator, "random"):
+        pytest.skip("torch.accelerator.random is new in PyTorch 2.14")
     if torch.accelerator.current_accelerator().type != "reflop":
         pytest.skip("another accelerator is current")
     s = torch.accelerator.random.get_rng_state(dev)

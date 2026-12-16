@@ -16,6 +16,5 @@
 - The docs this change affects are updated (guides, `CHANGELOG.md`, help text).
 
 ### AI Usage
-<!-- Tick exactly one box. GitHub then counts "1 of 2 tasks"; that is expected and blocks nothing. -->
-- [ ] No AI tools were used in this PR.
-- [ ] AI tools were used to generate/assist with code, tests, or documentation (please briefly describe how).
+<!-- Tick the box if AI tools helped with code, tests or documentation, and say how below it. Leave it unticked if they did not. -->
+- [ ] AI tools were used in this PR (briefly describe how).

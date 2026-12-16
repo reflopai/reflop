@@ -78,8 +78,8 @@ practice": the main agent must stop and ask the user.
       `torch/cuda/__init__.py`, `torch.cuda.graphs`, `torch.cuda.memory`)
       are patched in every module that holds a copy. CPU-only Guest PyTorch
       (macOS) has dummy classes and missing `torch._C` bindings: the change
-      must not reach them. Supported PyTorch is 2.6 and newer: a newer-only
-      API is guarded with `hasattr`.
+      must not reach them. Supported PyTorch is 2.10 and newer (`device.MIN_TORCH`,
+      GH#337): a newer-only API is guarded with `hasattr`.
 - [ ] **torch.compile under the shim (ADR-164).** Dynamo inlines every
       function named `__torch_function__`, even in the `reflop` package it
       skips: a shim mode or subclass method with that name must not call

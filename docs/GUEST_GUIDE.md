@@ -38,8 +38,11 @@ reflop test --transformer       # optional: your speed over this connection
 ```
 
 `reflop` on PyPI is the library you import and the `reflop` command. Install it
-where your training code runs, so `import reflop` works there. Every version on
-PyPI is uploaded from the signed GitHub release, after its signature is checked.
+where your training code runs, so `import reflop` works there. It needs Python
+3.10 or newer and PyTorch 2.10 or newer; a CPU-only PyTorch is enough. With an
+older PyTorch, `reflop.device()` raises an error that names the version it
+needs, and `reflop doctor` reports it. Every version on PyPI is uploaded from
+the signed GitHub release, after its signature is checked.
 
 The install script does the same from the GitHub release and checks the
 signature on your machine:
@@ -1693,6 +1696,9 @@ With `deterministic` on a GPU session, `F.interpolate` (bilinear,
 trilinear, bicubic), `F.pad(mode="replicate")` and
 `F.max_pool3d(return_indices=True)` run the slower deterministic
 decompositions that native PyTorch uses on CUDA, so their backward repeats.
+PyTorch added the `F.max_pool3d` decomposition in 2.13; with an older
+PyTorch on your machine it runs the fused kernel, as native PyTorch of that
+version does.
 
 An in-process session (`local=`) sets these switches for each of its
 requests and puts yours back afterwards, so it does not change the

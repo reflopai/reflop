@@ -19,7 +19,7 @@ CONTRIBUTOR = {"login": "guest", "type": "User"}
 MAINTAINER = {"login": "maintainer", "type": "User"}
 BOT = {"login": "reflop[bot]", "type": "Bot"}
 TEMPLATE = (ROOT / ".github/PULL_REQUEST_TEMPLATE.md").read_text()
-NO_AI = TEMPLATE.replace("- [ ] No AI tools", "- [x] No AI tools")
+NO_AI = TEMPLATE
 USED_AI = TEMPLATE.replace("- [ ] AI tools", "- [x] AI tools") + "\nCodex drafted the tests; I reviewed them.\n"
 
 
@@ -610,21 +610,24 @@ class AiUsageTests(unittest.TestCase):
     def api(self, item, comments=(), role="read"):
         return RepositoryBotTests.api(self, item, [{"filename": "README.md"}], comments, role)
 
-    def test_answer_reads_exactly_one_ticked_box_of_the_section(self):
-        self.assertIsNone(disclosure.answer(TEMPLATE))
-        self.assertEqual(disclosure.answer(NO_AI), disclosure.NONE)
+    def test_answer_reads_the_sections_box(self):
+        # The section is the answer: ticked means AI tools were used, unticked that they were not.
+        self.assertEqual(disclosure.answer(TEMPLATE), disclosure.NONE)
         self.assertEqual(disclosure.answer(USED_AI), disclosure.USED)
-        self.assertIsNone(disclosure.answer(TEMPLATE.replace("- [ ]", "- [x]")))  # both
+        self.assertEqual(disclosure.answer("## AI usage:\n* [X] AI tools helped with docs\n"), disclosure.USED)
+        # No section: no answer.
         self.assertIsNone(disclosure.answer(""))
         self.assertIsNone(disclosure.answer(None))
-        self.assertIsNone(disclosure.answer("Fixes the worker.\n- [x] No AI tools were used in this PR."))
-        self.assertEqual(disclosure.answer("## AI usage:\n* [X] AI tools helped with docs\n"), disclosure.USED)
+        self.assertIsNone(disclosure.answer("Fixes the worker.\n- [x] AI tools were used in this PR."))
         # Boxes outside the section and a box in an HTML comment do not count.
-        self.assertIsNone(disclosure.answer(TEMPLATE.replace("- Every bug", "- [x] No AI tools; every bug")))
-        self.assertIsNone(disclosure.answer("### AI Usage\n<!-- - [x] No AI tools -->\n- [ ] No AI tools\n"))
-        self.assertIsNone(disclosure.answer("### AI Usage\n<!-- - [x] No AI tools\n"))
+        self.assertEqual(disclosure.answer(TEMPLATE.replace("- Every bug", "- [x] AI tools; every bug")),
+                         disclosure.NONE)
+        self.assertEqual(disclosure.answer("### AI Usage\n<!-- - [x] AI tools -->\n- [ ] AI tools\n"),
+                         disclosure.NONE)
+        self.assertIsNone(disclosure.answer("<!-- ### AI Usage\n- [x] AI tools -->\n"))
         # The section ends at the next heading.
-        self.assertIsNone(disclosure.answer("### AI Usage\n- [ ] No AI\n### Notes\n- [x] No AI tools\n"))
+        self.assertEqual(disclosure.answer("### AI Usage\n- [ ] AI tools\n### Notes\n- [x] AI tools\n"),
+                         disclosure.NONE)
 
     def test_answer_is_linear_on_hostile_descriptions(self):
         start = time.perf_counter()
@@ -635,12 +638,12 @@ class AiUsageTests(unittest.TestCase):
     def test_notice_quotes_the_template_section(self):
         section = disclosure._without_comments(TEMPLATE[TEMPLATE.index("### AI Usage"):])
         self.assertIn("\n".join(line for line in section.splitlines() if line.strip()), disclosure.NOTICE)
-        # The template's only checkboxes are the AI Usage pair, so its task count has one rule.
-        self.assertEqual(TEMPLATE.count("- [ ]"), 2)
+        # The template's only checkbox is the AI Usage one.
+        self.assertEqual(TEMPLATE.count("- [ ]"), 1)
         self.assertIn("CONTRIBUTING.md#pull-requests", disclosure.NOTICE)
 
-    def test_external_pr_without_an_answer_gets_the_notice(self):
-        for body in (TEMPLATE, "", TEMPLATE.replace("- [ ]", "- [x]")):
+    def test_external_pr_without_the_section_gets_the_notice(self):
+        for body in ("", "Fixes the worker.", TEMPLATE[:TEMPLATE.index("### AI Usage")]):
             with self.subTest(body=body[:20]):
                 pr = pull(body=body)
                 api = self.api(pr)

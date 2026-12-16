@@ -27,7 +27,7 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-  "torch>=2.6",
+  "torch>=2.10",
   "protobuf>=5.29,<8",
   "cryptography>=42",
   "safetensors>=0.4",

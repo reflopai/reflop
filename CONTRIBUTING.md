@@ -124,13 +124,14 @@ otherwise open an issue first so the change can be discussed. Then click
 [repository bot guide](docs/REPOSITORY_BOT.md) for maintainer exemptions.
 
 The [pull request template](.github/PULL_REQUEST_TEMPLATE.md) fills in a new
-PR's description. Answer its AI Usage section by ticking one box: no AI tools
-were used, or AI tools helped with code, tests or documentation, with a short
-note on how. AI-assisted PRs are welcome when you have reviewed, understood
-and tested everything in them; they get the `ai-assisted` label. Until the
-section is answered, the repository bot leaves a comment asking for it. A PR
-opened from the command line with its own description (`gh pr create
---body`) does not get the template: copy the section in.
+PR's description. Its AI Usage section has one box: tick it if AI tools
+helped with code, tests or documentation, with a short note on how, and leave
+it unticked if they did not. AI-assisted PRs are welcome when you have
+reviewed, understood and tested everything in them; they get the
+`ai-assisted` label. If the description has no AI Usage section, the
+repository bot leaves a comment asking for it. A PR opened from the command
+line with its own description (`gh pr create --body`) does not get the
+template: copy the section in.
 
 A maintainer approves CI for fork PRs. CodeRabbit starts when GitHub starts
 CI. Changes to security-sensitive paths require code owner approval. See

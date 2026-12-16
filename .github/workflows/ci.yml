@@ -66,6 +66,30 @@ jobs:
           cmp LICENSE client/python/LICENSE && cmp NOTICE client/python/NOTICE  # copies, not symlinks: they ship in the sdist
           uv build client/python -o dist && uvx twine check --strict dist/* && ls dist
 
+  # The client's declared floor (pyproject `torch>=`, device.MIN_TORCH):
+  # the other jobs install the newest PyTorch, so nothing else would notice
+  # a change that breaks the oldest supported one (GH#337). Worker and
+  # security-corpus tests stay on the newest: the worker runs the pinned
+  # runtime, never the Guest's PyTorch.
+  client-torch-floor:
+    name: Client on the oldest supported PyTorch (2.10, CPU)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: environment (CPU PyTorch 2.10)
+        run: |
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu \
+            --extra-index-url https://pypi.org/simple --index-strategy unsafe-best-match \
+            torch==2.10.0 torchvision==0.25.0 protobuf pytest hypothesis pyyaml cryptography safetensors
+      - name: the floor matches pyproject
+        run: |
+          floor=$(sed -n 's/^ *"torch>=\([0-9.]*\)",$/\1/p' client/python/pyproject.toml)
+          test "$floor" = 2.10 || { echo "pyproject declares torch>=$floor; update this job"; exit 1; }
+      - name: client tests
+        run: REFLOP_TEST_DEVICE=cpu .venv/bin/python -m pytest -q tests/client tests/conformance tests/e2e tests/security/corpus/test_client_protection.py
+
   # The e2e tests' "server" cases run the real path: the client over TLS to
   # reflopd, its sandbox and a worker of the pinned runtime. They need a
   # paired daemon; here it is a throwaway one serving the runner's CPU.
