@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.9 (2026-12-17)
 
 - `reflop run` works with PyTorch 2.16 (GH#343). PyTorch 2.16 removed
   `torch.jit.load`, which the shim wrapped when it started, so on 2.16
@@ -23,7 +23,8 @@
   weight's gradient with those strides. The server now gives such a
   tensor the strides of a new contiguous tensor, without copying it, and
   on PyTorch 2.11 the client records the gradient strides native PyTorch
-  gives. No wrong values were returned.
+  gives. No wrong values were returned. The fix is in the server: Owners
+  update reflopd to 0.8.9.
 
 - The client now requires PyTorch 2.10 or newer, the oldest version it
   works with (GH#337). It declared 2.6, so pip and uv would install it next
