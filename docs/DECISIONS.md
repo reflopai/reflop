@@ -8214,3 +8214,76 @@ the hook does nothing). The hook costs one Python call per optimizer step; the s
 optimizer's parameters are found once and kept until its groups change.
 Loops without a `torch.optim` optimizer are not covered; they can call
 `reflop.step_boundary()`. Nothing changes on the Owner.
+
+## ADR-164: torch.compile under the shim traces reFLOP tensors with Dynamo and runs their graphs through reFLOP
+
+**Context.** GH#316 lists default `torch.compile(fn)` on CUDA tensors and
+`backend="eager"` among the calls `reflop run` does not support: ADR-155
+rejects every enabled compile before Dynamo starts. Dynamo cannot trace a
+`RemoteTensor` as it is: the class has its own `__torch_dispatch__` and is
+not a traceable wrapper subclass, so Dynamo treats it as a Python object and
+inlines reFLOP's whole dispatch path, which fails. Once Dynamo wraps a
+`RemoteTensor` as a plain tensor (a fake tensor on `reflop:0`), it records
+the user's torch calls as for any device. `backend="eager"` and
+`"aot_eager"` then gave the same loss and gradients as eager code on an RTX
+5070 Owner. Inductor cannot lower the reflop device ("no scheduling
+registered for device reflop"), and running Guest-generated code on the
+Owner would break I1.
+
+**Decision.** The user's call (2026-12-16), option A. The first enabled
+`torch.compile` under the shim installs a small Dynamo integration
+(`reflop/_shim_compile.py`); a program that never compiles keeps the plain
+shim:
+
+- Dynamo wraps a `RemoteTensor` as a plain tensor (`VariableBuilder._wrap`,
+  `infer_subclass_type`), and AOTAutograd accepts it as a tangent
+  (`__coerce_same_metadata_as_tangent__`).
+- Dynamo skips the `reflop` package (`trace_rules.add`): the dispatch behind
+  each op and the shim run as written, also in the eager parts between graph
+  breaks. Dynamo still inlines every function named `__torch_function__`,
+  so the shim's cuda-to-reflop mode gets a variant that maps devices with
+  constants while compiling, including the `cuda:1` error.
+- Inductor's wrapper hands a graph that holds reFLOP tensors back as
+  Dynamo's own graph module, which runs through reFLOP's dispatch like the
+  uncompiled code. Other backends compile it as asked. Every graph that holds
+  reFLOP tensors checks at each call that its tensors belong to the shim's
+  session: every session is `reflop:0` to Dynamo's guards.
+- A CPU-only graph compiles with the requested backend, and
+  `torch.cuda.is_available()` gives the Guest's own answer on that thread
+  while it compiles. Triton is reported missing on the Guest. Dynamo's
+  current-stream prologue asks the shim's logical stream (ADR-160).
+- Two shim fixes Dynamo needs: `_exchange_device` and
+  `_maybe_exchange_device` are separate functions (Dynamo keeps one handler
+  per function), and the autocast constructor keeps its signature.
+
+The integration checks that the PyTorch internals it hooks exist and raises
+`ReflopError` otherwise. It was tested with PyTorch 2.10 and 2.15 (CPU and
+CUDA builds); the client does not import on PyTorch older than 2.10.
+
+**Alternatives.** Rated by the user (correctness, security, performance,
+recommendation): A, 4/5/4, 5. B, run reFLOP graphs through AOTAutograd
+(as `aot_eager`), 3/5/2, 1: it bypasses reFLOP's `__torch_function__` paths
+(one node for attention, recurrent layers, deterministic algorithms) and
+measured 1.47x. C, keep the error for Inductor and move the default-compile
+entries to the policy-limits issue #327, 5/5/5, 2: `torch.compile(model)`,
+the common form, would keep failing. Running Inductor's code on the Owner
+breaks I1 and was not offered. Replacing compile with eager execution
+without Dynamo was rejected on 2026-12-15 (no graph breaks, guards or
+`fullgraph` errors). Making `RemoteTensor` a traceable wrapper subclass
+would make AOTAutograd trace reFLOP's dispatch on fake inner tensors.
+
+**Consequences.** Measured on an RTX 5070 loopback (three 512-wide linear
+layers with GELU, attention and Adam, batch 8x16, median of 5 shuffled
+rounds, ms per step): uncompiled 4.096, default `torch.compile` 4.083,
+`backend="eager"` 4.092, `"aot_eager"` 5.903. Compiling gives no speedup on
+reFLOP tensors; `reflop.capture` remains the way to make a step faster.
+Inductor's `mode` and `options` do nothing for reFLOP graphs. Compiling a
+frame reads and restores the CUDA RNG state (Dynamo's own bookkeeping), a
+`SessionRuntime` round trip that an Owner older than 0.8.6 refuses.
+Outside `reflop run`, `torch.compile` on reFLOP tensors is still
+unsupported. The hooks are PyTorch internals and may move in a later
+release; the subprocess tests in `tests/client/test_shim.py` run every
+backend, graph breaks, `fullgraph`, recompiles, optimizer steps, autocast
+and the session check. The Owner receives the same opset graphs as for
+uncompiled code. ADR-155's rejection of enabled compilation no longer
+applies.

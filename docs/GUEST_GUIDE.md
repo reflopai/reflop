@@ -651,10 +651,11 @@ and index them inside the step. A dataset batch costs 8 bytes per sample on
 the wire; in the 0.6.0 benchmark run it took a CNN step from 142 ms to
 2.3 ms.
 
-`torch.compile` cannot trace reFLOP tensors. Use `reflop.capture` to record
-and replay a step. Under `reflop run`, the shim rejects enabled compilation
-before Dynamo starts, including for CPU-only code in the same process.
-`torch.compile(..., disable=True)` runs eagerly.
+`torch.compile` does not make a step faster. Under `reflop run` it works, but
+the compiled function runs as the same code runs without it (see
+[Unmodified CUDA scripts](#unmodified-cuda-scripts)). In a script that
+imports reflop itself, outside `reflop run`, Dynamo cannot trace reFLOP
+tensors. Use `reflop.capture` to record and replay a step.
 
 ### reflop.gcapture: reads and changing shapes
 
@@ -1046,11 +1047,28 @@ false and `mark_kernels()` records nothing. Raw CUDA graph handles and
 `register_generator_state()` raise `ReflopError`. Random ops on the default
 generator need no registration.
 
+`torch.compile` works with any backend, as a decorator, through
+`torch.compiler.compile()` and through `nn.Module.compile()`. Dynamo traces
+your function as it does on a GPU: guards, recompiles for new shapes,
+`dynamic=True`, graph breaks and the error from `fullgraph=True` behave as
+natively. A graph that holds tensors of the CUDA device then runs through
+reFLOP one operation at a time, as the same code runs without
+`torch.compile`, so its results are those of eager PyTorch. reFLOP sends no
+compiled code to the Owner: Inductor, the default backend, cannot generate
+code for the reflop device, and the Owner never runs code a Guest generated.
+So such a graph takes as long per call as the uncompiled code, Inductor's
+`mode` and `options` change nothing for it, and the first call spends extra
+time tracing on the Guest. A function that uses only CPU tensors compiles with
+the backend you chose, as on a machine without CUDA. Triton kernels are not
+available. Dynamo reads the CUDA RNG state each time it compiles a function,
+so `torch.compile` needs an Owner running reFLOP 0.8.6 or newer. A tensor
+from another reFLOP session (`reflop.device(1)`) passed to a compiled
+function raises `ReflopError`.
+
 Unsupported calls such as CUDA allocator statistics and NCCL setup raise
 `ReflopError`. Use `torch.cuda.synchronize()` to wait for queued
 reFLOP work. For repeated steps, use
-`reflop.capture()` or `reflop.gcapture()`. Run CPU-only compilation outside
-`reflop run`.
+`reflop.capture()` or `reflop.gcapture()`.
 See the [PyTorch compatibility limits](TORCH_COMPATIBILITY.md) for details.
 
 The exit status is the command's own. If a signal kills the command, reFLOP
@@ -1577,7 +1595,7 @@ bfloat16, AdamW, Adam, SGD with momentum, autograd, `torch.no_grad()` and
 
 Does not work:
 
-- `torch.compile` on reFLOP tensors (use `reflop.capture`)
+- `torch.compile` on reFLOP tensors outside `reflop run` (use `reflop.capture`)
 - custom CUDA, Triton or C++ extension kernels, and `torch.library` custom ops
 - operations whose output shape depends on data, beyond `nonzero`, boolean
   masks and `torch.unique` (`torch.unique` on fewer than 16384 elements or

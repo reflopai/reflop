@@ -76,7 +76,7 @@ def main():
             "get_device_properties": lambda: str(torch.cuda.get_device_properties(0))[:60],
             "checkpoint_placement": lambda: _load_cuda_checkpoint(torch),
             "dataloader_pinning": lambda: next(iter(torch.utils.data.DataLoader([torch.ones(1)], pin_memory=True))),
-            "compile": lambda: torch.compile(torch.nn.Linear(2, 2)),
+            "compile": lambda: _compile(torch),
             "rng_state": lambda: torch.cuda.get_rng_state(),
             "stream": lambda: str(torch.cuda.Stream()),
             "event_timing": lambda: _event_timing(torch),
@@ -108,6 +108,12 @@ def _load_cuda_checkpoint(torch):
     torch.save(torch.ones(1), checkpoint)
     checkpoint.seek(0)
     return torch.load(checkpoint, map_location="cuda", weights_only=True)
+
+
+def _compile(torch):
+    m = torch.nn.Linear(2, 2).cuda()
+    x = torch.ones(1, 2, device="cuda")
+    return bool(torch.allclose(torch.compile(m)(x).cpu(), m(x).cpu()))
 
 
 def _default_device(torch):

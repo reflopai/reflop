@@ -354,6 +354,8 @@ def _install_amp() -> None:
     enabled, get_dtype = torch.is_autocast_enabled, torch.get_autocast_dtype
     set_enabled, set_dtype = torch.set_autocast_enabled, torch.set_autocast_dtype
 
+    # wraps: Dynamo binds autocast's arguments by its signature (ADR-164).
+    @wraps(init)
     def __init__(self, device_type, *args, **kwargs):
         init(self, _amp_device(device_type), *args, **kwargs)
 
@@ -453,6 +455,7 @@ def install() -> None:
     from torch.cuda import gds
     from torch.cuda import random as cuda_random
 
+    from ._shim_compile import install as install_compile
     from ._shim_graphs import install as install_graphs
     from ._shim_legacy import install as install_legacy
     from ._shim_load import install as install_load
@@ -500,5 +503,6 @@ def install() -> None:
     install_streams(_ordinal, _target_session, _open_session, _synchronize, _runtime.in_bad_fork,
                     _runtime._FORK_ERROR)
     install_graphs(_target_session, _open_session, _runtime.in_bad_fork, _runtime._FORK_ERROR)
+    install_compile(_target_session, _CudaToReflop, _logical_device)
     _install_thread_mode()
     _installed = True

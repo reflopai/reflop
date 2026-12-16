@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `reflop run` supports `torch.compile` (GH#316, ADR-164), with any
+  backend, as a decorator, through `torch.compiler.compile()` and through
+  `nn.Module.compile()`. Dynamo traces the function as on a GPU (guards,
+  recompiles, graph breaks, `fullgraph=True`), and a graph that holds tensors
+  of the CUDA device runs through reFLOP as the uncompiled code would, so it
+  gives the results of eager PyTorch and no speedup. Inductor, the default
+  backend, generates code only for functions that use CPU tensors alone; the
+  Owner never receives compiled code. Before, enabled `torch.compile` raised
+  `ReflopError` under `reflop run`. Needs an Owner running reFLOP 0.8.6 or
+  newer.
+
 - A training loop that never reads a value back (no `.item()` or `.cpu()`)
   is about 3–5x faster (#329, ADR-163). Its work used to be sent every
   20,000 operations, cutting the steps at a different point each time, so

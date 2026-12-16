@@ -69,24 +69,6 @@ def _accelerator_guard(original, reject):
     return call
 
 
-def _install_compile():
-    original = torch.compile
-    reject = _unavailable(
-        "torch.compile", "Dynamo probes native CUDA in the Guest process.",
-        "Run the model eagerly or use reflop.capture() for repeated steps.",
-    )
-
-    @wraps(original)
-    def compile(model=None, *, disable=False, **kwargs):
-        if not disable:
-            reject()
-        return original(model, disable=disable, **kwargs)
-
-    torch.compile = compile
-    if getattr(torch.compiler, "compile", None) is original:
-        torch.compiler.compile = compile
-
-
 def _install_memory(cuda, accelerator):
     feature = "The CUDA allocator state belongs to the Owner."
     # Resets, the cache and the allocator backend work (_shim_session,
@@ -331,7 +313,6 @@ def _install_mixed_calls():
 def install():
     cuda = torch.cuda
     accelerator = torch.accelerator
-    _install_compile()
     _install_memory(cuda, accelerator)
     _install_streams(cuda)
     _install_cuda_runtime_calls(cuda, accelerator)
