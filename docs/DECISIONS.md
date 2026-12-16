@@ -8287,3 +8287,33 @@ backend, graph breaks, `fullgraph`, recompiles, optimizer steps, autocast
 and the session check. The Owner receives the same opset graphs as for
 uncompiled code. ADR-155's rejection of enabled compilation no longer
 applies.
+
+## ADR-166: on a PyTorch newer than the pinned runtime, the worker keeps the pinned kernels' refusals (GH#343)
+
+**Context.** V4's prechecks refuse what the kernels of the worker's pinned
+runtime (`PINNED_TORCH`, PyTorch 2.15) refuse. CI installs the newest
+PyTorch for the worker and security-corpus tests on purpose, to see kernel
+changes before a runtime bump, and an in-process session runs the worker
+on the Guest's PyTorch. PyTorch 2.16 accepts two calls the 2.15 kernels
+refuse: `arange` with a complex dtype, and `huber_loss_backward` with
+mixed float32 and float64 arguments. The meta-parity test reported them as
+false rejections. Owner workers run 2.15 and are not affected.
+
+**Decision.** The user's call (2026-12-17), option A. The worker keeps
+refusing them on every PyTorch. `test_meta_parity.py` lists such refusals
+in `NEWER`, by op and message, and accepts them only when the running
+PyTorch's minor version is newer than `PINNED_TORCH`'s; there it checks
+them like `DELIBERATE`, so an entry that no longer matches a refusal
+fails. A runtime bump moves each entry into the prechecks or removes it.
+
+**Alternatives.** Rated by the user (correctness, security, performance,
+recommendation): A, 4/5/5, 5. B, accept the calls when the running
+PyTorch is 2.16 or newer, 5/3/5, 2: V4 would trust kernels of a version
+the worker is not validated on (no CUDA parity run, mixed-dtype output
+metas unchecked). C, pin the worker and corpus CI jobs to the pinned
+runtime and test the client on the newest in a new job, 4/5/5, 2: it
+drops the early warning ci.yml keeps on purpose.
+
+**Consequences.** On PyTorch 2.16 an in-process session refuses those two
+calls where native PyTorch runs them, as an Owner does. CI passes on 2.16,
+and the next runtime bump finds the list to resolve.

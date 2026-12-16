@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `reflop run` works with PyTorch 2.16 (GH#343). PyTorch 2.16 removed
+  `torch.jit.load`, which the shim wrapped when it started, so on 2.16
+  `reflop run` printed `shim not installed: module 'torch.jit' has no
+  attribute 'load'` and CUDA calls failed in native PyTorch. The shim now
+  wraps `torch.jit.load` only where it exists. An in-process session
+  (`reflop.device(local=...)`) on PyTorch 2.16 still refuses `torch.arange`
+  with a complex dtype and `huber_loss`'s backward with mixed float32 and
+  float64 arguments, as Owners, which run PyTorch 2.15, do (ADR-166).
+
 - The client now requires PyTorch 2.10 or newer, the oldest version it
   works with (GH#337). It declared 2.6, so pip and uv would install it next
   to PyTorch 2.6–2.9, and then `import reflop` failed with an `ImportError`

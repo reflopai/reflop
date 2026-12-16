@@ -203,6 +203,11 @@ paths.
 - [ ] **Release scripts and `install.sh`**: signatures checked before use,
       no secret in CI, the offline key never leaves the maintainer's machine,
       no network fetch without a checked hash.
+- [ ] **PyTorch versions.** A bump of the worker's pinned runtime
+      (`PINNED_TORCH`) moves every `NEWER` entry in `test_meta_parity.py`
+      into the prechecks or removes it (ADR-166). A client hook into a
+      PyTorch name that a newer release may drop (`torch.jit.load`) checks
+      that the name exists.
 - [ ] **Licenses.** reFLOP is Apache-2.0. Vendored or adapted code keeps its
       notice and is never GPL or AGPL.
 

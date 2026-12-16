@@ -20,7 +20,7 @@ import torch
 from helpers import make_session
 from parity import FLOAT8, SPEC, STRICT, all_cases, check, kind_of
 from reflop_worker import prechecks
-from reflop_worker.ops_generated import FLAG_FP8
+from reflop_worker.ops_generated import FLAG_FP8, PINNED_TORCH
 from test_corpus import ok_after
 
 # Closed enums: PyTorch reads any other reduction as "mean" or "sum".
@@ -102,6 +102,28 @@ DELIBERATE = {
 # Ops whose CUDA kernels take float8 only for some arguments (abs: e5m2;
 # pow: exponents 0 and 1; native_dropout: train=False), so they are not FP8
 # ops (ADR-050). A float8 cast of a seed is checked on CUDA only.
+# op -> substrings of refusals the kernels of a PyTorch newer than the
+# worker's pinned runtime (ops_generated.PINNED_TORCH) no longer make. V4
+# follows the pinned kernels, which Owner workers run; on a newer PyTorch
+# (CI installs the newest, an in-process session runs the Guest's) the
+# worker keeps refusing them (GH#343). Checked like DELIBERATE there, so an
+# entry that no longer matches fails.
+NEWER = {
+    # PyTorch 2.16: arange takes complex dtypes.
+    "aten.arange.default": ("dtype torch.complex",),
+    "aten.arange.start": ("dtype torch.complex",),
+    "aten.arange.start_step": ("dtype torch.complex",),
+    # PyTorch 2.16: huber_loss_backward takes mixed float dtypes.
+    "aten.huber_loss_backward.default": ("expected one dtype",),
+}
+
+
+def _minor(v: str) -> tuple:
+    return tuple(int(x) for x in v.split("+")[0].split(".")[:2])
+
+
+IS_NEWER = _minor(torch.__version__) > _minor(PINNED_TORCH)
+
 FP8 = ("does not take float8",)
 FP8_DELIBERATE = {"aten.abs.default", "aten.pow.Tensor_Scalar", "aten.native_dropout.default"}
 # float_power computes in float64, so its CUDA kernels take any float8
@@ -189,7 +211,8 @@ def sess(device):
 
 @pytest.mark.parametrize("op", sorted(BY_OP))
 def test_worker_decides_like_pytorch(sess, device, op):
-    deliberate = DELIBERATE.get(op, ()) + (FP8 if op in FP8_DELIBERATE else ())
+    newer = NEWER.get(op, ()) if IS_NEWER else ()
+    deliberate = DELIBERATE.get(op, ()) + newer + (FP8 if op in FP8_DELIBERATE else ())
     found, new = [], []
     for c in BY_OP[op]:
         marks = []
@@ -205,8 +228,8 @@ def test_worker_decides_like_pytorch(sess, device, op):
     assert not new, f"{len(new)} disagreements:\n" + "\n".join(new[:10])
     if device == "cpu":
         # False rejections are checked on the CPU only (parity.check).
-        stale = [m for m in DELIBERATE.get(op, ()) if not any(m in why for why in found)]
-        assert not stale, f"no longer refused, remove from DELIBERATE: {stale}"
+        stale = [m for m in DELIBERATE.get(op, ()) + newer if not any(m in why for why in found)]
+        assert not stale, f"no longer refused, remove from DELIBERATE or NEWER: {stale}"
     elif op in FP8_DELIBERATE and "fp8" in sess.caps:
         # Without the fp8 capability (T4, A100) V2 refuses every float8
         # tensor before the op is looked at (GH#239).
