@@ -6,3 +6,7 @@ reviews:
     drafts: true
     labels:
       - "coderabbit: ci approved"
+  # .skills/ holds skills for LLM agents (.skills/reflop-review is the code
+  # reviewer used when CodeRabbit is unavailable); CodeRabbit never reads it.
+  path_filters:
+    - "!.skills/**"

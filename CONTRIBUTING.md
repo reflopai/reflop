@@ -132,3 +132,4 @@ CI. Changes to security-sensitive paths require code owner approval. See
 | `benchmark/` | the live suite (end-to-end tests and benchmarks against a real reflopd) and its reports |
 | `tests/` | conformance, security corpus, isolation, e2e, perf |
 | `spikes/` | M0 spikes |
+| `.skills/` | skills for LLM coding agents; `reflop-review/` reviews a branch for reFLOP's invariants, correctness, performance, tests and docs when CodeRabbit is unavailable (CodeRabbit itself skips this directory) |

@@ -8,5 +8,8 @@ and install.sh are adapted from recom (https://github.com/chaseungjoon/recom),
 written by the same sole author and relicensed under Apache-2.0 for this
 project (see docs/DECISIONS.md, ADR-007).
 
+The code-review skill in .skills/reflop-review is adapted from PyTorch's
+pr-review skill (https://github.com/pytorch/pytorch, BSD-3-Clause); 
+
 NVIDIA and CUDA are trademarks of NVIDIA Corporation. PyTorch is a trademark of
 The Linux Foundation. They are used here only to describe compatibility.
