@@ -414,6 +414,10 @@ make clib               # libreflop and the C/C++ examples
 See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) and the
 [Code of Conduct](CODE_OF_CONDUCT.md).
 
+## AI Assistance Disclosure
+
+Portions of this codebase and documentation were generated or refactored with the assistance of `Claude Code`, `Codex` and `Github Copilot`. All AI-generated code has been reviewed, tested, and verified by the maintainers.
+
 ## License
 
 [Apache-2.0](LICENSE)
