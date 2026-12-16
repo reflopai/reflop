@@ -4,6 +4,7 @@
   "security_label": "security review",
   "coderabbit_label": "coderabbit: ci approved",
   "ai_label": "ai-assisted",
+  "ai_exempt_authors": ["chaseungjoon"],
   "new_labels": {
     "area: client": ["1d76db", "Python Guest library and CLI"],
     "area: reflopd": ["1d76db", "Owner daemon and CLI"],

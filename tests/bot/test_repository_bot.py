@@ -680,6 +680,16 @@ class AiUsageTests(unittest.TestCase):
         process(api, "pull_request_target", event("opened", pr=pr, sender=MAINTAINER), CONFIG, OWNED)
         self.assertNotIn("ai-usage", [c.args[2] for c in api.reconcile_comment.call_args_list])
 
+    def test_exempt_authors_are_neither_asked_nor_labeled(self):
+        owner = {"login": "ChaseungJoon", "type": "User"}
+        for body, role in ((USED_AI, "admin"), ("", "admin"), ("", "read")):
+            with self.subTest(body=body[:10], role=role):
+                pr = pull(body=body, user=owner)
+                api = self.api(pr, role=role)
+                process(api, "pull_request_target", event("opened", pr=pr, sender=owner), CONFIG, OWNED)
+                self.assertEqual(ai_label_writes(api), [])
+                self.assertNotIn("ai-usage", [c.args[2] for c in api.reconcile_comment.call_args_list])
+
     def test_issues_are_not_asked(self):
         issue = entry(body="")
         api = self.api(issue)

@@ -94,7 +94,11 @@ def process(api, event_name, event, config, owned):
 
 def disclose(api, pull, comments, config, external):
     """Label a PR whose description says AI tools were used; ask an external
-    author who has not answered the AI Usage section to answer it."""
+    author who has not answered the AI Usage section to answer it. Authors
+    listed in ai_exempt_authors are skipped entirely."""
+    author = (pull.get("user") or {}).get("login", "")
+    if author.lower() in {login.lower() for login in config["ai_exempt_authors"]}:
+        return
     answer = disclosure.answer(pull.get("body"))
     label = config["ai_label"]
     labels = {item["name"] for item in pull["labels"]}
