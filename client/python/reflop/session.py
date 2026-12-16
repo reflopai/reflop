@@ -891,6 +891,11 @@ class Session:
                 return got
             rec.dead = True
         with self.lock:
+            cap = self.graph_capture
+            if cap is not None and not cap.inner:
+                # A flush that began before a CUDA graph capture took the lock
+                # must not run the captured work now (ADR-162).
+                return cap._flush(returns, plan, defer)
             self.raise_async()
             outputs: list[Value] = []
             specs: list[cpb.OutputSpec] = []

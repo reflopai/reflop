@@ -473,11 +473,13 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
         def _abort(self) -> None:
             """Drop a capture that failed or raised."""
             cap = self._cap
-            if cap is not None:
-                self._cap = self._retained.cap = None
-                cap.end(record=False)
-            self._clear()
-            self._state = "empty"
+            try:
+                if cap is not None:
+                    self._cap = self._retained.cap = None
+                    cap.end(record=False)
+            finally:
+                self._clear()
+                self._state = "empty"
 
         def capture_end_pre(self) -> None:
             cap = self._cap
@@ -711,7 +713,10 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
         def __exit__(self, *args) -> None:
             try:
                 if args[0] is not None and getattr(self.cuda_graph, "_state", None) == "capturing":
-                    self.cuda_graph._abort()  # the error inside the capture is the one to report
+                    try:
+                        self.cuda_graph._abort()
+                    except Exception:  # noqa: BLE001 - the error inside the capture is the one to report
+                        pass
                 else:
                     self.cuda_graph.capture_end()
             finally:
@@ -771,7 +776,10 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
 
             def __exit__(self, *args) -> None:
                 if args[0] is not None and self._state == "capturing":
-                    self._abort()
+                    try:
+                        self._abort()
+                    except Exception:  # noqa: BLE001 - the error inside the capture is the one to report
+                        pass
                 else:
                     self.capture_end()
 

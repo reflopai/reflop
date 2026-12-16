@@ -8167,5 +8167,6 @@ order); tensors the capture made read as zeros before the first replay
 keeps the tensors it reads alive (natively, a later read may see reused or
 freed memory); a graph holds at most `max_nodes` operations. A replay costs
 what a `reflop.capture` replay costs: one `Execute`. Outside a capture,
-ordinary work pays only two checks on rare paths (a record-only test per
-flush and a capture test when a lazily zero tensor is first read).
+ordinary work pays three attribute checks: two per flush (a capture that
+began while the flush waited for the lock, and the record-only plan) and one
+when a lazily zero tensor is first read. Per operation it pays nothing.

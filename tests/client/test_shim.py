@@ -1511,6 +1511,33 @@ with warnings.catch_warnings():
     raises(g10.capture_end_pre, UserWarning, "empty")
 g10.instantiate(); g10.replay()
 
+# A flush that began before the capture (here, the session's own method,
+# which an earlier frame still runs) does not run the captured work.
+from reflop import session as rsession
+sess = rsession.by_index(0)
+g11 = torch.cuda.CUDAGraph()
+g11.capture_begin()
+p.add_(5)
+raises(lambda: rsession.Session.flush(sess), reflop.ReflopError, "cannot wait")
+g11._abort()
+assert p.cpu().tolist() == [1, 1]
+
+# A cleanup failure while a capture unwinds keeps the error raised inside it
+# and leaves the graph reusable.
+g12 = torch.cuda.CUDAGraph()
+send = rsession.Session._send_frees
+def broken(self, keep=None):
+    raise ConnectionError("cleanup")
+try:
+    with torch.cuda.graph(g12):
+        rsession.Session._send_frees = broken
+        raise KeyError("inside")
+except KeyError:
+    pass
+finally:
+    rsession.Session._send_frees = send
+assert g12._state == "empty" and not torch.cuda.is_current_stream_capturing()
+
 # A graph dropped while it captures ends its capture.
 def abandon():
     torch.cuda.CUDAGraph().capture_begin()
