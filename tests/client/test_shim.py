@@ -1526,7 +1526,9 @@ assert p.cpu().tolist() == [1, 1]
 # and leaves the graph reusable.
 g12 = torch.cuda.CUDAGraph()
 send = rsession.Session._send_frees
+calls = []
 def broken(self, keep=None):
+    calls.append(keep)
     raise ConnectionError("cleanup")
 try:
     with torch.cuda.graph(g12):
@@ -1536,7 +1538,11 @@ except KeyError:
     pass
 finally:
     rsession.Session._send_frees = send
-assert g12._state == "empty" and not torch.cuda.is_current_stream_capturing()
+assert calls and g12._state == "empty" and not torch.cuda.is_current_stream_capturing()
+with torch.cuda.graph(g12):
+    r12 = p + 7
+g12.replay()
+assert r12.cpu().tolist() == [8, 8]
 
 # A lazily zero tensor made before the capture and read inside it stays a
 # readable zero tensor afterwards.
@@ -1558,8 +1564,8 @@ idx.fill_(10)
 g14.replay()
 try:
     picked.cpu()
-except Exception:
-    pass
+except reflop.ReflopError as e:
+    assert "index" in str(e).lower(), str(e)
 else:
     raise AssertionError("an out-of-bounds index was accepted")
 idx.fill_(2)
@@ -1572,10 +1578,10 @@ g15 = torch.cuda.CUDAGraph()
 with torch.cuda.graph(g15):
     w15 = p * 4
     ev.record()
-assert ev._mark.queued
+assert ev._mark.queued  # not tied to the requests sent before the capture
 g15.replay()
-ev.synchronize()
-assert w15.cpu().tolist() == [4, 4]
+ev.synchronize()  # waits for the work queued since, which now includes the replay
+assert ev.query() and w15.cpu().tolist() == [4, 4]
 
 # A global-mode capture ends on the thread that began it.
 g16 = torch.cuda.CUDAGraph()
@@ -1649,7 +1655,8 @@ ref = make()
 opt = torch.optim.Adam(ref.parameters(), lr=0.1)
 for xb, yb in data:
     opt.zero_grad(set_to_none=True)
-    nn.functional.mse_loss(ref(xb), yb).backward()
+    ref_loss = nn.functional.mse_loss(ref(xb), yb)  # before this step's update, as the static loss
+    ref_loss.backward()
     opt.step()
 
 model = make().cuda()
@@ -1671,10 +1678,8 @@ for xb, yb in data[3:]:
     g.replay()
 for a, b in zip(model.parameters(), ref.parameters()):
     assert torch.allclose(a.cpu(), b, atol=1e-5), (a.cpu() - b).abs().max()
-with torch.no_grad():
-    expect = nn.functional.mse_loss(ref(data[-1][0]), data[-1][1])
 # The static loss is the last replay's, computed before that replay's update.
-assert loss.cpu().shape == expect.shape
+assert torch.allclose(loss.cpu(), ref_loss.detach(), atol=1e-5), (loss.cpu(), ref_loss)
 
 # make_graphed_callables: forward and backward graphs, the inputs copied in.
 torch.manual_seed(2)
@@ -1709,10 +1714,11 @@ def test_run_cuda_graph_hooks_pools_debug_and_annotations(tmp_path):
     _run_script(tmp_path, """
 import gc, gzip, json
 import torch
-from torch.cuda import graph_annotations as ga
 
 events = []
-handles = [
+# Global hooks and annotations are absent from older PyTorch (the client supports 2.6 and newer).
+GLOBAL = hasattr(torch.cuda.graphs, "register_graph_capture_start_hook")
+handles = [] if not GLOBAL else [
     torch.cuda.graphs.register_graph_capture_start_hook(lambda g: events.append("global capture start")),
     torch.cuda.graphs.register_graph_capture_end_hook(lambda g: events.append("global capture end")),
     torch.cuda.graphs.register_graph_instantiate_hook(lambda g: events.append("global instantiate")),
@@ -1748,9 +1754,12 @@ assert data["edges"] == [{"from": 0, "to": 1, "from_port": 0, "to_port": 0, "typ
 assert data["nodes"][1]["dependencies"] == [0] and data["nodes"][0]["dependents"] == [1]
 assert data["nodes"][0]["grid_dim"] is None and data["exec_graph_id"] == data["nodes"][0]["graph_id"]
 g.reset()
-assert events == ["global capture start", "capture start", "global capture end", "capture end",
-                  "global instantiate", "instantiate", "global replay start", "replay start",
-                  "global replay end", "replay end", ("global destroy", set()), "destroy"], events
+expect = ["global capture start", "capture start", "global capture end", "capture end",
+          "global instantiate", "instantiate", "global replay start", "replay start",
+          "global replay end", "replay end", ("global destroy", set()), "destroy"]
+if not GLOBAL:
+    expect = [e for e in expect if not (isinstance(e, tuple) or e.startswith("global"))]
+assert events == expect, events
 for h in handles:
     h.remove()
 
@@ -1772,23 +1781,25 @@ g2.replay()
 assert "aten.add.Tensor" in (g2.debug_dump("y.dot") or open("y.dot").read())
 
 # Annotations: unavailable, as natively without cuda-bindings.
-assert ga.is_available() is False
-g3 = torch.cuda.CUDAGraph()
-with torch.cuda.graph(g3, enable_annotations=True):
-    with ga.mark_kernels("phase"):
-        d = a * 5
-g3.replay()
-assert d.cpu().tolist() == [5, 5, 5, 5]
-assert dict(ga.get_kernel_annotations()) == {} and dict(ga.get_kernel_py_stacks()) == {}
-ga.clear_kernel_annotations()
-ga.dump_kernel_py_stacks("stacks.json.gz")
-assert json.load(gzip.open("stacks.json.gz", "rt")) == {}
-try:
-    torch.cuda.graph(torch.cuda.CUDAGraph(), enable_annotations=True,
-                     annotation_config={"key_by": "source"}).__enter__()
-except RuntimeError as e:
-    assert "sourceGraphNodeId" in str(e)
-else:
-    raise AssertionError("key_by='source' was accepted without CUPTI")
+if hasattr(torch.cuda, "graph_annotations"):
+    from torch.cuda import graph_annotations as ga
+    assert ga.is_available() is False
+    g3 = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(g3, enable_annotations=True):
+        with ga.mark_kernels("phase"):
+            d = a * 5
+    g3.replay()
+    assert d.cpu().tolist() == [5, 5, 5, 5]
+    assert dict(ga.get_kernel_annotations()) == {} and dict(ga.get_kernel_py_stacks()) == {}
+    ga.clear_kernel_annotations()
+    ga.dump_kernel_py_stacks("stacks.json.gz")
+    assert json.load(gzip.open("stacks.json.gz", "rt")) == {}
+    try:
+        torch.cuda.graph(torch.cuda.CUDAGraph(), enable_annotations=True,
+                         annotation_config={"key_by": "source"}).__enter__()
+    except RuntimeError as e:
+        assert "sourceGraphNodeId" in str(e)
+    else:
+        raise AssertionError("key_by='source' was accepted without CUPTI")
 assert not torch.cuda.is_current_stream_capturing()
 """)

@@ -33,6 +33,7 @@ records nothing.
 
 from __future__ import annotations
 
+import functools
 import gc
 import itertools
 import threading
@@ -99,6 +100,19 @@ def _recording_set(st, value) -> None:
     if cap is not None and st.seq < cap.seq0 and id(st) not in cap.before:
         cap.before[id(st)] = (st, st.value)
     _set(st, value)
+
+
+_NESTED = ("torch.cuda.CUDAGraph.replay: a graph cannot be replayed inside a CUDA graph capture under reflop run: "
+           "it would run now, not at the capturing graph's replay().")
+
+
+def _poison_unstored(st, h, fut) -> None:
+    """A replay whose execute failed never stored the output it first gave
+    handle h: reading it raises that error, rather than sending h on to the
+    Owner, until the next replay stores it again."""
+    e = fut.exception()
+    if e is not None and st.handle == h:
+        st.poison = e
 
 
 def _too_long(limit: int) -> str:
@@ -562,6 +576,9 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
         def replay(self) -> None:
             if self._state != "captured":
                 raise RuntimeError("Called CUDAGraph::replay without a preceding successful capture.")
+            cap = getattr(self._sess, "graph_capture", None)
+            if cap is not None:
+                raise cap._refuse(_NESTED)  # before instantiate() and the hooks see a replay
             if not self._exec:
                 self.instantiate()
             _run_global("_global_replay_start_hooks", self)
@@ -580,9 +597,7 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
             with sess.lock:
                 cap = sess.graph_capture
                 if cap is not None:
-                    raise cap._refuse("torch.cuda.CUDAGraph.replay: a graph cannot be replayed inside a CUDA graph "
-                                      "capture under reflop run: it would run now, not at the capturing graph's "
-                                      "replay().")
+                    raise cap._refuse(_NESTED)
                 if len(sess.trace) or len(sess.dirty):
                     sess.flush()  # work submitted before the replay runs before it
                 sess.raise_async()
@@ -592,6 +607,7 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
                     # A replay that failed never stored its new outputs: store them again.
                     if fut.done() and fut.exception() is not None and st.handle == h:
                         st.handle = None
+                        st.poison = None
                         _reset(st, None)
                 self._stores = [e for e in self._stores if not e[2].done()]
                 for st in self._owners:
@@ -617,6 +633,7 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
                 for st, h in stored:
                     st.handle = h
                     self._stores.append((st, h, fut))
+                    fut.add_done_callback(functools.partial(_poison_unstored, st, h))
                 for st in self._owners:
                     st.value = Value(HANDLE, st.meta, handle=st.handle)
                     st.poison = None

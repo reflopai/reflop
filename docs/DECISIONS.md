@@ -8166,7 +8166,11 @@ graph; work on every stream goes into the graph (ADR-160 runs all streams in
 order); tensors the capture made read as zeros before the first replay
 (natively, undefined); pools never make graphs share memory, and a graph
 keeps the tensors it reads alive (natively, a later read may see reused or
-freed memory); a graph holds at most `max_nodes` operations. A replay costs
+freed memory); the built graph holds at most `max_nodes` operations, and
+the trace recorded during a capture, dead operations included, at most
+the larger of that and the client's flush size (20,000), so a capture
+with many discarded results may need splitting even when its graph would
+fit. A replay costs
 what a `reflop.capture` replay costs: one `Execute`. Outside a capture,
 ordinary work pays three attribute checks: two per flush (a capture that
 began while the flush waited for the lock, and the record-only plan) and one
