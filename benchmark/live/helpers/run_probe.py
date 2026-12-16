@@ -158,10 +158,13 @@ def _cuda_graph(torch):
 
 def _adam_step(torch):
     m = torch.nn.Linear(4, 2).cuda()
+    with torch.no_grad():
+        m.weight.fill_(1.0)
     opt = torch.optim.Adam(m.parameters(), lr=0.1)
     m(torch.ones(3, 4, device="cuda")).sum().backward()
     opt.step()
-    return bool(torch.isfinite(m.weight).all().item())
+    # Adam's first step moves each weight by lr against its gradient's sign.
+    return torch.allclose(m.weight.cpu(), torch.full((2, 4), 0.9), atol=1e-5)
 
 
 def _comm_broadcast(torch):

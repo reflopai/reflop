@@ -282,12 +282,22 @@ class _Retained:
         self.last = None  # the last replay's request
         self.sess = None  # weakref to the session of the kept handles
         self.owned: list = []
+        self.cap = None  # the capture underway, ended if the graph is dropped during it
         self.fired = False
 
     def fire(self) -> None:
         if self.fired:
             return
         self.fired = True
+        cap, self.cap = self.cap, None
+        if cap is not None and _active is cap:
+            try:
+                cap.end(record=False)
+            except Exception:  # noqa: BLE001 - a finalizer must not raise
+                pass
+        # Every request runs in order on the worker's one stream, so the
+        # memory a callback releases is freed after the replay, whatever the
+        # GPU's progress (ADR-162): waiting for the answer is enough.
         if self.sync and self.last is not None:
             try:
                 _syncs.wait(self.last)
@@ -450,6 +460,7 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
             with _lock:
                 _active = cap
             self._cap, self._sess, self._state, self._stream = cap, sess, "capturing", cap.stream_id
+            self._retained.cap = cap
             self._pool = pid if pid is not None else self._own_pool
             try:
                 _run_global("_global_capture_start_hooks", self)
@@ -463,7 +474,7 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
             """Drop a capture that failed or raised."""
             cap = self._cap
             if cap is not None:
-                self._cap = None
+                self._cap = self._retained.cap = None
                 cap.end(record=False)
             self._clear()
             self._state = "empty"
@@ -474,22 +485,22 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
                 raise RuntimeError("capture_end called without a capture underway (call capture_begin first)")
             if _current_id() != cap.stream_id:
                 raise RuntimeError("Capture must end on the same stream it began on.")
-            self._cap = None
+            self._cap = self._retained.cap = None
             try:
                 built, sources, owners, owned, nodes = cap.end(record=True)
             except BaseException:
                 self._clear()
                 self._state = "empty"
                 raise
-            if nodes == 0:
-                warnings.warn("The CUDA Graph is empty. This usually means that the graph was attempted to be "
-                              "captured on wrong device or stream.", UserWarning, stacklevel=2)
             if built is not None:
                 self._graph, self._hash = built.graph, built.graph_hash
             self._sources, self._owners = sources, owners
             self._retained.sess = weakref.ref(self._sess)
             self._retained.owned.extend(owned)
             self._state, self._template, self._exec = "captured", True, False
+            if nodes == 0:
+                warnings.warn("The CUDA Graph is empty. This usually means that the graph was attempted to be "
+                              "captured on wrong device or stream.", UserWarning, stacklevel=2)
 
         def capture_end_post(self) -> None:
             if self._state != "captured":
@@ -537,9 +548,7 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
                 hook(self)
             try:
                 if self._graph is not None:
-                    fut = self._execute(self._live())
-                    if self._retained.sync:
-                        self._retained.last = fut
+                    self._retained.last = self._execute(self._live())
             finally:
                 _run_global("_global_replay_end_hooks", self)
                 for hook in list(self._replay_end_hooks.values()):
@@ -548,6 +557,11 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
         def _execute(self, sess):
             sess.confirm_guards()  # not under the lock (see capture_begin)
             with sess.lock:
+                cap = sess.graph_capture
+                if cap is not None:
+                    raise cap._refuse("torch.cuda.CUDAGraph.replay: a graph cannot be replayed inside a CUDA graph "
+                                      "capture under reflop run: it would run now, not at the capturing graph's "
+                                      "replay().")
                 if len(sess.trace) or len(sess.dirty):
                     sess.flush()  # work submitted before the replay runs before it
                 sess.raise_async()

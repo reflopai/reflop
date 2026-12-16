@@ -1356,7 +1356,7 @@ def test_run_cuda_graph_capture_and_replay(tmp_path):
     the tensors the graph reads as they are then and writes every tensor the
     capture wrote."""
     _run_script(tmp_path, """
-import threading, warnings
+import gc, threading, warnings
 import torch
 import reflop
 
@@ -1492,6 +1492,31 @@ with warnings.catch_warnings(record=True) as caught:
         pass
     g8.replay()
 assert any("The CUDA Graph is empty" in str(c.message) for c in caught)
+
+# A graph replayed inside another capture would run at once: refused.
+try:
+    with torch.cuda.graph(torch.cuda.CUDAGraph()):
+        g6.replay()
+except reflop.ReflopError as e:
+    assert "inside a CUDA graph capture" in str(e)
+else:
+    raise AssertionError("a graph replay ran inside a capture")
+assert q2.cpu().tolist() == [3, 3]
+
+# An empty-capture warning turned into an error leaves a finished graph.
+g10 = torch.cuda.CUDAGraph()
+with warnings.catch_warnings():
+    warnings.simplefilter("error", UserWarning)
+    g10.capture_begin()
+    raises(g10.capture_end_pre, UserWarning, "empty")
+g10.instantiate(); g10.replay()
+
+# A graph dropped while it captures ends its capture.
+def abandon():
+    torch.cuda.CUDAGraph().capture_begin()
+abandon()
+gc.collect()
+assert not torch.cuda.is_current_stream_capturing() and p.cpu().tolist() == [1, 1]
 
 # keep_graph=True: instantiate() registers it, or the first replay does.
 g9 = torch.cuda.CUDAGraph(keep_graph=True)
