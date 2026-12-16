@@ -4,7 +4,7 @@ import os
 from functools import cache
 from pathlib import Path
 
-from . import commands, duplicates, gate, labeler, review, watchdog
+from . import commands, disclosure, duplicates, gate, labeler, review, watchdog
 from .github import ApiError, GitHub
 
 ITEM_EVENTS = {
@@ -82,11 +82,27 @@ def process(api, event_name, event, config, owned):
             )
             eligible, draft = gate.enforce(api, item, comments, saw_draft)
 
+    if kind == "pull" and eligible:
+        disclose(api, item, comments, config, external)
+
     # Synchronizing changes files but not the duplicate search text.
     # Skip a PR the gate found closed or retargeted since this run read it.
     if eligible and not ignore_duplicates and action in {"opened", "edited", "reopened", "created"}:
         duplicates.reconcile(api, item, comments, config["duplicates"], kind)
     return number if draft else None
+
+
+def disclose(api, pull, comments, config, external):
+    """Label a PR whose description says AI tools were used; ask an external
+    author who has not answered the AI Usage section to answer it."""
+    answer = disclosure.answer(pull.get("body"))
+    label = config["ai_label"]
+    labels = {item["name"] for item in pull["labels"]}
+    wanted = answer == disclosure.USED
+    if wanted != (label in labels):
+        api.update_labels(pull["number"], labels, {label} if wanted else set(), config["new_labels"], managed={label})
+    if external:
+        api.reconcile_comment(pull["number"], comments, "ai-usage", None if answer else disclosure.NOTICE)
 
 
 def main():

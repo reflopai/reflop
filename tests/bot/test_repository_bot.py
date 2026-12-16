@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 import json
+import time
 import unittest
 from copy import deepcopy
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 from urllib.request import HTTPRedirectHandler
 
-from scripts.reflop_bot import commands, duplicates, gate, labeler, review, watchdog
+from scripts.reflop_bot import commands, disclosure, duplicates, gate, labeler, review, watchdog
 from scripts.reflop_bot.__main__ import process
 from scripts.reflop_bot.github import ApiError, GitHub
 
@@ -17,6 +18,9 @@ REPO = CONFIG["repository"]
 CONTRIBUTOR = {"login": "guest", "type": "User"}
 MAINTAINER = {"login": "maintainer", "type": "User"}
 BOT = {"login": "reflop[bot]", "type": "Bot"}
+TEMPLATE = (ROOT / ".github/PULL_REQUEST_TEMPLATE.md").read_text()
+NO_AI = TEMPLATE.replace("- [ ] No AI tools", "- [x] No AI tools")
+USED_AI = TEMPLATE.replace("- [ ] AI tools", "- [x] AI tools") + "\nCodex drafted the tests; I reviewed them.\n"
 
 
 def entry(title="Worker crashes in sandbox", body="", **fields):
@@ -596,3 +600,90 @@ class RepositoryBotTests(unittest.TestCase):
         api = GitHub(REPO, "test-only-token", "reflop")
         handler = next(handler for handler in api._opener.handlers if isinstance(handler, HTTPRedirectHandler))
         self.assertIsNone(handler.redirect_request(None, None, 302, "", {}, "https://elsewhere.example"))
+
+
+def ai_label_writes(api):
+    return [c.args[2] for c in api.update_labels.call_args_list if c.kwargs.get("managed") == {"ai-assisted"}]
+
+
+class AiUsageTests(unittest.TestCase):
+    def api(self, item, comments=(), role="read"):
+        return RepositoryBotTests.api(self, item, [{"filename": "README.md"}], comments, role)
+
+    def test_answer_reads_exactly_one_ticked_box_of_the_section(self):
+        self.assertIsNone(disclosure.answer(TEMPLATE))
+        self.assertEqual(disclosure.answer(NO_AI), disclosure.NONE)
+        self.assertEqual(disclosure.answer(USED_AI), disclosure.USED)
+        self.assertIsNone(disclosure.answer(TEMPLATE.replace("- [ ]", "- [x]")))  # both, and the checklist
+        self.assertIsNone(disclosure.answer(""))
+        self.assertIsNone(disclosure.answer(None))
+        self.assertIsNone(disclosure.answer("Fixes the worker.\n- [x] No AI tools were used in this PR."))
+        self.assertEqual(disclosure.answer("## AI usage:\n* [X] AI tools helped with docs\n"), disclosure.USED)
+        # The template's other checkboxes and a box in an HTML comment do not count.
+        self.assertIsNone(disclosure.answer(TEMPLATE.replace("- [ ] Every bug", "- [x] Every bug")))
+        self.assertIsNone(disclosure.answer("### AI Usage\n<!-- - [x] No AI tools -->\n- [ ] No AI tools\n"))
+        self.assertIsNone(disclosure.answer("### AI Usage\n<!-- - [x] No AI tools\n"))
+        # The section ends at the next heading.
+        self.assertIsNone(disclosure.answer("### AI Usage\n- [ ] No AI\n### Notes\n- [x] No AI tools\n"))
+
+    def test_answer_is_linear_on_hostile_descriptions(self):
+        start = time.perf_counter()
+        for body in ("<!--" * 20000, "<!-- -->" * 10000, "### AI Usage\n" + "- [x] [ ]\n" * 8000, "#" * 65536):
+            disclosure.answer(body)
+        self.assertLess(time.perf_counter() - start, 1.0)
+
+    def test_notice_quotes_the_template_section(self):
+        section = TEMPLATE[TEMPLATE.index("### AI Usage"):].strip()
+        self.assertIn(section, disclosure.NOTICE)
+        self.assertIn("CONTRIBUTING.md#pull-requests", disclosure.NOTICE)
+
+    def test_external_pr_without_an_answer_gets_the_notice(self):
+        for body in (TEMPLATE, "", TEMPLATE.replace("- [ ]", "- [x]")):
+            with self.subTest(body=body[:20]):
+                pr = pull(body=body)
+                api = self.api(pr)
+                process(api, "pull_request_target", event("opened", pr=pr), CONFIG, OWNED)
+                api.reconcile_comment.assert_any_call(9, [], "ai-usage", disclosure.NOTICE)
+                self.assertEqual(ai_label_writes(api), [])
+                self.assertEqual(writes(api), [])
+
+    def test_an_answer_clears_the_notice_and_labels_ai_use(self):
+        notice = {"body": f"<!-- reflop-bot:ai-usage -->\n{disclosure.NOTICE}", "user": BOT}
+        pr = pull(body=NO_AI)
+        api = self.api(pr, comments=[notice])
+        process(api, "pull_request_target", event("edited", pr=pr), CONFIG, OWNED)
+        api.reconcile_comment.assert_any_call(9, [notice], "ai-usage", None)
+        self.assertEqual(ai_label_writes(api), [])
+
+        pr = pull(body=USED_AI)
+        api = self.api(pr, comments=[notice])
+        process(api, "pull_request_target", event("edited", pr=pr), CONFIG, OWNED)
+        api.reconcile_comment.assert_any_call(9, [notice], "ai-usage", None)
+        api.update_labels.assert_any_call(9, set(), {"ai-assisted"}, CONFIG["new_labels"], managed={"ai-assisted"})
+
+    def test_unticking_removes_the_label(self):
+        pr = pull(body=NO_AI, labels=[{"name": "ai-assisted"}, {"name": "bug"}])
+        api = self.api(pr)
+        process(api, "pull_request_target", event("edited", pr=pr), CONFIG, OWNED)
+        api.update_labels.assert_any_call(9, {"ai-assisted", "bug"}, set(), CONFIG["new_labels"],
+                                          managed={"ai-assisted"})
+
+    def test_trusted_authors_get_the_label_but_no_notice(self):
+        pr = pull(body=USED_AI, user=MAINTAINER)
+        api = self.api(pr, role="write")
+        process(api, "pull_request_target", event("opened", pr=pr, sender=MAINTAINER), CONFIG, OWNED)
+        api.update_labels.assert_any_call(9, set(), {"ai-assisted"}, CONFIG["new_labels"], managed={"ai-assisted"})
+        self.assertNotIn("ai-usage", [c.args[2] for c in api.reconcile_comment.call_args_list])
+
+        pr = pull(body="", user=BOT)
+        api = self.api(pr)
+        process(api, "pull_request_target", event("opened", pr=pr, sender=MAINTAINER), CONFIG, OWNED)
+        self.assertNotIn("ai-usage", [c.args[2] for c in api.reconcile_comment.call_args_list])
+
+    def test_issues_are_not_asked(self):
+        issue = entry(body="")
+        api = self.api(issue)
+        with patch.object(duplicates, "reconcile"):
+            process(api, "issues", event("opened", issue=issue), CONFIG, OWNED)
+        api.reconcile_comment.assert_not_called()
+        api.update_labels.assert_not_called()
