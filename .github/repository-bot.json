@@ -3,6 +3,8 @@
   "base_branch": "main",
   "security_label": "security review",
   "coderabbit_label": "coderabbit: ci approved",
+  "ai_label": "ai-assisted",
+  "ai_exempt_authors": ["chaseungjoon"],
   "new_labels": {
     "area: client": ["1d76db", "Python Guest library and CLI"],
     "area: reflopd": ["1d76db", "Owner daemon and CLI"],
@@ -12,7 +14,8 @@
     "area: packaging": ["1d76db", "Installation, updates and releases"],
     "area: testing": ["1d76db", "Tests, benchmarks and Modal tooling"],
     "security review": ["b60205", "Changes to security-sensitive paths require code owner review"],
-    "coderabbit: ci approved": ["0e8a16", "GitHub started CI for this pull request revision"]
+    "coderabbit: ci approved": ["0e8a16", "GitHub started CI for this pull request revision"],
+    "ai-assisted": ["c5def5", "The author says AI tools helped write this pull request"]
   },
   "components": {
     "area: client": ["client/python/"],
