@@ -8141,7 +8141,8 @@ Inside a capture, host reads, waits (`synchronize()`, seeds, RNG state,
 timing events) and `reflop.capture` replays raise `ReflopError`, as native
 CUDA raises "operation not permitted when stream is capturing"; the capture
 then fails and changes nothing. One capture is underway at a time, and it
-ends on the logical stream it began on. Raw graph handles stay category 5.
+ends on the logical stream it began on, and on the thread that began it
+unless `capture_error_mode` is `"relaxed"`. Raw graph handles stay category 5.
 `register_generator_state()` raises: it needs explicit CUDA generators (W8),
 and random ops on the default generator draw new values at every replay.
 

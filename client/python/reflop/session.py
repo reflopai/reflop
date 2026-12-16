@@ -950,8 +950,8 @@ class Session:
                                   plan=plan)
                 self.trace = Trace()
                 self.epoch += 1
-                if self.pending_marks:
-                    self._pin_marks()
+                if self.pending_marks and not (plan is not None and plan.get("record_only")):
+                    self._pin_marks()  # a CUDA graph capture's end sends nothing to pin them to
                 if plan is not None:
                     plan["freed"] = set(self.pending_free) | plan.get("freed_early", set())
                     plan.setdefault("specs", specs)

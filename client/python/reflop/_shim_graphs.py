@@ -101,6 +101,11 @@ def _recording_set(st, value) -> None:
     _set(st, value)
 
 
+def _too_long(limit: int) -> str:
+    return (f"torch.cuda.graph: the capture recorded more than {limit} operations, the most the Owner's reflopd "
+            "accepts in one graph (max_nodes). Capture a smaller part of the step.")
+
+
 def _refuse_replay(self, sess, args, timed=False):
     """A reflop.capture replay while a CUDA graph capture is underway: it
     would run now, outside the graph."""
@@ -125,9 +130,11 @@ class Capture:
     refused or held, and the first write of each tensor made before it keeps
     the tensor's old value, which comes back when the capture ends."""
 
-    def __init__(self, sess, stream_id: int) -> None:
+    def __init__(self, sess, stream_id: int, mode: str = "relaxed") -> None:
         self.sess = sess
         self.stream_id = stream_id
+        self.mode = mode
+        self.thread = threading.get_ident()
         self.seq0 = next(Storage._seq)  # storages from here on are the capture's own
         self.before: dict = {}  # id(storage) -> (storage, its value before the capture)
         self.error: BaseException | None = None  # the first refused call
@@ -167,12 +174,12 @@ class Capture:
         raise self._refuse(_READ)
 
     def _maybe_flush(self) -> None:
+        # A bound on the trace kept in memory. The built graph, which drops
+        # dead nodes, is checked against the Owner's max_nodes at the end.
         sess = self.sess
         limit = max(_session.FLUSH_NODES, int(sess.limits.max_nodes or 0))
-        if len(sess.trace) >= limit:
-            raise self._refuse(
-                f"torch.cuda.graph: the capture recorded more than {limit} operations, the most the Owner's "
-                "reflopd accepts in one graph (max_nodes). Capture a smaller part of the step.")
+        if len(sess.trace) > limit:
+            raise self._refuse(_too_long(limit))
 
     @staticmethod
     def _hold_frees(keep=None) -> list:
@@ -191,6 +198,9 @@ class Capture:
             trace, dirty = sess.trace, sess.dirty
             sess.trace, sess.dirty = Trace(), weakref.WeakSet()
             self.inner = True
+            # The flush gives st its handle through Storage.set: that is not a
+            # write of the capture's, so it must not be kept as st's old value.
+            Storage.set = _set
             try:
                 _set(st, filled_value(sess, st.meta))
                 _session.Session.flush(sess)
@@ -198,6 +208,7 @@ class Capture:
                 _reset(st, None)
                 raise
             finally:
+                Storage.set = _recording_set
                 self.inner = False
                 sess.trace, sess.dirty = trace, dirty
 
@@ -224,6 +235,9 @@ class Capture:
                             f"torch.cuda.CUDAGraph.capture_end: the capture failed: {self.error}") from self.error
                     self.inner = True
                     _session.Session.flush(sess, plan=plan)
+                    limit = int(sess.limits.max_nodes or 0)
+                    if limit and plan.get("built") is not None and len(plan["built"].graph.nodes) > limit:
+                        raise ReflopError(_too_long(limit))
                     built = plan.get("built")
             finally:
                 self.inner = False
@@ -375,6 +389,7 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
             self._hash = None
             self._sources: list = []
             self._owners: list = []
+            self._stores: list = []  # (storage, handle, request) of outputs first stored by a replay
 
         def _arm_retained(self) -> None:
             self._retained = _Retained()
@@ -451,7 +466,7 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
             try:
                 with sess.lock:
                     sess.flush()  # earlier work runs now, not at replay
-                    cap = Capture(sess, _current_id())
+                    cap = Capture(sess, _current_id(), capture_error_mode)
                     cap.install()
             except BaseException:
                 with _lock:
@@ -487,6 +502,10 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
                 raise RuntimeError("capture_end called without a capture underway (call capture_begin first)")
             if _current_id() != cap.stream_id:
                 raise RuntimeError("Capture must end on the same stream it began on.")
+            if cap.mode != "relaxed" and threading.get_ident() != cap.thread:
+                # cudaErrorStreamCaptureWrongThread, natively.
+                raise RuntimeError(f"A capture in capture_error_mode={cap.mode!r} must end on the thread that began "
+                                   "it.")
             self._cap = self._retained.cap = None
             try:
                 built, sources, owners, owned, nodes = cap.end(record=True)
@@ -550,7 +569,7 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
                 hook(self)
             try:
                 if self._graph is not None:
-                    self._retained.last = self._execute(self._live())
+                    self._execute(self._live())
             finally:
                 _run_global("_global_replay_end_hooks", self)
                 for hook in list(self._replay_end_hooks.values()):
@@ -569,6 +588,12 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
                 sess.raise_async()
                 if self._hash not in sess.registered:
                     sess.register_graph(self._graph, self._hash)  # a new worker (reflop.recover)
+                for st, h, fut in self._stores:
+                    # A replay that failed never stored its new outputs: store them again.
+                    if fut.done() and fut.exception() is not None and st.handle == h:
+                        st.handle = None
+                        _reset(st, None)
+                self._stores = [e for e in self._stores if not e[2].done()]
                 for st in self._owners:
                     if st.lost:
                         raise SessionLostError(18, st.lost)
@@ -586,10 +611,12 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
                         ex.outputs.add(kind=_REBIND, handle=h)
                 sess.send_frees_before(ex)
                 fut = sess.conn.request(cpb.Envelope(execute=ex))
+                self._retained.last = fut  # in submission order, for synchronized destroy callbacks
                 sess._track(fut, "execute")
                 sess.stats["executes"] += 1
                 for st, h in stored:
                     st.handle = h
+                    self._stores.append((st, h, fut))
                 for st in self._owners:
                     st.value = Value(HANDLE, st.meta, handle=st.handle)
                     st.poison = None

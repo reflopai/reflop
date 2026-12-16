@@ -1538,6 +1538,71 @@ finally:
     rsession.Session._send_frees = send
 assert g12._state == "empty" and not torch.cuda.is_current_stream_capturing()
 
+# A lazily zero tensor made before the capture and read inside it stays a
+# readable zero tensor afterwards.
+lz = torch.empty(3, device="cuda")  # valueless until used: reads as zeros
+g13 = torch.cuda.CUDAGraph()
+with torch.cuda.graph(g13):
+    lo = lz + 1
+assert lz.cpu().tolist() == [0, 0, 0]
+g13.replay()
+assert lo.cpu().tolist() == [1, 1, 1]
+
+# A first replay that fails on the worker stores its outputs again next time.
+src = torch.arange(4.0, device="cuda")
+idx = torch.zeros(1, dtype=torch.long, device="cuda")
+g14 = torch.cuda.CUDAGraph()
+with torch.cuda.graph(g14):
+    picked = src[idx]
+idx.fill_(10)
+g14.replay()
+try:
+    picked.cpu()
+except Exception:
+    pass
+else:
+    raise AssertionError("an out-of-bounds index was accepted")
+idx.fill_(2)
+g14.replay()
+assert picked.cpu().tolist() == [2.0]
+
+# An event recorded inside a capture is not tied to the requests sent before it.
+ev = torch.cuda.Event()
+g15 = torch.cuda.CUDAGraph()
+with torch.cuda.graph(g15):
+    w15 = p * 4
+    ev.record()
+assert ev._mark.queued
+g15.replay()
+ev.synchronize()
+assert w15.cpu().tolist() == [4, 4]
+
+# A global-mode capture ends on the thread that began it.
+g16 = torch.cuda.CUDAGraph()
+g16.capture_begin()
+errors = []
+def end_elsewhere():
+    try:
+        g16.capture_end()
+    except RuntimeError as e:
+        errors.append(str(e))
+t = threading.Thread(target=end_elsewhere)
+t.start(); t.join()
+assert errors and "thread that began it" in errors[0]
+g16.capture_end()
+
+# The built graph must fit the Owner's max_nodes.
+limit = sess.limits.max_nodes
+sess.limits.max_nodes = 3
+g17 = torch.cuda.CUDAGraph()
+g17.capture_begin()
+chain = p
+for _ in range(5):
+    chain = chain + 1
+raises(g17.capture_end, reflop.ReflopError, "more than 3 operations")
+sess.limits.max_nodes = limit
+assert g17._state == "empty" and p.cpu().tolist() == [1, 1]
+
 # A graph dropped while it captures ends its capture.
 def abandon():
     torch.cuda.CUDAGraph().capture_begin()

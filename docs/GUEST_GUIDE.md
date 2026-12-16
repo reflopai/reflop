@@ -1024,7 +1024,8 @@ Some things differ from a GPU. Reading a value on the host inside a capture
 (`.item()`, `.cpu()`, printing), `torch.cuda.synchronize()`, a seed or RNG
 state call, a timing event and a `reflop.capture()` step raise
 `ReflopError`, where native CUDA raises "operation not permitted when stream
-is capturing"; the capture then fails and changes nothing. A CPU tensor
+is capturing"; the capture then fails and changes nothing. One capture runs
+at a time, and a graph cannot be replayed inside another capture. A CPU tensor
 uploaded inside the capture becomes a constant of the graph. Work on every
 stream goes into the graph, since all streams run in order on the worker.
 A graph keeps the tensors it reads alive, and a shared pool never makes two
