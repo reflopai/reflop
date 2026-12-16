@@ -95,6 +95,15 @@ practice": the main agent must stop and ask the user.
       (`value is None`, from `torch.empty`) reads as zeros; dead trace nodes
       are dropped by `GraphBuilder`, so "the graph contains X" must be
       checked on the built graph, not the trace.
+- [ ] **Layouts (ADR-087, ADR-088, ADR-126, ADR-165).** V4 gives every graph
+      input the strides of a new contiguous tensor, and E1 must hand kernels
+      exactly those: a non-contiguous handle as a contiguous copy, a
+      contiguous one whose size-1 dims have other strides as a view.
+      `is_contiguous` ignores size-1 strides, but kernels choose their
+      output's memory format from them (convolutions, pooling, norms), so a
+      layout check or rule that ignores them must say why it may.
+      `outmeta.py` rules for kernels that allocate in a memory format give
+      that format's exact strides.
 - [ ] **Handles.** A handle is stored (`KIND_STORE`, must not exist) or
       rebound (`KIND_REBIND`, must exist, same dtype and shape). A client
       path that records a handle before the worker confirmed it must cope

@@ -11,6 +11,20 @@
   with a complex dtype and `huber_loss`'s backward with mixed float32 and
   float64 arguments, as Owners, which run PyTorch 2.15, do (ADR-166).
 
+- A convolution whose weight was a stored tensor of shape `[N, C, 1, 1]`
+  with channels-last strides (`[C, 1, C, C]`) failed with
+  `[INTERNAL/E3_EXECUTE] ... output has strides ..., validated ...`
+  (GH#340, ADR-165). Such a tensor counts as contiguous, but the
+  convolution read it as channels-last and wrote its output in a layout
+  the server had not checked. It happened on any Owner, for example for
+  `x.permute(0, 3, 1, 2).clone()` used as a weight, and on PyTorch 2.11 in
+  in-process sessions (`reflop.device(local=...)`) when training a model
+  whose last layer is a 1x1 convolution, as PyTorch 2.11 reports the
+  weight's gradient with those strides. The server now gives such a
+  tensor the strides of a new contiguous tensor, without copying it, and
+  on PyTorch 2.11 the client records the gradient strides native PyTorch
+  gives. No wrong values were returned.
+
 - The client now requires PyTorch 2.10 or newer, the oldest version it
   works with (GH#337). It declared 2.6, so pip and uv would install it next
   to PyTorch 2.6–2.9, and then `import reflop` failed with an `ImportError`

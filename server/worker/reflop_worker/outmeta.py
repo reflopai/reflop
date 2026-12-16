@@ -49,9 +49,17 @@ def _smf(t):
     return suggest_memory_format(t)
 
 
-def _laid_out(t, fmt):
-    """t in memory format fmt (t when it already is)."""
-    if t.dim() not in (4, 5) or t.is_contiguous(memory_format=fmt):
+def _laid_out(t, fmt, exact=False):
+    """t in memory format fmt (t when it already is). With exact, t only
+    when it has the strides of a new tensor in fmt: is_contiguous ignores
+    the strides of size-1 dims, which kernels allocating in fmt also set
+    (GH#340)."""
+    if t.dim() not in (4, 5):
+        return t
+    if exact:
+        new = torch.empty(t.shape, dtype=t.dtype, device="meta", memory_format=fmt)
+        return t if t.stride() == new.stride() else new
+    if t.is_contiguous(memory_format=fmt):
         return t
     return torch.empty(t.shape, dtype=t.dtype, device="meta", memory_format=fmt)
 
@@ -98,7 +106,7 @@ def _conv_format(a, cuda):
 
 
 def _convolution(out, a, cuda):
-    return _laid_out(out, _conv_format(a, cuda))
+    return _laid_out(out, _conv_format(a, cuda), True)
 
 
 def _convolution_backward(out, a, cuda):
@@ -111,7 +119,8 @@ def _convolution_backward(out, a, cuda):
     gwf = fmt
     if cuda and fmt != _CF:
         gwf = _smf(a["input"].contiguous(memory_format=fmt))
-    return (None if gi is None else _laid_out(gi, fmt), None if gw is None else _laid_out(gw, gwf), gb)
+    return (None if gi is None else _laid_out(gi, fmt, True), None if gw is None else _laid_out(gw, gwf, True),
+            gb)
 
 
 def _hardswish_backward(out, a, cuda):

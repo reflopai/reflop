@@ -115,6 +115,26 @@ def test_statistics_bound_through_a_contiguous_copy_still_update_the_handles(ses
     torch.testing.assert_close(sess.handles.get(HV).cpu(), want_v)
 
 
+def test_statistics_bound_through_a_size1_strided_view_still_update_the_handles(sess):
+    # One channel: statistics of shape [1] stored with stride 4 are
+    # contiguous, and bound as a view with stride 1 (GH#340, ADR-165); the
+    # kernel writes for the tensors the handles hold.
+    x = torch.randn(4, 1, 5, generator=torch.Generator().manual_seed(0))
+    rm, rv = torch.tensor([0.3]), torch.tensor([1.5])
+    want_m, want_v = rm.clone(), rv.clone()
+    A.native_batch_norm.default(x, None, None, want_m, want_v, True, 0.1, 1e-5)
+    for h, t in ((HM, rm), (HV, rv)):
+        sess.handles.put_new(h, torch.empty_strided((1,), (4,), device=sess.device).copy_(t))
+    old_m = sess.handles.get(HM)
+    nodes = [(BN, [tin(0), NONE, NONE, tin(1), tin(2), B(True), F(0.1), F(1e-5)])]
+    g = graph(sess, [(F32, (4, 1, 5)), (F32, (1,)), (F32, (1,))], nodes, [(F32, (4, 1, 5))], outputs=[(0, 0)])
+    e = _execute(sess, g, [x, HM, HV], [DISCARD])
+    assert e.WhichOneof("body") == "execute_result", e
+    assert torch.equal(old_m.cpu(), rm)
+    torch.testing.assert_close(sess.handles.get(HM).cpu(), want_m)
+    torch.testing.assert_close(sess.handles.get(HV).cpu(), want_v)
+
+
 def test_eval_batch_norm_keeps_the_same_tensors(sess):
     x, (rm, rv) = _x(), _stats()
     old_m, old_v = _store(sess, HM, rm), _store(sess, HV, rv)
