@@ -66,7 +66,7 @@ would make a probe skip or pass without testing the sandbox is a failure. See
 
 We welcome contributions assisted by AI tools, provided that:
 
-1. You clearly disclouse the use of AI in your PR description or commit message.
+1. You clearly disclose the use of AI in your PR description or commit message.
 2. You have personally reviewed, understood and tested all submitted code.
 
 > [!IMPORTANT]
