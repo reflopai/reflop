@@ -62,6 +62,17 @@ would make a probe skip or pass without testing the sandbox is a failure. See
 - Commit messages, comments and docs are in English. Code is Apache-2.0; do not
   vendor GPL or AGPL code.
 
+### AI-Generated Contributions
+
+We welcome contributions assisted by AI tools, provided that:
+
+1. You clearly disclose the use of AI in your PR description or commit message.
+2. You have personally reviewed, understood and tested all submitted code.
+
+> [!IMPORTANT]
+> We do not accept automated bot-generated code without human review.
+> Those PRs will be closed immediately if identified.
+
 ## Benchmarks
 
 `benchmark/` is the live suite: end-to-end tests and benchmarks against a real

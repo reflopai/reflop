@@ -3,7 +3,7 @@
 `reflop run` maps CUDA tensor math to an Owner's device. Each remote tensor is a
 client-side wrapper for data in a separate process or on a different machine.
 The [Guest guide](GUEST_GUIDE.md#unmodified-cuda-scripts) describes the supported
-shim APIs. This reference covers the 268 entries from the compatibility review
+shim APIs. This reference covers the 264 entries from the compatibility review
 for [issue #316](https://github.com/reflopai/reflop/issues/316) that are
 still limited, including namespace aliases and PyTorch private bindings.
 Calls supported since that review are in the Guest guide: CUDA checkpoint
@@ -12,8 +12,8 @@ CUDA build probes, legacy CUDA tensor types, NVTX, the sync-debug mode,
 the private device bindings, the CUDA status helpers, single-device
 parallel data movement, the CUDA RNG state, the allocator resets,
 `empty_cache()`, `get_allocator_backend()`, CUDA streams and events,
-`torch._C._cuda_clearCublasWorkspaces()`, and CUDA graphs with their pools,
-hooks, debug data and annotations.
+`torch._C._cuda_clearCublasWorkspaces()`, CUDA graphs with their pools,
+hooks, debug data and annotations, and `torch.compile` with any backend.
 
 The calls below describe remote use. The shim raises `ReflopError` at
 unsupported Python entry points it can identify before native CUDA runs.
@@ -32,27 +32,12 @@ Guest pointers and code stay outside the
 
 | Scope | Calls |
 |---|---:|
-| Correctness limits | 20 |
+| Correctness limits | 18 |
 | Features that would require new Owner controls | 128 |
-| Features that would add execution or transport cost | 36 |
+| Features that would add execution or transport cost | 34 |
 | Native CUDA behavior that reFLOP cannot reproduce | 84 |
 
 ## Correctness limits
-
-### Default torch.compile on remote tensors
-
-Under `reflop run`, enabled `torch.compile` raises `ReflopError` before
-Dynamo saves CUDA RNG state or gathers CUDA device metrics. This applies
-to CPU-only code in the same process, decorators, `torch.compiler.compile`
-and `nn.Module.compile`. Use `disable=True` for eager execution or
-`reflop.capture()` for repeated reFLOP steps.
-
-A dedicated backend can lower supported captured PyTorch regions to validated reFLOP graphs on the Guest. Backend choice, graph breaks, fullgraph, dynamic guards, mutation and autograd matter. Keep unsupported regions explicit. Automatically replacing the requested Inductor backend changes its contract. Owner execution of generated code belongs in category 5.
-
-| PyTorch call |
-|---|
-| `torch.compile(fn)(remote_tensor)` |
-| `torch.compile [CUDA factory inside]` |
 
 ### Explicit CUDA Generator
 
@@ -352,18 +337,6 @@ safe design would need. Under `reflop run` these calls raise `ReflopError`. One 
 | `torch.cuda.memory.host_memory_stats_as_nested_dict` |
 | `torch._C._cuda_hostMemoryStats` |
 | `torch._C._cuda_memoryStats` |
-
-### torch.compile with backend=eager
-
-The shim rejects enabled compilation with any backend, including
-`backend="eager"`. PyTorch's eager backend still starts Dynamo.
-
-Keep Dynamo capture and execute its FX program on the Guest through ordinary reFLOP dispatch. Make factory-device mapping visible to tracing and represent unsupported breaks correctly. This can preserve eager operator behavior, with tracing overhead and no promised compilation speedup. Scope support to exercised graphs.
-
-| PyTorch call |
-|---|
-| `torch.compile [eager with CUDA factory inside]` |
-| `torch.compile [eager]` |
 
 ## Native CUDA behavior that reFLOP cannot reproduce
 

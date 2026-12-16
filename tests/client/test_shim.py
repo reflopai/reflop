@@ -115,14 +115,14 @@ def test_a_failing_hidden_sitecustomize_is_reported_not_fatal(tmp_path):
     assert "Error in sitecustomize" in r.stderr and "boom" in r.stderr
 
 
-def _run_script(tmp_path, script):
+def _run_script(tmp_path, script, timeout=60):
     script_path = tmp_path / "probe.py"
     script_path.write_text(script)
     paths = [str(tmp_path), str(ROOT / "client/python"), str(ROOT / "server/worker")]
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths),
                REFLOP_NO_KEYCHAIN="1", REFLOP_LOCAL="cpu", CUDA_VISIBLE_DEVICES="")
     p = subprocess.run([sys.executable, "-m", "reflop", "run", sys.executable, str(script_path)], env=env,
-                       capture_output=True, text=True, timeout=60, cwd=tmp_path)
+                       capture_output=True, text=True, timeout=timeout, cwd=tmp_path)
     assert p.returncode == 0, p.stdout + p.stderr
     return p
 
@@ -329,33 +329,187 @@ if __name__ == "__main__":
 """)
 
 
-def test_run_rejects_compile_before_dynamo(tmp_path):
-    p = _run_script(tmp_path, """
+def test_run_leaves_dynamo_alone_until_the_first_compile(tmp_path):
+    """Programs that never compile keep the plain shim: no Dynamo patches and
+    no compile variant of the device mode (ADR-164)."""
+    _run_script(tmp_path, """
 import sys
 
 import torch
-from reflop import ReflopError
+from reflop import _shim_compile, shim
 
 def add_one(x):
     return x + 1
 
-compile_calls = [lambda: torch.compile(add_one), lambda: torch.compile(backend="eager"),
-                 lambda: torch.nn.Linear(1, 1).compile()]
-if hasattr(torch.compiler, "compile"):
-    compile_calls.append(lambda: torch.compiler.compile(add_one))
-for call in compile_calls:
-    try:
-        call()
-    except ReflopError as exc:
-        assert "torch.compile" in str(exc) and "reflop.capture" in str(exc)
-    else:
-        raise AssertionError("expected a reFLOP compilation error")
+def untouched():
+    assert not _shim_compile._enabled
+    assert shim._CudaToReflop.__torch_function__.__module__ == "reflop.shim"
+    builder = sys.modules.get("torch._dynamo.variables.builder")
+    assert builder is None or builder.VariableBuilder._wrap.__module__ == builder.__name__
 
 assert "torch._dynamo" not in sys.modules
-assert not torch.cuda.is_initialized()
+untouched()
+assert torch.zeros(1, device="cuda").cpu().item() == 0
 assert torch.compile(add_one, disable=True)(torch.ones(1, device="cuda")).cpu().item() == 2
 assert torch.compile(disable=True)(add_one)(torch.ones(1)).item() == 2
+untouched()
+torch.compile(add_one)
+assert _shim_compile._enabled
 """)
+
+
+def test_run_compiles_functions_on_the_cuda_device(tmp_path):
+    """GH#316 W6 (ADR-164): torch.compile traces reFLOP tensors with Dynamo
+    and runs the graph through reFLOP, for Inductor (the default) and the
+    other backends. CPU-only graphs keep the requested backend."""
+    p = _run_script(tmp_path, """
+import torch
+import reflop
+from reflop import ReflopError
+from torch._inductor.utils import run_and_get_code
+
+
+def close(a, b):
+    return torch.allclose(a.cpu(), b.cpu(), atol=1e-6)
+
+
+# Factories alone, before anything opened the session.
+@torch.compile
+def make():
+    return torch.ones(3, device="cuda") * 2
+
+assert make().cpu().tolist() == [2.0, 2.0, 2.0]
+
+torch.manual_seed(0)
+model = torch.nn.Sequential(torch.nn.Linear(8, 16), torch.nn.GELU(), torch.nn.Linear(16, 1)).cuda()
+x = torch.randn(32, 8, device="cuda")
+t = torch.randn(32, 1).to("cuda")
+
+
+def step(x, t):
+    noise = torch.zeros(32, 1, device="cuda:0")
+    return torch.nn.functional.mse_loss(model(x) + noise, t)
+
+
+ref = step(x, t)
+ref.backward()
+ref_grad = model[0].weight.grad.clone()
+for backend in ("inductor", "eager", "aot_eager"):
+    torch._dynamo.reset()
+    model.zero_grad()
+    loss = torch.compile(step, backend=backend)(x, t)
+    loss.backward()
+    assert close(loss, ref) and close(model[0].weight.grad, ref_grad), backend
+
+# Inductor generates code for a CPU-only graph and none for a reFLOP graph.
+_, code = run_and_get_code(torch.compile(lambda a: a.sin() + 1), torch.ones(3))
+assert code
+_, code = run_and_get_code(torch.compile(lambda a: a.cos() + 1), torch.ones(3, device="cuda"))
+assert not code
+
+# Module compile, nn.Module.compile and torch.compiler.compile.
+compiled = torch.compile(model)
+assert close(compiled(x), model(x))
+other = torch.nn.Linear(8, 1).cuda()
+other.compile()
+assert close(other(x), torch.nn.functional.linear(x, other.weight, other.bias))
+assert close(torch.compiler.compile(step)(x, t), ref)
+
+
+# A graph break runs the rest eagerly; fullgraph=True raises as natively.
+def breaks(x):
+    y = x * 2
+    torch._dynamo.graph_break()
+    return y + 1
+
+assert close(torch.compile(breaks)(x), x * 2 + 1)
+torch._dynamo.reset()  # Dynamo caches per code object, natively too
+try:
+    torch.compile(breaks, fullgraph=True)(x)
+except torch._dynamo.exc.Unsupported:
+    pass
+else:
+    raise AssertionError("fullgraph=True compiled a graph break")
+
+
+# Data-dependent Python control flow breaks the graph at .item(), as natively.
+@torch.compile
+def branch(x):
+    return x * 2 if x.sum().item() > 0 else x * 3
+
+assert close(branch(torch.ones(2, device="cuda")), torch.full((2,), 2.0))
+assert close(branch(-torch.ones(2, device="cuda")), torch.full((2,), -3.0))
+
+# Recompiles for new shapes; dynamic=True.
+f = torch.compile(lambda a: a.relu() + a.shape[0], dynamic=True)
+for n in (2, 5):
+    a = torch.randn(n, 4, device="cuda")
+    assert close(f(a), a.relu() + n)
+
+# In-place updates of inputs and module state, and a compiled optimizer step.
+opt = torch.optim.SGD(model.parameters(), lr=0.1)
+model.zero_grad()
+step(x, t).backward()
+expected = model[0].weight.detach() - 0.1 * model[0].weight.grad
+torch.compile(opt.step)()
+assert close(model[0].weight, expected)
+buf = torch.zeros(3, device="cuda")
+torch.compile(lambda b: b.add_(1))(buf)
+assert buf.cpu().tolist() == [1.0, 1.0, 1.0]
+
+# Moves, the default device and autocast inside the compiled function.
+assert close(torch.compile(lambda a: a.to("cuda") + 1)(torch.zeros(2)), torch.ones(2))
+assert close(torch.compile(lambda a: a.cuda() + 1)(torch.zeros(2)), torch.ones(2))
+torch.set_default_device("cuda")
+try:
+    out = torch.compile(lambda: torch.ones(2) + 1)()
+    assert out.device.type == "reflop" and out.cpu().tolist() == [2.0, 2.0]
+finally:
+    torch.set_default_device(None)
+lin = torch.nn.Linear(8, 4).cuda()
+
+
+def autocast_inside(a):
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        return lin(a)
+
+assert torch.compile(autocast_inside)(x).dtype == torch.bfloat16
+with torch.autocast("cuda", dtype=torch.float16):
+    assert torch.compile(lambda a: lin(a))(x).dtype == torch.float16
+
+# Dropout draws new values at every call.
+drop = torch.compile(lambda a: torch.nn.functional.dropout(a, 0.5))
+ones = torch.ones(1000, device="cuda")
+assert not torch.equal(drop(ones).cpu(), drop(ones).cpu())
+
+# Invalid ordinals raise the shim's error inside a compiled function too,
+# also one that torch.device would wrap to 0.
+for name in ("cuda:1", "cuda:256"):
+    torch._dynamo.reset()
+    try:
+        torch.compile(lambda: torch.ones(1, device=name))()
+    except ReflopError as exc:
+        assert name in str(exc), str(exc)
+    else:
+        raise AssertionError(f"compiled {name}")
+
+# Every reFLOP tensor is reflop:0 to Dynamo's guards: a tensor of another
+# session must not reuse a graph traced in the CUDA device's session.
+double = torch.compile(lambda a: a * 2)
+assert close(double(torch.ones(3, device="cuda")), torch.full((3,), 2.0))
+try:
+    double(torch.ones(3, device=reflop.device(1, kind="cpu")))
+except ReflopError as exc:
+    assert "reflop:1" in str(exc), str(exc)
+else:
+    raise AssertionError("ran a session-0 graph on another session")
+
+# Inductor's modes and options have no effect on a reFLOP graph.
+ref = step(x, t)
+for kw in ({"mode": "reduce-overhead"}, {"mode": "max-autotune"}, {"options": {"max_autotune": True}}):
+    torch._dynamo.reset()
+    assert close(torch.compile(step, **kw)(x, t), ref), kw
+""", timeout=300)
     assert "Unexpected exception logging compilation metrics" not in p.stderr
 
 

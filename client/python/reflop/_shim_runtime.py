@@ -59,6 +59,11 @@ def _install_bindings(ordinal, target_session, open_session, reset_ready) -> Non
         ordinal(device)
         return 0
 
+    def maybe_exchange(device):
+        # The same answer, from a function of its own: Dynamo keeps a handler
+        # per function and refuses one registered twice (ADR-164).
+        return exchange(device)
+
     def has_primary_context(device):
         ordinal(index(device), optional=False)
         return open_session() is not None and not in_bad_fork()
@@ -82,7 +87,7 @@ def _install_bindings(ordinal, target_session, open_session, reset_ready) -> Non
         "_cuda_getDeviceCount": lambda: 1,
         "_cuda_setDevice": set_device,
         "_cuda_exchangeDevice": exchange,
-        "_cuda_maybeExchangeDevice": exchange,
+        "_cuda_maybeExchangeDevice": maybe_exchange,
         "_cuda_hasPrimaryContext": has_primary_context,
         "_cuda_isInBadFork": in_bad_fork,
         "_cuda_synchronize": synchronize,
@@ -91,7 +96,8 @@ def _install_bindings(ordinal, target_session, open_session, reset_ready) -> Non
     for name, fn in bindings.items():
         fn.__name__ = fn.__qualname__ = name
         setattr(C, name, fn)
-    cuda._exchange_device = cuda._maybe_exchange_device = exchange
+    cuda._exchange_device = exchange
+    cuda._maybe_exchange_device = maybe_exchange
     cuda._is_in_bad_fork = in_bad_fork
     cuda._lazy_init = lazy_init
     cuda.init = lazy_init

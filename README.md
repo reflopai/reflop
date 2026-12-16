@@ -186,9 +186,10 @@ Under `reflop run`, `torch.load(map_location="cuda")` places checkpoints on the
 reFLOP device and pinned DataLoaders work. CUDA build queries such as
 `torch.backends.cudnn.version()` describe the Owner's worker, `torch.cuda.get_rng_state()`
 uses the session's generator on the Owner, and CUDA streams, timing events and CUDA graphs
-(`torch.cuda.graph`, `make_graphed_callables`) work. Run the model eagerly or use `reflop.capture` for repeated steps.
+(`torch.cuda.graph`, `make_graphed_callables`) work. `torch.compile` works too, without
+a speedup: the compiled function runs on the Owner as the uncompiled code does. Use `reflop.capture` for repeated steps.
 See the [PyTorch compatibility limits](docs/TORCH_COMPATIBILITY.md) for
-compilation, device queries and other CUDA APIs.
+device queries and other CUDA APIs.
 
 ## Multiple GPUs
 
@@ -412,6 +413,10 @@ make clib               # libreflop and the C/C++ examples
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) and the
 [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## AI Assistance Disclosure
+
+Portions of this codebase and documentation were generated or refactored with the assistance of `Claude Code`, `Codex` and `Github Copilot`. All AI-generated code has been reviewed, tested, and verified by the maintainers.
 
 ## License
 

@@ -80,6 +80,14 @@ practice": the main agent must stop and ask the user.
       (macOS) has dummy classes and missing `torch._C` bindings: the change
       must not reach them. Supported PyTorch is 2.6 and newer: a newer-only
       API is guarded with `hasattr`.
+- [ ] **torch.compile under the shim (ADR-164).** Dynamo inlines every
+      function named `__torch_function__`, even in the `reflop` package it
+      skips: a shim mode or subclass method with that name must not call
+      another `reflop` function while `torch.compiler.is_compiling()`.
+      Dynamo keeps one handler per function, so two patched `torch` names
+      must not share a function object. Hooks into PyTorch internals
+      (`_shim_compile.py`) are installed at the first enabled compile only
+      and raise `ReflopError` when a hook point is missing.
 - [ ] **Lazy recording.** Ops are recorded and sent at a flush. Check that a
       change keeps: values read are never stale (a failed earlier request
       raises instead of returning data); a storage's `value`, `handle`,

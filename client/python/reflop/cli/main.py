@@ -468,8 +468,9 @@ properties, without identifiers. CUDA build queries such as
 torch.backends.cudnn.version() describe the Owner's worker.
 torch.cuda.get_rng_state() and set_rng_state() use the session's generator
 on the Owner.
-Run the model eagerly or use reflop.capture() for repeated steps.
-torch.compile() under the shim requires disable=True.
+torch.compile() traces reflop tensors with Dynamo and runs the graph on
+the reflop device; Inductor generates code only for CPU-only graphs. Use
+reflop.capture() to replay repeated steps faster.
 
 The exit status is the command's; if a signal kills it, reflop names the
 signal and exits with 128 + n, as a shell would. A command that does not
