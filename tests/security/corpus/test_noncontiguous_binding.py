@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import pytest
 import torch
-from helpers import INTS, NONE, I, call, graph, make_session, meta, register, tin, tnode
+from helpers import INTS, NONE, B, I, call, graph, make_session, meta, register, tin, tnode
 from reflop_worker import validators
 from reflop_worker._pb import compute_pb2 as cpb
 from reflop_worker._pb import graph_pb2 as gpb
@@ -147,3 +147,70 @@ def test_a_graph_output_bound_to_the_input_is_not_copied(sess):
     res = _execute(sess, g, [H1], (STORE,))
     assert isinstance(res, cpb.ExecuteResult), res
     assert sess.handles.get(b"\x20" * 16) is t
+
+
+# GH#340: a handle that is contiguous but whose size-1 dims have other
+# strides than a new tensor's. is_contiguous ignores them and nothing is
+# read through them, but a convolution reads a [2, 8, 1, 1] weight with
+# strides [8, 1, 8, 8] as channels-last and wrote a channels-last output
+# where V4 validated a contiguous one: E3 INTERNAL. The weight of a 1x1
+# convolution got such strides after an AdamW step on PyTorch 2.11, whose
+# convolution_backward meta kernel gave them (tests/e2e/test_models.py).
+SIZE1 = ((2, 8, 1, 1), (8, 1, 8, 8))
+
+
+def _conv_1x1(sess):
+    node = ("aten.convolution.default", [tin(0), tin(1), NONE, INTS(1, 1), INTS(0, 0), INTS(1, 1), B(False),
+                                         INTS(0, 0), I(1)])
+    return graph(sess, [(F32, (2, 8, 4, 4)), (F32, (2, 8, 1, 1))], [node], [(F32, (2, 2, 4, 4))])
+
+
+def test_a_handle_with_other_size1_strides_runs_in_the_validated_layout(sess):
+    g = torch.Generator().manual_seed(0)
+    x, w = torch.randn(2, 8, 4, 4, generator=g), torch.randn(*SIZE1[0], generator=g)
+    held = torch.empty_strided(*SIZE1, device=sess.device).copy_(w)
+    assert held.is_contiguous()
+    sess.handles.put_new(H1, held)
+    sess.handles.put_new(H2, x.to(sess.device))
+    copies = []
+    orig = type(sess.executor)._contiguous
+    sess.executor._contiguous = lambda *a: copies.append(1) or orig(sess.executor, *a)
+    res = _execute(sess, _conv_1x1(sess), [H2, H1])
+    assert isinstance(res, cpb.ExecuteResult), res
+    want = torch.nn.functional.conv2d(x.to(sess.device), w.to(sess.device)).cpu()
+    torch.testing.assert_close(_value(res), want, rtol=1e-3, atol=1e-3)
+    # A view, not a copy, and the handle is not changed.
+    assert not copies
+    assert sess.handles.get(H1) is held and held.stride() == SIZE1[1]
+
+
+def test_a_size1_strided_handle_is_one_view_with_its_range(sess):
+    idx = torch.empty_strided((3, 1), (1, 7), dtype=I64, device=sess.device)
+    idx.copy_(torch.tensor([[0], [2], [1]]))
+    validators.set_range(idx, (0, 2))
+    sess.handles.put_new(H1, idx)
+    seen = []
+    run_plan = sess.executor.run_plan
+
+    def spy(prog, ex, env, sc):
+        seen.append((env[0] is env[1], env[0] is idx, env[0].stride(), validators.known_range(env[0])))
+        return run_plan(prog, ex, env, sc)
+
+    sess.executor.run_plan = spy
+    g = graph(sess, [(I64, (3, 1)), (I64, (3, 1))], [("aten.add.Tensor", [tin(0), tin(1), I(1)])], [(I64, (3, 1))])
+    res = _execute(sess, g, [H1, H1])
+    assert isinstance(res, cpb.ExecuteResult), res
+    assert torch.equal(_value(res), (idx + idx).cpu())
+    assert seen == [(True, False, (1, 1), (0, 2))]
+
+
+def test_a_canonical_handle_is_bound_as_it_is(sess):
+    held = torch.randn(*SIZE1[0], device=sess.device)
+    sess.handles.put_new(H1, held)
+    sess.handles.put_new(H2, torch.randn(2, 8, 4, 4, device=sess.device))
+    seen = []
+    run_plan = sess.executor.run_plan
+    sess.executor.run_plan = lambda prog, ex, env, sc: seen.append(env[1] is held) or run_plan(prog, ex, env, sc)
+    res = _execute(sess, _conv_1x1(sess), [H2, H1])
+    assert isinstance(res, cpb.ExecuteResult), res
+    assert seen == [True]

@@ -224,6 +224,13 @@ CASES = {
     # cuDNN's grad_weight follows input's channels-last copy, here contiguous
     "conv_bw cl 1x1 input": _conv_bw(T(2, 3, 1, 1), T(2, 4, 1, 1), CL(3, 4, 3, 3)),
     "conv_bw cl one channel transposed": _conv_bw(T(2, 3, 6, 6), T(2, 1, 6, 6), CL(1, 3, 3, 3), transposed=True),
+    # GH#340: a [2, 8, 1, 1] weight with channels-last strides is contiguous
+    # too, and gives a channels-last output; with a channels-last
+    # grad_output PyTorch 2.11's meta kernel gave channels-last gradients
+    # where the CPU kernel's are contiguous, which differ only in the
+    # strides of size-1 dims, which _layout compares for convolutions.
+    "conv2d 1x1 weight cl": _conv(T(2, 8, 4, 4), T(2, 8, 1, 1).to(memory_format=torch.channels_last)),
+    "conv_bw cl grad 1x1 weight": _conv_bw(CL(2, 2, 6, 6), T(2, 8, 4, 4), T(2, 8, 1, 1)),
     "bn_bw cl train": _bn_bw_4d(CL(2, 3, 4, 4), T(2, 3, 4, 4), True),
     "bn_bw cl eval": _bn_bw_4d(CL(2, 3, 4, 4), CL(2, 3, 4, 4), False),
     "hardswish_bw cl grad": (A.hardswish_backward.default, [CL(2, 3, 4, 4), T(2, 3, 4, 4)]),
@@ -272,10 +279,23 @@ def _on(v, dev):
     return v
 
 
-def _layout(t):
+def test_the_1x1_weight_case_has_channels_last_size1_strides():
+    # contiguous(memory_format=...) keeps a [2, 8, 1, 1] tensor's strides,
+    # since they already pass as channels-last; to() sets them.
+    assert CASES["conv2d 1x1 weight cl"][1][1].stride() == (8, 1, 8, 8)
+
+
+def _layout(t, exact=False):
     # The strides that matter: the executor gives a size-1 dim, or an empty
-    # output, V4's strides without a copy.
+    # output, V4's strides without a copy. Exact for the convolutions, whose
+    # kernels choose their output's layout from the strides of size-1 dims
+    # too (GH#340).
+    if exact:
+        return t.stride()
     return None if t.numel() == 0 else tuple(st for n, st in zip(t.shape, t.stride()) if n != 1)
+
+
+_EXACT = {A.convolution.default, A.convolution_backward.default}
 
 
 def _split(args):
@@ -308,13 +328,14 @@ def test_fixup_matches_kernel(case, dev):
     if dev == "cuda" and case in PRE_SM80_REFUSED and torch.cuda.get_device_capability()[0] < 8:
         pytest.skip("cuDNN has no engine for it before sm_80 (PyTorch fails the same way)")
     pos, kw = _split([_on(v, dev) for v in args])
-    want = [(t.dtype, tuple(t.shape), _layout(t)) for t in _flat(op(*pos, **kw))]
+    exact = op in _EXACT
+    want = [(t.dtype, tuple(t.shape), _layout(t, exact)) for t in _flat(op(*pos, **kw))]
     pos, kw = _split([_on(v, "meta") for v in args])
     a = {x.name: None for x in op._schema.arguments} | dict(zip((x.name for x in op._schema.arguments), pos)) | kw
     cap = torch.cuda.get_device_capability() if dev == "cuda" else None
     got = _flat(outmeta.fixup(f"aten.{op.__name__}", op(*pos, **kw), a, cap))
     assert all(t.device.type == "meta" for t in got)
-    got = [(t.dtype, tuple(t.shape), _layout(t)) for t in got]
+    got = [(t.dtype, tuple(t.shape), _layout(t, exact)) for t in got]
     if got != want and case in OTHER_PATH and OTHER_PATH[case](dev):
         assert [g[:2] for g in got] == [w[:2] for w in want]
         assert any(isinstance(v, torch.Tensor) and not v.is_contiguous() for v in pos)

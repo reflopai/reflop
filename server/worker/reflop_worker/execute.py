@@ -501,6 +501,15 @@ def _dense(m) -> bool:
     return True
 
 
+def _contiguous_strides(shape) -> tuple:
+    """The strides torch.empty(shape) has."""
+    st, step = [], 1
+    for n in reversed(shape):
+        st.append(step)
+        step *= max(n, 1)
+    return tuple(reversed(st))
+
+
 def _relayout(node, t, lay):
     """t, an output whose strides differ from the ones V4 inferred, in those
     strides (GH#123). Strides of size-1 dims address nothing, so those are
@@ -766,7 +775,7 @@ class Executor:
         self._guard_last_us = 0  # prog.last_us for _guards_held
         self._bound: dict = {}  # the last bind(): graph input -> handle, and the handles it rebinds
         self._rebound: set = set()
-        self._copies: dict = {}  # the last bind(): id(contiguous copy) -> the tensor bound (_contiguous)
+        self._copies: dict = {}  # the last bind(): id(contiguous copy or view) -> the tensor bound
         if cuda_graphs and device.type == "cuda":
             from .cudagraphs import GraphCache
 
@@ -786,7 +795,9 @@ class Executor:
         scalars: list = [None] * len(prog.inputs)
         table = self.handles.t
         hs: dict = {}  # graph input -> the handle bound to it (Executor.donatable)
-        copies: dict = {}  # id(bound tensor) -> its contiguous copy (_contiguous)
+        copies: dict = {}  # id(bound tensor) -> its contiguous copy or view (_contiguous, _canonical)
+        size1 = prog._size1
+        canon: dict = {}  # id(bound tensor) -> its view with new-tensor strides (_canonical)
         for i, (spec, b) in enumerate(zip(prog.inputs, ex.bindings)):
             which = b.WhichOneof("value")
             kind = spec.kind
@@ -809,8 +820,12 @@ class Executor:
                 if t.dtype != spec.dtype or t.shape != spec.shape:
                     raise binding_error(f"input {i}: bound tensor is {t.dtype}{list(t.shape)}, the graph expects "
                                         f"{spec.dtype}{list(spec.shape)}")
-                if not t.is_contiguous() and i in prog._direct:
-                    t = self._contiguous(prog, i, t, copies)
+                if not t.is_contiguous():
+                    if i in prog._direct:
+                        t = self._contiguous(prog, i, t, copies)
+                elif size1 and i in size1 and t.stride() != size1[i]:
+                    v = canon[id(t)] = self._canonical(t, size1[i], copies)
+                    t = v
                 env[i] = t
             elif kind == _IN_SCALAR:
                 if which != "scalar":
@@ -839,6 +854,15 @@ class Executor:
                 if t.dtype != spec.dtype or tuple(t.shape) != spec.shape:
                     raise binding_error(f"input {i}: dataset tensor does not match the graph")
                 env[i] = t
+        if canon:
+            # An input read only through as_strided and bound to the same
+            # tensor reads the view too: it addresses the same storage, and
+            # a kernel that writes the view (writes.adopt) then updates
+            # every slot that reads it.
+            for k in prog._viewed:
+                v = canon.get(id(env[k]))
+                if v is not None:
+                    env[k] = v
         seen = set()
         rebound = set()
         returned = 0
@@ -913,6 +937,24 @@ class Executor:
         validators.set_range(c, validators.known_range(t))
         copies[id(t)] = (t, c)
         return c
+
+    @staticmethod
+    def _canonical(t: torch.Tensor, strides: tuple, copies: dict) -> torch.Tensor:
+        """A contiguous tensor whose size-1 or empty dims have other strides
+        than a new contiguous tensor's, as a view with those (GH#340,
+        ADR-165). is_contiguous ignores such strides and nothing is read
+        through them, but kernels pick their output's memory format from
+        them (a [2, 8, 1, 1] weight with strides [8, 1, 8, 8] reads as
+        channels-last to a convolution), while V4 validated the strides of
+        a new tensor. The view is free; bound like a contiguous copy, so a
+        written input commits to the tensor the handles hold."""
+        got = copies.get(id(t))
+        if got is not None:
+            return got[1]
+        v = t.as_strided(t.shape, strides, t.storage_offset())
+        validators.set_range(v, validators.known_range(t))
+        copies[id(t)] = (t, v)
+        return v
 
     # -------------------------------------------------------------- E2 + E3
 
@@ -1068,6 +1110,10 @@ class Executor:
         _batch_precopies(prog, plans, donors)
         prog._donors = tuple(sorted(donors))
         prog._direct, prog._viewed = _input_reads(prog)
+        # Direct inputs with a size-1 or empty dim, whose strides
+        # is_contiguous partly ignores, and the strides V4 gave them (_canonical).
+        prog._size1 = {i: _contiguous_strides(prog.inputs[i].shape) for i in sorted(prog._direct)
+                       if 1 in prog.inputs[i].shape or 0 in prog.inputs[i].shape}
         prog._compiled = (plans, nslots, [slot(r) for r in prog.outputs])
         return prog._compiled
 

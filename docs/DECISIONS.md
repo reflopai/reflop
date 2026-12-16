@@ -8288,6 +8288,65 @@ and the session check. The Owner receives the same opset graphs as for
 uncompiled code. ADR-155's rejection of enabled compilation no longer
 applies.
 
+## ADR-165: a contiguous handle with other size-1 strides is bound as a view with new-tensor strides (GH#340)
+
+**Context.** V4 validates every graph input with the strides of a new
+contiguous tensor (ADR-087), and E1 binds a handle that is not contiguous
+as a contiguous copy (ADR-126). `is_contiguous` ignores the strides of
+size-1 dims, so a handle such as a `[2, 8, 1, 1]` weight with strides
+`[8, 1, 8, 8]` passed as it was. Nothing is read through those strides,
+but kernels choose their output's memory format from them: a convolution
+reads that weight as channels-last and wrote a channels-last output where
+V4 had validated a contiguous one, and the execute failed with an E3
+`ERROR_INTERNAL`. In-process sessions on PyTorch 2.11 hit it in the U-Net
+of `tests/e2e/test_models.py`: 2.11's meta kernel for
+`convolution_backward` gives channels-last gradients when `grad_output` is
+channels-last, though the CPU kernel's are contiguous; outmeta's rule kept
+the weight gradient's channels-last size-1 strides, AdamW carried them into
+the weight, and the next forward failed. Sessions on an Owner fail the same
+way on PyTorch 2.15, CPU and CUDA, for a stored tensor with such strides,
+for example `w.permute(0, 3, 1, 2).clone()` of a `[2, 1, 1, 8]` tensor
+read by a later convolution. It fails closed: no wrong values.
+
+**Decision.**
+
+- compile() records, per program, the directly read graph inputs with a
+  size-1 or empty dim, and the strides of a new contiguous tensor of that
+  shape. E1 binds a contiguous handle whose strides differ from those as an
+  `as_strided` view with them: the same storage and offset, no copy. The
+  view keeps an integer tensor's verified value range and is registered
+  like ADR-126's copies: one view for a tensor bound to several inputs, a
+  write to it is committed to the handle that holds the original, and the
+  CUDA graph cache copies it in. An input bound to the same tensor but read
+  only through `as_strided` gets the view too: it addresses the same
+  storage, and a kernel that writes the view's copy then updates every slot
+  that reads it, as when all of them held the handle's tensor.
+- The convolution rules in `outmeta.py` give their outputs the exact
+  strides of a new tensor in the memory format the kernel writes, size-1
+  dims included, as the CPU and CUDA kernels do. On PyTorch 2.11 the client
+  then records the gradient strides native PyTorch gives, and no handle
+  gets such strides from that meta kernel. `test_outmeta.py` compares every
+  stride for the convolutions.
+
+**Alternatives.**
+
+- Only the outmeta fix: closes the 2.11 path, but a Guest can still store
+  such a tensor on any version, and the convolution fails.
+- Making every stored output canonical at the commit: costs a stride check
+  per stored output on every execute, and misses tensors stored by other
+  paths.
+- Documenting which PyTorch versions in-process sessions need (the
+  issue's second option): leaves the Owner-side failure.
+
+**Consequences.** A graph with no directly read input that has a size-1
+or empty dim pays one truthiness check per bound tensor (about 8 ns);
+otherwise such inputs pay a set lookup and a stride comparison, and a view
+when their strides differ. A handle bound through a view is not donated
+(ADR-120), since the handle still holds the original. New tests: in
+`test_noncontiguous_binding.py`, `test_in_place_writes.py`,
+`test_remote_strides.py`, and the two GH#340 cases in `test_outmeta.py`;
+the U-Net case of `tests/e2e/test_models.py` passes on PyTorch 2.11.
+
 ## ADR-166: on a PyTorch newer than the pinned runtime, the worker keeps the pinned kernels' refusals (GH#343)
 
 **Context.** V4's prechecks refuse what the kernels of the worker's pinned

@@ -168,3 +168,18 @@ def test_a_channels_last_model_trains_across_steps(dev):
     # convolutions use TF32.
     for p, q in zip(train("cpu"), train(dev), strict=True):
         torch.testing.assert_close(q, p, rtol=1e-3, atol=2e-3)
+
+
+def test_a_stored_weight_with_channels_last_size1_strides_runs_a_conv(dev):
+    # GH#340: the clone keeps strides [8, 1, 8, 8], contiguous but
+    # channels-last to a convolution. Stored, then read by a convolution in
+    # a later graph, the worker validated a contiguous output and the kernel
+    # wrote a channels-last one.
+    torch.manual_seed(0)
+    x, base = torch.randn(2, 8, 6, 6), torch.randn(2, 1, 1, 8)
+    w = base.to(dev).permute(0, 3, 1, 2).clone()
+    w.sum().item()
+    assert w.stride() == (8, 1, 8, 8)
+    y = F.conv2d(x.to(dev), w)
+    assert y.stride() == F.conv2d(x, base.permute(0, 3, 1, 2).clone()).stride()
+    torch.testing.assert_close(y.cpu(), F.conv2d(x, base.permute(0, 3, 1, 2)), rtol=1e-3, atol=1e-3)
