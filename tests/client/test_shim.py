@@ -1568,6 +1568,10 @@ except reflop.ReflopError as e:
     assert "index" in str(e).lower(), str(e)
 else:
     raise AssertionError("an out-of-bounds index was accepted")
+try:
+    torch.cuda.synchronize()  # the failed execute is also reported once at the next wait, if not yet
+except reflop.ReflopError:
+    pass
 idx.fill_(2)
 g14.replay()
 assert picked.cpu().tolist() == [2.0]

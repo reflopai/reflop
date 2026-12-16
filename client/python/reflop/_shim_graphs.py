@@ -633,12 +633,14 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
                 for st, h in stored:
                     st.handle = h
                     self._stores.append((st, h, fut))
-                    fut.add_done_callback(functools.partial(_poison_unstored, st, h))
                 for st in self._owners:
                     st.value = Value(HANDLE, st.meta, handle=st.handle)
                     st.poison = None
                     st.version += 1
                     st.view_cache.clear()
+                for st, h in stored:
+                    # After the poison is cleared: a request that already failed runs the callback at once.
+                    fut.add_done_callback(functools.partial(_poison_unstored, st, h))
                 sess.pending_free.extend(temp)
                 sess._send_frees()
                 return fut
