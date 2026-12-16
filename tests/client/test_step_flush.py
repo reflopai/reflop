@@ -127,3 +127,23 @@ def test_a_group_mixing_cpu_and_reflop_parameters_is_flushed(dev, sess):
     _delta(sess, step, 60)
     d = _delta(sess, step, 200)
     assert d["registers"] == 0 and d["flushes"] >= 5, d
+
+
+def test_replaced_parameters_are_found_again(dev, sess):
+    from reflop import session
+
+    remote = [nn.Parameter(torch.zeros(2).to(dev)) for _ in range(2)]
+    opt = torch.optim.SGD(remote, lr=0.1)
+    for p in remote:
+        p.grad = torch.ones(2).to(dev)
+    opt.step()
+    cpu = [nn.Parameter(torch.zeros(2)) for _ in range(2)]
+    opt.param_groups[0]["params"] = cpu
+    for p in cpu:
+        p.grad = torch.ones(2)
+    x = torch.ones(10, device=dev)
+    for _ in range(session.STEP_FLUSH_NODES + 10):
+        x = x + 1
+    epoch = sess.epoch
+    opt.step()
+    assert sess.epoch == epoch  # the CPU parameters' step leaves the session alone

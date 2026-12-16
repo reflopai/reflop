@@ -190,7 +190,7 @@ def _register_atexit() -> None:
         register_optimizer_step_post_hook(_after_optimizer_step)
 
 
-# optimizer -> (its groups' sizes, the sessions its parameters live in)
+# optimizer -> (its groups' layout, the sessions its parameters live in)
 _optimizer_sessions: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
@@ -198,7 +198,9 @@ def _after_optimizer_step(optimizer, args, kwargs) -> None:
     """Only the sessions that hold the optimizer's parameters: a CPU
     optimizer's step must not raise another session's error. They are found
     once per optimizer, not every step, and again when its groups change."""
-    shape = tuple(len(g["params"]) for g in optimizer.param_groups)
+    # Each group's list, its size and its ends: a replaced or edited list finds them again.
+    shape = tuple((id(ps), len(ps), id(ps[0]) if ps else 0, id(ps[-1]) if ps else 0)
+                  for ps in (g["params"] for g in optimizer.param_groups))
     hit = _optimizer_sessions.get(optimizer)
     if hit is None or hit[0] != shape:
         found = {}
