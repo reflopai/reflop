@@ -476,12 +476,20 @@ class Session:
         it would run outside its pools and green contexts."""
         if not tags.nonce:
             raise ReflopError(cpb.ERROR_BINDING, "execute tags need a nonce")
-        for p in set(tags.pools):
-            if p:
-                self.memory.pool(p)
-        for c in set(tags.contexts):
-            if c:
-                self.green.context(c)
+        try:
+            for p in set(tags.pools):
+                if p:
+                    self.memory.pool(p)
+            for c in set(tags.contexts):
+                if c:
+                    self.green.context(c)
+        except ReflopError:
+            # Refused tags: their execute is refused too, never run untagged
+            # (the Guest sends it without waiting for this answer).
+            self._drop_tags(tags.nonce)
+            self.execute = self._execute_pending
+            raise
+        self._evicted_tags.pop(tags.nonce, None)  # accepted tags for this nonce replace a refusal
         pending = self._exec_tags
         old = pending.pop(tags.nonce, None)
         if old is not None:
@@ -493,11 +501,14 @@ class Session:
             self._tag_entries -= _entries(pending.pop(n))
             # If its execute does come, it is refused rather than run
             # untagged (outside its pools and green contexts).
-            evicted = self._evicted_tags
-            evicted[n] = None
-            while len(evicted) > TAGS_PENDING:
-                del evicted[next(iter(evicted))]
+            self._drop_tags(n)
         self.execute = self._execute_pending
+
+    def _drop_tags(self, nonce: int) -> None:
+        evicted = self._evicted_tags
+        evicted[nonce] = None
+        while len(evicted) > TAGS_PENDING:
+            del evicted[next(iter(evicted))]
 
     def _execute_pending(self, ex: cpb.Execute, rid: int = 0, send=None) -> cpb.ExecuteResult:
         pending = self._exec_tags
@@ -511,8 +522,8 @@ class Session:
         if not pending and not evicted:
             del self.execute  # Session.execute again
         if dropped:
-            raise ReflopError(cpb.ERROR_RESOURCE_LIMIT, f"this execute's tags were dropped: more than "
-                              f"{TAGS_PENDING} tagged requests waited for theirs", cpb.STAGE_E1_BINDINGS)
+            raise ReflopError(cpb.ERROR_RESOURCE_LIMIT, "this execute's tags were refused, or dropped because more "
+                              f"than {TAGS_PENDING} tagged requests waited for theirs", cpb.STAGE_E1_BINDINGS)
         if tags is None:
             return Session.execute(self, ex, rid, send)
         return self._execute_tagged(ex, rid, send, tags)

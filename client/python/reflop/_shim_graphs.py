@@ -188,11 +188,11 @@ class Capture:
             sess.__dict__.pop(name, None)
         Storage.set = _set
         Captured._replay_locked = _replay_locked
-        if sess.memdebug is not None:
-            # The capture replaced the memory module's frees hook (ADR-169).
-            from ._shim_memory import update_hooks
+        # The capture replaced the frees hook of the memory and green-context
+        # modules (ADR-169, ADR-170): put back what the session needs.
+        from ._shim_memory import update_hooks
 
-            update_hooks(sess)
+        update_hooks(sess)
 
     def _refuse(self, message: str) -> ReflopError:
         e = ReflopError(message)

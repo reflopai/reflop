@@ -276,6 +276,9 @@ def test_a_rebuilt_stream_keeps_its_context(tmp_path):
         "torch.cuda.set_stream(s)\n"
         "assert torch.cuda.current_stream()._green_context == ('owner', sid)\n"
         "assert not hasattr(torch.cuda.Stream(), '_green_context')\n"
+        "with torch.cuda.Stream():\n"  # the green stream saved meanwhile keeps its context
+        "    assert st._local.saved[-1] == (sid, ('owner', sid))\n"
+        "assert torch.cuda.current_stream().stream_id == sid\n"
         "print('ok')\n")
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(root / "client/python"), str(root / "server/worker")]),
                REFLOP_NO_KEYCHAIN="1", REFLOP_LOCAL="cpu", CUDA_VISIBLE_DEVICES="")

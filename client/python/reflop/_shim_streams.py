@@ -160,12 +160,16 @@ def install(ordinal, target_session, open_session, synchronize, in_bad_fork, for
             prev = getattr(_local, "saved", None)
             if prev is None:
                 prev = _local.saved = []
-            prev.append(_current_id())
+            old = _current_id()
+            # A green context's stream saved here keeps its context alive
+            # until it is current again (_shim_green, ADR-170).
+            prev.append((old, green_owner(old) if old >= GREEN and green_owner is not None else None))
             _set_current(self.stream_id)
             return self
 
         def __exit__(self, *exc):
-            _set_current(_local.saved.pop())
+            sid, _keep = _local.saved.pop()
+            _set_current(sid)
             return False
 
         def __eq__(self, o):

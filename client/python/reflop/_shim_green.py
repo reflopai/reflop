@@ -204,7 +204,6 @@ def reapply(sess) -> None:
         ctx = _live.get(n)
         if ctx is None or ctx._sess() is not sess:
             continue
-        g.contexts.add(n)
         try:
             r = state._request(sess, S.OP_CREATE_GREEN_CONTEXT, flush=False, wait=True, green_context=ctx._spec)
             refused = r.green_error
@@ -213,9 +212,12 @@ def reapply(sess) -> None:
         except ReflopRemoteError as e:
             refused = str(e)  # the worker refused the spec
         if refused:
-            g.contexts.discard(n)
             refusals.append((n, refused))
-        elif r.sm_partitions:
+            continue
+        # Only once the worker made it: an interrupted loop leaves the rest
+        # untagged, never tagged with a context the worker does not have.
+        g.contexts.add(n)
+        if r.sm_partitions:
             ctx._sm = r.sm_partitions[0]  # the new GPU's count
     # After every context: warnings as errors must not leave the rest unmade.
     for n, refused in refusals:

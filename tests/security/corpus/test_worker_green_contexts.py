@@ -325,3 +325,20 @@ def test_an_execute_whose_tags_were_dropped_is_refused(monkeypatch):
     ex.outputs[0].handle = b"\x22" * 16
     assert call(sess, cpb.Envelope(request_id=4, execute=ex))[0].WhichOneof("body") == "execute_result"
     assert "execute" not in vars(sess)  # nothing waits: the plain path again
+
+
+@cuda
+def test_an_execute_whose_tags_were_refused_is_refused():
+    """The Guest sends an execute without waiting for its tags' answer: if
+    the worker refused the tags (an unknown context), it refuses the
+    execute too, instead of running it untagged."""
+    sess = make_session("cuda")
+    _need_green(sess)
+    h = _graph(sess)
+    _refused(sess, op=S.OP_TAG_NEXT_EXECUTE, tags=cpb.Tags(contexts=[0, 7], nonce=41))
+    ex = cpb.Execute(graph_hash=h, tag_nonce=41)
+    ex.bindings.append(tensor_binding(torch.ones(64, 64)))
+    ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_STORE, handle=b"\x31" * 16))
+    r = call(sess, cpb.Envelope(request_id=5, execute=ex))[0]
+    assert r.WhichOneof("body") == "error" and r.error.code == cpb.ERROR_RESOURCE_LIMIT
+    assert b"\x31" * 16 not in sess.handles.t and "execute" not in vars(sess)
