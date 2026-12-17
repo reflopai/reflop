@@ -217,7 +217,7 @@ def main() -> None:
                         session.snapshot_read(m, fds[0])
                         send_client(cpb.Envelope(request_id=rid, end=True, restored=cpb.Restored()))
                 except ReflopError as e:
-                    send_client(cpb.Envelope(request_id=rid, end=True, error=e.to_pb()))
+                    send_client(cpb.Envelope(request_id=rid, end=True, error=session._error(e)))
                 except FatalError:
                     raise
                 except Exception as e:  # noqa: BLE001

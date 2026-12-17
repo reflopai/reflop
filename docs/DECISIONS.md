@@ -8670,7 +8670,9 @@ observer's total is the fraction's limit.
    configuration in force allows `gpu-info`. Observers run on the Guest
    thread that is about to raise the OOM error (`_syncs.wait`,
    `Session.raise_failed`), with the worker allocator's size, total and
-   free memory.
+   free memory. The record goes only with the error that caught that OOM.
+   A callback that raises is reported as a warning, and the OOM error is
+   still raised.
 
 How it works. SessionRuntime ops 20–27 (capability `session_memory`):
 record history, snapshot, create and release pools, annotate, and three
@@ -8682,7 +8684,11 @@ the Guest, the hooks (`record_values`, `_upload`, `release`, `_execute`,
 `_send_frees`) are instance attributes installed only while history is on,
 a pool block is open or the session has pools. A tagged execute builds its
 graph once more on the Guest to map trace nodes to graph nodes. Recover and
-resume send the history settings and the live pools (empty) again.
+resume send the history settings and the live pools (empty) again. The
+worker always takes the allocator's whole snapshot and filters pools
+itself: PyTorch 2.14's snapshot binding drops a reference to each item of
+its pool-id tuple (fixed in 2.15), and the cu126 runtime pins 2.14.1. A
+handle's site holds only while it keeps the storage it was recorded with.
 
 **Alternatives.** Rated by the user (correctness, security, performance,
 recommendation). Snapshots: behind an `allocator-debug` allowance, 4/5/5, 3

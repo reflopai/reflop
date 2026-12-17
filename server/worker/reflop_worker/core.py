@@ -10,7 +10,7 @@ import time
 
 import torch
 
-from . import allocator, cost, dtypes, natives, rewrites
+from . import allocator, cost, dtypes, memdebug, natives, rewrites
 from ._pb import capabilities_pb2 as kpb
 from ._pb import compute_pb2 as cpb
 from ._pb import graph_pb2 as gpb
@@ -274,6 +274,7 @@ class Session:
         self.tuning = Tuning(self, bytes(init.tuning_key), tuning_load) if self.device.type == "cuda" else None
         # Allocator history, snapshots and the Guest's memory pools (ADR-169).
         self.memory = MemoryDebug(self) if self.device.type == "cuda" else None
+        self._tagged_upload = None  # (stream, end) of tag_next_upload's override
         self.executor.memory = self.memory
         if self.memory is not None:
             allocator.pool_held = self.memory.held_free_bytes_of_weak()
@@ -352,14 +353,15 @@ class Session:
                 self._drop_upload(rid)
             if self.device.type == "cuda":
                 torch.cuda.empty_cache()
-            send(cpb.Envelope(request_id=rid, end=True, error=self._error(ReflopError(
-                cpb.ERROR_OUT_OF_MEMORY, f"out of memory: {oom_message(e)}"))))
+            send(cpb.Envelope(request_id=rid, end=True, error=self._error(memdebug.caught(ReflopError(
+                cpb.ERROR_OUT_OF_MEMORY, f"out of memory: {oom_message(e)}")))))
 
     def _error(self, e: ReflopError) -> cpb.Error:
+        """e as the client gets it; an OOM caught from the allocator carries
+        what the allocator's OOM observers get (ADR-169)."""
         err = e.to_pb()
-        if self.memory is not None and self.memory.pending_oom():
-            # What the allocator's OOM observers get (ADR-169).
-            self.memory.oom(err)
+        if e.oom is not None and self.memory is not None:
+            self.memory.oom(err, e.oom)
         return err
 
     def free_tagged(self, handles, tags: cpb.Tags) -> None:
@@ -565,6 +567,7 @@ class Session:
         def end() -> None:
             if self.upload is upload:
                 del self.upload  # Session.upload again
+                self._tagged_upload = None
 
         def upload(rid: int, u: cpb.UploadTensor):
             if not stream:
@@ -584,6 +587,7 @@ class Session:
             return done
 
         self.upload = upload
+        self._tagged_upload = (stream, end)
 
     def _drop_upload(self, rid: int) -> None:
         st = self.uploads.pop(rid, None)
@@ -596,10 +600,9 @@ class Session:
         memory budget until then."""
         for rid in rids:
             self._drop_upload(rid)
-        try:
-            del self.upload  # a tagged upload's stream (tag_next_upload) ended with its connection
-        except AttributeError:
-            pass
+        tagged = self._tagged_upload
+        if tagged is not None and tagged[0] and tagged[0][0] in rids:
+            tagged[1]()  # that tagged upload's stream (tag_next_upload) ended with its connection
 
     def fetch(self, rid: int, f: cpb.Fetch, send) -> None:
         tensors = [self.handles.get(h) for h in f.handles]
@@ -762,7 +765,7 @@ class Session:
             out.clear()
             if self.device.type == "cuda":
                 torch.cuda.empty_cache()
-            raise ReflopError(cpb.ERROR_OUT_OF_MEMORY, "out of GPU memory while restoring") from None
+            raise memdebug.caught(ReflopError(cpb.ERROR_OUT_OF_MEMORY, "out of GPU memory while restoring")) from None
         except BaseException:
             out.clear()
             raise

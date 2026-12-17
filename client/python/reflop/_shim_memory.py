@@ -35,6 +35,7 @@ import json
 import os
 import sys
 import threading
+import warnings
 import weakref
 from functools import wraps
 from operator import index
@@ -305,7 +306,7 @@ def update_hooks(sess) -> None:
             sess._upload = upload
             sess.release = release
             sess._execute = execute
-    if frees != ("_send_frees" in d):
+    if frees != ("_send_frees" in d) and sess.graph_capture is None:  # a capture holds frees itself
         if not frees:
             d.pop("_send_frees", None)
         else:
@@ -500,6 +501,7 @@ def annotate(sess, api: str, tensor, metadata: str) -> None:
     m = _mem(sess)
     if m.enabled is None:
         return  # natively nothing is recorded either
+    state._confirm_guards(sess)  # before the lock: a failed guard's rerun takes it (ADR-124)
     with sess.lock:
         v = value_of(tensor)
         if v.kind != "handle":
@@ -523,7 +525,11 @@ def observe(exc) -> None:
     exc.oom_observed = True
     info = exc.oom
     for cb in list(_observers):
-        cb(0, info.size, info.device_total, info.device_free)
+        try:
+            cb(0, info.size, info.device_total, info.device_free)
+        except Exception as e:  # noqa: BLE001 - the OOM is what the program gets
+            warnings.warn(f"a CUDA out-of-memory observer raised {type(e).__name__}: {e}", RuntimeWarning,
+                          stacklevel=2)
 
 
 # ---------------------------------------------------------------- pools

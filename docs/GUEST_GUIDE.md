@@ -1107,7 +1107,8 @@ raises `ReflopError` asking for a smaller `max_entries`.
 `torch._C._cuda_attach_out_of_memory_observer()` callbacks run on your
 machine when an out-of-memory error from the Owner's allocator reaches your
 program, just before it is raised, which can be on a later line than the op
-that failed. The free memory of the whole GPU, in those callbacks and in a
+that failed. A callback that raises gets a warning, and your program still
+gets the out-of-memory error. The free memory of the whole GPU, in those callbacks and in a
 snapshot's `oom` entries, is 0 unless the Owner allows you `gpu-info`.
 
 `torch.cuda.MemPool()` makes a pool in your worker's allocator, and the ops

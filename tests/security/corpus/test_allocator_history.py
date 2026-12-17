@@ -116,8 +116,9 @@ def test_a_snapshot_shows_no_real_address_stack_or_stream_pointer():
     shown |= {t.addr for t in snap.traces if t.HasField("addr")}
     assert shown and not shown & addresses
     assert not {s.stream for s in snap.segments} & streams
-    wire = snap.SerializeToString()
-    assert b".py" not in wire and b"/" not in wire.replace(snap.allocator_settings.encode(), b"")
+    # The only text fields: no path or file name in any of them.
+    texts = [t.internal_metadata for t in snap.traces] + list(json.loads(snap.allocator_settings).keys())
+    assert not any("/" in x or ".py" in x for x in texts)
     assert set(json.loads(snap.allocator_settings)) <= set(memdebug._SETTINGS)
     # The handle's block carries the site of the node that made it; the
     # trace entries carry the sites the execute named.
@@ -134,6 +135,7 @@ def test_device_free_needs_gpu_info():
     for allowed in ((), ("gpu-info",)):
         sess = make_session("cuda", owner_allowed=allowed)
         _record(sess)
+        torch.cuda.empty_cache()  # in-process: earlier tests' cached blocks would serve the allocation
         _ok(sess, op=S.OP_SET_MEMORY_FRACTION, memory_fraction=0.001)
         big = graph(sess, [(torch.float32, (1, 1))],
                     [("aten.expand.default", [tin(0), INTS(4096, 4096), B(False)]), ("aten.clone.default", [tnode(0), NONE])],
@@ -176,13 +178,17 @@ def test_history_is_bounded_and_never_records_worker_stacks(monkeypatch):
 
 
 @cuda
-def test_a_snapshot_too_large_for_a_frame_is_refused():
+def test_a_snapshot_must_fit_one_frame():
     sess = make_session("cuda")
-    _record(sess)
     h = _graph(sess)
-    _execute(sess, h, b"\x0b" * 16, sites=[1, 2])
-    sess.limits.max_frame_bytes = 1 << 10
-    r = _rt(sess, op=S.OP_MEMORY_SNAPSHOT, snapshot_traces=True)
+    _execute(sess, h, b"\x0b" * 16)
+    # Without history and traces the reply is the same each time.
+    size = _rt(sess, op=S.OP_MEMORY_SNAPSHOT).ByteSize()
+    reserve = 64 << 10
+    sess.limits.max_frame_bytes = reserve + size + 64
+    assert _rt(sess, op=S.OP_MEMORY_SNAPSHOT).WhichOneof("body") == "session_runtime_reply"
+    sess.limits.max_frame_bytes = reserve + size - 64
+    r = _rt(sess, op=S.OP_MEMORY_SNAPSHOT)
     assert r.WhichOneof("body") == "error" and r.error.code == cpb.ERROR_RESOURCE_LIMIT
 
 
@@ -229,7 +235,7 @@ def test_an_upload_takes_its_site_and_pool():
     _ok(sess, op=S.OP_TAG_NEXT_UPLOAD, tags=cpb.Tags(sites=[33], pools=[2]))
     r = call(sess, cpb.Envelope(request_id=4, upload_tensor=u))[0]
     assert r.WhichOneof("body") == "uploaded", r
-    assert sess.memory.handle_sites[b"\x0e" * 16] == 33
+    assert sess.memory.handle_sites[b"\x0e" * 16][0] == 33
     snap = _ok(sess, op=S.OP_MEMORY_SNAPSHOT, snapshot_traces=True).memory_snapshot
     assert any(t.site == 33 and t.pool == 2 for t in snap.traces if t.action == cpb.MEMORY_ALLOC)
     assert "upload" not in vars(sess)  # the next upload is untagged again
@@ -249,3 +255,68 @@ def test_an_upload_takes_its_site_and_pool():
     assert any(t.action == cpb.MEMORY_ANNOTATE and t.site == 44 for t in snap.traces)
     r = _rt(sess, op=S.OP_ANNOTATE_MEMORY, annotate_handle=b"\x10" * 16, annotate_site=0)
     assert r.WhichOneof("body") == "error"
+
+
+@cuda
+def test_a_rebound_handle_drops_its_old_site():
+    sess = make_session("cuda")
+    _record(sess)
+    h = _graph(sess)
+    _execute(sess, h, b"\x15" * 16, sites=[21, 22])
+    ex = cpb.Execute(graph_hash=h)
+    ex.bindings.append(tensor_binding(torch.ones(256, 256)))
+    ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_REBIND, handle=b"\x15" * 16))
+    keep = sess.handles.t[b"\x15" * 16]  # the old storage stays allocated elsewhere
+    assert call(sess, cpb.Envelope(request_id=2, execute=ex))[0].WhichOneof("body") == "execute_result"
+    snap = _ok(sess, op=S.OP_MEMORY_SNAPSHOT).memory_snapshot
+    now = (sess.handles.t[b"\x15" * 16].untyped_storage().data_ptr() - sess.memory.offset) % (1 << 64)
+    assert [b.site for s in snap.segments for b in s.blocks if b.address == now] == [0]
+    del keep
+
+
+@cuda
+def test_an_oom_record_goes_only_with_its_own_error():
+    sess = make_session("cuda")
+    memdebug._last_oom[0] = (1, 2, 3)  # left by an OOM some other path caught
+    big = graph(sess, [(torch.float32, (1, 1))],
+                [("aten.expand.default", [tin(0), INTS(1 << 20, 1 << 20), B(False)]),
+                 ("aten.clone.default", [tnode(0), NONE])], [(torch.float32, (1 << 20, 1 << 20))])
+    r = register(sess, big)  # refused by V5 before anything is allocated
+    assert r.WhichOneof("body") == "error" and r.error.code == cpb.ERROR_OUT_OF_MEMORY
+    assert not r.error.HasField("oom")
+    memdebug._last_oom[0] = None
+
+
+@cuda
+def test_an_aborted_upload_keeps_another_uploads_tag():
+    sess = make_session("cuda")
+    _ok(sess, op=S.OP_CREATE_MEM_POOL, mem_pool=cpb.MemPoolSpec(id=3))
+    _ok(sess, op=S.OP_TAG_NEXT_UPLOAD, tags=cpb.Tags(pools=[3]))
+    data = torch.ones(1 << 18).numpy().tobytes()
+    u = cpb.UploadTensor(handle=b"\x16" * 16, offset=0, data=data[: len(data) // 2], final=False)
+    u.meta.CopyFrom(meta(torch.float32, (1 << 18,)))
+    assert not call(sess, cpb.Envelope(request_id=40, upload_tensor=u))
+    sess.abort_uploads([39])  # a stale abort of another request
+    rest = cpb.UploadTensor(handle=b"\x16" * 16, offset=len(data) // 2, data=data[len(data) // 2:], final=True)
+    assert call(sess, cpb.Envelope(request_id=40, upload_tensor=rest))[0].WhichOneof("body") == "uploaded"
+    p = sess.memory.pools[3]
+    ptr = sess.handles.t[b"\x16" * 16].untyped_storage().data_ptr()
+    segs = [s for s in torch.cuda.memory_snapshot() if tuple(s["segment_pool_id"]) == tuple(p.id)]
+    assert any(s["address"] <= ptr < s["address"] + s["total_size"] for s in segs)
+    assert "upload" not in vars(sess)
+
+
+@cuda
+def test_snapshots_pass_the_allocator_only_immortal_ints(monkeypatch):
+    """PyTorch 2.14's snapshot binding drops a reference to each item of its
+    tuple; the cu126 runtime pins 2.14.1, so the worker never passes a pool id."""
+    sess = make_session("cuda")
+    for i in range(1, 4):
+        _ok(sess, op=S.OP_CREATE_MEM_POOL, mem_pool=cpb.MemPoolSpec(id=i))
+    seen = []
+    real = torch._C._cuda_memorySnapshot
+    monkeypatch.setattr(torch._C, "_cuda_memorySnapshot", lambda arg: (seen.append(arg), real(arg))[1])
+    _ok(sess, op=S.OP_MEMORY_SNAPSHOT, snapshot_pool=2)
+    _ok(sess, op=S.OP_MEMORY_SNAPSHOT, snapshot_traces=True)
+    sess.memory.held_free_bytes()
+    assert seen and all(a in ((0, 0, False), (0, 0, True)) for a in seen)

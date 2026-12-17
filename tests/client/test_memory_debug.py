@@ -15,6 +15,7 @@ import reflop
 import torch
 from reflop import _shim_memory as M
 from reflop import session
+from reflop._pb import compute_pb2 as cpb
 from reflop._shim_graphs import _pool_ids
 from reflop.errors import ReflopError
 
@@ -262,3 +263,56 @@ def test_tags_follow_the_graphs_nodes():
     tags = M.graph_tags(gb.node_index, {0: (5, 0, None), 1: (6, 3, None), 2: (7, 2, None)}, n)
     assert list(tags.sites) == [5, 7] and list(tags.pools) == [0, 2]
     assert M.graph_tags(gb.node_index, {1: (6, 3, None)}, n) is None
+
+
+def test_an_observer_that_raises_leaves_the_oom(recwarn):
+    from reflop.errors import OutOfMemoryError
+
+    err = OutOfMemoryError(cpb.ERROR_OUT_OF_MEMORY, "out of memory")
+    err.oom = cpb.OutOfMemory(size=8, device_total=16, device_free=0)
+    seen = []
+    M._observers.extend([lambda *a: 1 / 0, lambda *a: seen.append(a)])
+    M.observe(err)  # no exception: the program gets the OOM
+    M.observe(err)  # once per error
+    assert seen == [(0, 8, 16, 0)]
+    assert any("ZeroDivisionError" in str(w.message) for w in recwarn)
+
+
+def test_a_capture_gives_the_frees_hook_back(dev, devname):
+    _cuda(devname)
+    import types
+
+    from reflop._shim_graphs import Capture
+
+    sess = session.of_device(dev)
+    B = _bind(sess)
+    P = B["MemPool"]()
+    hook = sess.__dict__["_send_frees"]
+    sess.graph_capture = object()
+    held = sess._send_frees = lambda keep=None: []  # as Capture.install sets it
+    M.update_hooks(sess)
+    assert sess.__dict__["_send_frees"] is held  # the capture's own stays
+    Capture.uninstall(types.SimpleNamespace(sess=sess))
+    assert "_send_frees" in sess.__dict__ and sess.__dict__["_send_frees"] is not held
+    n = P.id[1]
+    del P, hook
+    gc.collect()
+    torch.ones(1).to(dev).cpu()
+    assert n not in sess.memdebug.pools  # released through the hook again
+
+
+def test_annotate_confirms_guards_before_the_lock(dev, devname, monkeypatch):
+    _cuda(devname)
+    sess = session.of_device(dev)
+    B = _bind(sess)
+    B["_cuda_record_memory_history"]("all", "all", "python", 1000)
+    x = torch.ones(4).to(dev) * 2
+    x.cpu()
+    from reflop import _session_state as state
+
+    held = []
+    real = state._confirm_guards
+    monkeypatch.setattr(state, "_confirm_guards", lambda s: (held.append(s.lock._is_owned()), real(s))[1])
+    B["_annotate_tensor"](x, "note") if "_annotate_tensor" in B else M.annotate(sess, "a", x, "note")
+    assert held and held[0] is False
+    _off(B)

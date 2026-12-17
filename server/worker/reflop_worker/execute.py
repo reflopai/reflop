@@ -16,7 +16,7 @@ import time
 import torch
 from torch.utils._pytree import tree_flatten
 
-from . import cost, dtypes, meta, natives, rewrites, validators, writes
+from . import cost, dtypes, memdebug, meta, natives, rewrites, validators, writes
 from ._pb import compute_pb2 as cpb
 from ._pb import graph_pb2 as gpb
 from .errors import FatalError, ReflopError
@@ -939,7 +939,8 @@ class Executor:
         except torch.OutOfMemoryError as e:
             if t.device.type == "cuda":
                 torch.cuda.empty_cache()
-            raise ReflopError(cpb.ERROR_OUT_OF_MEMORY, f"out of device memory: {oom_message(e)}", E1) from None
+            raise memdebug.caught(ReflopError(cpb.ERROR_OUT_OF_MEMORY, f"out of device memory: {oom_message(e)}",
+                                              E1)) from None
         validators.set_range(c, validators.known_range(t))
         copies[id(t)] = (t, c)
         return c
@@ -1148,6 +1149,8 @@ class Executor:
                 res = self.graphs.run(self, prog, ex, env, scalars)
                 if res is not None:
                     return res
+            if tags is None:
+                return self.run_plan(prog, ex, env, scalars)
             return self.run_plan(prog, ex, env, scalars, tags)
         except ReflopError as e:
             released = self._released
@@ -1448,7 +1451,8 @@ class Executor:
         except torch.OutOfMemoryError as e:
             if dev.type == "cuda":
                 torch.cuda.empty_cache()
-            raise ReflopError(cpb.ERROR_OUT_OF_MEMORY, f"out of device memory: {oom_message(e)}", E3) from None
+            raise memdebug.caught(ReflopError(cpb.ERROR_OUT_OF_MEMORY, f"out of device memory: {oom_message(e)}",
+                                              E3)) from None
         except Exception as e:  # noqa: BLE001 - every kernel error becomes a structured error
             if is_cuda_fatal(e):
                 raise FatalError(f"CUDA context lost: {e}") from None

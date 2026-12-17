@@ -69,6 +69,22 @@ def _observe_oom(device, size, device_total, device_free) -> None:
     _last_oom[0] = (int(size), int(device_total), int(device_free))
 
 
+def _raw_snapshot(traces: bool) -> dict:
+    """The allocator's whole snapshot. Its pool filter is never used:
+    PyTorch 2.14's binding drops a reference to each item of the pool-id
+    tuple (fixed in 2.15, pytorch#199044), which frees an int above 256 that
+    the worker still holds, and the cu126 runtime pins 2.14.1. 0 and the
+    bools are immortal, so (0, 0, traces) is safe."""
+    return torch._C._cuda_memorySnapshot((0, 0, bool(traces)))
+
+
+def caught(err: ReflopError) -> ReflopError:
+    """err converts a torch.OutOfMemoryError just caught: it takes the
+    allocator's record of that OOM, so no later error gets it."""
+    err.oom, _last_oom[0] = _last_oom[0], None
+    return err
+
+
 def _tag(site: int) -> str:
     return str(site) if site else ""
 
@@ -99,7 +115,7 @@ class MemoryDebug:
         self.pool_numbers: dict[tuple, int] = {}  # the worker's pool id -> Guest number
         # The site of each stored handle's call, recorded while history is
         # on: blocks carry no metadata.
-        self.handle_sites: dict[bytes, int] = {}
+        self.handle_sites: dict[bytes, tuple] = {}  # handle -> (site, its storage's address then)
         global _observing
         if not _observing:
             torch._C._cuda_attach_out_of_memory_observer(_observe_oom)
@@ -133,10 +149,14 @@ class MemoryDebug:
         """Stored handles made by calls with these sites (history on).
         Freed handles leave at the next snapshot, or here once they are
         half the table."""
+        table = self.s.handles.t
         for h, site in zip(handles, sites, strict=True):
-            if site:
+            t = table.get(h)
+            if site and t is not None:
+                # With the storage it names: a handle rebound by a later
+                # untagged call shows no site, not this one.
                 self.handle_sites.pop(h, None)  # a rebound handle moves to the end
-                self.handle_sites[h] = site
+                self.handle_sites[h] = (site, t.untyped_storage().data_ptr())
         if len(self.handle_sites) > 2 * len(self.s.handles.t) + 1024:
             table = self.s.handles.t
             for h in [h for h in self.handle_sites if h not in table]:
@@ -257,11 +277,11 @@ class MemoryDebug:
     def held_free_bytes(self) -> int:
         """Cached memory the Guest's live pools keep: empty_cache does not
         release it, and other allocations cannot use it."""
-        held = 0
-        for p in self.pools.values():
-            for seg in torch._C._cuda_memorySnapshot((p.id[0], p.id[1], False))["segments"]:
-                held += seg["total_size"] - seg["allocated_size"]
-        return held
+        if not self.pools:
+            return 0
+        mine = {tuple(p.id) for p in self.pools.values()}
+        return sum(seg["total_size"] - seg["allocated_size"] for seg in _raw_snapshot(False)["segments"]
+                   if tuple(seg["segment_pool_id"]) in mine)
 
     # ------------------------------------------------------------ snapshots
 
@@ -269,8 +289,10 @@ class MemoryDebug:
         """Fill out with the allocator's state: every pool, or Guest pool
         `pool`; with the history when traces."""
         p = self.pool(pool) if pool else None
-        key = (p.id[0], p.id[1], traces) if p is not None else (0, 0, traces)
-        raw = torch._C._cuda_memorySnapshot(key)
+        raw = _raw_snapshot(traces)
+        if p is not None:
+            pid = tuple(p.id)
+            raw["segments"] = [seg for seg in raw.get("segments", []) if tuple(seg["segment_pool_id"]) == pid]
         gpu_info = "gpu-info" in self.s.owner_allowed
         trace_list = []
         if traces:
@@ -328,13 +350,12 @@ class MemoryDebug:
         there; the first handle on a storage made it."""
         out: dict[int, int] = {}
         table = self.s.handles.t
-        for h, site in list(self.handle_sites.items()):
+        for h, (site, ptr) in list(self.handle_sites.items()):
             t = table.get(h)
-            if t is None:
+            if t is None or t.untyped_storage().data_ptr() != ptr:
                 del self.handle_sites[h]
                 continue
-            if t.device.type == "cuda":
-                out.setdefault(t.untyped_storage().data_ptr(), site)
+            out.setdefault(ptr, site)
         return out
 
     def _addr(self, a: int) -> int:
@@ -352,14 +373,9 @@ class MemoryDebug:
 
     # ------------------------------------------------------------ OOM
 
-    @staticmethod
-    def pending_oom() -> bool:
-        return _last_oom[0] is not None
-
-    def oom(self, err: cpb.Error) -> None:
-        """Attach the allocator's last OOM to an OUT_OF_MEMORY error."""
-        last, _last_oom[0] = _last_oom[0], None
-        if last is None or err.code != cpb.ERROR_OUT_OF_MEMORY:
+    def oom(self, err: cpb.Error, last: tuple) -> None:
+        """Attach an allocator OOM (caught) to an OUT_OF_MEMORY error."""
+        if err.code != cpb.ERROR_OUT_OF_MEMORY:
             return
         size, total, free = last
         err.oom.size, err.oom.device_total = size, total
