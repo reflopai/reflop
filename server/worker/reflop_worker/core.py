@@ -31,7 +31,11 @@ from .tuning import LoadFile, Tuning
 from .uploads import DeviceStream, Hasher, streams_to_device
 
 _S = cpb.SessionRuntime
-TAGS_PENDING = 256  # tags waiting for their execute, and for their upload (ADR-169)
+# Tags waiting for their execute, and for their upload (ADR-169): one for
+# each request reflopd can hold (held.go maxHeldRequests), and at most
+# TAG_ENTRIES_PENDING sites and pools in all.
+TAGS_PENDING = 4096
+TAG_ENTRIES_PENDING = 1 << 22
 TUNING_OPS = frozenset({_S.OP_SET_TUNING, _S.OP_GET_TUNING, _S.OP_GET_TUNABLEOP_RESULTS, _S.OP_READ_TUNABLEOP_RESULTS,
                         _S.OP_CLEAR_TUNABLEOP_RESULTS})
 
@@ -278,6 +282,7 @@ class Session:
         # Tags of executes and uploads that have not arrived yet, and the
         # tagged upload streams in progress (ADR-169).
         self._exec_tags: dict = {}
+        self._tag_entries = 0  # sites and pools in _exec_tags
         self._upload_tags: dict = {}
         self._tagged_streams: dict = {}
         self.executor.memory = self.memory
@@ -456,14 +461,21 @@ class Session:
             if p:
                 self.memory.pool(p)
         pending = self._exec_tags
+        old = pending.pop(tags.nonce, None)
+        if old is not None:
+            self._tag_entries -= len(old.sites) + len(old.pools)
         pending[tags.nonce] = cpb.Tags(sites=tags.sites, pools=tags.pools, nonce=tags.nonce)
-        while len(pending) > TAGS_PENDING:
-            del pending[next(iter(pending))]  # the oldest: its execute was refused
+        self._tag_entries += len(tags.sites) + len(tags.pools)
+        while len(pending) > TAGS_PENDING or self._tag_entries > TAG_ENTRIES_PENDING:
+            gone = pending.pop(next(iter(pending)))  # the oldest: its execute was refused
+            self._tag_entries -= len(gone.sites) + len(gone.pools)
         self.execute = self._execute_pending
 
     def _execute_pending(self, ex: cpb.Execute, rid: int = 0, send=None) -> cpb.ExecuteResult:
         pending = self._exec_tags
         tags = pending.pop(ex.tag_nonce, None) if ex.tag_nonce else None
+        if tags is not None:
+            self._tag_entries -= len(tags.sites) + len(tags.pools)
         if not pending:
             del self.execute  # Session.execute again
         if tags is None:

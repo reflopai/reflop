@@ -275,10 +275,11 @@ func (s *Session) forward(c *clientConn, env *pb.Envelope) error {
 	}
 	_, isUpload := env.Body.(*pb.Envelope_UploadTensor)
 	// Hold while paused (uploads go on), and keep order behind held requests.
-	// The memory tags of an execute or upload (ADR-169) are never held or
-	// refused: the worker keys them to the request they name, which may be
-	// held, and an upload goes on while paused.
-	if isTagOp(env) {
+	// The memory tags of an execute or upload, and the pool creates they
+	// name (ADR-169), are never held or refused: the worker keys tags to the
+	// request they name, which may be held, an upload goes on while paused,
+	// and a create allocates nothing. Only when they release no pool.
+	if bypassesHold(env) {
 		s.mu.Unlock()
 		return s.dispatch(c, env)
 	}
@@ -294,10 +295,12 @@ func (s *Session) forward(c *clientConn, env *pb.Envelope) error {
 	return s.dispatch(c, env)
 }
 
-func isTagOp(env *pb.Envelope) bool {
-	switch env.GetSessionRuntime().GetOp() {
-	case pb.SessionRuntime_OP_TAG_NEXT_EXECUTE, pb.SessionRuntime_OP_TAG_NEXT_UPLOAD:
-		return true
+func bypassesHold(env *pb.Envelope) bool {
+	m := env.GetSessionRuntime()
+	switch m.GetOp() {
+	case pb.SessionRuntime_OP_TAG_NEXT_EXECUTE, pb.SessionRuntime_OP_TAG_NEXT_UPLOAD,
+		pb.SessionRuntime_OP_CREATE_MEM_POOL:
+		return len(m.GetReleasedPools()) == 0
 	}
 	return false
 }

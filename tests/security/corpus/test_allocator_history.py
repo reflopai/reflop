@@ -416,3 +416,14 @@ def test_a_use_on_oom_pools_cache_is_not_held():
     _execute(sess, h, b"\x1b" * 16, pools=[1, 1])
     call(sess, cpb.Envelope(request_id=3, free=cpb.Free(handles=[b"\x1b" * 16])))
     assert sess.memory.held_free_bytes() == 0
+
+
+@cuda
+def test_waiting_execute_tags_are_bounded_by_entries(monkeypatch):
+    from reflop_worker import core
+
+    sess = make_session("cuda")
+    monkeypatch.setattr(core, "TAG_ENTRIES_PENDING", 10)
+    for n in range(1, 5):
+        _ok(sess, op=S.OP_TAG_NEXT_EXECUTE, tags=cpb.Tags(sites=[1, 2, 3, 4], nonce=n))
+    assert list(sess._exec_tags) == [3, 4] and sess._tag_entries == 8  # the oldest went first

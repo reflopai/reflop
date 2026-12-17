@@ -402,7 +402,11 @@ def _release(sess, m: Memory) -> None:
     ids = m.dropped[:n]
     del m.dropped[:n]
     for k in range(0, len(ids), RELEASE_MAX):
-        _release_batch(sess, m, ids[k:k + RELEASE_MAX])
+        try:
+            _release_batch(sess, m, ids[k:k + RELEASE_MAX])
+        except BaseException:
+            m.dropped.extend(ids[k + RELEASE_MAX:])  # the batches not sent wait for the next frees too
+            raise
 
 
 def _release_batch(sess, m: Memory, ids: list) -> None:

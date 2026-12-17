@@ -488,3 +488,28 @@ def test_sites_from_many_threads_stay_distinct():
         t.join()
     assert len(set(out.values())) == len(out)
     assert all(m.sites[s][0] == f"{k}-{i}" for (k, i), s in out.items())
+
+
+def test_a_failed_batch_keeps_the_batches_after_it(dev, devname, monkeypatch):
+    _cuda(devname)
+    sess = session.of_device(dev)
+    B = _bind(sess)
+    pools = [B["MemPool"]() for _ in range(3)]
+    ids = [p.id[1] for p in pools]
+    real = sess.conn.request
+
+    def down(env, *a, **k):
+        if env.WhichOneof("body") == "session_runtime" and env.session_runtime.op == cpb.SessionRuntime.OP_RELEASE_MEM_POOLS:
+            raise ReflopError("the connection is down")
+        return real(env, *a, **k)
+
+    monkeypatch.setattr(M, "RELEASE_MAX", 1)
+    monkeypatch.setattr(sess.conn, "request", down)
+    del pools
+    gc.collect()
+    with pytest.raises(ReflopError):
+        torch.ones(1).to(dev).cpu()
+    assert sorted(sess.memdebug.dropped) == sorted(ids)
+    monkeypatch.setattr(sess.conn, "request", real)
+    torch.ones(1).to(dev).cpu()
+    assert not set(ids) & sess.memdebug.pools
