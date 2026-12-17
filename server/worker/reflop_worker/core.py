@@ -31,6 +31,7 @@ from .tuning import LoadFile, Tuning
 from .uploads import DeviceStream, Hasher, streams_to_device
 
 _S = cpb.SessionRuntime
+TAGS_PENDING = 256  # tags waiting for their execute, and for their upload (ADR-169)
 TUNING_OPS = frozenset({_S.OP_SET_TUNING, _S.OP_GET_TUNING, _S.OP_GET_TUNABLEOP_RESULTS, _S.OP_READ_TUNABLEOP_RESULTS,
                         _S.OP_CLEAR_TUNABLEOP_RESULTS})
 
@@ -274,7 +275,11 @@ class Session:
         self.tuning = Tuning(self, bytes(init.tuning_key), tuning_load) if self.device.type == "cuda" else None
         # Allocator history, snapshots and the Guest's memory pools (ADR-169).
         self.memory = MemoryDebug(self) if self.device.type == "cuda" else None
-        self._tagged_upload = None  # (stream, end) of tag_next_upload's override
+        # Tags of executes and uploads that have not arrived yet, and the
+        # tagged upload streams in progress (ADR-169).
+        self._exec_tags: dict = {}
+        self._upload_tags: dict = {}
+        self._tagged_streams: dict = {}
         self.executor.memory = self.memory
         if self.memory is not None:
             allocator.pool_held = self.memory.held_free_bytes_of_weak()
@@ -439,25 +444,31 @@ class Session:
         return self._execute_guarded(prog, ex, rid, send)
 
     def tag_next_execute(self, tags: cpb.Tags) -> None:
-        """OP_TAG_NEXT_EXECUTE: the session's next Execute runs with these
-        sites and pools (ADR-169). The tags ride apart, and an instance
-        attribute stands in for execute once, so an execute without them
-        runs exactly as before."""
-        if tags.pools and any(tags.pools):
-            for p in set(tags.pools):
-                if p:
-                    self.memory.pool(p)
-        tags = cpb.Tags(sites=tags.sites, pools=tags.pools, nonce=tags.nonce)
+        """OP_TAG_NEXT_EXECUTE: the Execute whose tag_nonce is tags.nonce runs
+        with these sites and pools (ADR-169). reflopd never holds this
+        request, so it can arrive before an execute it held; the tags wait,
+        keyed by nonce, at most TAGS_PENDING of them. While any wait, an
+        instance attribute stands in for execute; an execute without such
+        tags runs untagged, so one without them runs exactly as before."""
+        if not tags.nonce:
+            raise ReflopError(cpb.ERROR_BINDING, "execute tags need a nonce")
+        for p in set(tags.pools):
+            if p:
+                self.memory.pool(p)
+        pending = self._exec_tags
+        pending[tags.nonce] = cpb.Tags(sites=tags.sites, pools=tags.pools, nonce=tags.nonce)
+        while len(pending) > TAGS_PENDING:
+            del pending[next(iter(pending))]  # the oldest: its execute was refused
+        self.execute = self._execute_pending
 
-        def execute(ex: cpb.Execute, rid: int = 0, send=None) -> cpb.ExecuteResult:
-            del self.execute  # once
-            if not tags.nonce or ex.tag_nonce != tags.nonce:
-                # Not the execute they were for (reflopd refused that one):
-                # this one runs untagged, and the tags are gone.
-                return Session.execute(self, ex, rid, send)
-            return self._execute_tagged(ex, rid, send, tags)
-
-        self.execute = execute
+    def _execute_pending(self, ex: cpb.Execute, rid: int = 0, send=None) -> cpb.ExecuteResult:
+        pending = self._exec_tags
+        tags = pending.pop(ex.tag_nonce, None) if ex.tag_nonce else None
+        if not pending:
+            del self.execute  # Session.execute again
+        if tags is None:
+            return Session.execute(self, ex, rid, send)
+        return self._execute_tagged(ex, rid, send, tags)
 
     def _execute_tagged(self, ex: cpb.Execute, rid: int, send, raw: cpb.Tags) -> cpb.ExecuteResult:
         """An execute whose nodes carry sites or pools (ADR-169)."""
@@ -554,50 +565,53 @@ class Session:
         return cpb.Uploaded(handle=st["handle"])
 
     def tag_next_upload(self, tags: cpb.Tags) -> None:
-        """OP_TAG_NEXT_UPLOAD: the session's next UploadTensor stream
-        allocates with this site and from this pool (ADR-169). An instance
-        attribute stands in for upload until that stream ends, so other
-        uploads run exactly as before."""
-        if len(tags.sites) > 1 or len(tags.pools) > 1:
-            raise ReflopError(cpb.ERROR_BINDING, "an upload has one site and one pool")
+        """OP_TAG_NEXT_UPLOAD: the upload of tags.handle allocates with this
+        site and from this pool (ADR-169). Keyed by handle, at most
+        TAGS_PENDING waiting; while any wait or such an upload streams, an
+        instance attribute stands in for upload, so other uploads run
+        exactly as before."""
+        if len(tags.sites) > 1 or len(tags.pools) > 1 or not tags.handle:
+            raise ReflopError(cpb.ERROR_BINDING, "an upload has one site, one pool and its handle")
         site = tags.sites[0] if tags.sites else 0
         pool = tags.pools[0] if tags.pools else 0
         if pool:
             self.memory.pool(pool)
-        stream = []
-        handle = bytes(tags.handle)
+        pending = self._upload_tags
+        pending[bytes(tags.handle)] = (site, pool)
+        while len(pending) > TAGS_PENDING:
+            del pending[next(iter(pending))]
+        self.upload = self._upload_pending
 
-        def end() -> None:
-            if self.upload is upload:
-                del self.upload  # Session.upload again
-                self._tagged_upload = None
-
-        def upload(rid: int, u: cpb.UploadTensor):
-            if not stream:
-                if rid in self.uploads:
-                    return Session.upload(self, rid, u)  # a stream begun before
-                if u.handle != handle:
-                    # The next upload is not the one they were for (reflopd
-                    # refused that one): it runs untagged, and the tags are gone.
-                    end()
-                    return Session.upload(self, rid, u)
-                stream.append(rid)
-            if rid != stream[0]:
-                return Session.upload(self, rid, u)
+    def _upload_pending(self, rid: int, u: cpb.UploadTensor):
+        streams = self._tagged_streams
+        tag = streams.get(rid)
+        if tag is None and rid not in self.uploads:
+            tag = self._upload_tags.pop(u.handle, None)  # a new stream: its handle's tags, if any
+            if tag is not None:
+                streams[rid] = tag
+        if tag is None:
+            done = Session.upload(self, rid, u)
+        else:
             try:
-                with self.memory.tagged(site, pool):
+                with self.memory.tagged(*tag):
                     done = Session.upload(self, rid, u)
             except BaseException:
-                end()
+                streams.pop(rid, None)
+                self._upload_untag()
                 raise
             if done is not None:
-                end()
-                if site and self.memory.recording:
-                    self.memory.site_handles((done.handle,), (site,))
-            return done
+                streams.pop(rid, None)
+                if tag[0] and self.memory.recording:
+                    self.memory.site_handles((done.handle,), (tag[0],))
+        self._upload_untag()
+        return done
 
-        self.upload = upload
-        self._tagged_upload = (stream, end)
+    def _upload_untag(self) -> None:
+        if not self._upload_tags and not self._tagged_streams:
+            try:
+                del self.upload  # Session.upload again
+            except AttributeError:
+                pass
 
     def _drop_upload(self, rid: int) -> None:
         st = self.uploads.pop(rid, None)
@@ -610,9 +624,8 @@ class Session:
         memory budget until then."""
         for rid in rids:
             self._drop_upload(rid)
-        tagged = self._tagged_upload
-        if tagged is not None and tagged[0] and tagged[0][0] in rids:
-            tagged[1]()  # that tagged upload's stream (tag_next_upload) ended with its connection
+            self._tagged_streams.pop(rid, None)  # a tagged stream ended with its connection
+        self._upload_untag()
 
     def fetch(self, rid: int, f: cpb.Fetch, send) -> None:
         tensors = [self.handles.get(h) for h in f.handles]

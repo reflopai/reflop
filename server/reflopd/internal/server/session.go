@@ -275,6 +275,13 @@ func (s *Session) forward(c *clientConn, env *pb.Envelope) error {
 	}
 	_, isUpload := env.Body.(*pb.Envelope_UploadTensor)
 	// Hold while paused (uploads go on), and keep order behind held requests.
+	// The memory tags of an execute or upload (ADR-169) are never held or
+	// refused: the worker keys them to the request they name, which may be
+	// held, and an upload goes on while paused.
+	if isTagOp(env) {
+		s.mu.Unlock()
+		return s.dispatch(c, env)
+	}
 	if (s.srv.paused.Load() && !isUpload) || len(s.held) > 0 || s.releasing {
 		reject := s.holdLocked(env, c)
 		s.mu.Unlock()
@@ -285,6 +292,14 @@ func (s *Session) forward(c *clientConn, env *pb.Envelope) error {
 	}
 	s.mu.Unlock()
 	return s.dispatch(c, env)
+}
+
+func isTagOp(env *pb.Envelope) bool {
+	switch env.GetSessionRuntime().GetOp() {
+	case pb.SessionRuntime_OP_TAG_NEXT_EXECUTE, pb.SessionRuntime_OP_TAG_NEXT_UPLOAD:
+		return true
+	}
+	return false
 }
 
 func (s *Session) dispatch(c *clientConn, env *pb.Envelope) error {
