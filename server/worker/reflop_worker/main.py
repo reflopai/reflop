@@ -20,6 +20,10 @@ import sys
 import warnings
 
 FD_CONTROL, FD_PASS = 3, 4
+# A file in the worker's scratch directory (its working directory), for
+# the TunableOp results it loads (ADR-168). Same name as reflopd's
+# supervisor.TuningLoadFile.
+FD_TUNING, TUNING_LOAD_FILE = 6, "tunableop-load.csv"
 
 
 def _log(msg: str) -> None:
@@ -104,6 +108,7 @@ def main() -> None:
     from . import sandbox
     from .core import Session, sandboxed_device
     from .errors import FatalError, ReflopError
+    from .tuning import LoadFile
 
     def fatal(msg: str, code: int = cpb.ERROR_INTERNAL) -> None:
         try:
@@ -116,7 +121,12 @@ def main() -> None:
     try:
         device = sandboxed_device(init.device)
         warm_up(device)
-        session = Session(init, device)
+        try:
+            os.fstat(FD_TUNING)
+            load = LoadFile(FD_TUNING, os.path.join(os.getcwd(), TUNING_LOAD_FILE))
+        except OSError:
+            load = None
+        session = Session(init, device, tuning_load=load)
     except Exception as e:  # noqa: BLE001
         fatal(f"worker initialization failed: {e}")
         return
@@ -219,6 +229,8 @@ def main() -> None:
                 ch.send(wpb.WorkerEnvelope(stats=session.stats()))
             elif which == "upload_abort":
                 session.abort_uploads(env.upload_abort.request_ids)
+            elif which == "owner_allowed":
+                session.set_owner_allowed(env.owner_allowed.allowed)
             else:
                 fatal(f"unexpected control message {which}", cpb.ERROR_PROTOCOL)
         except FatalError as e:

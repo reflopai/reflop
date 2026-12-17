@@ -155,20 +155,12 @@ def _install_cuda_runtime_calls(cuda, accelerator):
             reject = _unavailable(f"{green.__name__}.{name}.{method}", partition)
             setattr(cls, method, classmethod(reject))
     _false_if_present(green, "is_localization_supported")
-    tunable = getattr(cuda, "tunable", None)
+    # TunableOp works (_shim_tuning, ADR-168), on the one logical device.
     _reject_calls(
-        (tunable,),
-        """
-        enable get_results tuning_enable dynamic_dims_mask get_cublaslt_requested_algo_count get_max_tuning_duration
-        get_max_tuning_iterations get_rotating_buffer_size get_validators record_untuned_enable record_untuned_is_enabled
-        set_cublaslt_requested_algo_count set_filename set_max_tuning_duration set_max_tuning_iterations
-        set_rotating_buffer_size set_numerical_check_tolerances wildcard_fallback_enable wildcard_fallback_is_enabled
-        get_filename read_file tune_gemm_in_file mgpu_tune_gemm_in_file
-        """,
-        "The Guest cannot tune the Owner's CUDA kernels.",
+        (getattr(cuda, "tunable", None),), "mgpu_tune_gemm_in_file",
+        "It tunes on several CUDA devices in worker processes. reFLOP exposes a single logical CUDA device.",
+        "Use torch.cuda.tunable.tune_gemm_in_file.",
     )
-    for name in ("is_enabled", "tuning_is_enabled"):
-        _false_if_present(tunable, name)
 
 
 def _remote_device(device):

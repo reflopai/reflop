@@ -42,7 +42,9 @@ practice": the main agent must stop and ask the user.
       session see another's handles, datasets, files or GPU memory. New
       syscalls in the worker need the seccomp allowlist reviewed, not widened
       blindly. The worker's environment must not inherit the Owner's
-      variables.
+      variables. The sandbox helper keeps only stdio, fds 3 and 4 and fd 6
+      (the TunableOp load file in the worker's own scratch directory,
+      ADR-168); any other descriptor reaching the worker blocks.
 - [ ] **I6, I9, data-only formats.** New wire fields: strict decode, unknown
       fields and enums rejected, sizes checked with overflow-safe arithmetic.
       The client never deserializes an executable format from the server and
@@ -59,6 +61,14 @@ practice": the main agent must stop and ask the user.
       fields: no environment, paths, hostnames, secrets or source text.
 - [ ] **I13, no uninitialized memory.** New `empty*`-like outputs are filled
       before a Guest can read them.
+- [ ] **Guest-chosen native configuration.** A value the worker hands a
+      native library as configuration (a TunableOp solution name, an
+      algorithm id, a workspace size) is accepted only if the worker made it
+      itself (TunableOp results carry the worker's per-identity HMAC,
+      ADR-168) or it is a fixed safe default. Memory such a setting makes the
+      worker use (workspaces, TunableOp's rotating buffer) is charged by V5,
+      and programs counted before the change are counted again before they
+      run.
 - [ ] **Host-wide or other tenants' information.** Device-wide memory, GPU
       telemetry, allocator snapshots, worker addresses, stacks or paths reach
       a Guest only behind an Owner opt-in (BUGS.md W7 policy; ADRs cite it),

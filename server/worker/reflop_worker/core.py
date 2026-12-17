@@ -10,7 +10,7 @@ import time
 
 import torch
 
-from . import allocator, dtypes, natives, rewrites
+from . import allocator, cost, dtypes, natives, rewrites
 from ._pb import capabilities_pb2 as kpb
 from ._pb import compute_pb2 as cpb
 from ._pb import graph_pb2 as gpb
@@ -26,7 +26,12 @@ from .hostwait import HostWait
 from .meta import infer
 from .ops_generated import OPS
 from .safetensors import MAX_HEADER, RESERVED, SafetensorsError, flat, parse_header, resolved
+from .tuning import LoadFile, Tuning
 from .uploads import DeviceStream, Hasher, streams_to_device
+
+_S = cpb.SessionRuntime
+TUNING_OPS = frozenset({_S.OP_SET_TUNING, _S.OP_GET_TUNING, _S.OP_GET_TUNABLEOP_RESULTS, _S.OP_READ_TUNABLEOP_RESULTS,
+                        _S.OP_CLEAR_TUNABLEOP_RESULTS})
 
 # Tier 2 capability keys and how to detect them on a device.
 CAPABILITY_KEYS = ("linalg", "complex", "fp8", "rnn_fused", "ctc", "cdist_backward", "fused_attention",
@@ -54,8 +59,9 @@ def detect_capabilities(device: torch.device, allowed: set[str] | None) -> list[
     # session_runtime: SessionRuntime, the allocator and RNG state (ADR-158).
     # session_events: its timing event ops (ADR-160).
     # session_allocator: its memory fraction, caching, mem_get_info and sleep ops (ADR-167).
+    # session_tuning: its TunableOp, workspace and cuDNN benchmark limit ops (ADR-168).
     caps = {"linalg", "complex", "ctc", "cdist_backward", "timed_execute", "rnn_sequence", "guarded_capture",
-            "session_runtime", "session_events", "session_allocator"}
+            "session_runtime", "session_events", "session_allocator", "session_tuning"}
     if device.type == "cuda":
         caps.add("rnn_fused")  # the _thnn_fused_* cells have CUDA kernels only
         major, minor = torch.cuda.get_device_capability(device)
@@ -215,7 +221,8 @@ def fenced_error() -> ReflopError:
 class Session:
     """All state of one (identity, session)."""
 
-    def __init__(self, init: wpb.WorkerInit, device: torch.device | None = None) -> None:
+    def __init__(self, init: wpb.WorkerInit, device: torch.device | None = None,
+                 tuning_load: LoadFile | None = None) -> None:
         self.init = init
         self.limits = init.limits
         self.gdevice = init.device
@@ -259,6 +266,9 @@ class Session:
         # What the Owner allowed this identity when the session started
         # (ADR-167); reflopd checks the allowance in force as well.
         self.owner_allowed = frozenset(init.owner_allowed)
+        # TunableOp, the cuBLAS workspaces and the cuDNN benchmark limit
+        # (ADR-168): a CUDA worker's own.
+        self.tuning = Tuning(self, bytes(init.tuning_key), tuning_load) if self.device.type == "cuda" else None
 
     def _apply_numerics(self, n: kpb.Numerics) -> None:
         if self.device.type == "cuda":
@@ -347,17 +357,7 @@ class Session:
             prog = self.builder.build(g)
             infer(prog, self.limits, self.capability_metas)
             prog.rewrites = rewrites.plan(prog, self.device.type)
-            analyze(prog, input_bytes(prog))
-            total = self.dev_info.total_memory_bytes
-            if total and prog.peak_bytes > total:
-                # OUT_OF_MEMORY, not RESOURCE_LIMIT: the client raises it as
-                # torch.OutOfMemoryError, which batch-size fallbacks catch.
-                raise ReflopError(cpb.ERROR_OUT_OF_MEMORY, f"graph needs ~{prog.peak_bytes} bytes of device memory; "
-                                  f"the device has {total}", cpb.STAGE_V5_SAFETY)
-            q = self.init.device_memory_quota_bytes
-            if q and prog.peak_bytes > q:
-                raise ReflopError(cpb.ERROR_QUOTA, f"graph needs ~{prog.peak_bytes} bytes; this identity's device "
-                                  f"memory quota is {q}", cpb.STAGE_V5_SAFETY)
+            self._analyze(prog)
             prog.graph_hash = h
             self.programs[h] = prog
             while len(self.programs) > self.max_programs:
@@ -366,15 +366,43 @@ class Session:
                     self.graphs.forget(old)
         else:
             self.programs.move_to_end(h)
+            if prog.charge_version != cost.charge_version():
+                self._analyze(prog)  # counted for another cuBLAS workspace (ADR-168)
         r = cpb.GraphRegistered(graph_hash=h, peak_memory_bytes=prog.peak_bytes, flops=prog.flops, cached=cached)
         for dt, shape in prog.output_meta:
             r.output_meta.append(gpb.TensorMeta(dtype=dtypes.TORCH_TO_PB[dt], shape=list(shape)))
         return r
 
+    def _analyze(self, prog) -> None:
+        """V5: the program's peak memory, against the device and the quota.
+        A program it refuses is analyzed again before any execute."""
+        analyze(prog, input_bytes(prog))
+        try:
+            self._check_peak(prog)
+        except ReflopError:
+            prog.charge_version = -1
+            raise
+
+    def _check_peak(self, prog) -> None:
+        total = self.dev_info.total_memory_bytes
+        if total and prog.peak_bytes > total:
+            # OUT_OF_MEMORY, not RESOURCE_LIMIT: the client raises it as
+            # torch.OutOfMemoryError, which batch-size fallbacks catch.
+            raise ReflopError(cpb.ERROR_OUT_OF_MEMORY, f"graph needs ~{prog.peak_bytes} bytes of device memory; "
+                              f"the device has {total}", cpb.STAGE_V5_SAFETY)
+        q = self.init.device_memory_quota_bytes
+        if q and prog.peak_bytes > q:
+            raise ReflopError(cpb.ERROR_QUOTA, f"graph needs ~{prog.peak_bytes} bytes; this identity's device "
+                              f"memory quota is {q}", cpb.STAGE_V5_SAFETY)
+
     def execute(self, ex: cpb.Execute, rid: int = 0, send=None) -> cpb.ExecuteResult:
         prog = self.programs.get(ex.graph_hash)
         if prog is None:
             raise ReflopError(cpb.ERROR_UNKNOWN_GRAPH, "graph is not registered in this session", cpb.STAGE_E1_BINDINGS)
+        if prog.charge_version != cost.charge_version():
+            # The session changed its cuBLAS workspace since V5 counted this
+            # program (ADR-168): count it again before it runs.
+            self._analyze(prog)
         self.executes += 1
         if prog.last_guard < 0:
             return self.executor.run(prog, ex)
@@ -671,6 +699,8 @@ class Session:
             r.initial_seed = gen.initial_seed()
             return r
         if self.device.type != "cuda":
+            if op in TUNING_OPS:
+                raise ReflopError(cpb.ERROR_BINDING, "the session's device has no CUDA tuning settings")
             raise ReflopError(cpb.ERROR_BINDING, "the session's device has no CUDA allocator")
         dev = self.device
         if op == S.OP_RESET_PEAK_MEMORY:
@@ -698,9 +728,28 @@ class Session:
         elif op == S.OP_SLEEP:
             self._allowed("sleep")
             torch.cuda._sleep(m.sleep_cycles)  # on the stream the session's work runs on
+        elif op == S.OP_SET_TUNING:
+            self.tuning.set(m.tuning)
+        elif op == S.OP_GET_TUNING:
+            self.tuning.get(r)
+        elif op == S.OP_GET_TUNABLEOP_RESULTS:
+            self.tuning.results(r)
+        elif op == S.OP_READ_TUNABLEOP_RESULTS:
+            self.tuning.read(m, r)
+        elif op == S.OP_CLEAR_TUNABLEOP_RESULTS:
+            self.tuning.clear()
         else:
             raise ReflopError(cpb.ERROR_PROTOCOL, f"unknown session runtime op {op}")
         return r
+
+    def set_owner_allowed(self, allowed) -> None:
+        """reflopd: the Owner changed what this identity is allowed
+        (WorkerEnvelope.owner_allowed). Later requests are checked against
+        it; tuning taken away turns TunableOp off now, and given back turns
+        it on again if the Guest had it on (ADR-168)."""
+        self.owner_allowed = frozenset(allowed)
+        if self.tuning is not None:
+            self.tuning.allowed("tuning" in self.owner_allowed)
 
     def _allowed(self, allowance: str) -> None:
         if allowance not in self.owner_allowed:

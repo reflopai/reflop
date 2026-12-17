@@ -543,7 +543,7 @@ for api in (
     "cuda.memory._snapshot", "cuda.MemPool", "cuda.memory.MemPool",
     "cuda.host_memory_stats", "accelerator.memory_allocated",
     "cuda.current_blas_handle", "cuda.ipc_collect", "cuda.profiler.start", "cuda.nccl.unique_id",
-    "cuda.tunable.read_file",
+    "cuda.tunable.mgpu_tune_gemm_in_file",
 ):
     rejects(api)
 

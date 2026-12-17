@@ -3,7 +3,10 @@
 package server
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -20,15 +23,70 @@ import (
 // applies at once; the worker checks the allowances its session started
 // with as well. The first use of each allowance in a session is audited.
 
-// runtimeAllowance names the allowance a SessionRuntime op needs, if any.
-func runtimeAllowance(op pb.SessionRuntime_Op) string {
-	switch op {
+// runtimeAllowance names the allowance a SessionRuntime request needs, if
+// any. Of the tuning settings, only turning TunableOp on needs one: the
+// others take effect only while it is on, or act on the Guest's own worker
+// (ADR-168).
+func runtimeAllowance(m *pb.SessionRuntime) string {
+	switch m.GetOp() {
 	case pb.SessionRuntime_OP_MEM_GET_INFO:
 		return "gpu-info"
 	case pb.SessionRuntime_OP_SLEEP:
 		return "sleep"
+	case pb.SessionRuntime_OP_SET_TUNING:
+		if m.GetTuning().GetTunableopEnabled() {
+			return "tuning"
+		}
 	}
 	return ""
+}
+
+// allowedUpdate returns the allowances sess's identity has now when they
+// differ from what its worker has, or nil.
+func (sess *Session) allowedUpdate() []string {
+	now := sess.srv.allowances(sess.Identity.Name)
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if sess.closed || slices.Equal(now, sess.workerAllowed) {
+		return nil
+	}
+	if now == nil {
+		now = []string{}
+	}
+	return now
+}
+
+// pushAllowed sends sess's worker the allowances in force when they
+// changed. Each send reads the configuration again under allowMu, so of
+// two quick reloads the worker ends with the later one.
+func (sess *Session) pushAllowed() {
+	sess.allowMu.Lock()
+	defer sess.allowMu.Unlock()
+	now := sess.allowedUpdate()
+	if now == nil || sess.worker == nil {
+		return
+	}
+	if err := sess.worker.Send(&pb.WorkerEnvelope{Body: &pb.WorkerEnvelope_OwnerAllowed{
+		OwnerAllowed: &pb.OwnerAllowed{Allowed: now}}}); err != nil {
+		return // the worker is gone; its session ends
+	}
+	sess.mu.Lock()
+	sess.workerAllowed = now
+	sess.mu.Unlock()
+}
+
+// tuningKey is the key the workers of identity id sign and check
+// TunableOp results with (ADR-168): derived from the server key, so a
+// results file written in one session loads in the identity's later
+// sessions, and in no other identity's.
+func (s *Server) tuningKey(id string) []byte {
+	if s.key == nil {
+		return nil
+	}
+	m := hmac.New(sha256.New, s.key.Private.Seed())
+	m.Write([]byte("reflop tunableop results v1\x00"))
+	m.Write([]byte(id))
+	return m.Sum(nil)
 }
 
 // notAllowed is the error text for a request the identity's allowances

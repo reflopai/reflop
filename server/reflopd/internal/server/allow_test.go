@@ -3,6 +3,8 @@
 package server
 
 import (
+	"bytes"
+	"crypto/ed25519"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -34,7 +36,15 @@ func TestAllowancesInCapabilities(t *testing.T) {
 }
 
 func runtimeEnv(op pb.SessionRuntime_Op) *pb.Envelope {
-	return &pb.Envelope{RequestId: 7, Body: &pb.Envelope_SessionRuntime{SessionRuntime: &pb.SessionRuntime{Op: op}}}
+	return runtimeMsg(&pb.SessionRuntime{Op: op})
+}
+
+func runtimeMsg(m *pb.SessionRuntime) *pb.Envelope {
+	return &pb.Envelope{RequestId: 7, Body: &pb.Envelope_SessionRuntime{SessionRuntime: m}}
+}
+
+func tuningMsg(t *pb.TuningSettings) *pb.SessionRuntime {
+	return &pb.SessionRuntime{Op: pb.SessionRuntime_OP_SET_TUNING, Tuning: t}
 }
 
 // reflopd refuses an op the Owner has not allowed before it reaches the
@@ -47,15 +57,37 @@ func TestRuntimeOpsNeedTheAllowance(t *testing.T) {
 			t.Fatal(err)
 		}
 		e := lastError(t, out)
-		want := "reflopd allow alice " + runtimeAllowance(op)
+		want := "reflopd allow alice " + runtimeAllowance(&pb.SessionRuntime{Op: op})
 		if e.Code != pb.ErrorCode_ERROR_PERMISSION_DENIED || !strings.Contains(e.Message, want) {
 			t.Fatalf("%v: %v %q", op, e.Code, e.Message)
 		}
 	}
 	for _, op := range []pb.SessionRuntime_Op{pb.SessionRuntime_OP_SET_MEMORY_FRACTION,
 		pb.SessionRuntime_OP_SET_CACHING_ALLOCATOR, pb.SessionRuntime_OP_EMPTY_CACHE} {
-		if a := runtimeAllowance(op); a != "" {
+		if a := runtimeAllowance(&pb.SessionRuntime{Op: op}); a != "" {
 			t.Fatalf("%v needs %q: the worker's own allocator needs no allowance", op, a)
+		}
+	}
+	// Turning TunableOp on needs "tuning" (ADR-168); every other tuning
+	// setting, turning it off and reading results need none.
+	on, off := true, false
+	out.Reset()
+	if err := sess.dispatch(c, runtimeMsg(tuningMsg(&pb.TuningSettings{TunableopEnabled: &on}))); err != nil {
+		t.Fatal(err)
+	}
+	if e := lastError(t, out); e.Code != pb.ErrorCode_ERROR_PERMISSION_DENIED ||
+		!strings.Contains(e.Message, "reflopd allow alice tuning") {
+		t.Fatalf("TunableOp on: %v %q", e.Code, e.Message)
+	}
+	ws, it := uint64(64<<20), int64(5)
+	for _, m := range []*pb.SessionRuntime{
+		tuningMsg(&pb.TuningSettings{TunableopEnabled: &off}),
+		tuningMsg(&pb.TuningSettings{CublasWorkspaceBytes: &ws, TunableopMaxTuningIterations: &it}),
+		{Op: pb.SessionRuntime_OP_GET_TUNING}, {Op: pb.SessionRuntime_OP_GET_TUNABLEOP_RESULTS},
+		{Op: pb.SessionRuntime_OP_READ_TUNABLEOP_RESULTS}, {Op: pb.SessionRuntime_OP_CLEAR_TUNABLEOP_RESULTS},
+	} {
+		if a := runtimeAllowance(m); a != "" {
+			t.Fatalf("%v needs %q", m, a)
 		}
 	}
 	srv.config.Allow = map[string][]string{"alice": {"gpu-info"}}
@@ -259,5 +291,51 @@ func TestTelemetryChecksTheAllowanceAfterSampling(t *testing.T) {
 		if sm.subs[c] {
 			t.Fatal("still subscribed")
 		}
+	}
+}
+
+// The key that signs TunableOp results is the identity's own and stays the
+// same while the server key does (ADR-168).
+func TestTuningKey(t *testing.T) {
+	srv, sess, _, _ := snapFixture(t)
+	if srv.tuningKey("aa") != nil {
+		t.Fatal("a key without a server key")
+	}
+	_, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.key = &auth.ServerKey{Private: priv}
+	a1, a2, b := srv.tuningKey("aa"), srv.tuningKey("aa"), srv.tuningKey("bb")
+	if len(a1) != 32 || !bytes.Equal(a1, a2) || bytes.Equal(a1, b) {
+		t.Fatalf("keys %x %x %x", a1, a2, b)
+	}
+	if init := srv.workerInit(sess, false); !bytes.Equal(init.TuningKey, srv.tuningKey(sess.Identity.ID)) {
+		t.Fatal("WorkerInit has another key")
+	}
+}
+
+// A reload that changes an identity's allowances is sent to its running
+// worker; an unchanged one is not (ADR-168).
+func TestAllowanceChangesReachRunningWorkers(t *testing.T) {
+	srv, sess, _, _ := snapFixture(t)
+	srv.config.Allow = map[string][]string{"alice": {"tuning"}}
+	if init := srv.workerInit(sess, false); !slices.Equal(init.OwnerAllowed, []string{"tuning"}) {
+		t.Fatalf("init %v", init.OwnerAllowed)
+	}
+	if u := sess.allowedUpdate(); u != nil {
+		t.Fatalf("unchanged, yet %v", u)
+	}
+	srv.config.Allow = map[string][]string{}
+	if u := sess.allowedUpdate(); u == nil || len(u) != 0 {
+		t.Fatalf("revoked: %v", u)
+	}
+	sess.pushAllowed() // no worker here: nothing is sent, nothing recorded
+	if u := sess.allowedUpdate(); u == nil {
+		t.Fatal("an update that was not sent was recorded as sent")
+	}
+	sess.closed = true
+	if u := sess.allowedUpdate(); u != nil {
+		t.Fatal("a closed session gets updates")
 	}
 }

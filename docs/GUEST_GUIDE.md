@@ -1032,11 +1032,58 @@ as `reflopd allow alice gpu-info`:
 - `sleep`: `torch.cuda._sleep()` queues a kernel that spins for the given
   number of GPU cycles, without waiting.
 
+- `tuning`: turning TunableOp on (`torch.cuda.tunable.enable()`, or
+  `PYTORCH_TUNABLEOP_ENABLED=1`).
+
 The Owner can take an allowance away at any time. The Owner then stops
 sending samples, and the next call that asks the Owner raises
 `ReflopError`; an NVML call can still return the last sample it has for up
 to 3 seconds. An allowance given later reaches the sessions you open after
 it.
+
+TunableOp (`torch.cuda.tunable`) tunes the GEMMs your session runs on the
+Owner's GPU, as on a GPU of your own, once the Owner allows `tuning`. Its
+other settings (tuning limits, `record_untuned_enable()`, the numerical
+check, `dynamic_dims_mask()`, the file name) work without the allowance;
+they are kept in your process, apply to the work sent after the call, and
+do not wait for the Owner. `PYTORCH_TUNABLEOP_*` variables in your
+environment fix settings as in PyTorch. `get_results()`, `get_validators()`
+and the defaults ask the Owner, a round trip like `.item()`. The validators
+name the Owner's PyTorch, cuBLASLt and GPU. Results files are written on
+your machine: when your program ends, as PyTorch does, if TunableOp found
+results it had not read. Next to the results file reFLOP writes
+`<file>.reflop-sig`, the Owner's signatures for each result, and
+`read_file()` (and the read when TunableOp is first turned on) loads only
+results the Owner's workers found for you, plus `Default` records. A
+result from elsewhere, or one you edited, makes `read_file()` raise
+`ReflopError` naming it; the first read skips such records with a warning
+and TunableOp tunes those shapes again. A solution name is an algorithm
+setting for the Owner's cuBLASLt, so the Owner does not take one from you.
+Keep the two files together. `tune_gemm_in_file()` works;
+`mgpu_tune_gemm_in_file()` raises `ReflopError` (reFLOP has one logical
+device). The dynamic dims mask applies to your whole process, not to the
+thread that set it. After `reflop.recover()` or `reflop.resume()`, the new
+worker gets your settings and the files read before, but not results
+tuned since the last write. If the Owner takes `tuning` away, your worker
+turns TunableOp off at once, and your GEMMs use PyTorch's default kernels
+again; `is_enabled()` still reports your setting, and TunableOp is on
+again if the Owner allows `tuning` again. A worker that takes over after
+that (`reflop.recover()`, `reflop.resume()`) starts with TunableOp off,
+with a warning, and `is_enabled()` then reports False: call `enable(True)`
+once the Owner allows `tuning` again. With `PYTORCH_TUNABLEOP_ENABLED=1`,
+`is_enabled()` keeps reporting True and TunableOp is on again at the next
+recover or resume after the Owner allows `tuning`. Any other error while a
+new worker turns TunableOp on is raised as usual. Writing the results file waits at most 5 seconds
+for the Owner when your program ends. While TunableOp tunes, the Owner's memory
+check counts the copies it makes for each matrix multiply (its rotating
+buffer, or a copy of the result, and more with the numerical check), so a program
+close to your quota may need less.
+
+`torch._C._cuda_setCublasWorkspaceSize()`, its cuBLASLt counterpart, the
+`reset` and `get` calls, and `torch.backends.cudnn.benchmark_limit` act on
+your worker as in a CUDA process of your own, for the work sent after the
+call. The workspace size counts toward the Owner's memory quota. These and
+TunableOp need a CUDA device and an Owner running reFLOP 0.8.10 or newer.
 
 CUDA streams and events work: `torch.cuda.Stream()`, `torch.cuda.stream()`,
 `current_stream()`, `set_stream()`, `wait_stream()`, `wait_event()`,

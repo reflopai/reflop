@@ -127,7 +127,9 @@ def fill(msg, rng: random.Random, depth: int, plant: list) -> None:
         msg.MergeFromString(UNKNOWN)
 
 
-@pytest.mark.parametrize("plant", [(0.0, 0.0), (0.02, 0.0), (0.0, 0.05), (0.02, 0.05)])
+# Enum fields are a small part of a random WorkerEnvelope tree: 0.2 plants
+# one in a few percent of the trees, whatever the seed.
+@pytest.mark.parametrize("plant", [(0.0, 0.0), (0.02, 0.0), (0.0, 0.2), (0.02, 0.2)])
 def test_same_verdicts_as_the_listfields_walk(plant):
     rng = random.Random(hash(plant) & 0xFFFF)
     seen = {"unknown": 0, "enum": 0, "clean": 0}

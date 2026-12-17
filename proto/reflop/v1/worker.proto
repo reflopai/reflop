@@ -45,6 +45,10 @@ message WorkerInit {
   // (`reflopd allow`, ADR-167), such as "gpu-info". reflopd checks the
   // current allowance on every request too; this is the worker's own check.
   repeated string owner_allowed = 14;
+  // The key the worker signs and checks TunableOp results with (ADR-168):
+  // reflopd derives it from its server key and the identity, so a results
+  // file written for this identity loads in its later sessions.
+  bytes tuning_key = 15;
 }
 
 message SandboxReport {
@@ -154,6 +158,13 @@ message WorkerStats {
   uint64 executes = 6;
 }
 
+// What the Owner allows the session's identity now (ADR-167, ADR-168),
+// sent when a reload changed it: the worker's own checks follow it, and a
+// worker whose tuning allowance went turns TunableOp off.
+message OwnerAllowed {
+  repeated string allowed = 1;
+}
+
 message WorkerEnvelope {
   oneof body {
     // reflopd → worker
@@ -166,6 +177,7 @@ message WorkerEnvelope {
     StatsRequest stats_request = 7;
     SnapshotGo snapshot_go = 8;
     UploadAbort upload_abort = 9;
+    OwnerAllowed owner_allowed = 10;
     // worker → reflopd
     WorkerReady ready = 20;
     WorkerStats stats = 21;

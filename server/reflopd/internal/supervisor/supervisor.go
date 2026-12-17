@@ -80,6 +80,10 @@ type Worker struct {
 	stderr    []string
 }
 
+// TuningLoadFile is the name of the worker's TunableOp load file in its
+// scratch directory (sandbox.FDTuning).
+const TuningLoadFile = "tunableop-load.csv"
+
 // WorkerRules is the Landlock policy for workers (PLAN.md §4.3, §9.4).
 // Everything not listed, the Owner's home included, is denied.
 func WorkerRules(runtimeDir, scratch string, devices []string, wsl bool) []sandbox.PathRule {
@@ -193,6 +197,14 @@ func SpawnWithFilter(ctx context.Context, spec Spec, filter func(pid int) ([]byt
 	}
 	defer cfgR.Close()
 	defer cfgW.Close()
+	// The file the worker loads TunableOp results from (ADR-168), in its
+	// own scratch directory: a fresh, empty regular file.
+	tuning, err := os.OpenFile(filepath.Join(spec.Scratch, TuningLoadFile),
+		os.O_RDWR|os.O_CREATE|os.O_TRUNC|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	defer tuning.Close()
 
 	// /proc/self/exe is the running binary even if the file on disk was
 	// replaced (an upgrade); reflopd's own Landlock rule covers exactly it.
@@ -231,7 +243,7 @@ func SpawnWithFilter(ctx context.Context, spec Spec, filter func(pid int) ([]byt
 		Stdin:      devnull,
 		Stdout:     devnull,
 		Stderr:     stderrW,
-		ExtraFiles: []*os.File{childCtrl, childPass, cfgR}, // fds 3, 4, 5
+		ExtraFiles: []*os.File{childCtrl, childPass, cfgR, tuning}, // fds 3, 4, 5, 6
 	}
 	attr := &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
 	var cgw *cgroup.Worker

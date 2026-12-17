@@ -350,6 +350,7 @@ ask you for.
 |---|---|---|
 | `gpu-info` | read whole-GPU free memory (`torch.cuda.mem_get_info()`) and the NVML telemetry: utilization, memory activity, temperature, power, SM clock, device memory used | your own and other Guests' use of the GPU: when it is busy, how much memory every process holds |
 | `sleep` | run `torch.cuda._sleep()`, a kernel that spins for as many GPU cycles as it asks | GPU time, as any kernel does, but one call can keep the GPU busy for minutes; `reflopd kill` still ends it |
+| `tuning` | turn on TunableOp (`torch.cuda.tunable.enable()`), which times several kernels for each new matrix-multiply shape and keeps the fastest | GPU time while it tunes, for as long as the Guest's tuning limits say (seconds per shape by default, much longer if the Guest raises them); the memory it uses counts toward your quotas |
 
 ```sh
 reflopd allow alice gpu-info        # turn one on
@@ -381,11 +382,25 @@ refuses to start with them saved. Run `reflopd disallow <name> --all` for
 each Guest, then delete the `"allow"` entry from `settings.json` and any
 `[allow]` table from `reflopd.toml`.
 
-Two related calls need no allowance, because they act only on the Guest's
+Some related calls need no allowance, because they act only on the Guest's
 own worker: `torch.cuda.set_per_process_memory_fraction()` (it can only
-lower what that worker's allocator may reserve; quotas still apply) and
+lower what that worker's allocator may reserve; quotas still apply),
 `torch.cuda.caching_allocator_enable()` (a worker with caching off is
-slower and records no [CUDA graphs](#cuda-graphs)).
+slower and records no [CUDA graphs](#cuda-graphs)), the cuBLAS and
+cuBLASLt workspace sizes (the worker's memory check counts the size the
+Guest sets toward your quotas), the cuDNN benchmark limit, and TunableOp's
+settings while it is off.
+
+With `tuning`, a Guest's TunableOp results file stays on the Guest's
+machine. The worker signs each result it reports with a key reflopd derives
+from its server key for that Guest, and loads only results it signed for
+that Guest, plus records that name PyTorch's default kernel: a result names
+a cuBLASLt algorithm setting, which a Guest must not choose. While
+TunableOp tunes, the worker's memory check also counts the copies tuning
+makes for each matrix multiply (its rotating buffer, up to about 2 GiB as
+the Guest sets it, and copies of the result for the numerical check).
+`reflopd disallow <guest> tuning` turns TunableOp off in that Guest's
+running workers as soon as the running reflopd has reloaded.
 
 ## Controls while Guests train
 

@@ -58,7 +58,11 @@ type WorkerInit struct {
 	// What the Owner allowed this identity when the session started
 	// (`reflopd allow`, ADR-167), such as "gpu-info". reflopd checks the
 	// current allowance on every request too; this is the worker's own check.
-	OwnerAllowed  []string `protobuf:"bytes,14,rep,name=owner_allowed,json=ownerAllowed,proto3" json:"owner_allowed,omitempty"`
+	OwnerAllowed []string `protobuf:"bytes,14,rep,name=owner_allowed,json=ownerAllowed,proto3" json:"owner_allowed,omitempty"`
+	// The key the worker signs and checks TunableOp results with (ADR-168):
+	// reflopd derives it from its server key and the identity, so a results
+	// file written for this identity loads in its later sessions.
+	TuningKey     []byte `protobuf:"bytes,15,opt,name=tuning_key,json=tuningKey,proto3" json:"tuning_key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -187,6 +191,13 @@ func (x *WorkerInit) GetCapabilityMetas() bool {
 func (x *WorkerInit) GetOwnerAllowed() []string {
 	if x != nil {
 		return x.OwnerAllowed
+	}
+	return nil
+}
+
+func (x *WorkerInit) GetTuningKey() []byte {
+	if x != nil {
+		return x.TuningKey
 	}
 	return nil
 }
@@ -1057,6 +1068,53 @@ func (x *WorkerStats) GetExecutes() uint64 {
 	return 0
 }
 
+// What the Owner allows the session's identity now (ADR-167, ADR-168),
+// sent when a reload changed it: the worker's own checks follow it, and a
+// worker whose tuning allowance went turns TunableOp off.
+type OwnerAllowed struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Allowed       []string               `protobuf:"bytes,1,rep,name=allowed,proto3" json:"allowed,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OwnerAllowed) Reset() {
+	*x = OwnerAllowed{}
+	mi := &file_reflop_v1_worker_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OwnerAllowed) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OwnerAllowed) ProtoMessage() {}
+
+func (x *OwnerAllowed) ProtoReflect() protoreflect.Message {
+	mi := &file_reflop_v1_worker_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OwnerAllowed.ProtoReflect.Descriptor instead.
+func (*OwnerAllowed) Descriptor() ([]byte, []int) {
+	return file_reflop_v1_worker_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *OwnerAllowed) GetAllowed() []string {
+	if x != nil {
+		return x.Allowed
+	}
+	return nil
+}
+
 type WorkerEnvelope struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Body:
@@ -1070,6 +1128,7 @@ type WorkerEnvelope struct {
 	//	*WorkerEnvelope_StatsRequest
 	//	*WorkerEnvelope_SnapshotGo
 	//	*WorkerEnvelope_UploadAbort
+	//	*WorkerEnvelope_OwnerAllowed
 	//	*WorkerEnvelope_Ready
 	//	*WorkerEnvelope_Stats
 	//	*WorkerEnvelope_Fatal
@@ -1081,7 +1140,7 @@ type WorkerEnvelope struct {
 
 func (x *WorkerEnvelope) Reset() {
 	*x = WorkerEnvelope{}
-	mi := &file_reflop_v1_worker_proto_msgTypes[14]
+	mi := &file_reflop_v1_worker_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1093,7 +1152,7 @@ func (x *WorkerEnvelope) String() string {
 func (*WorkerEnvelope) ProtoMessage() {}
 
 func (x *WorkerEnvelope) ProtoReflect() protoreflect.Message {
-	mi := &file_reflop_v1_worker_proto_msgTypes[14]
+	mi := &file_reflop_v1_worker_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1106,7 +1165,7 @@ func (x *WorkerEnvelope) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkerEnvelope.ProtoReflect.Descriptor instead.
 func (*WorkerEnvelope) Descriptor() ([]byte, []int) {
-	return file_reflop_v1_worker_proto_rawDescGZIP(), []int{14}
+	return file_reflop_v1_worker_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *WorkerEnvelope) GetBody() isWorkerEnvelope_Body {
@@ -1197,6 +1256,15 @@ func (x *WorkerEnvelope) GetUploadAbort() *UploadAbort {
 	return nil
 }
 
+func (x *WorkerEnvelope) GetOwnerAllowed() *OwnerAllowed {
+	if x != nil {
+		if x, ok := x.Body.(*WorkerEnvelope_OwnerAllowed); ok {
+			return x.OwnerAllowed
+		}
+	}
+	return nil
+}
+
 func (x *WorkerEnvelope) GetReady() *WorkerReady {
 	if x != nil {
 		if x, ok := x.Body.(*WorkerEnvelope_Ready); ok {
@@ -1274,6 +1342,10 @@ type WorkerEnvelope_UploadAbort struct {
 	UploadAbort *UploadAbort `protobuf:"bytes,9,opt,name=upload_abort,json=uploadAbort,proto3,oneof"`
 }
 
+type WorkerEnvelope_OwnerAllowed struct {
+	OwnerAllowed *OwnerAllowed `protobuf:"bytes,10,opt,name=owner_allowed,json=ownerAllowed,proto3,oneof"`
+}
+
 type WorkerEnvelope_Ready struct {
 	// worker → reflopd
 	Ready *WorkerReady `protobuf:"bytes,20,opt,name=ready,proto3,oneof"`
@@ -1309,6 +1381,8 @@ func (*WorkerEnvelope_SnapshotGo) isWorkerEnvelope_Body() {}
 
 func (*WorkerEnvelope_UploadAbort) isWorkerEnvelope_Body() {}
 
+func (*WorkerEnvelope_OwnerAllowed) isWorkerEnvelope_Body() {}
+
 func (*WorkerEnvelope_Ready) isWorkerEnvelope_Body() {}
 
 func (*WorkerEnvelope_Stats) isWorkerEnvelope_Body() {}
@@ -1321,7 +1395,7 @@ var File_reflop_v1_worker_proto protoreflect.FileDescriptor
 
 const file_reflop_v1_worker_proto_rawDesc = "" +
 	"\n" +
-	"\x16reflop/v1/worker.proto\x12\treflop.v1\x1a\x15reflop/v1/graph.proto\x1a\x1creflop/v1/capabilities.proto\x1a\x17reflop/v1/compute.proto\"\xd1\x04\n" +
+	"\x16reflop/v1/worker.proto\x12\treflop.v1\x1a\x15reflop/v1/graph.proto\x1a\x1creflop/v1/capabilities.proto\x1a\x17reflop/v1/compute.proto\"\xf0\x04\n" +
 	"\n" +
 	"WorkerInit\x12\x1d\n" +
 	"\n" +
@@ -1340,7 +1414,9 @@ const file_reflop_v1_worker_proto_rawDesc = "" +
 	"\vcuda_graphs\x18\f \x01(\bR\n" +
 	"cudaGraphs\x12)\n" +
 	"\x10capability_metas\x18\r \x01(\bR\x0fcapabilityMetas\x12#\n" +
-	"\rowner_allowed\x18\x0e \x03(\tR\fownerAllowed\"\xc3\x01\n" +
+	"\rowner_allowed\x18\x0e \x03(\tR\fownerAllowed\x12\x1d\n" +
+	"\n" +
+	"tuning_key\x18\x0f \x01(\fR\ttuningKey\"\xc3\x01\n" +
 	"\rSandboxReport\x12 \n" +
 	"\fno_new_privs\x18\x01 \x01(\bR\n" +
 	"noNewPrivs\x12\x18\n" +
@@ -1416,7 +1492,9 @@ const file_reflop_v1_worker_proto_rawDesc = "" +
 	"\x0ehost_rss_bytes\x18\x03 \x01(\x04R\fhostRssBytes\x12\x18\n" +
 	"\ahandles\x18\x04 \x01(\rR\ahandles\x12\x16\n" +
 	"\x06graphs\x18\x05 \x01(\rR\x06graphs\x12\x1a\n" +
-	"\bexecutes\x18\x06 \x01(\x04R\bexecutes\"\xf2\x05\n" +
+	"\bexecutes\x18\x06 \x01(\x04R\bexecutes\"(\n" +
+	"\fOwnerAllowed\x12\x18\n" +
+	"\aallowed\x18\x01 \x03(\tR\aallowed\"\xb2\x06\n" +
 	"\x0eWorkerEnvelope\x12+\n" +
 	"\x04init\x18\x01 \x01(\v2\x15.reflop.v1.WorkerInitH\x00R\x04init\x12-\n" +
 	"\x06client\x18\x02 \x01(\v2\x13.reflop.v1.EnvelopeH\x00R\x06client\x12;\n" +
@@ -1427,7 +1505,9 @@ const file_reflop_v1_worker_proto_rawDesc = "" +
 	"\rstats_request\x18\a \x01(\v2\x17.reflop.v1.StatsRequestH\x00R\fstatsRequest\x128\n" +
 	"\vsnapshot_go\x18\b \x01(\v2\x15.reflop.v1.SnapshotGoH\x00R\n" +
 	"snapshotGo\x12;\n" +
-	"\fupload_abort\x18\t \x01(\v2\x16.reflop.v1.UploadAbortH\x00R\vuploadAbort\x12.\n" +
+	"\fupload_abort\x18\t \x01(\v2\x16.reflop.v1.UploadAbortH\x00R\vuploadAbort\x12>\n" +
+	"\rowner_allowed\x18\n" +
+	" \x01(\v2\x17.reflop.v1.OwnerAllowedH\x00R\fownerAllowed\x12.\n" +
 	"\x05ready\x18\x14 \x01(\v2\x16.reflop.v1.WorkerReadyH\x00R\x05ready\x12.\n" +
 	"\x05stats\x18\x15 \x01(\v2\x16.reflop.v1.WorkerStatsH\x00R\x05stats\x12(\n" +
 	"\x05fatal\x18\x16 \x01(\v2\x10.reflop.v1.ErrorH\x00R\x05fatal\x12;\n" +
@@ -1446,7 +1526,7 @@ func file_reflop_v1_worker_proto_rawDescGZIP() []byte {
 	return file_reflop_v1_worker_proto_rawDescData
 }
 
-var file_reflop_v1_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
+var file_reflop_v1_worker_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_reflop_v1_worker_proto_goTypes = []any{
 	(*WorkerInit)(nil),     // 0: reflop.v1.WorkerInit
 	(*SandboxReport)(nil),  // 1: reflop.v1.SandboxReport
@@ -1462,31 +1542,32 @@ var file_reflop_v1_worker_proto_goTypes = []any{
 	(*StatsRequest)(nil),   // 11: reflop.v1.StatsRequest
 	(*UploadAbort)(nil),    // 12: reflop.v1.UploadAbort
 	(*WorkerStats)(nil),    // 13: reflop.v1.WorkerStats
-	(*WorkerEnvelope)(nil), // 14: reflop.v1.WorkerEnvelope
-	(*Device)(nil),         // 15: reflop.v1.Device
-	(*Numerics)(nil),       // 16: reflop.v1.Numerics
-	(*Limits)(nil),         // 17: reflop.v1.Limits
-	(*DeviceInfo)(nil),     // 18: reflop.v1.DeviceInfo
-	(*RuntimeInfo)(nil),    // 19: reflop.v1.RuntimeInfo
-	(*TensorMeta)(nil),     // 20: reflop.v1.TensorMeta
-	(ErrorCode)(0),         // 21: reflop.v1.ErrorCode
-	(*Envelope)(nil),       // 22: reflop.v1.Envelope
-	(*Error)(nil),          // 23: reflop.v1.Error
+	(*OwnerAllowed)(nil),   // 14: reflop.v1.OwnerAllowed
+	(*WorkerEnvelope)(nil), // 15: reflop.v1.WorkerEnvelope
+	(*Device)(nil),         // 16: reflop.v1.Device
+	(*Numerics)(nil),       // 17: reflop.v1.Numerics
+	(*Limits)(nil),         // 18: reflop.v1.Limits
+	(*DeviceInfo)(nil),     // 19: reflop.v1.DeviceInfo
+	(*RuntimeInfo)(nil),    // 20: reflop.v1.RuntimeInfo
+	(*TensorMeta)(nil),     // 21: reflop.v1.TensorMeta
+	(ErrorCode)(0),         // 22: reflop.v1.ErrorCode
+	(*Envelope)(nil),       // 23: reflop.v1.Envelope
+	(*Error)(nil),          // 24: reflop.v1.Error
 }
 var file_reflop_v1_worker_proto_depIdxs = []int32{
-	15, // 0: reflop.v1.WorkerInit.device:type_name -> reflop.v1.Device
-	16, // 1: reflop.v1.WorkerInit.numerics:type_name -> reflop.v1.Numerics
-	17, // 2: reflop.v1.WorkerInit.limits:type_name -> reflop.v1.Limits
+	16, // 0: reflop.v1.WorkerInit.device:type_name -> reflop.v1.Device
+	17, // 1: reflop.v1.WorkerInit.numerics:type_name -> reflop.v1.Numerics
+	18, // 2: reflop.v1.WorkerInit.limits:type_name -> reflop.v1.Limits
 	1,  // 3: reflop.v1.WorkerReady.sandbox:type_name -> reflop.v1.SandboxReport
-	18, // 4: reflop.v1.WorkerReady.devices:type_name -> reflop.v1.DeviceInfo
-	19, // 5: reflop.v1.WorkerReady.runtime_info:type_name -> reflop.v1.RuntimeInfo
-	16, // 6: reflop.v1.WorkerReady.numerics:type_name -> reflop.v1.Numerics
-	20, // 7: reflop.v1.DatasetTensor.meta:type_name -> reflop.v1.TensorMeta
+	19, // 4: reflop.v1.WorkerReady.devices:type_name -> reflop.v1.DeviceInfo
+	20, // 5: reflop.v1.WorkerReady.runtime_info:type_name -> reflop.v1.RuntimeInfo
+	17, // 6: reflop.v1.WorkerReady.numerics:type_name -> reflop.v1.Numerics
+	21, // 7: reflop.v1.DatasetTensor.meta:type_name -> reflop.v1.TensorMeta
 	4,  // 8: reflop.v1.DatasetOpen.tensors:type_name -> reflop.v1.DatasetTensor
 	3,  // 9: reflop.v1.DatasetOpen.shards:type_name -> reflop.v1.DatasetShard
-	21, // 10: reflop.v1.SnapshotGo.code:type_name -> reflop.v1.ErrorCode
+	22, // 10: reflop.v1.SnapshotGo.code:type_name -> reflop.v1.ErrorCode
 	0,  // 11: reflop.v1.WorkerEnvelope.init:type_name -> reflop.v1.WorkerInit
-	22, // 12: reflop.v1.WorkerEnvelope.client:type_name -> reflop.v1.Envelope
+	23, // 12: reflop.v1.WorkerEnvelope.client:type_name -> reflop.v1.Envelope
 	5,  // 13: reflop.v1.WorkerEnvelope.dataset_open:type_name -> reflop.v1.DatasetOpen
 	6,  // 14: reflop.v1.WorkerEnvelope.dataset_close:type_name -> reflop.v1.DatasetClose
 	7,  // 15: reflop.v1.WorkerEnvelope.snapshot_write:type_name -> reflop.v1.SnapshotWrite
@@ -1494,15 +1575,16 @@ var file_reflop_v1_worker_proto_depIdxs = []int32{
 	11, // 17: reflop.v1.WorkerEnvelope.stats_request:type_name -> reflop.v1.StatsRequest
 	10, // 18: reflop.v1.WorkerEnvelope.snapshot_go:type_name -> reflop.v1.SnapshotGo
 	12, // 19: reflop.v1.WorkerEnvelope.upload_abort:type_name -> reflop.v1.UploadAbort
-	2,  // 20: reflop.v1.WorkerEnvelope.ready:type_name -> reflop.v1.WorkerReady
-	13, // 21: reflop.v1.WorkerEnvelope.stats:type_name -> reflop.v1.WorkerStats
-	23, // 22: reflop.v1.WorkerEnvelope.fatal:type_name -> reflop.v1.Error
-	9,  // 23: reflop.v1.WorkerEnvelope.snapshot_cut:type_name -> reflop.v1.SnapshotCut
-	24, // [24:24] is the sub-list for method output_type
-	24, // [24:24] is the sub-list for method input_type
-	24, // [24:24] is the sub-list for extension type_name
-	24, // [24:24] is the sub-list for extension extendee
-	0,  // [0:24] is the sub-list for field type_name
+	14, // 20: reflop.v1.WorkerEnvelope.owner_allowed:type_name -> reflop.v1.OwnerAllowed
+	2,  // 21: reflop.v1.WorkerEnvelope.ready:type_name -> reflop.v1.WorkerReady
+	13, // 22: reflop.v1.WorkerEnvelope.stats:type_name -> reflop.v1.WorkerStats
+	24, // 23: reflop.v1.WorkerEnvelope.fatal:type_name -> reflop.v1.Error
+	9,  // 24: reflop.v1.WorkerEnvelope.snapshot_cut:type_name -> reflop.v1.SnapshotCut
+	25, // [25:25] is the sub-list for method output_type
+	25, // [25:25] is the sub-list for method input_type
+	25, // [25:25] is the sub-list for extension type_name
+	25, // [25:25] is the sub-list for extension extendee
+	0,  // [0:25] is the sub-list for field type_name
 }
 
 func init() { file_reflop_v1_worker_proto_init() }
@@ -1513,7 +1595,7 @@ func file_reflop_v1_worker_proto_init() {
 	file_reflop_v1_graph_proto_init()
 	file_reflop_v1_capabilities_proto_init()
 	file_reflop_v1_compute_proto_init()
-	file_reflop_v1_worker_proto_msgTypes[14].OneofWrappers = []any{
+	file_reflop_v1_worker_proto_msgTypes[15].OneofWrappers = []any{
 		(*WorkerEnvelope_Init)(nil),
 		(*WorkerEnvelope_Client)(nil),
 		(*WorkerEnvelope_DatasetOpen)(nil),
@@ -1523,6 +1605,7 @@ func file_reflop_v1_worker_proto_init() {
 		(*WorkerEnvelope_StatsRequest)(nil),
 		(*WorkerEnvelope_SnapshotGo)(nil),
 		(*WorkerEnvelope_UploadAbort)(nil),
+		(*WorkerEnvelope_OwnerAllowed)(nil),
 		(*WorkerEnvelope_Ready)(nil),
 		(*WorkerEnvelope_Stats)(nil),
 		(*WorkerEnvelope_Fatal)(nil),
@@ -1534,7 +1617,7 @@ func file_reflop_v1_worker_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_reflop_v1_worker_proto_rawDesc), len(file_reflop_v1_worker_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   15,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

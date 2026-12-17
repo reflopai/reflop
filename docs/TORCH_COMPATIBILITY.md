@@ -3,7 +3,7 @@
 `reflop run` maps CUDA tensor math to an Owner's device. Each remote tensor is a
 client-side wrapper for data in a separate process or on a different machine.
 The [Guest guide](GUEST_GUIDE.md#unmodified-cuda-scripts) describes the supported
-shim APIs. This reference covers the 240 entries from the compatibility review
+shim APIs. This reference covers the 182 entries from the compatibility review
 for [issue #316](https://github.com/reflopai/reflop/issues/316) that are
 still limited, including namespace aliases and PyTorch private bindings.
 Calls supported since that review are in the Guest guide: CUDA checkpoint
@@ -14,9 +14,11 @@ parallel data movement, the CUDA RNG state, the allocator resets,
 `empty_cache()`, `get_allocator_backend()`, CUDA streams and events,
 `torch._C._cuda_clearCublasWorkspaces()`, CUDA graphs with their pools,
 hooks, debug data and annotations, `torch.compile` with any backend, the
-memory fraction and the caching allocator switch, and, once the Owner
-allows them for the Guest (`reflopd allow`), whole-GPU free memory, the
-NVML telemetry calls and `torch.cuda._sleep()`.
+memory fraction and the caching allocator switch, the cuBLAS and cuBLASLt
+workspace sizes, the cuDNN benchmark limit, TunableOp's settings, results
+files and offline tuning, and, once the Owner allows them for the Guest
+(`reflopd allow`), whole-GPU free memory, the NVML telemetry calls,
+`torch.cuda._sleep()` and turning TunableOp on.
 
 The calls below describe remote use. The shim raises `ReflopError` at
 unsupported Python entry points it can identify before native CUDA runs.
@@ -26,7 +28,6 @@ in these lists would require additional work.
 Unrelated CPU calls retain PyTorch's behavior. CUDA build queries describe
 the Owner's worker, which runs the CUDA work; `torch.version.cuda` still
 describes the Guest's PyTorch build.
-Tuning feature probes report false for the logical device.
 Calls made directly through C++ extensions, private `torch._C` bindings
 and native constructors that the shim cannot intercept can still report
 PyTorch errors. APIs absent from the installed PyTorch version stay absent.
@@ -36,7 +37,7 @@ Guest pointers and code stay outside the
 | Scope | Calls |
 |---|---:|
 | Correctness limits | 18 |
-| Features that would require new Owner controls | 104 |
+| Features that would require new Owner controls | 46 |
 | Features that would add execution or transport cost | 34 |
 | Native CUDA behavior that reFLOP cannot reproduce | 84 |
 
@@ -139,78 +140,6 @@ A restricted session-owned pool could be supported with opaque IDs, validated al
 | `torch.cuda.MemPool.use_count` |
 | `torch._C._cuda_beginAllocateCurrentStreamToPool` |
 | `torch._C._cuda_checkPoolLiveAllocations` |
-
-### Worker tuning and numerical controls
-
-Expose only fixed, bounded settings and results for permitted worker operations. Tuning can hold the shared GPU, allocate workspace, alter algorithm choice or relax numerical checks. Enforce Owner quotas and numerical policy even when the Guest requests different settings. A reFLOP-specific command would need Owner approval and tests for cancel/recovery. Raw library control remains process-local.
-
-| PyTorch call |
-|---|
-| `torch.cuda.tunable.enable` |
-| `torch.cuda.tunable.get_results` |
-| `torch.cuda.tunable.is_enabled` |
-| `torch.cuda.tunable.tuning_enable` |
-| `torch.cuda.tunable.tuning_is_enabled` |
-| `torch._C._cuda_get_conv_benchmark_empty_cache` |
-| `torch._C._cuda_get_cudnn_benchmark_limit` |
-| `torch._C._cuda_getCublasLtWorkspaceSize` |
-| `torch._C._cuda_getCublasWorkspaceSize` |
-| `torch._C._cuda_resetCublasLtWorkspaceSize` |
-| `torch._C._cuda_resetCublasWorkspaceSize` |
-| `torch._C._cuda_set_cudnn_benchmark_limit` |
-| `torch._C._cuda_setCublasLtWorkspaceSize` |
-| `torch._C._cuda_setCublasWorkspaceSize` |
-| `torch._C._cuda_tunableop_clear_all` |
-| `torch._C._cuda_tunableop_enable` |
-| `torch._C._cuda_tunableop_get_cublaslt_requested_algo_count` |
-| `torch._C._cuda_tunableop_get_filename` |
-| `torch._C._cuda_tunableop_get_max_tuning_duration` |
-| `torch._C._cuda_tunableop_get_max_tuning_iterations` |
-| `torch._C._cuda_tunableop_get_results` |
-| `torch._C._cuda_tunableop_get_validators` |
-| `torch._C._cuda_tunableop_is_enabled` |
-| `torch._C._cuda_tunableop_pop_dynamic_dims_mask` |
-| `torch._C._cuda_tunableop_push_dynamic_dims_mask` |
-| `torch._C._cuda_tunableop_set_cublaslt_requested_algo_count` |
-| `torch._C._cuda_tunableop_set_max_tuning_duration` |
-| `torch._C._cuda_tunableop_set_max_tuning_iterations` |
-| `torch._C._cuda_tunableop_set_numerical_check_tolerances` |
-| `torch._C._cuda_tunableop_tuning_enable` |
-| `torch._C._cuda_tunableop_tuning_is_enabled` |
-| `torch._C._cuda_tunableop_wildcard_fallback_enable` |
-| `torch._C._cuda_tunableop_wildcard_fallback_is_enabled` |
-| `torch.cuda.tunable.dynamic_dims_mask` |
-| `torch.cuda.tunable.get_cublaslt_requested_algo_count` |
-| `torch.cuda.tunable.get_max_tuning_duration` |
-| `torch.cuda.tunable.get_max_tuning_iterations` |
-| `torch.cuda.tunable.get_rotating_buffer_size` |
-| `torch.cuda.tunable.get_validators` |
-| `torch.cuda.tunable.record_untuned_enable` |
-| `torch.cuda.tunable.record_untuned_is_enabled` |
-| `torch._C._cuda_record_untuned_enable` |
-| `torch._C._cuda_record_untuned_is_enabled` |
-| `torch.cuda.tunable.set_cublaslt_requested_algo_count` |
-| `torch.cuda.tunable.set_filename` |
-| `torch.cuda.tunable.set_max_tuning_duration` |
-| `torch.cuda.tunable.set_max_tuning_iterations` |
-| `torch.cuda.tunable.set_numerical_check_tolerances` |
-| `torch.cuda.tunable.set_rotating_buffer_size` |
-| `torch.cuda.tunable.wildcard_fallback_enable` |
-| `torch.cuda.tunable.wildcard_fallback_is_enabled` |
-
-### Tuning buffers and file-backed tuning
-
-For tuning buffers, validate sizes against Owner budgets. For file operations and configuration, resolve Guest paths on the Guest and send strictly bounded, validated tuning records only if the protocol and Owner allow them. Never pass a Guest path to the worker or accept arbitrary algorithm settings. The multi-GPU tuning command has an additional device boundary.
-
-| PyTorch call |
-|---|
-| `torch._C._cuda_tunableop_get_rotating_buffer_size` |
-| `torch._C._cuda_tunableop_read_file` |
-| `torch._C._cuda_tunableop_set_filename` |
-| `torch._C._cuda_tunableop_set_rotating_buffer_size` |
-| `torch.cuda.tunable.get_filename` |
-| `torch.cuda.tunable.read_file` |
-| `torch.cuda.tunable.tune_gemm_in_file` |
 
 ### Green contexts and SM partitioning
 
@@ -462,7 +391,7 @@ GDS registers native CUDA storage and needs GPU-local file handles. The Guest's 
 
 ### Multi-GPU TunableOp
 
-The call sweeps multiple real GPU ordinals and uses native worker processes and file coordination. This shim exposes one logical CUDA ordinal, and the worker has no multi-GPU tuning control. The single-device tuning subset has a separate category.
+The call sweeps multiple real GPU ordinals and uses native worker processes and file coordination. This shim exposes one logical CUDA ordinal, and the worker has no multi-GPU tuning control. Single-device TunableOp, including `tune_gemm_in_file()`, works (Guest guide).
 
 | PyTorch call |
 |---|
