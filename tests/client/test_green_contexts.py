@@ -52,7 +52,7 @@ def _info(version, sms=48, domains=1):
 
 
 def test_a_cpu_session_has_no_green_contexts(devname):
-    s = session.of_device(reflop.device(index=120, local="cpu"))
+    s = session.of_device(reflop.device(index=117, local="cpu"))
     G.configure(lambda: s, lambda: s, lambda d, **k: 0)
     for call in (lambda: G.GreenContext(num_sms=8), G.SMPartition.from_device, G.is_localization_supported):
         with pytest.raises(ReflopError, match="needs a CUDA device"):
