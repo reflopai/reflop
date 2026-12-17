@@ -3,6 +3,10 @@
 
 from __future__ import annotations
 
+import importlib.abc
+import importlib.machinery
+import sys
+import warnings
 from functools import wraps
 from numbers import Integral
 
@@ -188,6 +192,80 @@ def _install_cuda_runtime_calls(cuda, accelerator):
     )
 
 
+def _install_private_bindings():
+    """The private bindings behind the limited public calls above: PyTorch
+    would run them on the Guest's own CUDA runtime (or crash without one),
+    where the program means the logical device (found by the live suite's
+    a16_torch_calls, GH#330)."""
+    C = torch._C
+    local = "This operation requires a process-local CUDA runtime."
+    for names, feature, hint in (
+        ("_cuda_memoryStats _cuda_hostMemoryStats", "The CUDA allocator state belongs to the Owner.", _MEMORY),
+        ("_cuda_getCurrentRawStream _cuda_getStreamFromExternal",
+         "External CUDA streams are pointers into a local CUDA process.", _STREAM),
+        ("_cuda_getCurrentBlasHandle _cuda_getCurrentSolverHandle _cuda_ipc_collect", local, ""),
+        ("_cuda_changeCurrentAllocator _cuda_cudaCachingAllocator_raw_alloc _cuda_cudaCachingAllocator_raw_delete "
+         "_cuda_cudaHostAllocator _cuda_customAllocator",
+         "Native allocator pointers and libraries are local to a CUDA process.", ""),
+        ("_cuda_init", "It initializes CUDA in the calling process, which cannot make the Owner's runtime local.",
+         "Use torch.cuda.init(), which opens the reFLOP session."),
+        ("_cuda_jiterator_compile_and_launch_kernel", "reFLOP only executes operators from its supported opset.", ""),
+    ):
+        _reject_calls((C,), names, feature, hint)
+
+
+def _install_sanitizer():
+    """torch.cuda._sanitizer is imported only when a program asks for it:
+    patch it then (a one-shot import hook), so the shim's start does not
+    import it. Under reflop run it would check nothing: reFLOP tensors are
+    not CUDA tensors to it."""
+    feature = ("The sanitizer instruments native CUDA dispatch, streams and the allocator in this process; reFLOP's "
+               "CUDA work runs in the Owner's worker.")
+    name = "torch.cuda._sanitizer"
+
+    def patch(module):
+        _reject_calls((module,), "enable_cuda_sanitizer", feature)
+        cls = getattr(module, "CUDASanitizer", None)
+        if cls is not None:
+            cls.enable = _unavailable("torch.cuda._sanitizer.CUDASanitizer.enable", feature)
+        csan = getattr(module, "cuda_sanitizer", None)
+        if csan is not None and csan.enabled:
+            # TORCH_CUDA_SANITIZER enables it when torch is imported, before
+            # the shim: it would check nothing and fail on the first op.
+            csan.disable()
+            warnings.warn(f"reFLOP: TORCH_CUDA_SANITIZER is ignored under reflop run. {feature}", RuntimeWarning,
+                          stacklevel=2)
+
+    module = sys.modules.get(name)
+    if module is not None:
+        patch(module)
+        return
+
+    class Hook(importlib.abc.MetaPathFinder):
+        def find_spec(self, fullname, path, target=None):
+            if fullname != name:
+                return None
+            # The path finder directly: not through sys.meta_path, which
+            # holds this hook.
+            spec = importlib.machinery.PathFinder.find_spec(fullname, path, target)
+            if spec is None or spec.loader is None:
+                return spec
+            run = spec.loader.exec_module
+
+            def exec_module(m):
+                run(m)
+                patch(m)
+                # Gone once the module is patched; a new list, so a thread
+                # iterating the old one skips nothing.
+                sys.meta_path = [f for f in sys.meta_path if f is not hook]
+
+            spec.loader.exec_module = exec_module
+            return spec
+
+    hook = Hook()
+    sys.meta_path = [hook, *sys.meta_path]
+
+
 def _remote_device(device):
     if device is None or isinstance(device, Integral):
         return True
@@ -262,6 +340,37 @@ def _install_layout_calls():
     torch.nested.as_nested_tensor = as_nested_tensor
 
 
+def _install_quantize_calls():
+    # Quantizing takes a tensor, not a device: refused when one of its
+    # tensors (or a tensor in its list form) is on the reFLOP device.
+    for name in ("quantize_per_tensor", "quantize_per_tensor_dynamic", "quantize_per_channel"):
+        original = getattr(torch, name, None)
+        if original is not None:
+            setattr(torch, name, _quantize_guard(original, f"torch.{name}"))
+
+
+def _quantize_guard(original, api):
+    reject = _unavailable(api, "reFLOP does not support quantized tensors (not supported by policy: "
+                               "https://github.com/reflopai/reflop/issues/327).", "Use CPU tensors for this operation.")
+
+    def remote(v):
+        if isinstance(v, (list, tuple)):
+            return any(remote(t) for t in v)
+        return isinstance(v, torch.Tensor) and v.device.type == BACKEND
+
+    @wraps(original)
+    def quantize(*args, **kwargs):
+        if any(remote(v) for v in (*args, *kwargs.values())):
+            reject()
+        return original(*args, **kwargs)
+
+    # TorchScript knows the original as an ATen builtin: so it knows this.
+    builtins = getattr(torch.jit, "_builtins", None)
+    if builtins is not None and hasattr(builtins, "_register_builtin"):
+        builtins._register_builtin(quantize, "aten::" + api.rsplit(".", 1)[-1])
+    return quantize
+
+
 def _install_mixed_calls():
     tensor_pin = torch.Tensor.pin_memory
     reject_pin = _unavailable(
@@ -307,4 +416,7 @@ def install():
     _install_cuda_runtime_calls(cuda, accelerator)
     _install_legacy_storages(cuda)
     _install_layout_calls()
+    _install_quantize_calls()
     _install_mixed_calls()
+    _install_private_bindings()
+    _install_sanitizer()

@@ -34,7 +34,7 @@ all (give a workaround, never suggest the Owner could turn it on).
 | Change | Impact | Action |
 |---|---|---|
 | A call that worked now raises | Breaking | Needs the user's decision (an ADR), CHANGELOG |
-| A call that raised now works | Usually fine | It must match native PyTorch; docs and `TORCH_COMPATIBILITY.md` updated |
+| A call that raised now works | Usually fine | It must match native PyTorch; docs and `TORCH_COMPATIBILITY.md` updated, and its row in `benchmark/live/torch_calls.py` moves to `pass` |
 | Different results for the same program | Breaking unless it fixes wrong results | Say which in the CHANGELOG |
 | A new round trip or wait in a call that did not wait | Performance break | Measured; the user's call if it costs anything |
 | Changed exception type | Potentially breaking | `ReflopError` subclasses `RuntimeError`; keep `isinstance` checks that users rely on working (for example `AttributeError` for missing properties) |

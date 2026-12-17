@@ -108,6 +108,7 @@ machine can be the live reflopd. A suite run on its own does the same check.
 | a13_identities_quotas | `e2e-*` identities: invites, isolation, quotas, unpair and pair again |
 | a14_concurrency | 1/2/4/8 processes: aggregate throughput, fairness, OOM isolation |
 | a15_reference | training against native PyTorch on the same device kind with the session's numerics (GH#19); only with `E2E_LOCAL=1`, or `E2E_REFERENCE=1` when this machine has the Owner's GPU and CPU |
+| a16_torch_calls | every call of the `reflop run` compatibility review (GH#316, GH#330), from `live/torch_calls.py`: the 370 supported calls run a program that checks the result against native PyTorch, and the 129 limited ones must fail the documented way (a working one fails the run); calls that need an Owner allowance (`gpu-info`, `sleep`, `tuning`) are skipped without it; per-category counts. Needs a CUDA Owner |
 | b01_throughput | 11 workloads (a bidirectional LSTM among them) × batch 8/32/128 × eager/capture × resident/upload on the GPU, plus a server-CPU subset |
 | b02_native | the same matrix with native CUDA on the Owner, and a matmul sweep |
 | b03_micro | round trip, transfer sweep, link baseline (the same bytes through plain `ssh` to the Owner next to reFLOP's upload and fetch; needs `E2E_OWNER_SSH`), matmul TFLOP/s, recording cost per op, graph cache, `step_boundary` |

@@ -506,8 +506,9 @@ def install() -> None:
     torch.cuda.get_device_name = _get_device_name
     torch.cuda.get_device_capability = _get_device_capability
     torch.cuda.get_device_properties = _get_device_properties
-    if hasattr(torch.cuda, "_get_device_properties"):
-        torch.cuda._get_device_properties = _get_device_properties
+    # Native PyTorch defines it in its first CUDA init, which the shim's
+    # replaces (found by the GH#330 benchmark).
+    torch.cuda._get_device_properties = _get_device_properties
     torch.cuda.synchronize = _synchronize
     torch.cuda.can_device_access_peer = _can_access_peer
     torch._C._cuda_canDeviceAccessPeer = _can_access_peer

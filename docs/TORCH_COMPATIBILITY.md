@@ -24,6 +24,13 @@ once the Owner allows them for the Guest
 (`reflopd allow`), whole-GPU free memory, the NVML telemetry calls,
 `torch.cuda._sleep()` and turning TunableOp on.
 
+Every call of the review, supported or limited, has a small program in
+[`benchmark/live/torch_calls.py`](../benchmark/live/torch_calls.py). The
+live suite's `a16_torch_calls` runs them under `reflop run` against an
+Owner: a supported call must give PyTorch's result, and a limited one must
+fail the way this page says, or the run fails. A CI test keeps that file's
+limited calls the same as the ones listed here.
+
 The calls below describe remote use. The shim raises `ReflopError` at
 unsupported Python entry points it can identify before native CUDA runs.
 The error names the API and gives a workaround where one exists. Proposals
@@ -32,9 +39,12 @@ in these lists would require additional work.
 Unrelated CPU calls retain PyTorch's behavior. CUDA build queries describe
 the Owner's worker, which runs the CUDA work; `torch.version.cuda` still
 describes the Guest's PyTorch build.
-Calls made directly through C++ extensions, private `torch._C` bindings
-and native constructors that the shim cannot intercept can still report
-PyTorch errors. APIs absent from the installed PyTorch version stay absent.
+The private `torch._C` bindings of the allocator statistics, raw and
+external streams, library handles, IPC, raw and custom allocators, native
+initialization and the jiterator raise `ReflopError` as their public calls
+do. Other private bindings (NCCL, GPUDirect Storage, DLPack), calls made
+directly through C++ extensions and native constructors that the shim
+cannot intercept can still report PyTorch errors. APIs absent from the installed PyTorch version stay absent.
 Guest pointers and code stay outside the
 [reFLOP security boundary](PLAN.md#3-security-invariants-never-violate).
 
@@ -58,7 +68,9 @@ graph layouts, alias and autograd rules, and, for sparse tensors, a bounds
 check of every Guest index before any kernel reads it, the kind of check
 whose absence caused worker memory errors before (W8 decision 4,
 2026-12-18). A dense or dequantized stand-in would change the layout, the
-operators or the numbers.
+operators or the numbers. `torch.quantize_per_channel` and
+`torch.quantize_per_tensor_dynamic` on a reFLOP tensor raise the same
+error as `torch.quantize_per_tensor`.
 
 | PyTorch call |
 |---|
@@ -296,7 +308,7 @@ These APIs compile caller-provided device code and launch it. I1 forbids executi
 
 ### Native CUDA sanitizer
 
-The sanitizer instruments native dispatch, stream events and allocator behavior inside the CUDA process. A Guest cannot install that instrumentation into a remote worker. An Owner diagnostic build or a reFLOP-native dependency checker could detect a narrower class of issues.
+The sanitizer instruments native dispatch, stream events and allocator behavior inside the CUDA process. A Guest cannot install that instrumentation into a remote worker. An Owner diagnostic build or a reFLOP-native dependency checker could detect a narrower class of issues. `torch.cuda._sanitizer.CUDASanitizer.enable` raises too, and `TORCH_CUDA_SANITIZER`, which enables the sanitizer when PyTorch is imported, is turned off under `reflop run` with a warning.
 
 | PyTorch call |
 |---|

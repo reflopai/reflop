@@ -227,7 +227,9 @@ paths.
 - [ ] **The full docs sweep.** A behavior change updates every doc that
       describes it: `README.md`, `client/python/README.md` (PyPI page,
       absolute links only), `docs/GUEST_GUIDE.md`, `docs/OWNER_GUIDE.md`,
-      `docs/TORCH_COMPATIBILITY.md` (entry counts and the header list),
+      `docs/TORCH_COMPATIBILITY.md` (entry counts and the header list) and
+      its rows in `benchmark/live/torch_calls.py` (a limited call that now
+      works moves to `pass` with a program; CI checks the two agree),
       `docs/THREAT_MODEL.md` (attack surface, residual risks), `CHANGELOG.md`
       ("Unreleased"), `benchmark/README.md`, CLI help and error text.
 - [ ] **An ADR** in `docs/DECISIONS.md` for a design decision (Context /

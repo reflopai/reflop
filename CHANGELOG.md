@@ -104,6 +104,23 @@
   profile as CUDA events, in `key_averages()` and in
   `export_chrome_trace()`. `torch.cuda.profiler.start()`, `stop()` and
   `profile()` do nothing. They used to raise `ReflopError`.
+- Under `reflop run`, the private bindings behind limited CUDA calls
+  (`torch._C._cuda_memoryStats`, `_cuda_hostMemoryStats`,
+  `_cuda_getCurrentRawStream`, `_cuda_getStreamFromExternal`, the BLAS and
+  solver handles, `_cuda_ipc_collect`, the raw and custom allocators,
+  `_cuda_init` and the jiterator launcher) and
+  `torch.cuda._sanitizer.enable_cuda_sanitizer()` raise `ReflopError`, as
+  their public calls do, and `TORCH_CUDA_SANITIZER` is ignored with a
+  warning. They used to run on your own CUDA runtime: they returned your
+  machine's values, raised CUDA errors, crashed
+  (`_cuda_cudaCachingAllocator_raw_alloc`), or, for the sanitizer, checked
+  nothing. `torch.quantize_per_tensor`, `quantize_per_tensor_dynamic` and
+  `quantize_per_channel` on a reFLOP tensor now name issue #327 like the
+  other quantized calls.
+- The live benchmark has a section for every PyTorch call of the
+  `reflop run` compatibility review (GH#330, `a16_torch_calls`): each
+  supported call must give PyTorch's result and each limited one must
+  fail as documented.
 - Sparse, nested and quantized tensors on the reFLOP device stay
   unsupported, now by policy (#327), and the error links the issue.
 - `x.random_(low, None)` and `random_()` on a reFLOP tensor drew from the
