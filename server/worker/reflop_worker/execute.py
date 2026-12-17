@@ -1125,9 +1125,9 @@ class Executor:
         return prog._compiled
 
     def run(self, prog: Program, ex: cpb.Execute, tags: tuple | None = None) -> cpb.ExecuteResult:
-        """tags: (sites, pools) of the nodes (memdebug.check_tags, ADR-169):
-        the plan runs with them, never a recorded CUDA graph, whose
-        allocations come from its own pool."""
+        """tags: (sites, pools, streams) of the nodes (memdebug.check_tags,
+        ADR-169, ADR-170): the plan runs with them, never a recorded CUDA
+        graph, whose allocations come from its own pool."""
         if self.flops_quota and prog.flops > self.flops_quota:
             raise ReflopError(cpb.ERROR_QUOTA, f"graph needs ~{prog.flops} FLOPs; the per-execute quota is "
                               f"{self.flops_quota}", cpb.STAGE_V5_SAFETY)
@@ -1263,14 +1263,15 @@ class Executor:
 
     def run_plan_tagged(self, prog: Program, ex: cpb.Execute, env: list, scalars: list,
                         tags: tuple) -> cpb.ExecuteResult:
-        """run_plan with the nodes' sites and pools (ADR-169): each node runs
-        while its site is the thread's memory metadata and its pool takes the
-        thread's allocations, and so do the outputs it leaves to resolve. With
-        pools, no node reuses another buffer (donation, clone elision): it
-        would keep another pool's memory."""
-        sites, pools = tags
+        """run_plan with the nodes' sites, pools and green context streams
+        (ADR-169, ADR-170): each node runs while its site is the thread's
+        memory metadata, its pool takes the thread's allocations and its
+        stream is current, and the outputs it leaves to resolve get the same
+        site and pool. With pools, no node reuses another buffer (donation,
+        clone elision): it would keep another pool's memory."""
+        sites, pools, streams = tags
         plans, _nslots, out_slots = prog._compiled
-        gen = self.memory.run_tagged(plans, sites, pools)
+        gen = self.memory.run_tagged(plans, sites, pools, streams)
         if ex.timed and self.device.type == "cuda":
             torch.cuda.synchronize(self.device)
         t0 = time.perf_counter()

@@ -253,7 +253,7 @@ def test_oom_observers_get_the_workers_oom(dev, info_dev, devname):
 
 
 def test_tags_follow_the_graphs_nodes():
-    """A node's site and pool go to its graph node, after dead nodes are dropped."""
+    """A node's site, pool and green context go to its graph node, after dead nodes are dropped."""
     from reflop._pb import graph_pb2 as gpb
     from reflop.trace import CPU, GraphBuilder, Trace, Value
 
@@ -265,9 +265,9 @@ def test_tags_follow_the_graphs_nodes():
     v2 = t.record("aten.neg.default", [("t", v0)], [a])[0]
     gb = GraphBuilder(t, gpb.Device(kind=gpb.DEVICE_CPU), [v2])
     n = len(gb.build().graph.nodes)
-    tags = M.graph_tags(gb.node_index, {0: (5, 0, None), 1: (6, 3, None), 2: (7, 2, None)}, n)
-    assert list(tags.sites) == [5, 7] and list(tags.pools) == [0, 2]
-    assert M.graph_tags(gb.node_index, {1: (6, 3, None)}, n) is None
+    tags = M.graph_tags(gb.node_index, {0: (5, 0, None, 0), 1: (6, 3, None, 4), 2: (7, 2, None, 9)}, n)
+    assert list(tags.sites) == [5, 7] and list(tags.pools) == [0, 2] and list(tags.contexts) == [0, 9]
+    assert M.graph_tags(gb.node_index, {1: (6, 3, None, 4)}, n) is None
 
 
 def test_an_observer_that_raises_leaves_the_oom(recwarn):

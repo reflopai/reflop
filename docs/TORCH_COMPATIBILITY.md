@@ -3,7 +3,7 @@
 `reflop run` maps CUDA tensor math to an Owner's device. Each remote tensor is a
 client-side wrapper for data in a separate process or on a different machine.
 The [Guest guide](GUEST_GUIDE.md#unmodified-cuda-scripts) describes the supported
-shim APIs. This reference covers the 159 entries from the compatibility review
+shim APIs. This reference covers the 142 entries from the compatibility review
 for [issue #316](https://github.com/reflopai/reflop/issues/316) that are
 still limited, including namespace aliases and PyTorch private bindings.
 Calls supported since that review are in the Guest guide: CUDA checkpoint
@@ -17,7 +17,8 @@ hooks, debug data and annotations, `torch.compile` with any backend, the
 memory fraction and the caching allocator switch, the cuBLAS and cuBLASLt
 workspace sizes, the cuDNN benchmark limit, TunableOp's settings, results
 files and offline tuning, the allocator history and snapshots with their
-metadata and OOM observers, memory pools of the default allocator, and,
+metadata and OOM observers, memory pools of the default allocator, green
+contexts and SM partitions, and,
 once the Owner allows them for the Guest
 (`reflopd allow`), whole-GPU free memory, the NVML telemetry calls,
 `torch.cuda._sleep()` and turning TunableOp on.
@@ -39,7 +40,7 @@ Guest pointers and code stay outside the
 | Scope | Calls |
 |---|---:|
 | Correctness limits | 18 |
-| Features that would require new Owner controls | 23 |
+| Features that would require new Owner controls | 6 |
 | Features that would add execution or transport cost | 34 |
 | Native CUDA behavior that reFLOP cannot reproduce | 84 |
 
@@ -121,30 +122,6 @@ carry the frames `_cuda_allocationTraceback` would return.
 | `torch._C._cuda_getCheckpointState` |
 | `torch._C._cuda_setCheckpointPoolState` |
 | `torch._C._cuda_checkPoolLiveAllocations` |
-
-### Green contexts and SM partitioning
-
-These calls affect execution-resource assignment on a shared GPU. An Owner could authorize preallocated partitions and expose session-scoped context IDs and truthful capability queries. Guest-controlled arbitrary resource partitioning, raw context objects and unrestricted context switches exceed the current trust boundary. CUDA/version support also gates this feature.
-
-| PyTorch call |
-|---|
-| `torch.cuda.green_contexts.GreenContext` |
-| `torch.cuda.green_contexts.GreenContext.create` |
-| `torch.cuda.green_contexts.GreenContext.max_workqueue_concurrency` |
-| `torch.cuda.green_contexts.GreenContext.pop_context` |
-| `torch.cuda.green_contexts.GreenContext.set_context` |
-| `torch.cuda.green_contexts.GreenContext.split` |
-| `torch.cuda.green_contexts.GreenContext.Stream` |
-| `torch.cuda.green_contexts.is_localization_supported` |
-| `torch.cuda.green_contexts.SMPartition.from_device` |
-| `torch.cuda.green_contexts.SMPartition.split` |
-| `torch.cuda.GreenContext` |
-| `torch.cuda.GreenContext.create` |
-| `torch.cuda.GreenContext.max_workqueue_concurrency` |
-| `torch.cuda.GreenContext.pop_context` |
-| `torch.cuda.GreenContext.set_context` |
-| `torch.cuda.GreenContext.split` |
-| `torch.cuda.GreenContext.Stream` |
 
 ## Features that would add execution or transport cost
 

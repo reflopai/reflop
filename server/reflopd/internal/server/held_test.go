@@ -157,4 +157,16 @@ func TestTagOpsAreNeverHeld(t *testing.T) {
 	if len(sess.held) == held && errorsByCode(t, out)[pb.ErrorCode_ERROR_PAUSED] == 0 {
 		t.Fatal("a tag op that releases pools bypassed the queue")
 	}
+	// So is one that releases green contexts (ADR-170).
+	for _, op := range []pb.SessionRuntime_Op{pb.SessionRuntime_OP_TAG_NEXT_EXECUTE, pb.SessionRuntime_OP_CREATE_MEM_POOL} {
+		if bypassesHold(runtimeMsg(&pb.SessionRuntime{Op: op, ReleasedGreenContexts: []uint64{2}})) {
+			t.Fatalf("%v that releases green contexts bypasses the queue", op)
+		}
+	}
+	for _, op := range []pb.SessionRuntime_Op{pb.SessionRuntime_OP_CREATE_GREEN_CONTEXT,
+		pb.SessionRuntime_OP_RELEASE_GREEN_CONTEXTS, pb.SessionRuntime_OP_GREEN_CONTEXT_INFO} {
+		if bypassesHold(runtimeEnv(op)) {
+			t.Fatalf("%v bypasses the queue", op)
+		}
+	}
 }

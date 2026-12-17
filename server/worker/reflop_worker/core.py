@@ -21,6 +21,7 @@ from .datasets import open_dataset
 from .errors import FatalError, ReflopError
 from .execute import Executor, graph_hash, oom_message, tensor_from_bytes
 from .graph import Builder
+from .green import GreenContexts, Refused
 from .handles import HandleTable, check_new
 from .hostwait import HostWait
 from .memdebug import MemoryDebug
@@ -33,11 +34,18 @@ from .uploads import DeviceStream, Hasher, streams_to_device
 _S = cpb.SessionRuntime
 # Tags waiting for their execute, and for their upload (ADR-169): one for
 # each request reflopd can hold (held.go maxHeldRequests), and at most
-# TAG_ENTRIES_PENDING sites and pools in all.
+# TAG_ENTRIES_PENDING sites, pools and green contexts in all.
 TAGS_PENDING = 4096
 TAG_ENTRIES_PENDING = 1 << 22
 TUNING_OPS = frozenset({_S.OP_SET_TUNING, _S.OP_GET_TUNING, _S.OP_GET_TUNABLEOP_RESULTS, _S.OP_READ_TUNABLEOP_RESULTS,
                         _S.OP_CLEAR_TUNABLEOP_RESULTS})
+GREEN_OPS = frozenset({_S.OP_GREEN_CONTEXT_INFO, _S.OP_CREATE_GREEN_CONTEXT, _S.OP_SM_PARTITIONS,
+                       _S.OP_RELEASE_GREEN_CONTEXTS})
+
+
+def _entries(t: cpb.Tags) -> int:
+    return len(t.sites) + len(t.pools) + len(t.contexts)
+
 
 # Tier 2 capability keys and how to detect them on a device.
 CAPABILITY_KEYS = ("linalg", "complex", "fp8", "rnn_fused", "ctc", "cdist_backward", "fused_attention",
@@ -68,8 +76,12 @@ def detect_capabilities(device: torch.device, allowed: set[str] | None) -> list[
     # session_tuning: its TunableOp, workspace and cuDNN benchmark limit ops (ADR-168).
     # session_memory: allocator history, snapshots and memory pools, and the
     # sites and pools of executes, uploads and frees (ADR-169).
+    # session_green_contexts: CUDA green contexts and SM partitions, and the
+    # contexts of an execute's nodes (ADR-170); GreenInfo says what the
+    # driver supports.
     caps = {"linalg", "complex", "ctc", "cdist_backward", "timed_execute", "rnn_sequence", "guarded_capture",
-            "session_runtime", "session_events", "session_allocator", "session_tuning", "session_memory"}
+            "session_runtime", "session_events", "session_allocator", "session_tuning", "session_memory",
+            "session_green_contexts"}
     if device.type == "cuda":
         caps.add("rnn_fused")  # the _thnn_fused_* cells have CUDA kernels only
         major, minor = torch.cuda.get_device_capability(device)
@@ -279,10 +291,14 @@ class Session:
         self.tuning = Tuning(self, bytes(init.tuning_key), tuning_load) if self.device.type == "cuda" else None
         # Allocator history, snapshots and the Guest's memory pools (ADR-169).
         self.memory = MemoryDebug(self) if self.device.type == "cuda" else None
+        # CUDA green contexts (ADR-170).
+        self.green = GreenContexts(self.device) if self.device.type == "cuda" else None
+        if self.memory is not None:
+            self.memory.green = self.green
         # Tags of executes and uploads that have not arrived yet, and the
         # tagged upload streams in progress (ADR-169).
         self._exec_tags: dict = {}
-        self._tag_entries = 0  # sites and pools in _exec_tags
+        self._tag_entries = 0  # sites, pools and green contexts in _exec_tags
         self._upload_tags: dict = {}
         self._tagged_streams: dict = {}
         self.executor.memory = self.memory
@@ -379,7 +395,7 @@ class Session:
         is the thread's memory metadata, so the allocator's history names
         the Guest's call that dropped it (ADR-169)."""
         sites = list(tags.sites)
-        if len(sites) != len(handles) or tags.pools:
+        if len(sites) != len(handles) or tags.pools or tags.contexts:
             raise ReflopError(cpb.ERROR_BINDING, f"{len(sites)} sites for {len(handles)} freed handles")
         if self.graphs is not None:
             self.graphs.released([self.handles.t.get(h) for h in handles])
@@ -460,22 +476,25 @@ class Session:
         for p in set(tags.pools):
             if p:
                 self.memory.pool(p)
+        for c in set(tags.contexts):
+            if c:
+                self.green.context(c)
         pending = self._exec_tags
         old = pending.pop(tags.nonce, None)
         if old is not None:
-            self._tag_entries -= len(old.sites) + len(old.pools)
-        pending[tags.nonce] = cpb.Tags(sites=tags.sites, pools=tags.pools, nonce=tags.nonce)
-        self._tag_entries += len(tags.sites) + len(tags.pools)
+            self._tag_entries -= _entries(old)
+        pending[tags.nonce] = cpb.Tags(sites=tags.sites, pools=tags.pools, contexts=tags.contexts, nonce=tags.nonce)
+        self._tag_entries += _entries(tags)
         while len(pending) > TAGS_PENDING or self._tag_entries > TAG_ENTRIES_PENDING:
             gone = pending.pop(next(iter(pending)))  # the oldest: its execute was refused
-            self._tag_entries -= len(gone.sites) + len(gone.pools)
+            self._tag_entries -= _entries(gone)
         self.execute = self._execute_pending
 
     def _execute_pending(self, ex: cpb.Execute, rid: int = 0, send=None) -> cpb.ExecuteResult:
         pending = self._exec_tags
         tags = pending.pop(ex.tag_nonce, None) if ex.tag_nonce else None
         if tags is not None:
-            self._tag_entries -= len(tags.sites) + len(tags.pools)
+            self._tag_entries -= _entries(tags)
         if not pending:
             del self.execute  # Session.execute again
         if tags is None:
@@ -483,7 +502,8 @@ class Session:
         return self._execute_tagged(ex, rid, send, tags)
 
     def _execute_tagged(self, ex: cpb.Execute, rid: int, send, raw: cpb.Tags) -> cpb.ExecuteResult:
-        """An execute whose nodes carry sites or pools (ADR-169)."""
+        """An execute whose nodes carry sites, pools or green contexts
+        (ADR-169, ADR-170)."""
         prog = self.programs.get(ex.graph_hash)
         if prog is None:
             raise ReflopError(cpb.ERROR_UNKNOWN_GRAPH, "graph is not registered in this session", cpb.STAGE_E1_BINDINGS)
@@ -582,7 +602,7 @@ class Session:
         TAGS_PENDING waiting; while any wait or such an upload streams, an
         instance attribute stands in for upload, so other uploads run
         exactly as before."""
-        if len(tags.sites) > 1 or len(tags.pools) > 1 or not tags.handle:
+        if len(tags.sites) > 1 or len(tags.pools) > 1 or tags.contexts or not tags.handle:
             raise ReflopError(cpb.ERROR_BINDING, "an upload has one site, one pool and its handle")
         site = tags.sites[0] if tags.sites else 0
         pool = tags.pools[0] if tags.pools else 0
@@ -850,18 +870,28 @@ class Session:
         if self.device.type != "cuda":
             if op in TUNING_OPS:
                 raise ReflopError(cpb.ERROR_BINDING, "the session's device has no CUDA tuning settings")
+            if m.released_green_contexts:
+                raise ReflopError(cpb.ERROR_BINDING, "the session's device has no green contexts")
+            if op == S.OP_GREEN_CONTEXT_INFO:
+                return r  # version 0: no green contexts
             if op == S.OP_RELEASE_MEM_POOLS:
                 return r  # a CPU session has no pools to release
-            if op == S.OP_FREE_TAGGED and not m.tags.pools:
+            if op == S.OP_FREE_TAGGED and not m.tags.pools and not m.tags.contexts:
                 for h in m.free_handles:  # no allocator history to name the calls in
                     self.handles.free(h)
                 return r
-            if op in (S.OP_TAG_NEXT_EXECUTE, S.OP_TAG_NEXT_UPLOAD) and not any(m.tags.pools):
+            if op in (S.OP_TAG_NEXT_EXECUTE, S.OP_TAG_NEXT_UPLOAD) and not any(m.tags.pools) \
+                    and not any(m.tags.contexts):
                 return r  # sites mean nothing without an allocator
             raise ReflopError(cpb.ERROR_BINDING, "the session's device has no CUDA allocator")
         dev = self.device
         if m.released_pools:
             self.memory.release_pools(m.released_pools)  # before op, whatever op is (ADR-169)
+        if m.released_green_contexts:
+            self.green.release(m.released_green_contexts)  # the same (ADR-170)
+        if op in GREEN_OPS:
+            self._green(m, r)
+            return r
         if op == S.OP_RESET_PEAK_MEMORY:
             torch.cuda.reset_peak_memory_stats(dev)
         elif op == S.OP_RESET_ACCUMULATED_MEMORY:
@@ -921,6 +951,22 @@ class Session:
         else:
             raise ReflopError(cpb.ERROR_PROTOCOL, f"unknown session runtime op {op}")
         return r
+
+    def _green(self, m: cpb.SessionRuntime, r: cpb.SessionRuntimeReply) -> None:
+        """Green contexts and SM partitions (ADR-170). What CUDA refuses goes
+        back as green_error, which the Guest raises as PyTorch's RuntimeError."""
+        S = cpb.SessionRuntime
+        op = m.op
+        try:
+            if op == S.OP_GREEN_CONTEXT_INFO:
+                self.green.info(r.green_info)
+            elif op == S.OP_CREATE_GREEN_CONTEXT:
+                self.green.create(m.green_context, r.sm_partitions)
+            elif op == S.OP_SM_PARTITIONS:
+                self.green.partitions(m.sm_steps, r.sm_partitions)
+        except Refused as e:
+            del r.sm_partitions[:]
+            r.green_error = str(e)
 
     def set_owner_allowed(self, allowed) -> None:
         """reflopd: the Owner changed what this identity is allowed

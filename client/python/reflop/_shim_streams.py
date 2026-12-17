@@ -43,6 +43,9 @@ CUDA = 1  # c10::DeviceType::CUDA, as torch.Stream.device_type reports it
 POOL = 32
 PRIORITY_RANGE = (0, -3)
 _RAW = "Native CUDA stream and event handles exist only in a local CUDA process."
+# Stream ids from here on are green contexts' streams (_shim_green, ADR-170).
+GREEN = 1 << 40
+on_green = None  # _shim_green.switched, called when a thread's stream changes to or from one
 
 _local = threading.local()
 _pool_lock = threading.Lock()
@@ -51,6 +54,13 @@ _pool_next = [0] * (1 - PRIORITY_RANGE[1])
 
 def _current_id() -> int:
     return getattr(_local, "stream", 0)
+
+
+def _set_current(sid: int) -> None:
+    old = getattr(_local, "stream", 0)
+    _local.stream = sid
+    if (old >= GREEN or sid >= GREEN) and on_green is not None:
+        on_green(old, sid)
 
 
 def _pool_id(priority) -> int:
@@ -145,11 +155,11 @@ def install(ordinal, target_session, open_session, synchronize, in_bad_fork, for
             if prev is None:
                 prev = _local.saved = []
             prev.append(_current_id())
-            _local.stream = self.stream_id
+            _set_current(self.stream_id)
             return self
 
         def __exit__(self, *exc):
-            _local.stream = _local.saved.pop()
+            _set_current(_local.saved.pop())
             return False
 
         def __eq__(self, o):
@@ -268,7 +278,7 @@ def install(ordinal, target_session, open_session, synchronize, in_bad_fork, for
         if device_type != CUDA:
             raise ValueError("torch.cuda.set_stream needs a CUDA stream")
         ordinal(device_index)
-        _local.stream = int(stream_id)
+        _set_current(int(stream_id))
 
     for name, fn in (("_cuda_getCurrentStream", get_current), ("_cuda_getDefaultStream", get_default),
                      ("_cuda_setStream", set_current)):

@@ -82,6 +82,17 @@ practice": the main agent must stop and ask the user.
       travels in its own request or behind an instance hook installed only
       while needed (ADR-169), not as a field every request is checked for.
       Claims are backed by a shuffled A/B against `main`.
+- [ ] **GPU memory outside the allocator.** CUDA objects a Guest makes the
+      worker create (green contexts, streams) take device memory that
+      neither the caching allocator nor V5 sees, and the driver may keep it
+      after they are destroyed. Measure it on the GPU, bound how many a
+      session makes over its life (not only how many are alive), and reuse
+      them rather than destroy and make them again (ADR-170).
+- [ ] **One order.** Work a Guest puts on another worker stream (green
+      contexts, ADR-170) still runs in the session's order: the stream
+      waits for the session's stream before it and the session's stream
+      waits for it after, so no allocator block is reused across streams
+      early. A capture or worker CUDA graph never records such work.
 
 ## 2. Correctness against native PyTorch
 

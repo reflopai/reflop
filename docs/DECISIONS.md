@@ -8730,3 +8730,96 @@ External annotations, host segments and host traces are always empty. An
 observer runs when the error reaches the Guest, which can be after later
 lines ran. While history is on, each op costs the Guest a stack capture
 and each tagged execute a second graph build.
+
+## ADR-170: CUDA green contexts under reflop run (GH#316 W7d)
+
+**Context.** GH#316's category 3 had 17 calls on CUDA green contexts:
+`torch.cuda.green_contexts.GreenContext` (constructor, `create`, `split`,
+`Stream`, `set_context`, `pop_context`, `max_workqueue_concurrency`),
+`SMPartition.from_device` and `split`, `is_localization_supported`, and the
+`torch.cuda.GreenContext` aliases. Under `reflop run` they raised
+`ReflopError`. A green context limits the kernels on its streams to a set of
+SMs; PyTorch 2.15 builds them with `cuda.bindings`, which the worker runtime
+ships (13.5 in cu132, 12.9 in cu126). W4 made Guest streams names for points
+in the session's order, run on one worker stream (ADR-160). Measured on an
+RTX 5070 (48 SMs, driver 595.71, CUDA 13.2, torch 2.15.0+cu132): a 4096²
+matmul takes 1.17 ms on all SMs and 6.85 / 3.42 / 2.30 ms on 8 / 16 / 24 SMs
+through the shim; a green context takes about 5 MiB of device memory and a
+stream about 0.5 MiB, both outside the caching allocator; and
+`cuGreenCtxDestroy` does not give the context's memory back (about 4 MiB stays
+per context created and destroyed, in raw driver calls as through PyTorch), so
+a program that makes and drops contexts in a loop grows the process's GPU
+memory without bound. The API changed across the PyTorch versions Guests
+run: 2.10 and 2.11 have `create(num_sms, device_id=0)` on a C++ class, 2.12
+and 2.13 add workqueue options, 2.14 is a Python class with deprecated
+`set_context`, 2.15 adds `SMPartition`, `split` and locality domains.
+
+**Decision.** The user's calls (2026-12-17, each option A, asked in Korean
+with ratings):
+1. Real green contexts in the worker (correctness 4, security 4,
+   performance 4; recommendation 4). A Guest `GreenContext` is a green
+   context of the session's worker, made with the driver calls PyTorch
+   2.15 uses. Ops a thread records while one of its streams is current
+   carry the context's number in `Tags.contexts`, sent as ADR-169 sends
+   sites and pools (`OP_TAG_NEXT_EXECUTE`, bound by nonce), so an untagged
+   execute takes main's path. The worker runs such a node on the context's
+   stream: before it, that stream waits for the session's stream; at the
+   next node elsewhere and at the end, the session's stream waits for it.
+   The order of ADR-160 holds and nothing overlaps, so a block the caching
+   allocator frees on one stream is reused there only after the other
+   stream's earlier work. Tagged executes never use worker CUDA graphs, and
+   inside a `torch.cuda.graph()` capture the ops carry no context (the
+   replay is one execute on all SMs).
+2. Workqueue options as native (5/3/5; 4): `workqueue_scope="balanced"`,
+   `workqueue_concurrency_limit` and `max_workqueue_concurrency()` work
+   with no allowance, knowing a balanced context shares hardware queues
+   with other tenants' balanced contexts on the GPU.
+
+How it works. SessionRuntime ops 28–31 (capability
+`session_green_contexts`): `OP_GREEN_CONTEXT_INFO` (the lower of the
+driver's and `cuda.bindings`' CUDA versions, the device's SM resource,
+locality domains, the workqueue limit), `OP_CREATE_GREEN_CONTEXT`,
+`OP_SM_PARTITIONS` and `OP_RELEASE_GREEN_CONTEXTS`. An `SMPartition` is a
+list of steps from the whole device (`SmStep`: a split by count, a split
+into groups taking one or the remainder, a context's own resource) that the
+worker evaluates each time, so it holds no partition objects and a recover
+needs nothing for them. The Guest checks arguments as PyTorch does and
+raises PyTorch's errors for a worker whose CUDA is too old (12.8 for green
+contexts, 13.1 for splits and workqueues, 13.4 for locality); what the
+driver refuses comes back as `green_error` and is raised as PyTorch's
+`RuntimeError`. The worker never destroys a native context while the
+session lasts: contexts with the same settings (canonical steps, scope,
+limit) share one native context and one stream, a dropped one serves the
+next with its settings, and a session makes at most 64 (`ERROR_RESOURCE_LIMIT`),
+about 350 MiB at most. At most 4,096 Guest contexts are alive at once. A
+Guest stream of context n has id 2^40 + 64n + slot (`Stream()` hands out 32
+in turn, as PyTorch's pool does; slot 0 is `set_context`'s); the Guest's
+record hook is installed only while some thread's current stream is a
+context's (`_shim_streams.on_green`). A dropped context is released with
+the next frees, after the work that used it (a trace keeps it), and reflopd
+holds a request that releases contexts while paused. Recover and resume
+make the live contexts again, oldest first. On older PyTorch the shim
+keeps that version's API: `create`'s signature, only the attributes the
+installed class has, `set_context`'s deprecation warning only where
+PyTorch has it.
+
+**Alternatives.** Rated by the user (correctness, security, performance,
+recommendation). Native-looking objects without `cuda.bindings` on the
+Owner, as CUDA graph annotations are answered (ADR-162), 3/5/5, 3: no SM
+limit, so a program measuring its partitions sees nothing change. Objects
+without an SM limit, 2/5/5, 2. Move to #327, 1/5/5, 1. Workqueue options
+behind a new Owner allowance, 4/5/5, 3; workqueue options to #327, 3/5/5, 2.
+Not asked: destroying native contexts when the Guest drops them, as
+PyTorch does, would let a loop grow the worker's GPU memory outside every
+quota (the driver keeps it); real overlap between green streams was ruled
+out with ADR-160 (donation and allocator reuse across streams).
+
+**Consequences.** The 17 calls are supported; category 3 of GH#316 has none
+left besides the 6 in #327. A small MLP training step on a green context's
+stream took 3.29 ms against 2.78 ms on the session's stream (loopback,
+shuffled rounds, 1.18x), for the tags, the second graph build of a tagged
+execute and no worker CUDA graph; programs without green contexts pay
+nothing. Contexts with the same settings are one context on the Owner,
+which a program cannot tell apart, since their work never overlaps. A
+program that needs more than 64 different settings in one session gets
+`ReflopError`. Inside a graph capture a context's SM limit does not apply.

@@ -12,6 +12,7 @@ from operator import index
 import torch
 from torch.overrides import TorchFunctionMode
 
+from . import _shim_green as _green
 from . import _shim_memory as _memory
 from . import _shim_runtime as _runtime
 from . import _shim_tuning as _tuning
@@ -512,5 +513,6 @@ def install() -> None:
     from ._shim_graphs import _pool_ids
 
     _memory.install(_target_session, _open_session, _ordinal, _pool_ids)
+    _green.install(_target_session, _open_session, _ordinal)
     _install_thread_mode()
     _installed = True

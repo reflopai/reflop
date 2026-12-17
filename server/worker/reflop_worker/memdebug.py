@@ -119,6 +119,7 @@ class MemoryDebug:
         # The site of each stored handle's call, recorded while history is
         # on: blocks carry no metadata.
         self.handle_sites: dict[bytes, tuple] = {}  # handle -> (site, its storage's address then)
+        self.green = None  # green.GreenContexts of the session (ADR-170)
         global _observing
         if not _observing:
             torch._C._cuda_attach_out_of_memory_observer(_observe_oom)
@@ -183,11 +184,12 @@ class MemoryDebug:
                 torch._C._cuda_setMemoryMetadata("")
 
     def check_tags(self, tags: cpb.Tags, n: int) -> tuple | None:
-        """An execute's sites and pools, checked before anything runs: each
-        list empty or one entry per node, every pool the session's. Returns
-        (sites, pools) as lists, either None when it has no entry, or None
-        when neither has one."""
-        sites, pools = list(tags.sites), list(tags.pools)
+        """An execute's sites, pools and green contexts, checked before
+        anything runs: each list empty or one entry per node, every pool and
+        context the session's. Returns (sites, pools, streams) as lists, the
+        streams being the green contexts' (ADR-170) or None per node; any
+        of the three None when it has no entry, or None when none has one."""
+        sites, pools, contexts = list(tags.sites), list(tags.pools), list(tags.contexts)
         if sites and len(sites) != n:
             raise ReflopError(cpb.ERROR_BINDING, f"{len(sites)} node sites for {n} nodes", cpb.STAGE_E1_BINDINGS)
         if pools:
@@ -196,24 +198,39 @@ class MemoryDebug:
             for p in set(pools):
                 if p:
                     self.pool(p)
+        streams = None
+        if contexts:
+            if len(contexts) != n:
+                raise ReflopError(cpb.ERROR_BINDING, f"{len(contexts)} node green contexts for {n} nodes",
+                                  cpb.STAGE_E1_BINDINGS)
+            if any(contexts):
+                of = {c: self.green.stream(c) for c in set(contexts) if c}
+                streams = [of[c] if c else None for c in contexts]
         if not any(sites):
             sites = None
         if not any(pools):
             pools = None
-        if sites is None and pools is None:
+        if sites is None and pools is None and streams is None:
             return None
-        return sites, pools
+        return sites, pools, streams
 
-    def run_tagged(self, plans, sites, pools):
+    def run_tagged(self, plans, sites, pools, streams=None):
         """Yield plans (Executor.nodes), each while its node's site is the
-        thread's memory metadata and its pool takes the thread's
-        allocations. Closing the generator ends both. sites, pools: from
-        check_tags, either may be None."""
+        thread's memory metadata, its pool takes the thread's allocations
+        and its green context's stream is current. Closing the generator
+        ends all three. sites, pools, streams: from check_tags, any may be
+        None. A node on another stream than the one before it runs after
+        everything queued before it, and the session's stream is current
+        again, after the last node's work, when the generator ends (ADR-170):
+        the session's order holds, and a block one stream frees is reused on
+        it only after the other stream's earlier work."""
         dev = self.device.index or 0
         set_meta = torch._C._cuda_setMemoryMetadata
         begin, end = torch._C._cuda_beginAllocateCurrentThreadToPool, torch._C._cuda_endAllocateToPool
         release = torch._C._cuda_releasePool
         meta, cur = "", None
+        base = torch.cuda.current_stream(self.device) if streams else None
+        on = None  # the green stream current now, or None for base
         try:
             for plan in plans:
                 i = plan[1].index
@@ -238,8 +255,18 @@ class MemoryDebug:
                         if want is not None:
                             begin(dev, want.id)
                         cur = want
+                if streams:
+                    s = streams[i]
+                    if s is not on:
+                        nxt = base if s is None else s
+                        nxt.wait_stream(base if on is None else on)
+                        torch.cuda.set_stream(nxt)
+                        on = s
                 yield plan
         finally:
+            if on is not None:
+                base.wait_stream(on)
+                torch.cuda.set_stream(base)
             if cur is not None:
                 end(dev, cur.id)
                 release(dev, cur.id)

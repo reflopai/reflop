@@ -210,12 +210,15 @@ message Execute {
 // attaches to the allocations; a pool is the Guest memory pool they come
 // from, 0 for the default one. For an execute each list is empty or has one
 // entry per graph node; for an upload, at most one entry each; for a free,
-// sites has one entry per handle and pools is empty.
+// sites has one entry per handle and pools is empty. contexts (an execute
+// only, ADR-170) names the Guest green context whose stream each node was
+// recorded on, 0 for the session's own stream.
 message Tags {
   repeated uint32 sites = 1;
   repeated uint64 pools = 2;
   uint64 nonce = 3;        // OP_TAG_NEXT_EXECUTE: the Execute's tag_nonce (nonzero)
   bytes handle = 4;        // OP_TAG_NEXT_UPLOAD: the handle of that upload
+  repeated uint64 contexts = 5;
 }
 
 message TensorData {
@@ -455,6 +458,11 @@ message SessionRuntime {
     OP_TAG_NEXT_EXECUTE = 25;               // tags, for the session's next Execute only
     OP_TAG_NEXT_UPLOAD = 26;                // tags, for the session's next upload of tags.handle only
     OP_FREE_TAGGED = 27;                    // free free_handles with tags.sites, as a Free would
+    // ADR-170. These need the "session_green_contexts" capability.
+    OP_GREEN_CONTEXT_INFO = 28;             // reply: green_info
+    OP_CREATE_GREEN_CONTEXT = 29;           // green_context; reply: sm_partitions (its SM resource) or green_error
+    OP_SM_PARTITIONS = 30;                  // sm_steps; reply: sm_partitions or green_error
+    OP_RELEASE_GREEN_CONTEXTS = 31;         // only released_green_contexts
   }
   Op op = 1;
   bytes rng_state = 2;
@@ -481,6 +489,72 @@ message SessionRuntime {
   uint32 annotate_site = 20;                // nonzero; the annotation is the Guest's, behind this number
   Tags tags = 21;
   repeated bytes free_handles = 22;
+  GreenContextSpec green_context = 23;
+  // OP_SM_PARTITIONS: an SM resource, as steps from the whole device. When
+  // the last step is a split, the reply describes each of its groups and
+  // its remainder, whatever the step's take.
+  repeated SmStep sm_steps = 24;
+  repeated uint64 released_green_contexts = 25;  // green contexts the Guest dropped, released before op
+}
+
+// A CUDA green context of the Guest (torch.cuda.green_contexts, ADR-170).
+// The Guest numbers its contexts. Ops recorded on its streams carry its
+// number (Tags.contexts), and the worker runs them on a stream of a real
+// green context, ordered with the session's stream.
+message GreenContextSpec {
+  enum Workqueue {
+    WORKQUEUE_NONE = 0;
+    WORKQUEUE_DEVICE_CTX = 1;
+    WORKQUEUE_BALANCED = 2;
+  }
+  uint64 id = 1;                            // nonzero
+  bool has_sm = 2;                          // with an SM resource: sm (empty: the whole device)
+  repeated SmStep sm = 3;
+  Workqueue workqueue_scope = 4;
+  optional uint32 workqueue_concurrency_limit = 5;
+}
+
+// One step from an SM resource to the next: the first step starts from the
+// whole device's SMs.
+message SmStep {
+  enum Kind {
+    KIND_INVALID = 0;
+    KIND_COUNT = 1;                         // cuDevSmResourceSplitByCount's one group of num_sms
+    KIND_SPLIT = 2;                         // cuDevSmResourceSplit into groups; take one, or the remainder
+    KIND_CONTEXT = 3;                       // the SM resource of the Guest's green context `context`
+  }
+  Kind kind = 1;
+  uint32 num_sms = 2;
+  repeated SmGroup groups = 3;
+  int32 take = 4;                           // KIND_SPLIT: a group's index, or -1 for the remainder
+  uint64 context = 5;
+}
+
+message SmGroup {
+  uint32 num_sms = 1;
+  uint32 coscheduled_sm_count = 2;
+  uint32 preferred_coscheduled_sm_count = 3;
+  bool backfill = 4;
+  optional uint32 locality_domain_id = 5;
+}
+
+// An SM resource as CUDA reports it.
+message SmPartitionInfo {
+  uint32 sm_count = 1;
+  uint32 coscheduled_sm_count = 2;
+  optional uint32 locality_domain_id = 3;
+  bool remainder = 4;                       // OP_SM_PARTITIONS: the split's remainder
+}
+
+// What the worker's CUDA driver and cuda.bindings support for green
+// contexts, and the device's SM resource.
+message GreenInfo {
+  uint32 version = 1;                       // the lower of the driver's and cuda.bindings' CUDA versions
+                                            // (12080 for 12.8); 0 without cuda.bindings
+  SmPartitionInfo device = 2;
+  uint32 locality_domains = 3;              // 1 below CUDA 13.4
+  bool localization_supported = 4;
+  uint32 max_workqueue_concurrency = 5;     // 0 below CUDA 13.1
 }
 
 // What the worker's CUDA allocator records (torch.cuda.memory.
@@ -624,6 +698,9 @@ message SessionRuntimeReply {
   uint32 tunableop_refused = 11;                          // records dropped for want of a mac
   repeated uint32 tunableop_refused_records = 12;         // their indices in tunableop_results
   MemorySnapshot memory_snapshot = 13;                    // OP_MEMORY_SNAPSHOT
+  GreenInfo green_info = 14;                              // OP_GREEN_CONTEXT_INFO
+  repeated SmPartitionInfo sm_partitions = 15;            // OP_CREATE_GREEN_CONTEXT, OP_SM_PARTITIONS
+  string green_error = 16;                                // what CUDA refused, as PyTorch's RuntimeError says it
 }
 
 // Guarded capture (reflop.gcapture, ADR-124). When a reflop.guard fails, the

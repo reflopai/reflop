@@ -51,6 +51,18 @@
   (`_cuda_getCheckpointState`, `_cuda_setCheckpointPoolState`,
   `_cuda_checkPoolLiveAllocations`, `_cuda_annotateMemory`,
   `_cuda_allocationTraceback`) stay unsupported by policy (#327).
+- Under `reflop run`, CUDA green contexts work (GH#316, ADR-170):
+  `torch.cuda.green_contexts.GreenContext` with `num_sms`, an
+  `SMPartition` or a workqueue scope, `GreenContext.split()`, `Stream()`,
+  `sm_count`, `sm_partition`, `max_workqueue_concurrency()`, the
+  deprecated `set_context()` and `pop_context()`, `SMPartition.from_device()`
+  and `split()`, `is_localization_supported()` and
+  `get_num_locality_domains()`. They are real green contexts of your
+  session's worker: ops on a context's stream run on its SMs only, still in
+  the order your program submits them. No allowance is needed. The Owner's
+  CUDA driver decides what is available, with PyTorch's own errors. Since
+  the driver keeps a context's memory until the worker exits, a session
+  makes contexts with at most 64 different settings.
 
   These need reflopd and the client from this release.
 
