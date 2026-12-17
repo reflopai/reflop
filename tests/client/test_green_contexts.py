@@ -213,6 +213,8 @@ def test_a_new_worker_gets_the_live_contexts_again(sess, monkeypatch):
     monkeypatch.setattr(G.state, "_request", lost)
     with pytest.raises(SessionLostError):
         G.reapply(sess)
+    # Recorded only once the worker made it: nothing was.
+    assert a._id not in sess.green.contexts and b._id not in sess.green.contexts
 
 
 def test_set_context_makes_its_stream_current(monkeypatch):
@@ -363,3 +365,34 @@ def test_a_switch_during_a_flush_keeps_the_execute_hook(sess, dev, monkeypatch):
     x.cpu()
     other[0].join(5)
     assert "_execute" in vars(sess) and "record_values" in vars(sess)
+
+
+def test_a_capture_gives_the_frees_hook_back_to_a_green_only_session(dev):
+    """A session with green contexts and no memory debugging gets its frees
+    hook back after a CUDA graph capture, which replaced it (CodeRabbit's
+    review of ec3053e): else dropped contexts were not released."""
+    from types import SimpleNamespace
+
+    from reflop import _shim_graphs
+    from reflop import _shim_memory as M
+
+    s = session.of_device(dev)
+    saved = (s.memdebug, s.green)
+    try:
+        s.memdebug = None
+        s.green = G.Green()
+        s.green.contexts.add(1)
+        M.update_hooks(s)
+        assert "_send_frees" in vars(s)
+
+        def held(keep=None):
+            return []
+
+        s.graph_capture = object()  # what Capture.install sets
+        s._send_frees = held
+        _shim_graphs.Capture.uninstall(SimpleNamespace(sess=s))
+        assert "_send_frees" in vars(s) and vars(s)["_send_frees"] is not held
+    finally:
+        s.__dict__.pop("graph_capture", None)
+        s.__dict__.pop("_send_frees", None)
+        s.memdebug, s.green = saved
