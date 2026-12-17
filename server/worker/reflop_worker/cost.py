@@ -291,6 +291,7 @@ def _sdpa_workspace(backward):
         return (scores * ((5 if backward else 4) * ea + 1) + l_ * s * (2 + ea)
                 + tensors * ea * (3 if backward else 2) + sum(_numel(t) for t in outs) * ea
                 + (gemm_workspace() if device_type == "cuda" else 0))
+    ws.inner_gemm = True  # tuning_bytes: TunableOp tunes the GEMMs inside
     return ws
 
 
@@ -303,26 +304,49 @@ GEMM_WORKSPACE = 32 << 20
 # cuBLASLt's paths (_addmm_activation, _scaled_mm) take its own workspace,
 # 1 MiB unless the Guest sets it. The Guest may set either size under
 # reflop run (ADR-168): each call is charged the larger of the two the
-# session uses now (gemm_workspace). While TunableOp tunes, a call whose
-# shape is not tuned yet also fills a rotating buffer with copies of its
-# operands (up to about 2 GiB, as the Guest sets it; measured on an RTX 5070,
-# torch 2.15): every cuBLAS call is charged that buffer then. reflop's RNN
-# natives and cdist count it in their WORKSPACE entries.
+# session uses now (gemm_workspace). reflop's RNN natives and cdist count it
+# in their WORKSPACE entries.
+#
+# While TunableOp tunes, a GEMM whose shape is not tuned yet allocates more
+# (tuning_bytes; measured on an RTX 5070, torch 2.15): with a rotating
+# buffer of R bytes, copies of its operands and result filling R, up to
+# R + A + B + C; without one, a copy of the result C; with the numerical
+# check on, about 7.5 more copies of C, whatever the number of candidates.
 _gemm_workspace = GEMM_WORKSPACE
+_tuning: tuple[int, bool] | None = None  # (rotating buffer bytes, numerical check) while TunableOp tunes
+_version = 0
+NUMERICAL_CHECK_COPIES = 8
 
 
 def gemm_workspace() -> int:
-    """The cuBLAS memory V5 charges each cuBLAS call of this worker."""
+    """The cuBLAS workspace V5 charges each cuBLAS call of this worker."""
     return _gemm_workspace
 
 
-def set_gemm_workspace(cublas: int, cublaslt: int, tuning: int = 0) -> None:
-    """The session changed its cuBLAS or cuBLASLt workspace size, or
-    TunableOp's rotating buffer while it tunes (ADR-168). Programs analyzed
-    for another charge are analyzed again before their next execute
-    (Program.gemm_workspace)."""
-    global _gemm_workspace
-    _gemm_workspace = max(cublas, cublaslt) + tuning
+def tuning_bytes(operands: int, result: int) -> int:
+    """What tuning a GEMM with these operand and result bytes allocates
+    besides its workspace, while TunableOp tunes (0 otherwise)."""
+    if _tuning is None:
+        return 0
+    rotating, check = _tuning
+    extra = rotating + operands + result if rotating > 0 else result
+    return extra + (NUMERICAL_CHECK_COPIES * result if check else 0)
+
+
+def charge_version() -> int:
+    """Changes whenever the cuBLAS charge does (Program.charge_version)."""
+    return _version
+
+
+def set_gemm_charge(cublas: int, cublaslt: int, tuning: tuple[int, bool] | None = None) -> None:
+    """The session changed its cuBLAS or cuBLASLt workspace size, or how
+    TunableOp tunes (ADR-168). Programs analyzed for another charge are
+    analyzed again before their next execute or registration."""
+    global _gemm_workspace, _tuning, _version
+    new = (max(cublas, cublaslt), tuning)
+    if new != (_gemm_workspace, _tuning):
+        _gemm_workspace, _tuning = new
+        _version += 1
 
 CUBLAS = frozenset({
     "aten.mm.default", "aten.bmm.default", "aten.addmm.default", "aten.addbmm.default", "aten.baddbmm.default",
@@ -642,6 +666,8 @@ def _bincount_workspace(node, ins, outs, device_type) -> int:
 
 # Bytes a kernel allocates for the call's duration besides its outputs,
 # where they are not bounded by the outputs' size.
+_rnn_workspace.inner_gemm = True
+_cdist_workspace.inner_gemm = True
 WORKSPACE = {"aten.affine_grid_generator.default": _affine_grid_workspace,
              "aten.histc.default": _histc_workspace, "reflop.bincount_static.default": _bincount_workspace,
              "aten.grid_sampler_2d.default": _grid_sampler_workspace,
@@ -704,11 +730,12 @@ def relayouts(node, metas) -> bool:
 
 
 def analyze(prog: Program, input_bytes: int = 0) -> None:
-    """Fill prog.flops and prog.peak_bytes, for the cuBLAS workspace the
-    worker uses now (prog.gemm_workspace)."""
+    """Fill prog.flops and prog.peak_bytes, for the cuBLAS charge of the
+    worker now (prog.charge_version)."""
     metas = prog.metas
     device_type = "cuda" if prog.device.kind == gpb.DEVICE_CUDA else "cpu"
-    gemm = prog.gemm_workspace = gemm_workspace()
+    prog.charge_version = charge_version()
+    gemm = gemm_workspace()
     flops = 0
     # Batch norm running statistics may be copied together at the first
     # batch norm node of a run (writes.precopied, GH#209): charged from the
@@ -754,7 +781,11 @@ def analyze(prog: Program, input_bytes: int = 0) -> None:
         if not getattr(node.op.fn, "is_view", False) and node.op.name not in COPIES_IN_WORKSPACE:
             ws += input_copy_bytes(ins)
         if device_type == "cuda" and node.op.name in CUBLAS:
-            ws += gemm
+            ws += gemm + tuning_bytes(sum(_bytes(t) for t in ins if isinstance(t, torch.Tensor)),
+                                      sum(_bytes(m) for m in outs))
+        elif device_type == "cuda" and w is not None and getattr(w, "inner_gemm", False):
+            # GEMMs inside the op: its own temporaries bound their operands.
+            ws += tuning_bytes(ws + sum(_bytes(t) for t in ins if isinstance(t, torch.Tensor)), ws)
         if relayouts(node, metas):
             # The executor's copies of outputs laid out other than V4 says,
             # made after the kernel has freed its workspace.

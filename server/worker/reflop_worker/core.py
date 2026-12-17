@@ -366,7 +366,7 @@ class Session:
                     self.graphs.forget(old)
         else:
             self.programs.move_to_end(h)
-            if prog.gemm_workspace != cost.gemm_workspace():
+            if prog.charge_version != cost.charge_version():
                 self._analyze(prog)  # counted for another cuBLAS workspace (ADR-168)
         r = cpb.GraphRegistered(graph_hash=h, peak_memory_bytes=prog.peak_bytes, flops=prog.flops, cached=cached)
         for dt, shape in prog.output_meta:
@@ -380,7 +380,7 @@ class Session:
         try:
             self._check_peak(prog)
         except ReflopError:
-            prog.gemm_workspace = -1
+            prog.charge_version = -1
             raise
 
     def _check_peak(self, prog) -> None:
@@ -399,7 +399,7 @@ class Session:
         prog = self.programs.get(ex.graph_hash)
         if prog is None:
             raise ReflopError(cpb.ERROR_UNKNOWN_GRAPH, "graph is not registered in this session", cpb.STAGE_E1_BINDINGS)
-        if prog.gemm_workspace != cost.gemm_workspace():
+        if prog.charge_version != cost.charge_version():
             # The session changed its cuBLAS workspace since V5 counted this
             # program (ADR-168): count it again before it runs.
             self._analyze(prog)
@@ -745,10 +745,11 @@ class Session:
     def set_owner_allowed(self, allowed) -> None:
         """reflopd: the Owner changed what this identity is allowed
         (WorkerEnvelope.owner_allowed). Later requests are checked against
-        it; tuning taken away turns TunableOp off now (ADR-168)."""
+        it; tuning taken away turns TunableOp off now, and given back turns
+        it on again if the Guest had it on (ADR-168)."""
         self.owner_allowed = frozenset(allowed)
-        if self.tuning is not None and "tuning" not in self.owner_allowed:
-            self.tuning.revoked()
+        if self.tuning is not None:
+            self.tuning.allowed("tuning" in self.owner_allowed)
 
     def _allowed(self, allowance: str) -> None:
         if allowance not in self.owner_allowed:

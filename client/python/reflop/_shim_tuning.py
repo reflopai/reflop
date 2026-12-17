@@ -168,6 +168,16 @@ def _usable(sess) -> bool:
     return CAPABILITY in sess.caps.capabilities and sess.gdevice.kind == gpb.DEVICE_CUDA
 
 
+def _cuda(sess, api: str) -> bool:
+    """Whether sess's worker has these settings: False off CUDA, where
+    nothing runs GEMMs they would change; an Owner too old for them is an
+    error naming the version."""
+    if sess is None or sess.gdevice.kind != gpb.DEVICE_CUDA:
+        return False
+    _need(sess, api)
+    return True
+
+
 def _send(sess, t: cpb.TuningSettings, *, wait: bool = False) -> None:
     state._request(sess, S.OP_SET_TUNING, tuning=t, wait=wait)
     sess.tuning_values = None  # read again: the worker may answer otherwise now
@@ -211,11 +221,25 @@ def ready(sess, again: bool = False) -> None:
         if t.tunableop_record_untuned:
             _P.recorded = True
         pinned_on = bool(_P.pinned().get("tunableop_enabled"))
+    on = t.tunableop_enabled
+    t.ClearField("tunableop_enabled")
     try:
-        if t.tunableop_enabled:
-            _turn_on(sess, "PYTORCH_TUNABLEOP_ENABLED=1" if pinned_on else _ENABLE_API, t)
-        elif t.ListFields() and _usable(sess):  # elsewhere nothing runs GEMMs these settings would change
+        # The other settings go first, on their own: a refusal to turn
+        # TunableOp on must not keep them from the worker.
+        if t.ListFields() and _usable(sess):  # elsewhere nothing runs GEMMs these settings would change
             _send(sess, t)
+        if on:
+            api = "PYTORCH_TUNABLEOP_ENABLED=1" if pinned_on else _ENABLE_API
+            try:
+                # A new worker: wait, so a refusal shows here (the handshake's
+                # allowances are those of the first connection).
+                _turn_on(sess, api, cpb.TuningSettings(tunableop_enabled=True), wait=again)
+            except ReflopError as e:
+                if not again:
+                    raise
+                # The Owner took tuning away since: the program goes on
+                # without TunableOp, as the old worker already did.
+                warnings.warn(f"reFLOP: TunableOp is off in the new worker: {e}", stacklevel=2)
     except BaseException:
         sess.tuning_ready = False  # the next use asks again
         raise
@@ -242,7 +266,9 @@ def _first_use(sess) -> None:
             env = os.environ.get("PYTORCH_TUNABLEOP_FILENAME")
             name = _with_ordinal(env or "tunableop_results.csv")
         _P.resolved = name
-    if os.path.isfile(name):
+        # PyTorch reads no results while it records untuned GEMMs.
+        recording = _P.value("tunableop_record_untuned")
+    if os.path.isfile(name) and not recording:
         _read_quietly(sess, name)
 
 
@@ -458,7 +484,7 @@ def bindings(target_session, open_session) -> dict:
             return
         if not val:
             sess = _session(open_session)
-            if sess is not None and _usable(sess):
+            if _cuda(sess, _ENABLE_API):
                 _send(sess, cpb.TuningSettings(tunableop_enabled=False))
             return
         try:
@@ -522,6 +548,18 @@ def bindings(target_session, open_session) -> dict:
         _check_bool(api, insert_device_ordinal)
         with _P.lock:
             _P.filename = _with_ordinal(filename) if insert_device_ordinal else filename
+            # PyTorch reads its file at the first GEMM, after any name set
+            # since enable(): if the file read at enable() was not there,
+            # read this one instead.
+            again = _P.resolved is not None and _P.resolved not in _P.read_from and _P.resolved != _P.filename
+            if again:
+                _P.resolved = None
+        sess = open_session() if again else None
+        if sess is not None and _usable(sess):
+            _first_use(sess)
+        elif again:
+            with _P.lock:
+                _P.resolved = None
 
     def get_filename():
         with _P.lock:
@@ -529,7 +567,7 @@ def bindings(target_session, open_session) -> dict:
 
     def get_results():
         sess = _session(open_session)
-        if sess is None or not _usable(sess):
+        if not _cuda(sess, "torch.cuda.tunable.get_results"):
             return ()
         r = state._request(sess, S.OP_GET_TUNABLEOP_RESULTS)
         return tuple((x.op_signature, x.params_signature, x.solution, x.time_ms) for x in r.tunableop_results)
@@ -555,7 +593,7 @@ def bindings(target_session, open_session) -> dict:
         with _P.lock:
             _P.loaded.clear()
             _P.read_from.clear()  # a new worker does not get them back either
-        if sess is not None and _usable(sess):
+        if _cuda(sess, "torch.cuda.tunable._clear_all"):
             state._request(sess, S.OP_CLEAR_TUNABLEOP_RESULTS, wait=False)
 
     def push_mask(bits):
@@ -581,7 +619,7 @@ def bindings(target_session, open_session) -> dict:
         _send_mask(sess, top)
 
     def _send_mask(sess, top: int) -> None:
-        if sess is None or not _usable(sess):
+        if not _cuda(sess, "torch.cuda.tunable.dynamic_dims_mask"):
             return
         _send(sess, cpb.TuningSettings(tunableop_dynamic_dims_mask=top))
 
@@ -600,7 +638,7 @@ def bindings(target_session, open_session) -> dict:
             sess = _session(open_session)
             with _P.lock:
                 _P.values.pop(field, None)
-            if sess is None or not _usable(sess):
+            if not _cuda(sess, api):
                 return
             _send(sess, cpb.TuningSettings(**{reset: True}))
 

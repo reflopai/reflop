@@ -53,7 +53,7 @@ def _restore(tmp_path):
     tun._clear_all()
     torch._C._cuda_resetCublasWorkspaceSize()
     torch._C._cuda_resetCublasLtWorkspaceSize()
-    cost.set_gemm_workspace(cost.GEMM_WORKSPACE, 0)
+    cost.set_gemm_charge(cost.GEMM_WORKSPACE, 0)
 
 
 def _session(allowed=(), key=KEY, quota=0, device="cuda") -> Session:
@@ -177,6 +177,26 @@ def test_only_signed_results_and_default_load():
 
 
 @cuda
+def test_a_signature_binds_the_gpu_it_was_tuned_on():
+    """Two GPUs of an Owner can share PyTorch and cuBLASLt validators: a
+    result signed for one does not load on a worker of another model."""
+    from reflop_worker.tuning import _validators
+
+    sess = _session(("tuning",))
+    vals = _ok(_rt(sess, op=S.OP_GET_TUNING)).tunableop_validators
+    rec = cpb.TunableOpResult(op_signature="GemmTunableOp_float_NN", params_signature="nn_16_16_16_ld_16_16_16",
+                              solution="Gemm_Cublaslt_id_20_tile_16_stages_28_splitk_1_red_0_swizzle_0_custom_0_"
+                                       "inner_0_cluster_0")
+    mac = sess.tuning._mac(_validators(), rec.op_signature, rec.params_signature, rec.solution)
+    other = _session(("tuning",))
+    other.tuning.device_id = "NVIDIA A100-SXM4-80GB:8.0"
+    _err(_rt(other, op=S.OP_READ_TUNABLEOP_RESULTS, tunableop_validators=vals, tunableop_results=[rec],
+             tunableop_macs=[mac]), cpb.ERROR_PERMISSION_DENIED)
+    assert _ok(_rt(sess, op=S.OP_READ_TUNABLEOP_RESULTS, tunableop_validators=vals, tunableop_results=[rec],
+                   tunableop_macs=[mac])).tunableop_read
+
+
+@cuda
 def test_a_file_for_another_runtime_reads_false():
     sess = _session(("tuning",))
     r = _tuned(sess)
@@ -271,45 +291,64 @@ def test_a_refused_tolerance_changes_nothing_and_a_valid_one_is_charged():
     bad = cpb.TuningSettings(tunableop_enabled=True, tunableop_rotating_buffer_mb=512, tunableop_numerical_check=True,
                              tunableop_atol=0.0, tunableop_rtol=1e-5)
     assert "must be positive" in _err(_rt(sess, op=S.OP_SET_TUNING, tuning=bad), cpb.ERROR_BINDING)
-    assert not torch.cuda.tunable.is_enabled() and cost.gemm_workspace() == cost.GEMM_WORKSPACE
+    assert not torch.cuda.tunable.is_enabled() and cost.tuning_bytes(1, 1) == 0
     assert _execute(sess, reg.graph_hash, 64).WhichOneof("body") == "execute_result"
     bad.tunableop_atol = 1e-3
     _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=bad))
-    assert cost.gemm_workspace() == cost.GEMM_WORKSPACE + (512 << 20)
+    assert cost.tuning_bytes(2, 1) == (512 << 20) + 3 + cost.NUMERICAL_CHECK_COPIES
     assert _execute(sess, reg.graph_hash, 64).error.code == cpb.ERROR_QUOTA
 
 
 @cuda
 def test_taking_the_allowance_away_stops_tuning_at_once():
     """reflopd sends OwnerAllowed when a reload changes the identity's
-    allowances; without tuning, the worker turns TunableOp off."""
+    allowances; without tuning, the worker turns TunableOp off, and on again
+    when it is given back."""
     sess = _session(("tuning", "gpu-info"))
     _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=cpb.TuningSettings(tunableop_enabled=True,
                                                                  tunableop_rotating_buffer_mb=64)))
-    assert torch.cuda.tunable.is_enabled() and cost.gemm_workspace() > cost.GEMM_WORKSPACE
+    assert torch.cuda.tunable.is_enabled() and cost.tuning_bytes(0, 0) == 64 << 20
     sess.set_owner_allowed(["gpu-info"])
-    assert not torch.cuda.tunable.is_enabled() and cost.gemm_workspace() == cost.GEMM_WORKSPACE
+    assert not torch.cuda.tunable.is_enabled() and cost.tuning_bytes(0, 0) == 0
     a = torch.randn(88, 88, device="cuda")
     (a @ a).sum().item()
     assert not any("_88_" in r[1] for r in torch.cuda.tunable.get_results())
     _err(_rt(sess, op=S.OP_SET_TUNING, tuning=cpb.TuningSettings(tunableop_enabled=True)),
          cpb.ERROR_PERMISSION_DENIED)
-    sess.set_owner_allowed(["gpu-info", "tuning"])  # given back: the Guest may turn it on again
-    _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=cpb.TuningSettings(tunableop_enabled=True)))
+    sess.set_owner_allowed(["gpu-info", "tuning"])  # given back: on again, as the Guest left it
+    assert torch.cuda.tunable.is_enabled()
+    _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=cpb.TuningSettings(tunableop_enabled=False)))
+    sess.set_owner_allowed(["gpu-info"])
+    sess.set_owner_allowed(["gpu-info", "tuning"])  # the Guest turned it off: it stays off
+    assert not torch.cuda.tunable.is_enabled()
 
 
-def _tuning_memory(tune: bool) -> int:
+def _mm_shaped(sess, m, k):
+    f32 = torch.float32
+    g = graph(sess, [(f32, (m, k)), (f32, (k, m))], [("aten.mm.default", [tin(0), tin(1)])], [(f32, (m, m))])
+    reg = register(sess, g)
+    assert reg.WhichOneof("body") == "graph_registered", reg
+    return reg.graph_registered
+
+
+def _tuning_memory(case: str) -> int:
     """MiB the device lost while the worker ran one GEMM, beyond what V5
-    charged for its program: tuned with a 512 MiB rotating buffer, or
-    untuned."""
+    charged for its program: untuned; tuned with a 512 MiB rotating buffer;
+    tuned with the numerical check and no buffer. The result is 64 MiB, the
+    operands 1 MiB each (the inline limit)."""
     import threading
 
     sess = _session(("tuning",))
-    n = 384
-    if tune:
-        _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=cpb.TuningSettings(
-            tunableop_enabled=True, tunableop_rotating_buffer_mb=512, tunableop_max_tuning_iterations=50)))
-    reg = _mm(sess, n)
+    m, k = 4096, 64
+    t = cpb.TuningSettings(tunableop_enabled=True, tunableop_max_tuning_iterations=3)
+    if case == "rotating":
+        t.tunableop_rotating_buffer_mb = 512
+    elif case == "check":
+        t.tunableop_rotating_buffer_mb = 0
+        t.tunableop_numerical_check, t.tunableop_atol, t.tunableop_rtol = True, 1e-1, 1e-1
+    if case != "untuned":
+        _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=t))
+    reg = _mm_shaped(sess, m, k)
     torch.cuda.synchronize()
     torch.cuda.empty_cache()
     free0 = torch.cuda.mem_get_info()[0]
@@ -318,18 +357,22 @@ def _tuning_memory(tune: bool) -> int:
     def watch():
         while not stop.is_set():
             low[0] = min(low[0], torch.cuda.mem_get_info()[0])
-            stop.wait(0.002)
+            stop.wait(0.001)
 
-    t = threading.Thread(target=watch)
-    t.start()
+    th = threading.Thread(target=watch)
+    th.start()
     try:
-        r = _execute(sess, reg.graph_hash, n)
+        ex = cpb.Execute(graph_hash=reg.graph_hash)
+        ex.bindings.append(tensor_binding(torch.ones(m, k)))
+        ex.bindings.append(tensor_binding(torch.ones(k, m)))
+        ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_DISCARD))
+        r = call(sess, cpb.Envelope(request_id=2, execute=ex))[0]
         assert r.WhichOneof("body") == "execute_result", r.error
         torch.cuda.synchronize()
     finally:
         stop.set()
-        t.join()
-    assert bool(torch.cuda.tunable.get_results()) == tune
+        th.join()
+    assert bool(torch.cuda.tunable.get_results()) == (case != "untuned")
     return max(0, free0 - low[0] - reg.peak_memory_bytes) >> 20
 
 
@@ -340,13 +383,20 @@ def test_v5_charges_the_rotating_buffer_while_tuning():
     base = reg.peak_memory_bytes
     _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=cpb.TuningSettings(tunableop_enabled=True,
                                                                  tunableop_rotating_buffer_mb=100)))
-    assert _mm(sess, 32).peak_memory_bytes == base + (100 << 20)
+    # The buffer, and copies of the operands and the result (3 x 4 KiB).
+    assert _mm(sess, 32).peak_memory_bytes == base + (100 << 20) + 3 * 4096
     # 2048 MiB overflows PyTorch's int: it uses the L2 cache's size, as reported.
     _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=cpb.TuningSettings(tunableop_rotating_buffer_mb=2048)))
-    assert cost.gemm_workspace() == cost.GEMM_WORKSPACE + torch.cuda.tunable.get_rotating_buffer_size()
+    assert cost.tuning_bytes(0, 0) == torch.cuda.tunable.get_rotating_buffer_size()
+    # Without a buffer, a copy of the result; with the numerical check, 8 more.
+    _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=cpb.TuningSettings(tunableop_rotating_buffer_mb=0)))
+    assert cost.tuning_bytes(10, 1) == 1
+    _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=cpb.TuningSettings(
+        tunableop_numerical_check=True, tunableop_atol=1e-3, tunableop_rtol=1e-3)))
+    assert cost.tuning_bytes(10, 1) == 1 + cost.NUMERICAL_CHECK_COPIES
     # Not while results are only looked up.
     _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=cpb.TuningSettings(tunableop_tuning=False)))
-    assert cost.gemm_workspace() == cost.GEMM_WORKSPACE
+    assert cost.tuning_bytes(10, 1) == 0
 
 
 @cuda
@@ -355,20 +405,20 @@ def test_tuning_allocates_little_beyond_v5():
     env = dict(os.environ, CUBLAS_WORKSPACE_CONFIG=":4096:8",
                PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
     extra = {}
-    for tune in (False, True):
+    for case in ("untuned", "rotating", "check"):
         with tempfile.TemporaryDirectory() as d:
-            p = subprocess.run([sys.executable, __file__, str(int(tune))], env=env, capture_output=True, text=True,
+            p = subprocess.run([sys.executable, __file__, case], env=env, capture_output=True, text=True,
                                timeout=300, cwd=d)
         assert p.returncode == 0, p.stdout + p.stderr
-        extra[tune] = int(p.stdout.strip().splitlines()[-1])
-    # Beyond what an untuned first GEMM costs (the cuBLAS handle, the
-    # allocator's block sizes): the allocator's rounding of the rotating
-    # buffer's copies (2 MiB blocks hold three 576 KiB operands), measured
-    # about 80 MiB on an RTX 5070 (torch 2.15). Without V5's charge it was
-    # the whole buffer, over 512 MiB.
-    assert extra[True] - extra[False] < 256, f"tuning used {extra} MiB beyond V5's count"
-
+        extra[case] = int(p.stdout.strip().splitlines()[-1])
+    # Beyond what an untuned first GEMM costs (the cuBLAS handle, which V5
+    # does not count, 36 MiB): measured 0 for both on an RTX 5070 (torch
+    # 2.15). Without V5's tuning charge, the rotating buffer's copies (over
+    # 512 MiB) and the numerical check's copies of the 64 MiB result (about
+    # 7.5 of them) were not counted.
+    for case in ("rotating", "check"):
+        assert extra[case] - extra["untuned"] < 64, f"tuning used {extra} MiB beyond V5's count"
 
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    print(_tuning_memory(sys.argv[1] == "1"))
+    print(_tuning_memory(sys.argv[1]))

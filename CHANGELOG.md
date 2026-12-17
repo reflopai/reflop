@@ -34,8 +34,8 @@
   solution name is an algorithm setting the Owner's cuBLASLt would run. The
   cuBLAS and cuBLASLt workspace sizes (`torch._C._cuda_setCublasWorkspaceSize()`
   and the rest) and `torch.backends.cudnn.benchmark_limit` work too and
-  count toward the Owner's memory quota, as does TunableOp's rotating
-  buffer while it tunes. `mgpu_tune_gemm_in_file()` stays unsupported.
+  count toward the Owner's memory quota, as do the copies TunableOp makes
+  while it tunes. `mgpu_tune_gemm_in_file()` stays unsupported.
 
   These need reflopd and the client from this release.
 

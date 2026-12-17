@@ -117,6 +117,12 @@ class Tuning:
         self.load = load
         self.mask = 0
         self._mask_handle = None
+        self.numerical_check = False  # PyTorch has no getter for it
+        self.wanted = False  # the Guest turned TunableOp on; kept while the Owner takes tuning away
+        props = torch.cuda.get_device_properties(session.device)
+        # Bound into every signature with the validators, which may not
+        # name the device on every PyTorch.
+        self.device_id = f"{props.name}:{props.major}.{props.minor}"
         self.cublas = torch._C._cuda_getCublasWorkspaceSize()
         self.cublaslt = torch._C._cuda_getCublasLtWorkspaceSize()
 
@@ -184,6 +190,7 @@ class Tuning:
         tun = torch.cuda.tunable
         if t.HasField("tunableop_enabled"):
             tun.enable(t.tunableop_enabled)
+            self.wanted = t.tunableop_enabled
         if t.HasField("tunableop_tuning"):
             tun.tuning_enable(t.tunableop_tuning)
         if t.HasField("tunableop_record_untuned"):
@@ -200,6 +207,7 @@ class Tuning:
             tun.set_rotating_buffer_size(t.tunableop_rotating_buffer_mb)
         if t.HasField("tunableop_numerical_check"):
             tun.set_numerical_check_tolerances(t.tunableop_numerical_check, t.tunableop_atol, t.tunableop_rtol)
+            self.numerical_check = t.tunableop_numerical_check
         if t.HasField("tunableop_dynamic_dims_mask"):
             self._set_mask(t.tunableop_dynamic_dims_mask)
         if t.HasField("cudnn_benchmark_limit"):
@@ -216,17 +224,20 @@ class Tuning:
             torch._C._cuda_setCublasLtWorkspaceSize(t.cublaslt_workspace_bytes)
 
     def _state(self) -> tuple:
-        return torch.cuda.tunable.is_enabled(), self.cublas, self.cublaslt
+        return torch.cuda.tunable.is_enabled(), self.cublas, self.cublaslt, cost.charge_version()
 
     def _settle(self, before: tuple) -> None:
         tun = torch.cuda.tunable
         # What PyTorch uses now, in case it adjusted a value.
         self.cublas = torch._C._cuda_getCublasWorkspaceSize()
         self.cublaslt = torch._C._cuda_getCublasLtWorkspaceSize()
-        # A GEMM tuned now copies its operands into the rotating buffer
-        # (get_rotating_buffer_size, what PyTorch uses after its own checks).
-        tuning = tun.get_rotating_buffer_size() if tun.is_enabled() and tun.tuning_is_enabled() else 0
-        cost.set_gemm_workspace(self.cublas, self.cublaslt, max(0, tuning))
+        # What a GEMM tuned now allocates (cost.tuning_bytes): its rotating
+        # buffer is get_rotating_buffer_size(), what PyTorch uses after its
+        # own checks.
+        tuning = None
+        if tun.is_enabled() and tun.tuning_is_enabled():
+            tuning = (max(0, tun.get_rotating_buffer_size()), self.numerical_check)
+        cost.set_gemm_charge(self.cublas, self.cublaslt, tuning)
         if self._state() != before:
             # Graphs this worker recorded keep the algorithms and workspaces
             # chosen when they were recorded: record them again, as each
@@ -235,15 +246,16 @@ class Tuning:
             # runs before a graph is recorded (no tuning during a capture).
             self._drop_graphs()
 
-    def revoked(self) -> None:
-        """The Owner took the tuning allowance away while the session runs:
-        TunableOp stops tuning at once (results it has stay in use, as a
-        file read without the allowance would load them)."""
+    def allowed(self, tuning: bool) -> None:
+        """The Owner changed the tuning allowance while the session runs.
+        Taken away, TunableOp is off at once: GEMMs use PyTorch's default
+        kernels again. Given back, it is on again if the Guest had it on."""
         tun = torch.cuda.tunable
-        if tun.is_enabled():
+        on = tuning and self.wanted
+        if tun.is_enabled() != on:
             before = self._state()
             try:
-                tun.enable(False)
+                tun.enable(on)
             finally:
                 self._settle(before)
 
@@ -265,6 +277,7 @@ class Tuning:
 
     def _mac(self, validators, op: str, params: str, solution: str) -> bytes:
         h = hmac.new(self.key, _MAC_PREFIX, hashlib.sha256)
+        h.update(f"DEVICE={self.device_id}\n".encode())
         for k, v in validators:
             h.update(f"{k}={v}\n".encode())
         h.update(f"{op},{params},{solution}".encode())
@@ -334,8 +347,9 @@ class Tuning:
 
 def _untuned(device: torch.device) -> list[str]:
     """The GEMMs TunableOp recorded untuned, from the file it appends them
-    to: PYTORCH_TUNABLEOP_UNTUNED_FILENAME (reflopd points it into the
-    worker's scratch directory) with the device ordinal inserted."""
+    to: PYTORCH_TUNABLEOP_UNTUNED_FILENAME or its default name, with the
+    device ordinal inserted, in the working directory (reflopd's worker
+    runs in the session's scratch directory)."""
     name = os.environ.get("PYTORCH_TUNABLEOP_UNTUNED_FILENAME") or "tunableop_untuned.csv"
     base, ext = os.path.splitext(name)
     path = f"{base}{device.index or 0}{ext}"

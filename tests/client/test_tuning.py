@@ -44,7 +44,7 @@ def fresh(tmp_path, monkeypatch):
         torch._C._cuda_resetCublasLtWorkspaceSize()
         from reflop_worker import cost
 
-        cost.set_gemm_workspace(cost.GEMM_WORKSPACE, 0)
+        cost.set_gemm_charge(cost.GEMM_WORKSPACE, 0)
 
 
 @pytest.fixture(scope="module")
@@ -437,3 +437,80 @@ def test_an_in_process_worker_closes_its_load_file(devname):
     assert second.fd >= 0 and os.path.exists(second.path)
     c.close()
     assert second.fd == -1 and not os.path.exists(second.path)
+
+
+def test_a_new_worker_after_tuning_was_taken_away_gets_the_other_settings(devname, tuning_dev):
+    """The Owner took tuning away (the worker turned TunableOp off), then a
+    new worker takes over: the other settings still reach it, and turning
+    TunableOp on there is refused with a warning, not an error later."""
+    _cuda(devname)
+    sess = session.of_device(tuning_dev)
+    B = _bind(sess)
+    B["_cuda_tunableop_enable"](True)
+    B["_cuda_setCublasWorkspaceSize"](40 << 20)
+    reflop.synchronize()
+    worker = sess.conn.worker
+    allowed = worker.owner_allowed
+    try:
+        worker.set_owner_allowed([])  # what reflopd's OwnerAllowed does
+        assert not torch.cuda.tunable.is_enabled()
+        torch._C._cuda_resetCublasWorkspaceSize()
+        with pytest.warns(UserWarning, match="TunableOp is off in the new worker"):
+            state.reapply(sess)
+        reflop.synchronize()
+        assert torch._C._cuda_getCublasWorkspaceSize() == 40 << 20 and not torch.cuda.tunable.is_enabled()
+    finally:
+        worker.set_owner_allowed(allowed)
+
+
+def test_the_results_file_named_after_enable_is_read(devname, tuning_dev):
+    """PyTorch reads its file at the first GEMM, after any set_filename()."""
+    _cuda(devname)
+    sess = session.of_device(tuning_dev)
+    B = _bind(sess)
+    B["_cuda_tunableop_set_filename"]("named.csv", False)
+    _tune(tuning_dev, B, 48)
+    T.at_exit(sess)
+    torch.cuda.tunable._clear_all()
+    T._P = T._Process()
+    B = _bind(sess)
+    B["_cuda_tunableop_enable"](True)  # no tunableop_results0.csv here
+    B["_cuda_tunableop_set_filename"]("named.csv", False)
+    assert any("_48_" in r[1] for r in torch.cuda.tunable.get_results())
+    assert T._P.read_from == ["named.csv"]
+
+
+def test_no_results_are_read_while_recording_untuned(devname, tuning_dev):
+    _cuda(devname)
+    sess = session.of_device(tuning_dev)
+    B = _bind(sess)
+    B["_cuda_tunableop_set_filename"]("rec.csv", False)
+    _tune(tuning_dev, B, 52)
+    T.at_exit(sess)
+    torch.cuda.tunable._clear_all()
+    T._P = T._Process()
+    B = _bind(sess)
+    B["_cuda_tunableop_set_filename"]("rec.csv", False)
+    B["_cuda_tunableop_tuning_enable"](False)
+    B["_cuda_record_untuned_enable"](True)
+    B["_cuda_tunableop_enable"](True)
+    assert T._P.read_from == [] and torch.cuda.tunable.get_results() == ()
+    B["_cuda_record_untuned_enable"](False)
+
+
+def test_an_owner_without_tuning_settings_says_so(devname, plain_dev):
+    _cuda(devname)
+    sess = session.of_device(plain_dev)
+    B = _bind(sess)
+    caps = list(sess.caps.capabilities)
+    try:
+        del sess.caps.capabilities[:]
+        sess.caps.capabilities.extend(c for c in caps if c != T.CAPABILITY)
+        for call in (B["_cuda_tunableop_get_results"], B["_cuda_tunableop_clear_all"],
+                     B["_cuda_resetCublasWorkspaceSize"], lambda: B["_cuda_tunableop_enable"](False),
+                     lambda: B["_cuda_tunableop_push_dynamic_dims_mask"](1)):
+            with pytest.raises(ReflopError, match=f"reflopd {state.OWNER_ALLOW_VERSION} or newer"):
+                call()
+    finally:
+        del sess.caps.capabilities[:]
+        sess.caps.capabilities.extend(caps)
