@@ -7,7 +7,8 @@ Guest), libraries call `torch.accelerator` on it: accelerate's
 other code calls `synchronize()`. Those reach C++ allocator and stream
 hooks that a Python backend cannot register, and fail with an internal
 assert. `torch.Generator(device=<reflop device>)` fails the same way: in
-PyTorch 2.15 only C++ can give a backend its generators.
+PyTorch 2.15 only C++ can give a backend its generators, so torch.Generator
+makes a generator of the session's worker instead (_generators, ADR-171).
 
 install() wraps these functions. Each wrapper acts only when reflop is the
 device addressed and otherwise calls PyTorch's own function.
@@ -28,11 +29,11 @@ from .device import BACKEND, _BackendModule
 from .errors import ReflopError
 
 _installed = False
-_cuda_shim = False
+_cuda_target = None  # reflop run: the logical CUDA device's session (enable_cuda_generators)
 
 
 class DeviceGeneratorError(ReflopError, NotImplementedError):
-    """torch.Generator(device=<reflop device>): reFLOP has no device generators."""
+    """torch.Generator(device=<reflop device>) for a device that is not open."""
 
 
 def _reflop_is_current() -> bool:
@@ -145,16 +146,22 @@ def _install_generator() -> None:
     class Generator(base, metaclass=_GeneratorMeta):
         def __new__(cls, device=None):
             dev = torch.device("cpu") if device is None else torch.device(device)
-            if dev.type == "cuda" and _cuda_shim:
-                raise DeviceGeneratorError(
-                    "torch.Generator cannot create a reFLOP CUDA generator. Use torch.cuda.manual_seed() to seed "
-                    "the session, or create a CPU generator for local state."
-                )
+            from . import _generators
+
+            if dev.type == "cuda" and _cuda_target is not None:
+                # A generator of the logical CUDA device's session worker (ADR-171).
+                if dev.index not in (None, 0):
+                    raise ReflopError(f"reFLOP exposes only cuda:0, got CUDA device index {dev.index}")
+                return _generators.make(_cuda_target(), torch.device("cuda", 0), "torch.Generator(device='cuda')")
             if dev.type == BACKEND:
-                raise DeviceGeneratorError(
-                    "torch.Generator(device=<reflop device>) is not supported: reFLOP keeps no random-number "
-                    "generators on the server. Seed with reflop.seed() or torch.manual_seed(), or create the "
-                    "generator on the CPU (torch.Generator()) and move the random tensors to the reflop device.")
+                from . import session
+
+                try:
+                    sess = session.of_device(dev)
+                except ValueError:
+                    raise DeviceGeneratorError(f"{dev} is not open: reflop.device() opens it") from None
+                return _generators.make(sess, torch.device(BACKEND, dev.index or 0),
+                                        "torch.Generator(device=<reflop device>)")
             return base(device=dev)
 
     Generator.__module__, Generator.__qualname__, Generator.__name__ = "torch", "Generator", "Generator"
@@ -162,9 +169,11 @@ def _install_generator() -> None:
     torch.Generator = Generator
 
 
-def enable_cuda_generator_error() -> None:
-    global _cuda_shim
-    _cuda_shim = True
+def enable_cuda_generators(target_session) -> None:
+    """Under reflop run, torch.Generator(device="cuda") makes a generator of
+    the session target_session() opens (ADR-171)."""
+    global _cuda_target
+    _cuda_target = target_session
 
 
 def _install_foreach() -> None:

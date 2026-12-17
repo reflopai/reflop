@@ -626,4 +626,5 @@ OPS = {
     'aten.histc.default': (604, 136, 1, (('self', 'Tensor', False, False, None), ('bins', 'int', False, True, 100), ('min', 'Scalar', False, True, 0), ('max', 'Scalar', False, True, 0)), ('Tensor',), {}, None),
     'reflop.bincount_size.default': (605, 128, 1, (('self', 'Tensor', False, False, None), ('minlength', 'int', False, True, 0)), ('Tensor',), {}, None),
     'reflop.bincount_static.default': (606, 9, 1, (('self', 'Tensor', False, False, None), ('weights', 'Tensor?', False, False, None), ('size', 'int', False, False, None)), ('Tensor',), {}, None),
+    'aten.randint.low_generator': (607, 10, 1, (('low', 'SymInt', False, False, None), ('high', 'SymInt', False, False, None), ('size', 'SymInt[]', False, False, None), ('generator', 'Generator?', True, False, None), ('dtype', 'ScalarType?', True, True, 4), ('layout', 'Layout?', True, True, None), ('device', 'Device?', True, True, None), ('pin_memory', 'bool?', True, True, None)), ('Tensor',), {}, None),
 }

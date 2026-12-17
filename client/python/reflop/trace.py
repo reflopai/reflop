@@ -101,13 +101,18 @@ _LIFT_TYPES = {"float", "float?", "Scalar", "Scalar?"}
 @dataclass
 class Trace:
     nodes: list[Node] = field(default_factory=list)
+    # The random ops (node, first output's meta): they run even when nothing
+    # reads their outputs, since each advances its generator as natively.
+    rng: list[tuple] = field(default_factory=list)
 
     def __len__(self) -> int:
         return len(self.nodes)
 
-    def record(self, name: str, args: list, out_metas: list) -> list[Value]:
+    def record(self, name: str, args: list, out_metas: list, rng: bool = False) -> list[Value]:
         idx = len(self.nodes)
         self.nodes.append(Node(name, args))
+        if rng and out_metas:
+            self.rng.append((idx, out_metas[0]))
         return [Value(NODE, m, node=idx, index=i) for i, m in enumerate(out_metas)]
 
 
@@ -153,6 +158,7 @@ class GraphBuilder:
     def _live_nodes(self) -> list[int]:
         need = set()
         stack = [v.node for v in self.outputs if v.kind == NODE]
+        stack += [n for n, _ in self.trace.rng]  # a draw nothing reads still advances its generator
         while stack:
             n = stack.pop()
             if n in need:
@@ -256,6 +262,8 @@ class GraphBuilder:
             return gpb.Arg(enum_code=val)
         if kind == "complex":
             return gpb.Arg(complex=gpb.ComplexValue(real=val.real, imag=val.imag))
+        if kind == "gen":
+            return gpb.Arg(generator=val._id)
         raise AssertionError(f"unknown arg kind {kind}")
 
 
@@ -363,6 +371,7 @@ class ArgEncoder:
         self.value_of = value_of          # RemoteTensor -> Value
         self.cpu_value = cpu_value        # CPU tensor -> Value
         self.scalar_value = scalar_value  # python scalar -> Value (lifted)
+        self.generator = None  # torch.Generator -> its session generator (Session._generator_arg, ADR-171)
 
     def tensor(self, x) -> Value:
         global _RemoteTensor
@@ -455,9 +464,9 @@ class ArgEncoder:
             elif core == "Device":
                 out.append(("device", v))
             elif core == "Generator":
-                raise UnsupportedOperatorError(
-                    f"{name}: explicit torch.Generator objects are not supported on reflop tensors; "
-                    "use reflop.seed(n)")
+                if self.generator is None:
+                    raise UnsupportedOperatorError(f"{name}: explicit torch.Generator objects are not supported here")
+                out.append(("gen", self.generator(v)))  # the trace keeps the generator until it is sent
             elif core == "str":
                 codes = enums.get(aname)
                 if codes is None or v not in codes:

@@ -613,4 +613,5 @@ var table = []Op{
 	{ID: 604, Name: "aten.histc.default", Tier: 1, Capability: "", Flags: 136, Args: []Arg{{"self", "Tensor", false}, {"bins", "int", false}, {"min", "Scalar", false}, {"max", "Scalar", false}}, Returns: []string{"Tensor"}, Enums: map[string][]string{}},
 	{ID: 605, Name: "reflop.bincount_size.default", Tier: 1, Capability: "", Flags: 128, Args: []Arg{{"self", "Tensor", false}, {"minlength", "int", false}}, Returns: []string{"Tensor"}, Enums: map[string][]string{}},
 	{ID: 606, Name: "reflop.bincount_static.default", Tier: 1, Capability: "", Flags: 9, Args: []Arg{{"self", "Tensor", false}, {"weights", "Tensor?", false}, {"size", "int", false}}, Returns: []string{"Tensor"}, Enums: map[string][]string{}},
+	{ID: 607, Name: "aten.randint.low_generator", Tier: 1, Capability: "", Flags: 10, Args: []Arg{{"low", "SymInt", false}, {"high", "SymInt", false}, {"size", "SymInt[]", false}, {"generator", "Generator?", true}, {"dtype", "ScalarType?", true}, {"layout", "Layout?", true}, {"device", "Device?", true}, {"pin_memory", "bool?", true}}, Returns: []string{"Tensor"}, Enums: map[string][]string{}},
 }

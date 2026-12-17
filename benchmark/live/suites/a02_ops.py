@@ -300,12 +300,13 @@ def unsupported_paths(dev):
 
 def generator_object(dev):
     g = torch.Generator().manual_seed(0)
-    try:
-        torch.randn(10, generator=g).to(dev)                  # CPU generator on the client is fine
-        torch.randn(10, device=dev, generator=g).sum().item()
-    except Exception as e:  # noqa: BLE001
-        raise Expected(f"explicit torch.Generator on a reflop tensor is documented as unsupported: {type(e).__name__}: {str(e)[:120]}") from None
-    return "explicit generator accepted"
+    torch.randn(10, generator=g).to(dev)                      # CPU generator on the client is fine
+    # A generator of the session's worker (ADR-171): two seeded alike draw alike.
+    a, b = torch.Generator(device=dev).manual_seed(7), torch.Generator(device=dev).manual_seed(7)
+    x, y = torch.randn(10, device=dev, generator=a).cpu(), torch.randn(10, device=dev, generator=b).cpu()
+    check(torch.equal(x, y), "two generators seeded alike drew different numbers")
+    check(not torch.equal(torch.randn(10, device=dev, generator=a).cpu(), x), "the generator did not advance")
+    return "explicit generators draw on the Owner"
 
 
 def main():

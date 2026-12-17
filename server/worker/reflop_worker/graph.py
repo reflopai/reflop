@@ -62,6 +62,17 @@ class PNode:
     outputs: int = 0       # filled by meta inference (flattened tensor outputs)
 
 
+@dataclass(frozen=True)
+class GenRef:
+    """A Generator argument: an explicit generator of the session (ADR-171),
+    looked up before each execute (Executor.run), never at build time."""
+
+    id: int
+
+
+GENERATORS_PER_GRAPH = 64  # distinct explicit generators one graph names at most
+
+
 @dataclass
 class Program:
     device: gpb.Device
@@ -81,6 +92,9 @@ class Program:
     rewrites: object = None  # rewrites.Rewrites, planned before V5 (ADR-122); None runs the graph as sent
     last_guard: int = -1  # index of the last reflop.guard node, or -1 (ADR-124)
     last_us: int = 0  # the previous execute's duration (Executor.release_overwritten)
+    generators: tuple = ()  # the session generators (GenRef ids) the graph names (ADR-171)
+    nscalars: int = 0  # scalar slots an execute binds: one per input, then one per generator
+    e2: bool = False  # rechecks or generators (meta.infer)
 
 
 def _base(t: str) -> str:
@@ -165,6 +179,11 @@ class Builder:
                 raise invalid("only tensors can be graph outputs", S)
         prog = Program(g.device, inputs, nodes, outputs, out_meta)
         prog.last_guard = _last_guard(nodes)
+        gens = {a.id for n in nodes for a in n.args if isinstance(a, GenRef)}
+        if len(gens) > GENERATORS_PER_GRAPH:
+            raise invalid(f"a graph names at most {GENERATORS_PER_GRAPH} generators, got {len(gens)}", S)
+        prog.generators = tuple(sorted(gens))
+        prog.nscalars = len(inputs) + len(prog.generators)
         return prog
 
     def _meta(self, m: gpb.TensorMeta, stage: int) -> tuple:
@@ -356,7 +375,13 @@ class Builder:
                 raise bad("device must be the session device")
             return "session-device"
         if core == "Generator":
-            raise bad("generators are server-managed; send None")
+            # An explicit generator of the session (ADR-171): its id only;
+            # whether the session holds it is checked before each execute.
+            if which != "generator" or not a.generator:
+                raise bad("a generator argument names a session generator")
+            if "session_generators" not in self.caps:
+                raise bad("explicit generators require capability 'session_generators'")
+            return GenRef(a.generator)
         if core == "str":
             codes = op.enums.get(spec.name)
             if which != "enum_code" or codes is None or a.enum_code >= len(codes):

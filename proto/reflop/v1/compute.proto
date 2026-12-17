@@ -463,6 +463,8 @@ message SessionRuntime {
     OP_CREATE_GREEN_CONTEXT = 29;           // green_context; reply: sm_partitions (its SM resource) or green_error
     OP_SM_PARTITIONS = 30;                  // sm_steps; reply: sm_partitions or green_error
     OP_RELEASE_GREEN_CONTEXTS = 31;         // only released_green_contexts
+    // ADR-171. This needs the "session_generators" capability.
+    OP_GENERATOR = 32;                      // generator; reply: generator_state, generator_seed, generator_offset
   }
   Op op = 1;
   bytes rng_state = 2;
@@ -495,6 +497,37 @@ message SessionRuntime {
   // its remainder, whatever the step's take.
   repeated SmStep sm_steps = 24;
   repeated uint64 released_green_contexts = 25;  // green contexts the Guest dropped, released before op
+  GeneratorRequest generator = 26;
+  repeated uint64 released_generators = 27;       // generators the Guest dropped, released before op
+}
+
+// A request on one of the session's explicit generators (torch.Generator
+// on the session's device, ADR-171). The Guest names generators by id.
+message GeneratorRequest {
+  enum Action {
+    ACTION_INVALID = 0;
+    ACTION_CREATE = 1;                 // id, seed: a new generator seeded with seed
+    ACTION_MANUAL_SEED = 2;            // id, seed
+    ACTION_GET_STATE = 3;              // reply: generator_state
+    ACTION_SET_STATE = 4;              // state
+    ACTION_GET_OFFSET = 5;             // reply: generator_offset
+    ACTION_SET_OFFSET = 6;             // offset
+    ACTION_CLONE_STATE = 7;            // other: a new generator with a copy of id's state
+    ACTION_GRAPHSAFE_GET_STATE = 8;    // other: a new generator that shares id's state
+    ACTION_GRAPHSAFE_SET_STATE = 9;    // id uses other's state from now on
+    ACTION_PHILOX_STATE = 10;          // offset: the increment; reply: generator_seed, generator_offset
+    ACTION_SYNC = 11;                  // live, live_seeds: after a new worker took over, the Guest's live
+                                       // generators; the others go, missing ones are made with their seed;
+                                       // reply: live_seeds, each one's seed now
+  }
+  Action action = 1;
+  uint64 id = 2;
+  uint64 seed = 3;
+  bytes state = 4;
+  uint64 offset = 5;
+  uint64 other = 6;
+  repeated uint64 live = 7;
+  repeated uint64 live_seeds = 8;
 }
 
 // A CUDA green context of the Guest (torch.cuda.green_contexts, ADR-170).
@@ -701,6 +734,10 @@ message SessionRuntimeReply {
   GreenInfo green_info = 14;                              // OP_GREEN_CONTEXT_INFO
   repeated SmPartitionInfo sm_partitions = 15;            // OP_CREATE_GREEN_CONTEXT, OP_SM_PARTITIONS
   string green_error = 16;                                // what CUDA refused, as PyTorch's RuntimeError says it
+  bytes generator_state = 17;                             // OP_GENERATOR
+  uint64 generator_seed = 18;
+  uint64 generator_offset = 19;
+  repeated uint64 live_seeds = 23;                        // OP_GENERATOR ACTION_SYNC: in the request's live order
 }
 
 // Guarded capture (reflop.gcapture, ADR-124). When a reflop.guard fails, the

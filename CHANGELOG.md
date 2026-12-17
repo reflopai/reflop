@@ -66,7 +66,37 @@
   the driver keeps a context's memory until the worker exits, a session
   makes contexts with at most 64 different settings.
 
+- `torch.Generator(device="cuda")` under `reflop run`, and
+  `torch.Generator(device=<reflop device>)`, make a generator of your
+  session's worker (GH#316, ADR-171). Random ops given it draw on the
+  Owner exactly what the same generator draws on that device natively, and
+  its methods (`manual_seed()`, `get_state()`, `set_state()`,
+  `clone_state()`, the graph-safe and offset calls) act on the Owner.
+  Checkpoints keep their states for `reflop.recover()`, and
+  `torch.cuda.CUDAGraph.register_generator_state()` takes them, and
+  `torch.randint` and `random_(low, high)` draw from them (a new opset op,
+  `aten.randint.low_generator`). Ops reFLOP runs on your CPU (`randperm`,
+  `cauchy_`, `log_normal_`, `geometric_`, `poisson`, `randint_like`),
+  `random_()` without bounds and `random_(low, None)` on an int64 tensor
+  refuse such a generator, and an op on your CPU raises PyTorch's
+  `RuntimeError` for it, as natively. A session holds at most 1,024. They
+  used to raise `ReflopError`.
+
   These need reflopd and the client from this release.
+- `x.random_(low, None)` and `random_()` on a reFLOP tensor drew from the
+  wrong range or failed: floating-point tensors drew up to 2**24 or were
+  refused, `random_()` on a float raised `AttributeError`, and int64 and
+  bool tensors raised. They now draw up to the largest integer the dtype
+  holds exactly, inclusive, as PyTorch does, except on int64, which draws
+  up to 2**63 - 2.
+- A random op whose result your program dropped before it was sent
+  (`torch.rand(4, device="cuda")` on a line of its own, or a dropout output
+  nothing read) did not run, so the generator did not advance and later
+  draws differed from native PyTorch. Random ops now always run (found by
+  the GH#330 benchmark).
+- `random_(low, high)` on a non-contiguous reFLOP tensor (a transpose or a
+  permute) put the draws in other elements than PyTorch does; it now
+  fills the tensor in its memory order, as PyTorch does.
 
 ## 0.8.9 (2026-12-17)
 

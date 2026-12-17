@@ -48,6 +48,7 @@ RING = 64 << 20
 META_KEY = RESERVED + "meta"
 RNG_CPU_KEY = RESERVED + "rng/cpu"
 RNG_CUDA_KEY = RESERVED + "rng/cuda"
+RNG_GEN_PREFIX = RESERVED + "rng/gen/"  # + the explicit generator's id, 16 hex digits (ADR-171)
 MAX_TAG = 4096
 # Headroom the GPU keeps beyond the state's size before a cut is allowed.
 GPU_MARGIN = 256 << 20
@@ -162,6 +163,8 @@ class Writer:
             items.append((RNG_CPU_KEY, torch.get_rng_state()))
             if sess.device.type == "cuda":
                 items.append((RNG_CUDA_KEY, torch.cuda.get_rng_state(sess.device)))
+            for gid, g in sorted(sess.generators.t.items()):
+                items.append((f"{RNG_GEN_PREFIX}{gid:016x}", g.get_state()))
         else:
             if len(msg.handles) != len(msg.keys) or not msg.handles:
                 raise ReflopError(cpb.ERROR_PROTOCOL, "handles and keys must be non-empty and equal in length")

@@ -136,6 +136,10 @@ message Arg {
     uint32 enum_code = 14;      // string-valued schema args (flag ENUM)
     SmallTensor small_tensor = 15;  // inline constant tensor
     ComplexValue complex = 16;  // complex Scalar (capability "complex")
+    // Generator: a session generator's id (SessionRuntime OP_GENERATOR,
+    // capability "session_generators", ADR-171). The worker checks before
+    // each execute that the session holds it.
+    uint64 generator = 17;
   }
 }
 

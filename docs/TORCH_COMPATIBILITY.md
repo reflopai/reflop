@@ -3,7 +3,7 @@
 `reflop run` maps CUDA tensor math to an Owner's device. Each remote tensor is a
 client-side wrapper for data in a separate process or on a different machine.
 The [Guest guide](GUEST_GUIDE.md#unmodified-cuda-scripts) describes the supported
-shim APIs. This reference covers the 142 entries from the compatibility review
+shim APIs. This reference covers the 139 entries from the compatibility review
 for [issue #316](https://github.com/reflopai/reflop/issues/316) that are
 still limited, including namespace aliases and PyTorch private bindings.
 Calls supported since that review are in the Guest guide: CUDA checkpoint
@@ -18,7 +18,7 @@ memory fraction and the caching allocator switch, the cuBLAS and cuBLASLt
 workspace sizes, the cuDNN benchmark limit, TunableOp's settings, results
 files and offline tuning, the allocator history and snapshots with their
 metadata and OOM observers, memory pools of the default allocator, green
-contexts and SM partitions, and,
+contexts and SM partitions, explicit CUDA generators, and,
 once the Owner allows them for the Guest
 (`reflopd allow`), whole-GPU free memory, the NVML telemetry calls,
 `torch.cuda._sleep()` and turning TunableOp on.
@@ -39,22 +39,12 @@ Guest pointers and code stay outside the
 
 | Scope | Calls |
 |---|---:|
-| Correctness limits | 18 |
+| Correctness limits | 15 |
 | Features that would require new Owner controls | 6 |
 | Features that would add execution or transport cost | 34 |
 | Native CUDA behavior that reFLOP cannot reproduce | 84 |
 
 ## Correctness limits
-
-### Explicit CUDA Generator
-
-The current protocol binds the worker's default generator. Independent native-style generators need per-session generator IDs, state/version checks, lifetime and checkpoint support, and integration with PyTorch's C++ Generator binding. A Python proxy or CPU generator fails native type, sequence or placement expectations. Never share the default RNG between pretend independent instances. Without such a generator, `CUDAGraph.register_generator_state()` has nothing to register: random ops on the default generator already draw new values at every graph replay.
-
-| PyTorch call |
-|---|
-| `torch.Generator(device='cuda')` |
-| `torch.cuda.CUDAGraph.register_generator_state` |
-| `torch.cuda.graphs.CUDAGraph.register_generator_state` |
 
 ### Per-tensor backend eligibility
 

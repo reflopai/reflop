@@ -15432,3 +15432,47 @@ ops:
   impl: reflop
   cost: elementwise
   since: 1
+- id: 607
+  name: aten.randint.low_generator
+  tier: 1
+  category: rng
+  flags:
+  - RNG
+  - ALLOC
+  validator: alloc
+  devices:
+  - cuda
+  - cpu
+  schema:
+    args:
+    - name: low
+      type: SymInt
+    - name: high
+      type: SymInt
+    - name: size
+      type: SymInt[]
+    - name: generator
+      type: Generator?
+      kwarg_only: true
+    - name: dtype
+      type: ScalarType?
+      kwarg_only: true
+      default: 4
+    - name: layout
+      type: Layout?
+      kwarg_only: true
+      default: null
+    - name: device
+      type: Device?
+      kwarg_only: true
+      default: null
+    - name: pin_memory
+      type: bool?
+      kwarg_only: true
+      default: null
+    returns:
+    - type: Tensor
+    text: aten::randint.low_generator(SymInt low, SymInt high, SymInt[] size, *, Generator? generator, ScalarType? dtype=4,
+      Layout? layout=None, Device? device=None, bool? pin_memory=None) -> Tensor
+  cost: elementwise
+  since: 1

@@ -175,6 +175,9 @@ def _sig(v):
 # ------------------------------------------------------------------ encoding
 
 
+PARITY_GENERATOR = 0x5EED  # the session generator a Generator argument names
+
+
 class Unencodable(Exception):
     pass
 
@@ -253,6 +256,11 @@ def encode(sess, call: Call):
             gargs.append(gpb.Arg(memory_format={f: k for k, f in MEMFMT.items()}[v]))
         elif core == "str":
             gargs.append(gpb.Arg(enum_code=list(spec.enums[sa.name]).index(v)))
+        elif core == "Generator":
+            # A session generator of the worker (ADR-171), made once.
+            if PARITY_GENERATOR not in sess.generators.t:
+                sess.generators.t[PARITY_GENERATOR] = torch.Generator(sess.device).manual_seed(0)
+            gargs.append(gpb.Arg(generator=PARITY_GENERATOR))
         else:
             raise Unencodable(sa.type)
     nodes = []
@@ -291,6 +299,11 @@ def native_args(call: Call, device="cpu"):
             # Factories record device=None: place them explicitly, or the
             # meta probe below would allocate on the CPU.
             v = torch.device(device)
+        elif isinstance(v, torch.Generator):
+            # The worker draws from a session generator of its device
+            # (PARITY_GENERATOR, ADR-171): natively, one of the same device.
+            v = None if torch.device(device).type == "meta" else \
+                torch.Generator(device).manual_seed(v.initial_seed())
         elif isinstance(v, torch.Tensor):
             v = v.to(device, copy=True)  # in-place ops must not change the seed
             if k == call.transposed:

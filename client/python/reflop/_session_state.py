@@ -320,8 +320,9 @@ def reapply(sess) -> None:
     """After a new worker took over the session (reflop.recover,
     reflop.resume): give it the allocator and tuning settings this process
     set."""
-    from . import _shim_green, _shim_memory, _shim_tuning
+    from . import _generators, _shim_green, _shim_memory, _shim_tuning
 
+    _generators.reapply(sess)  # first: random ops queued after the recover may name them
     _shim_tuning.reapply(sess)
     _shim_memory.reapply(sess)
     if ALLOCATOR in sess.caps.capabilities and sess.gdevice.kind == gpb.DEVICE_CUDA:

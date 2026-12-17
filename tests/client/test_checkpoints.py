@@ -761,3 +761,46 @@ def test_a_failed_reapply_still_records_the_recovered_owner(owner_interval, monk
     store.set_session.assert_called_once_with(sess.conn.session_id)
     assert len(rewound) == 1
     sess.checkpoints.store = None
+
+
+def test_recover_restores_explicit_generators(owner_interval):
+    """A checkpoint keeps the session generators' states (ADR-171): after
+    reflop.recover() they draw what they drew after the checkpoint. One
+    made after the checkpoint starts again from its seed."""
+    owner_interval(1)
+    dev = reflop.device(local="cpu", checkpoint=True)
+    sess = S.current()
+    g = torch.Generator(device=dev).manual_seed(3)
+    torch.rand(4, device=dev, generator=g).cpu()
+    take_checkpoint(sess)
+    after = torch.rand(4, device=dev, generator=g).cpu()
+    late = torch.Generator(device=dev).manual_seed(8)
+    late_first = torch.rand(4, device=dev, generator=late).cpu()
+    torch.rand(4, device=dev, generator=late).cpu()
+    sess.conn.kill_worker()
+    with pytest.raises(reflop.SessionLostError):
+        torch.rand(2, device=dev, generator=g).cpu()
+    reflop.recover()
+    assert torch.equal(torch.rand(4, device=dev, generator=g).cpu(), after)
+    assert torch.equal(torch.rand(4, device=dev, generator=late).cpu(), late_first)
+    assert set(sess.conn.worker.generators.t) == {g._id, late._id}
+
+
+def test_recover_takes_each_generators_seed_from_the_restored_state(owner_interval):
+    """A generator reseeded after the checkpoint is restored with the
+    checkpoint's seed: the seed a later recovery would remake a clone from
+    is that one, not the Guest's newer one (W8a review)."""
+    owner_interval(1)
+    dev = reflop.device(local="cpu", checkpoint=True)
+    sess = S.current()
+    g = torch.Generator(device=dev).manual_seed(1)
+    torch.rand(2, device=dev, generator=g).cpu()
+    take_checkpoint(sess)
+    g.manual_seed(9)
+    torch.rand(2, device=dev, generator=g).cpu()
+    sess.conn.kill_worker()
+    with pytest.raises(reflop.SessionLostError):
+        torch.rand(2, device=dev, generator=g).cpu()
+    reflop.recover()
+    assert g._box == [1] and g.initial_seed() == 1
+    assert g.clone_state()._box == [1]

@@ -8845,3 +8845,121 @@ GEMM's cuBLAS workspace stays cached there (the worker runs without
 `TORCH_CUBLAS_WORKSPACE_CACHE`, ADR-161, so nothing stays allocated;
 measured: 8 green streams, 272 MiB reserved, 0 allocated); `empty_cache()`
 and the allocator's retry after an OOM free it.
+
+## ADR-171: explicit CUDA generators under reflop run (GH#316 W8a)
+
+**Context.** `torch.Generator(device="cuda")` under `reflop run`, and
+`torch.Generator(device=<reflop device>)`, raised `ReflopError`: a graph's
+`Generator` arguments had to be None ("generators are server-managed"), so
+every random op drew from the session's default generator (ADR-158). PyTorch
+2.15 lets only C++ backends provide device generators, and it hands a
+backend's dispatch a new Python wrapper of the same C++ generator, so an
+object made in Python cannot carry anything to the op that uses it (checked:
+the wrapper in `__torch_dispatch__` is not the object the program holds).
+`CUDAGraph.register_generator_state` (2 rows) depended on such generators.
+
+**Decision.** The user's call (2026-12-17, W8 decision 1, option A;
+correctness 5, security 4, performance 5; recommendation 5): real
+per-session generators of the worker.
+- The Guest object is a `torch._C.Generator` subclass on the CPU whose own
+  seed is the worker generator's id, a random 63-bit number; any wrapper of
+  it reads that id back with `initial_seed()`. Its Python methods act on the
+  worker (`OP_GENERATOR`, capability `session_generators`): create,
+  `manual_seed`, `get_state`/`set_state`, `get_offset`/`set_offset`,
+  `clone_state`, `graphsafe_get_state`/`graphsafe_set_state` and, where the
+  Guest's PyTorch has it, `philox_state`. `device` reports `cuda:0` under the
+  shim, the reflop device otherwise.
+- A graph node's `Generator` argument is `Arg.generator`, the id
+  (`graph.GenRef`, at most 64 per graph). The worker looks each one up
+  before `bind` allocates anything and puts it in an extra slot of the
+  execute's scalar list (`Executor.generators_of`, behind the same
+  `prog.e2` test as the scalar rechecks, so other programs' execute path is
+  unchanged); an id the session does not hold fails the execute before it
+  runs. Programs that
+  name one are never recorded as worker CUDA graphs.
+- State changes are in order with queued ops; calls that return a value or
+  whose argument the worker checks wait for it. A bad state is tried on a
+  scratch generator first. A session holds at most 1,024, also after a
+  checkpoint restore adds the generators it saved.
+- A dropped generator is released with the next frees, after its work (the
+  trace keeps the object). A checkpoint saves each generator's state
+  (`__reflop__/rng/gen/<id>`); restore checks and loads them with the
+  default generators'. After recover or resume the client sends its live
+  generators and their seeds (`ACTION_SYNC`): the worker keeps the restored
+  ones, makes the rest from their seeds and drops the others.
+- `register_generator_state` takes such a generator (and refuses another
+  device's, as natively): every replay is an execute of the captured graph,
+  which draws from the generator and advances it.
+- `random_(low, high)` and `torch.randint` with a generator go to a new
+  opset op, `aten.randint.low_generator` (id 607, the same precheck as
+  `randint.low`), which draws what `random_` draws natively. Ops reFLOP runs
+  on the Guest's CPU (`randperm.generator`, `cauchy`, `log_normal`,
+  `geometric`, `poisson`, `randint_like`), `random_()` without bounds and
+  `random_(low, None)` on an int64 tensor (kernels reFLOP does not have)
+  refuse a session generator with
+  `UnsupportedOperatorError`: the local stand-in's state is not the
+  generator's. Against an older reflopd, `torch.Generator` raises
+  `DeviceGeneratorError` (a `NotImplementedError`), as before. A CPU generator on a reFLOP op raises PyTorch's
+  `RuntimeError`. Reference meta kernels that refuse any generator
+  (`exponential`) are retried without it on the Guest: a meta kernel draws
+  nothing.
+
+**Alternatives.** Rated by the user. Guest-side emulation, a seed drawn from
+a Guest CPU generator for each call onto the default generator, 2/5/4, 2:
+the numbers differ from native. Move to #327, 1/5/5, 1. Not asked: making
+the token CPU generator's state follow the Guest's seed (so local fallbacks
+would draw something seeded) changes `initial_seed()`, which must stay the
+id; adding `aten.randperm.generator` to the opset is left for later.
+
+**Consequences.** The 3 calls are supported. Measured in-process on an RTX
+5070 (torch 2.15): `randn`, `uniform_`, `bernoulli`, `multinomial`,
+`exponential_`, the state and the offset match a native CUDA generator
+seeded alike. Generators that shared a state (`graphsafe_get_state`) are
+restored from a checkpoint as separate copies. After `reflop.resume()` in a
+new process the program's generators are new objects, which a checkpoint
+cannot name. Programs that draw from an explicit generator run without
+worker CUDA graphs, so a step loop on one runs the eager plan each time.
+The generator's id is part of the graph, so code that makes a new
+generator for each call (diffusers pipelines) registers new graphs for
+that call; binding generators as graph inputs (`GraphInput.KIND_GENERATOR`,
+unused so far) would keep the hash and is left for later.
+
+From the GitHub CodeRabbit review: the Guest object is a CPU generator, so
+the shim's torch-function mode raises PyTorch's "Expected a 'cpu' device
+type for generator" for a CPU op given it (none of the op's tensors is a
+reFLOP tensor; a factory, with no tensor, names a reFLOP device or the
+default device is one),
+and every path that runs an op on the Guest's CPU (also
+`placement("local")`) refuses it. `initial_seed()` reads the seed from the
+worker's state (its first 8 bytes, for CUDA and CPU generators), so it is
+right after `set_state`, a graph-safe share or a recovery; the Guest keeps
+a seed only to make a generator again after a recovery that restored no
+state for it, updated under the session lock in request order and shared
+by generators that share a state (`graphsafe_get_state`), and taken from
+the worker's answer to the sync after a recovery (a restored state's own
+seed). The Guest
+counts live generators against the same 1,024, so the worker never refuses
+a construction that a later sync of the table would carry, and the sync
+after a recovery is answered, so a refusal fails the recovery. A
+`torch.cuda.graph()` capture keeps the generators its ops name alive until
+the graph is reset, registered or not, and `register_generator_state`
+takes one of the reflop device as well. Two findings outside generators
+were fixed with them, both older than this change: a random op whose
+outputs nothing read before a flush was left out of the graph, so its
+generator (the default one too) did not advance, and random ops are now
+roots of the graph (a flush with nothing else to send gives the last one's
+output a temporary handle, freed at once; a `reflop.capture` step of only
+such draws runs them as eager work and stays eager; a `torch.cuda.graph()`
+capture of only such draws still leaves them out); a `random_` into an
+overlapping destination is refused before its draw is recorded; `random_(lo, hi)` on a non-contiguous destination drew
+in its logical order, and now draws in its memory order, as PyTorch's
+TensorIterator does. Not done: outside `reflop run` no torch-function mode sees a CPU op, so a
+generator of the reflop device given to one draws from its CPU stand-in
+(a mode for every call would cost every program); an Owner downgraded to a reflopd older than
+0.8.10 restores a checkpoint's tensors but not its generators (executes
+that name them are refused, and its next checkpoint no longer holds their
+states); and `session_generators` in `[ops] capabilities` hides the
+capability from Guests without refusing it on the worker, as for every
+`session_` capability, which are protocol features, not Owner toggles
+(the toggles are the Tier 2 groups the Owner guide lists).
+

@@ -242,7 +242,9 @@ class GraphCache:
     def eligible(prog) -> bool:
         ok = getattr(prog, "_cg_ok", None)
         if ok is None:
-            ok = GraphCache.groups(prog._compiled[0], GraphCache.cut_nodes(prog)) is not None
+            # Explicit generators are bound per execute (ADR-171): a recorded
+            # graph would keep the ones of its capture.
+            ok = not prog.generators and GraphCache.groups(prog._compiled[0], GraphCache.cut_nodes(prog)) is not None
             prog._cg_ok = ok
         return ok
 

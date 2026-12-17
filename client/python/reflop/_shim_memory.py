@@ -43,6 +43,7 @@ from operator import index
 
 import torch
 
+from . import _generators
 from . import _session_state as state
 from . import _shim_green as green
 from ._pb import compute_pb2 as cpb
@@ -264,7 +265,7 @@ def _update_hooks(sess) -> None:
     record = recording or _pools_active > 0 or green.active()
     execute = record or bool(sess.trace.__dict__.get("tags"))
     frees = (recording or (m is not None and bool(m.pools or m.dropped or m.releasing))
-             or green.holds(sess))
+             or green.holds(sess) or _generators.holds(sess))
     cls = type(sess)
     d = sess.__dict__
     if record != ("record_values" in d):
@@ -415,6 +416,9 @@ def _send_frees(sess, cls, keep) -> list:
     g = sess.green
     if g is not None and g.dropped:
         green.release(sess)
+    gens = sess.generators
+    if gens is not None and gens.dropped:
+        _generators.release(sess)
     return tagged + sent if tagged else sent
 
 

@@ -394,6 +394,8 @@ class Session:
     memdebug = None
     # Green contexts under reflop run (_shim_green.Green, ADR-170).
     green = None
+    # Explicit generators (_generators.Generators, ADR-171).
+    generators = None
 
     def __init__(self, conn, device_index: int | None, gdevice: gpb.Device, caps, *,
                  allow_local_fallback: bool = True, make_default: bool = True) -> None:
@@ -453,6 +455,7 @@ class Session:
         self._ctr = 0
         self.stats = {"flushes": 0, "registers": 0, "executes": 0, "bytes_up": 0, "bytes_down": 0}
         self.encoder = ArgEncoder(self._value_of, self.cpu_value, self.scalar_value)
+        self.encoder.generator = self._generator_arg
         applied_seed = None
         while True:
             with _glock:
@@ -503,7 +506,7 @@ class Session:
             from .trace import UnsupportedOperatorError
 
             raise UnsupportedOperatorError(f"{name} is not available on this server")
-        return self.trace.record(name, self.encoder.encode(name, entry, vals), metas)
+        return self.trace.record(name, self.encoder.encode(name, entry, vals), metas, entry[1] & opset.FLAG_RNG)
 
     def record_simple(self, name: str, func, vals: list, meta) -> list[Value]:
         return self.record_values(name, func, vals, [meta])
@@ -517,6 +520,13 @@ class Session:
         if h[0] == 0xFF:  # reserved range
             h = b"\x00" + h[1:]
         return h
+
+    def _generator_arg(self, g):
+        """A Generator argument of an op recorded here: this session's
+        generator it names (ADR-171)."""
+        from . import _generators
+
+        return _generators.arg(self, g)
 
     def cpu_value(self, t: torch.Tensor) -> Value:
         from .tensor import _to_meta
@@ -1024,9 +1034,22 @@ class Session:
             self.dirty = weakref.WeakSet()
             results: list = [None] * len(returns)
             try:
+                rng_out = None
+                if not outputs and self.trace.rng and not (plan is not None and plan.get("record_only")):
+                    # Random ops run even when nothing reads them: each
+                    # advances its generator, as natively. A graph needs an
+                    # output: the last one's, stored and freed at once. In a
+                    # reflop.capture recording they run now, as eager work,
+                    # and nothing is recorded (the step stays eager).
+                    node, meta = self.trace.rng[-1]
+                    rng_out = self.new_handle()
+                    outputs.append(Value(NODE, meta, node=node, index=0))
+                    specs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_STORE, handle=rng_out))
                 if outputs:
                     self._execute(outputs, specs, owners, ret_pos, results, wait=bool(chunked) and not defer,
-                                  plan=plan)
+                                  plan=None if rng_out is not None else plan)
+                if rng_out is not None:
+                    self.pending_free.append(rng_out)
                 self.trace = Trace()
                 self.epoch += 1
                 if self.pending_marks and not (plan is not None and plan.get("record_only")):

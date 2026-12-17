@@ -6,7 +6,8 @@ torch.accelerator.empty_cache() (accelerate's free_memory(), run by
 Trainer.train()), synchronize() and the memory statistics failed with
 "device_allocator INTERNAL ASSERT FAILED" (BUGS #133), and
 torch.Generator(device=<reflop device>) with a message about
-PrivateUse1HooksInterface (BUGS #132; timm's ModelEmaV3).
+PrivateUse1HooksInterface (BUGS #132; timm's ModelEmaV3), which now makes
+a generator of the session's worker (ADR-171).
 """
 
 from __future__ import annotations
@@ -49,11 +50,17 @@ def test_memory_statistics_raise_a_reflop_error(dev, name):
             getattr(m, name)()
 
 
-def test_device_generator_is_refused_clearly(dev):
-    with pytest.raises(DeviceGeneratorError, match="reflop.seed"):
-        torch.Generator(device=dev)
+def test_a_device_generator_is_the_sessions(dev):
+    # A generator of the session's worker (ADR-171); on this CPU worker it
+    # draws what a CPU generator seeded alike draws.
+    g = torch.Generator(device=dev).manual_seed(5)
+    assert isinstance(g, torch.Generator) and g.device == torch.device(dev) and g.initial_seed() == 5
+    assert torch.equal(torch.randn(4, device=dev, generator=g).cpu(),
+                       torch.randn(4, generator=torch.Generator().manual_seed(5)))
+    with pytest.raises(DeviceGeneratorError, match="is not open"):
+        torch.Generator(device="reflop:77")
     with pytest.raises(NotImplementedError):  # what PyTorch raised before, for code that catches it
-        torch.Generator(device="reflop")
+        torch.Generator(device="reflop:77")
 
 
 def test_other_generators_are_unchanged(dev):

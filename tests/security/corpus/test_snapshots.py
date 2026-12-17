@@ -251,3 +251,29 @@ def test_suspend_helper_refuses_non_workers(target):
         assert r.returncode == 4, r.stderr
     finally:
         child.kill()
+
+
+def test_restored_generators_keep_the_tables_bound(tmp_path, monkeypatch):
+    """Each restore of a checkpoint with generator states adds them to the
+    table; its bound holds across restores (found in W8a's review: three
+    restores of 1,024 grew it to 3,072)."""
+    from reflop_worker import generators
+    from reflop_worker.checkpoint import RNG_GEN_PREFIX
+
+    monkeypatch.setattr(generators, "GENERATORS_MAX", 4)
+    state = torch.Generator().get_state()
+
+    def restore(name, h, ids):
+        p = tmp_path / name
+        _file(p, [(h.hex(), torch.ones(2)), (RNG_CPU_KEY, torch.get_rng_state())]
+              + [(f"{RNG_GEN_PREFIX}{i:016x}", state) for i in ids])
+        read(s, p, [h.hex()], [h], rng=True)
+
+    s = session()
+    restore("a", H1, [1, 2, 3])
+    assert sorted(s.generators.t) == [1, 2, 3]
+    restore("b", H2, [2, 3, 4])  # the same generators again, and one more
+    assert sorted(s.generators.t) == [1, 2, 3, 4]
+    with pytest.raises(ReflopError) as e:
+        restore("c", H3, [5])
+    assert e.value.code == cpb.ERROR_RESOURCE_LIMIT and sorted(s.generators.t) == [1, 2, 3, 4]

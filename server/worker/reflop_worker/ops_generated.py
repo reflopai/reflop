@@ -648,6 +648,7 @@ OPS: dict[int, OpSpec] = {
     604: OpSpec(604, 'aten.histc.default', _r(lambda: _aten.histc.default), (A('self', 'Tensor', False, False, None), A('bins', 'int', False, True, 100), A('min', 'Scalar', False, True, 0), A('max', 'Scalar', False, True, 0)), ('Tensor',), 136, 1, 'histc', 'elementwise', None, {}, ('cuda', 'cpu')),
     605: OpSpec(605, 'reflop.bincount_size.default', _n('bincount_size'), (A('self', 'Tensor', False, False, None), A('minlength', 'int', False, True, 0)), ('Tensor',), 128, 1, 'bincount_size', 'elementwise', None, {}, ('cuda', 'cpu')),
     606: OpSpec(606, 'reflop.bincount_static.default', _n('bincount_static'), (A('self', 'Tensor', False, False, None), A('weights', 'Tensor?', False, False, None), A('size', 'int', False, False, None)), ('Tensor',), 9, 1, 'bincount', 'elementwise', None, {}, ('cuda', 'cpu')),
+    607: OpSpec(607, 'aten.randint.low_generator', _r(lambda: _aten.randint.low_generator), (A('low', 'SymInt', False, False, None), A('high', 'SymInt', False, False, None), A('size', 'SymInt[]', False, False, None), A('generator', 'Generator?', True, False, None), A('dtype', 'ScalarType?', True, True, 4), A('layout', 'Layout?', True, True, None), A('device', 'Device?', True, True, None), A('pin_memory', 'bool?', True, True, None)), ('Tensor',), 10, 1, 'alloc', 'elementwise', None, {}, ('cuda', 'cpu')),
 }
 
 # In-place twins of the ops marked `inplace: true` (ADR-120): op id ->

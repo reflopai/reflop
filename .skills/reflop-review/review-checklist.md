@@ -88,6 +88,11 @@ practice": the main agent must stop and ask the user.
       after they are destroyed. Measure it on the GPU, bound how many a
       session makes over its life (not only how many are alive), and reuse
       them rather than destroy and make them again (ADR-170).
+- [ ] **Session objects named in graphs.** A graph argument that names a
+      session object (an explicit generator, ADR-171) is checked against
+      the session's table before every execute, never once at registration
+      or compile: the object can be released between executes. Programs
+      that name one are never recorded as worker CUDA graphs.
 - [ ] **One order.** Work a Guest puts on another worker stream (green
       contexts, ADR-170) still runs in the session's order: the stream
       waits for the session's stream before it and the session's stream

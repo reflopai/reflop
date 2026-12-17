@@ -926,6 +926,7 @@ type Arg struct {
 	//	*Arg_EnumCode
 	//	*Arg_SmallTensor
 	//	*Arg_Complex
+	//	*Arg_Generator
 	Value         isArg_Value `protobuf_oneof:"value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1112,6 +1113,15 @@ func (x *Arg) GetComplex() *ComplexValue {
 	return nil
 }
 
+func (x *Arg) GetGenerator() uint64 {
+	if x != nil {
+		if x, ok := x.Value.(*Arg_Generator); ok {
+			return x.Generator
+		}
+	}
+	return 0
+}
+
 type isArg_Value interface {
 	isArg_Value()
 }
@@ -1180,6 +1190,13 @@ type Arg_Complex struct {
 	Complex *ComplexValue `protobuf:"bytes,16,opt,name=complex,proto3,oneof"` // complex Scalar (capability "complex")
 }
 
+type Arg_Generator struct {
+	// Generator: a session generator's id (SessionRuntime OP_GENERATOR,
+	// capability "session_generators", ADR-171). The worker checks before
+	// each execute that the session holds it.
+	Generator uint64 `protobuf:"varint,17,opt,name=generator,proto3,oneof"`
+}
+
 func (*Arg_None) isArg_Value() {}
 
 func (*Arg_Tensor) isArg_Value() {}
@@ -1211,6 +1228,8 @@ func (*Arg_EnumCode) isArg_Value() {}
 func (*Arg_SmallTensor) isArg_Value() {}
 
 func (*Arg_Complex) isArg_Value() {}
+
+func (*Arg_Generator) isArg_Value() {}
 
 type Node struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1396,7 +1415,7 @@ const file_reflop_v1_graph_proto_rawDesc = "" +
 	"\x05items\x18\x01 \x03(\v2\x13.reflop.v1.ValueRefR\x05items\"6\n" +
 	"\fComplexValue\x12\x12\n" +
 	"\x04real\x18\x01 \x01(\x01R\x04real\x12\x12\n" +
-	"\x04imag\x18\x02 \x01(\x01R\x04imag\"\x95\x05\n" +
+	"\x04imag\x18\x02 \x01(\x01R\x04imag\"\xb5\x05\n" +
 	"\x03Arg\x12\x14\n" +
 	"\x04none\x18\x01 \x01(\bH\x00R\x04none\x12-\n" +
 	"\x06tensor\x18\x02 \x01(\v2\x13.reflop.v1.ValueRefH\x00R\x06tensor\x121\n" +
@@ -1414,7 +1433,8 @@ const file_reflop_v1_graph_proto_rawDesc = "" +
 	"\x06device\x18\r \x01(\v2\x11.reflop.v1.DeviceH\x00R\x06device\x12\x1d\n" +
 	"\tenum_code\x18\x0e \x01(\rH\x00R\benumCode\x12;\n" +
 	"\fsmall_tensor\x18\x0f \x01(\v2\x16.reflop.v1.SmallTensorH\x00R\vsmallTensor\x123\n" +
-	"\acomplex\x18\x10 \x01(\v2\x17.reflop.v1.ComplexValueH\x00R\acomplexB\a\n" +
+	"\acomplex\x18\x10 \x01(\v2\x17.reflop.v1.ComplexValueH\x00R\acomplex\x12\x1e\n" +
+	"\tgenerator\x18\x11 \x01(\x04H\x00R\tgeneratorB\a\n" +
 	"\x05value\"?\n" +
 	"\x04Node\x12\x13\n" +
 	"\x05op_id\x18\x01 \x01(\rR\x04opId\x12\"\n" +
@@ -1555,6 +1575,7 @@ func file_reflop_v1_graph_proto_init() {
 		(*Arg_EnumCode)(nil),
 		(*Arg_SmallTensor)(nil),
 		(*Arg_Complex)(nil),
+		(*Arg_Generator)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
