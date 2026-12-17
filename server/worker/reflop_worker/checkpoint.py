@@ -62,8 +62,10 @@ class Skip(Exception):
 
 def free_device_bytes(device: torch.device) -> int:
     """Memory a new allocation can use: free on the device plus what the
-    caching allocator holds but does not use."""
-    return allocator.free_bytes(device) + torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+    caching allocator holds but does not use, except the cache of the
+    Guest's memory pools (ADR-169)."""
+    return (allocator.free_bytes(device) + torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+            - allocator.held_by_pools())
 
 
 class Ring:

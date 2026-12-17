@@ -36,6 +36,21 @@
   and the rest) and `torch.backends.cudnn.benchmark_limit` work too and
   count toward the Owner's memory quota, as do the copies TunableOp makes
   while it tunes. `mgpu_tune_gemm_in_file()` stays unsupported.
+- Under `reflop run`, PyTorch's memory history and snapshots work on your
+  session's worker (GH#316, ADR-169): `torch.cuda.memory._record_memory_history()`,
+  `_snapshot()`, `_dump_snapshot()` (for pytorch.org/memory_viz),
+  `memory_snapshot()`, `_set_memory_metadata()`, `_annotate_tensor()` and
+  `torch._C._cuda_attach_out_of_memory_observer()`. The frames are your
+  program's own Python lines and stay on your machine; the Owner sends
+  addresses shifted per session and none of its own stacks or paths. The
+  whole GPU's free memory in out-of-memory reports is 0 unless the Owner
+  allows you `gpu-info`. `torch.cuda.MemPool()` and `use_mem_pool()` make
+  and use real pools of your worker's allocator. No allowance is needed:
+  these show and change only your own worker. The calls that take native
+  pointers or restore the allocator's pool state
+  (`_cuda_getCheckpointState`, `_cuda_setCheckpointPoolState`,
+  `_cuda_checkPoolLiveAllocations`, `_cuda_annotateMemory`,
+  `_cuda_allocationTraceback`) stay unsupported by policy (#327).
 
   These need reflopd and the client from this release.
 

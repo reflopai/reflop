@@ -540,7 +540,6 @@ def rejects(api, *args, **kwargs):
 
 for api in (
     "cuda.memory_allocated", "cuda.memory.memory_allocated", "cuda.memory_summary",
-    "cuda.memory._snapshot", "cuda.MemPool", "cuda.memory.MemPool",
     "cuda.host_memory_stats", "accelerator.memory_allocated",
     "cuda.current_blas_handle", "cuda.ipc_collect", "cuda.profiler.start", "cuda.nccl.unique_id",
     "cuda.tunable.mgpu_tune_gemm_in_file",
@@ -656,6 +655,56 @@ says(lambda: torch.cuda.set_per_process_memory_fraction(0.5), "needs a CUDA devi
 says(lambda: torch.cuda.caching_allocator_enable(False), "needs a CUDA device")
 assert torch.cuda.get_per_process_memory_fraction() == 1.0
 assert torch._C._cuda_cudaCachingAllocator_is_enabled()
+""")
+
+
+def test_run_allocator_history_and_pools(tmp_path):
+    """W7c (ADR-169): the allocator history, snapshots and memory pools act
+    on the session's worker, so a CPU session says it has no CUDA device;
+    arguments are checked as PyTorch checks them; the calls that take
+    native pointers or allocator state stay unsupported by policy, without
+    naming an Owner setting."""
+    _run_script(tmp_path, """
+import torch
+from reflop import ReflopError
+
+def says(call, *parts, absent=()):
+    try:
+        call()
+    except ReflopError as exc:
+        for part in parts:
+            assert part in str(exc), str(exc)
+        for part in absent:
+            assert part not in str(exc), str(exc)
+    else:
+        raise AssertionError("should raise a reFLOP error")
+
+says(torch.cuda.memory._record_memory_history, "_record_memory_history", "needs a CUDA device")
+says(torch.cuda.memory._snapshot, "needs a CUDA device")
+says(torch.cuda.memory_snapshot, "needs a CUDA device")
+says(torch.cuda.MemPool, "torch.cuda.MemPool", "needs a CUDA device")
+assert torch.cuda.MemPool is torch.cuda.memory.MemPool
+try:
+    torch.cuda.memory._record_memory_history("bogus")
+except RuntimeError as exc:
+    assert "expected state" in str(exc)
+else:
+    raise AssertionError("bad enabled")
+assert torch._C._cuda_isHistoryEnabled() is False
+torch.cuda.memory._set_memory_metadata("step")
+assert torch.cuda.memory._get_memory_metadata() == "step"
+alloc = torch._C._cuda_getAllocator()
+says(lambda: torch.cuda.MemPool(allocator=object()), "custom allocator")
+torch._C._cuda_attach_out_of_memory_observer(lambda *a: None)
+
+for name, args in (("_cuda_getCheckpointState", (0, (0, 0))), ("_cuda_setCheckpointPoolState", (0, None, [], [])),
+                   ("_cuda_checkPoolLiveAllocations", (0, (0, 0), set())), ("_cuda_annotateMemory", (0, "x")),
+                   ("_cuda_allocationTraceback", (0,)), ("_cuda_CUDAAllocator_AllocatorState", ())):
+    fn = getattr(torch._C, name, None)
+    if fn is not None:
+        says(lambda: fn(*args), name, "unsupported under reflop run", absent=("reflopd allow",))
+if hasattr(torch.cuda.memory, "_allocation_traceback"):
+    says(lambda: torch.cuda.memory._allocation_traceback(0), "_cuda_allocationTraceback")
 """)
 
 

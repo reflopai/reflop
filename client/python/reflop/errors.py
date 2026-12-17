@@ -34,6 +34,9 @@ class ReflopError(RuntimeError):
 class ReflopRemoteError(ReflopError):
     """The server rejected or failed a request."""
 
+    oom = None  # compute_pb2.OutOfMemory of an allocator OOM in the worker (ADR-169)
+    oom_observed = False  # the OOM observers have seen it (_shim_memory.observe)
+
     def __init__(self, code: int, message: str, stage: int = 0, node: int | None = None,
                  op_name: str | None = None) -> None:
         from ._pb import compute_pb2 as cpb
@@ -65,7 +68,10 @@ class ReflopRemoteError(ReflopError):
                 if entry[0] == e.op_id:
                     op_name = name
                     break
-        return cls(e.code, e.message, e.stage, e.node_index if e.has_node else None, op_name)
+        r = cls(e.code, e.message, e.stage, e.node_index if e.has_node else None, op_name)
+        if e.HasField("oom"):
+            r.oom = e.oom  # what the worker's allocator saw (ADR-169)
+        return r
 
 
 class OutOfMemoryError(ReflopRemoteError, torch.OutOfMemoryError):

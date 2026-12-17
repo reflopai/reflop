@@ -8612,3 +8612,98 @@ the first one was not there, and nothing is read while untuned GEMMs are
 recorded, as in PyTorch. A Guest's results in
 `get_results()` carry the Owner's PyTorch and cuBLASLt versions and GPU
 name, which `torch.cuda.get_device_name()` already shows.
+
+## ADR-169: allocator history, snapshots and memory pools under reflop run (GH#316 W7c)
+
+**Context.** GH#316's category 3 had 29 calls on the CUDA caching
+allocator's diagnostics and pools: `torch.cuda.memory._record_memory_history`,
+`_snapshot`, `_dump_snapshot`, `memory_snapshot`, the memory metadata calls,
+the OOM observer, `torch.cuda.MemPool` and `use_mem_pool`, and their
+`torch._C` bindings. Under `reflop run` they raised `ReflopError` or were
+missing on a Guest without CUDA. Measured on an RTX 5070 (torch 2.15.0+cu132):
+a native snapshot holds real addresses, the process's C++ and Python frames
+(Owner paths) and stream pointers, and its OOM entries carry the whole GPU's
+free memory; the worker's frames would show the executor, not the Guest's
+code; capturing a Python stack on the Guest costs about 0.4 µs; recording
+history without stacks costs the worker about 0.36 µs per allocation (only
+while on) and about 60 bytes per entry; a live `MemPool`'s cache survives
+`empty_cache()`; `_cuda_beginAllocateCurrentStreamToPool` works only during a
+capture; the innermost `use_mem_pool` wins; with a memory fraction set the
+observer's total is the fraction's limit.
+
+**Decision.** The user's calls (2026-12-17, each option A):
+1. Snapshots and history are the session worker's own, redacted, with the
+   Guest's frames and no allowance (ADR-167 decision 4: they show only the
+   Guest's own worker). The worker records with `context=None` and at most
+   1,000,000 entries. A snapshot shifts every address by a random
+   per-session multiple of 2 MiB, numbers streams in the order they appear,
+   shows the worker's own pools as the default pool, keeps a fixed set of
+   typed allocator settings, and must fit one frame. The Guest gives each
+   op it records a site: an interned (memory metadata, Python stack) pair,
+   kept in the Guest process (I12); the worker sets the site's number as
+   the thread's memory metadata while the op's node runs, so trace entries
+   come back with it, and remembers the site of each stored handle for the
+   snapshot's blocks. The Guest rebuilds PyTorch's snapshot dictionary with
+   its own frames, following PyTorch's rules for which entries carry frames
+   under each `context` (a free under `"alloc"` shows its allocation's).
+2. Memory pools are real pools of the worker's allocator. A thread's
+   `use_mem_pool` block tags the ops it records with the pool's number,
+   and the worker runs those nodes with the pool begun for its thread. Pool
+   ids are `(0, n)`, numbered with `graph_pool_handle()`. `use_count`
+   counts the object, open blocks and CUDA graphs that captured into or
+   retained the pool. A trace keeps the pool object alive, and a dropped
+   pool is released on the Owner with the next frees, after the work that
+   used it. A session holds at most 1,024 pools; their cache is subtracted
+   from the worker's free-memory estimates (`allocator.held_by_pools`).
+   Inside a `torch.cuda.graph()` capture pools stay tokens (ADR-162).
+   `_cuda_getAllocator()` is a token for the default allocator.
+3. `_cuda_getCheckpointState`, `_cuda_setCheckpointPoolState`,
+   `_cuda_CUDAAllocator_AllocatorState`, `_cuda_checkPoolLiveAllocations`,
+   `_cuda_annotateMemory` and `_cuda_allocationTraceback` move to the
+   policy-limits issue #327: they take native pointers or restore the
+   allocator's pool state, and only Inductor's CUDA graph trees use them,
+   which never run under `reflop run` (ADR-164).
+   `torch.cuda.memory._annotate_tensor()` works by tensor instead.
+4. The whole GPU's free memory (OOM observer argument, OOM trace entries)
+   is the real value with `gpu-info` and 0 without it. The worker checks the
+   allowances it has; reflopd zeroes it again in `deliver` unless the
+   configuration in force allows `gpu-info`. Observers run on the Guest
+   thread that is about to raise the OOM error (`_syncs.wait`,
+   `Session.raise_failed`), with the worker allocator's size, total and
+   free memory.
+
+How it works. SessionRuntime ops 20–27 (capability `session_memory`):
+record history, snapshot, create and release pools, annotate, and three
+tag ops. An execute's sites and pools travel in `OP_TAG_NEXT_EXECUTE`
+right before it, naming its graph; the worker stands an instance attribute
+in for `execute` once. An upload's go in `OP_TAG_NEXT_UPLOAD`, and the
+worker wraps that one stream. Frees with sites go as `OP_FREE_TAGGED`. On
+the Guest, the hooks (`record_values`, `_upload`, `release`, `_execute`,
+`_send_frees`) are instance attributes installed only while history is on,
+a pool block is open or the session has pools. A tagged execute builds its
+graph once more on the Guest to map trace nodes to graph nodes. Recover and
+resume send the history settings and the live pools (empty) again.
+
+**Alternatives.** Rated by the user (correctness, security, performance,
+recommendation). Snapshots: behind an `allocator-debug` allowance, 4/5/5, 3
+(the Owner must act for a self-only feature); frames always empty, 3/4/5,
+2; move to #327, 1/5/5, 1. Pools: tokens only, as CUDA graph pools are,
+3/5/5, 2 (no isolation, empty pool snapshots); move to #327, 1/5/5, 1. The
+six calls: category 5, 3/5/5, 3; synthetic `data_ptr` values, 2/3/4, 1.
+`device_free`: the observer needs `gpu-info`, 4/5/5, 3; always real,
+5/2/5, 1. Not asked: the tags first rode on `Execute`, `UploadTensor` and
+`Free` as fields, but checking for them cost about 0.1 µs per execute
+(16.04 → 16.19 µs in a shuffled A/B against main, main against a copy of
+itself identical), against the rule that an enhancement may not slow the
+supported workload; in separate requests the worker's execute path is
+main's (16.31 vs 16.42 µs, within noise).
+
+**Consequences.** 23 more category 3 calls are supported and 6 move to
+#327; 17 are left (green contexts, W7d). C++ frames are never shown, also
+with `stacks="all"`. A tensor dropped before its work was sent is freed
+after the last op that reads it, so its free shows that op's line. Memory
+the worker uses for itself shows in the default pool with no frames.
+External annotations, host segments and host traces are always empty. An
+observer runs when the error reaches the Guest, which can be after later
+lines ran. While history is on, each op costs the Guest a stack capture
+and each tagged execute a second graph build.

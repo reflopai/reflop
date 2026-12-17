@@ -1,0 +1,264 @@
+# SPDX-License-Identifier: Apache-2.0
+"""torch.cuda's allocator history, snapshots and memory pools under reflop
+run (reflop/_shim_memory.py, ADR-169), through the torch._C bindings the
+shim installs, here on in-process sessions. On CUDA the in-process worker's
+allocator is this process's own: each test turns its history off again."""
+
+from __future__ import annotations
+
+import gc
+import os
+import pickle
+
+import pytest
+import reflop
+import torch
+from reflop import _shim_memory as M
+from reflop import session
+from reflop._shim_graphs import _pool_ids
+from reflop.errors import ReflopError
+
+HERE = os.path.abspath(__file__)
+
+
+@pytest.fixture(autouse=True)
+def fresh(monkeypatch):
+    from reflop import _syncs
+
+    monkeypatch.setattr(_syncs, "oom_observer", M.observe)  # as install() sets it
+    M._tls.__dict__.clear()
+    yield
+    M._tls.__dict__.clear()
+    M._observers.clear()
+    if torch.cuda.is_available():
+        torch.cuda.memory._record_memory_history(None)
+        torch._C._cuda_setMemoryMetadata("")
+
+
+@pytest.fixture(scope="module")
+def dev(devname):
+    return reflop.device(index=125, local=devname)
+
+
+@pytest.fixture(scope="module")
+def info_dev(devname):
+    """A session whose in-process Owner allowed gpu-info."""
+    os.environ["REFLOP_LOCAL_ALLOW"] = "gpu-info"
+    try:
+        return reflop.device(index=126, local=devname)
+    finally:
+        del os.environ["REFLOP_LOCAL_ALLOW"]
+
+
+def _bind(sess):
+    sess.memdebug = None
+    return M.bindings(lambda: sess, lambda: sess, lambda d, **k: 0, _pool_ids)
+
+
+def _cuda(devname):
+    if devname != "cuda":
+        pytest.skip("needs CUDA")
+
+
+def _off(B):
+    B["_cuda_record_memory_history"](None, None, "python", 1)
+
+
+def test_arguments_are_checked_as_pytorch_checks_them(dev):
+    sess = session.of_device(dev)
+    B = _bind(sess)
+    rec = B["_cuda_record_memory_history"]
+    for args, msg in ((("bogus", "all", "all", 1), "expected state"), (("all", "bogus", "all", 1), "expected context"),
+                      (("all", "all", "bogus", 1), "expected stacks")):
+        with pytest.raises(RuntimeError, match=msg):
+            rec(*args)
+    with pytest.raises(RuntimeError, match="Unknown TraceEntry action: nope"):
+        rec("all", "all", "all", 1, False, False, False, ["nope"])
+    with pytest.raises(TypeError):
+        rec("all", "all", "all", -1)
+    with pytest.raises(TypeError):
+        B["_cuda_setMemoryMetadata"](5)
+    # Metadata is the thread's own and needs no session.
+    B["_cuda_setMemoryMetadata"]("x")
+    assert B["_cuda_getMemoryMetadata"]() == "x"
+    assert B["_cuda_getAllocator"]() is M.DEFAULT_ALLOCATOR
+    with pytest.raises(ReflopError, match="custom allocator"):
+        B["MemPool"](allocator=object())
+
+
+def test_a_cpu_session_or_an_old_owner_says_so(dev, devname, monkeypatch):
+    sess = session.of_device(dev)
+    B = _bind(sess)
+    if devname == "cpu":
+        with pytest.raises(ReflopError, match="needs a CUDA device"):
+            B["_cuda_record_memory_history"]("all", "all", "python", 1)
+        with pytest.raises(ReflopError, match="needs a CUDA device"):
+            B["MemPool"]()
+    caps = [c for c in sess.caps.capabilities if c != M.CAPABILITY]
+    old = type(sess.caps)()
+    old.CopyFrom(sess.caps)
+    del old.capabilities[:]
+    old.capabilities.extend(caps)
+    monkeypatch.setattr(sess, "caps", old)
+    for call in (lambda: B["_cuda_memorySnapshot"](None), lambda: B["MemPool"](),
+                 lambda: B["_cuda_record_memory_history"]("all", "all", "python", 1)):
+        with pytest.raises(ReflopError, match=f"needs reflopd {M.VERSION} or newer"):
+            call()
+    assert B["_cuda_isHistoryEnabled"]() is False
+
+
+def _model(x):
+    return torch.relu(x @ x)  # the line a snapshot names
+
+
+def _line(fn, text):
+    lines, start = __import__("inspect").getsourcelines(fn)
+    return start + next(i for i, ln in enumerate(lines) if text in ln)
+
+
+def test_frames_are_the_programs_own(dev, devname):
+    _cuda(devname)
+    sess = session.of_device(dev)
+    B = _bind(sess)
+    B["_cuda_record_memory_history"]("all", "all", "python", 10**6)
+    assert "record_values" in sess.__dict__  # the hooks are on while recording
+    x = torch.randn(64, 64).to(dev)
+    y = _model(x)
+    B["_cuda_setMemoryMetadata"]("step 1")
+    z = y * 2
+    B["_cuda_setMemoryMetadata"]("")
+    snap = B["_cuda_memorySnapshot"](None)
+    traces = snap["device_traces"][0]
+    model_line = _line(_model, "x @ x")
+    allocs = [e for e in traces if e["action"] == "alloc"]
+    assert any(e["frames"][0]["name"] == "_model" and e["frames"][0]["line"] == model_line for e in allocs)
+    assert all(not f["filename"].startswith(M._HERE) for e in traces for f in e["frames"])
+    assert any(e["user_metadata"] == "step 1" for e in allocs)
+    assert all(set(e) >= {"action", "size", "stream", "time_us", "compile_context", "user_metadata", "pool_id",
+                          "frames"} for e in traces)
+    live = [b for s in snap["segments"] for b in s["blocks"] if b["state"] == "active_allocated" and b["frames"]]
+    assert any(b["frames"][0]["filename"] == HERE for b in live)
+    assert snap["external_annotations"] == [] and snap["host_segments"] == []
+    del y, z
+    # context=None: no frames in the history, metadata still there.
+    B["_cuda_record_memory_history"]("all", None, "python", 10**6, True)
+    B["_cuda_setMemoryMetadata"]("m")
+    w = x + 1
+    traces = B["_cuda_memorySnapshot"](None)["device_traces"][0]
+    assert traces and all("frames" not in e for e in traces)
+    assert any(e["user_metadata"] == "m" for e in traces)
+    _off(B)
+    assert "record_values" not in sess.__dict__  # and off again: recording costs nothing
+    assert B["_cuda_isHistoryEnabled"]() is False
+    del w
+
+
+def test_a_free_with_context_alloc_shows_its_allocation(dev, devname):
+    _cuda(devname)
+    sess = session.of_device(dev)
+    B = _bind(sess)
+    B["_cuda_record_memory_history"]("all", "alloc", "python", 10**6, True)
+    a = torch.ones(1 << 16).to(dev) * 3  # the allocation's line
+    made = _line(test_a_free_with_context_alloc_shows_its_allocation, "* 3  # the allocation's line")
+    a.cpu()
+    del a
+    gc.collect()
+    torch.ones(1).to(dev).cpu()  # sends the free
+    traces = B["_cuda_memorySnapshot"](None)["device_traces"][0]
+    frees = [e for e in traces if e["action"] == "free_requested" and e["size"] >= 4 << 16]
+    assert frees and frees[-1]["frames"] and frees[-1]["frames"][0]["line"] == made
+    _off(B)
+
+
+def test_dump_snapshot_feeds_pytorchs_viewer(dev, devname, tmp_path):
+    _cuda(devname)
+    sess = session.of_device(dev)
+    B = _bind(sess)
+    B["_cuda_record_memory_history"]("all", "all", "python", 10**6, True)
+    x = torch.randn(128, 128).to(dev)
+    y = _model(x)
+    snap = B["_cuda_memorySnapshot"](None)
+    path = tmp_path / "snap.pickle"
+    path.write_bytes(pickle.dumps(snap))
+    from torch.cuda import _memory_viz
+
+    assert "<svg" in _memory_viz.segments(snap)
+    assert _memory_viz.trace_plot(snap)
+    _off(B)
+    del y
+
+
+def test_pools_route_allocations_and_count_uses(dev, devname):
+    _cuda(devname)
+    sess = session.of_device(dev)
+    B = _bind(sess)
+    P = B["MemPool"]()
+    assert P.id[0] == 0 and P.use_count() == 1
+    Q = B["MemPool"](use_on_oom=True)
+    worker = sess.conn.worker
+    with B["use_mem_pool"](P):
+        assert P.use_count() == 2 and M.current_pool() == P.id[1]
+        with B["use_mem_pool"](Q):
+            a = torch.ones(1 << 18).to(dev) * 2  # the innermost pool takes it
+        b = torch.ones(1 << 18).to(dev) * 2
+    assert P.use_count() == 1 and Q.use_count() == 1 and M.current_pool() == 0
+    c = torch.ones(1 << 18).to(dev) * 2
+    assert "record_values" not in sess.__dict__
+    segs = B["_cuda_memorySnapshot"]((0, 0, False))["segments"]
+    pools = {s["segment_pool_id"] for s in segs}
+    assert {P.id, Q.id} <= pools
+    assert [s for s in B["_cuda_memorySnapshot"]((*P.id, False))["segments"]]
+    assert all(s["segment_pool_id"] == Q.id for s in B["_cuda_memorySnapshot"]((*Q.id, False))["segments"])
+    assert B["_cuda_memorySnapshot"]((0, 999, False))["segments"] == []
+    del a, b, c
+    n = P.id[1]
+    del P
+    gc.collect()
+    torch.ones(1).to(dev).cpu()  # the next flush releases it on the Owner
+    assert n not in sess.memdebug.pools and not sess.memdebug.dropped
+    if worker is not None and worker.memory is not None:
+        assert n not in worker.memory.pools
+    del Q
+
+
+def _recorder(seen):
+    return lambda *a: seen.append(a)
+
+
+def test_oom_observers_get_the_workers_oom(dev, info_dev, devname):
+    _cuda(devname)
+    for d, allowed in ((dev, False), (info_dev, True)):
+        sess = session.of_device(d)
+        B = _bind(sess)
+        seen: list = []
+        B["_cuda_attach_out_of_memory_observer"](_recorder(seen))
+        torch.cuda.set_per_process_memory_fraction(0.001)  # the in-process worker's allocator
+        try:
+            with pytest.raises(torch.OutOfMemoryError):
+                torch.ones(1, device=d).expand(4096, 4096).contiguous().cpu()
+        finally:
+            torch.cuda.set_per_process_memory_fraction(1.0)
+        assert len(seen) == 1
+        device, size, total, free = seen[0]
+        # With a memory fraction PyTorch passes the fraction's limit as the total.
+        assert device == 0 and size > 0 and abs(total - torch.cuda.get_device_properties(0).total_memory * 0.001) <= 1
+        assert (free > 0) == allowed
+        M._observers.clear()
+
+
+def test_tags_follow_the_graphs_nodes():
+    """A node's site and pool go to its graph node, after dead nodes are dropped."""
+    from reflop._pb import graph_pb2 as gpb
+    from reflop.trace import CPU, GraphBuilder, Trace, Value
+
+    t = Trace()
+    a = torch.empty(2, device="meta")
+    x = Value(CPU, a, payload=torch.ones(2))
+    v0 = t.record("aten.neg.default", [("t", x)], [a])[0]
+    t.record("aten.neg.default", [("t", x)], [a])  # dead
+    v2 = t.record("aten.neg.default", [("t", v0)], [a])[0]
+    gb = GraphBuilder(t, gpb.Device(kind=gpb.DEVICE_CPU), [v2])
+    n = len(gb.build().graph.nodes)
+    tags = M.graph_tags(gb.node_index, {0: (5, 0, None), 1: (6, 3, None), 2: (7, 2, None)}, n)
+    assert list(tags.sites) == [5, 7] and list(tags.pools) == [0, 2]
+    assert M.graph_tags(gb.node_index, {1: (6, 3, None)}, n) is None

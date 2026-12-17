@@ -438,6 +438,7 @@ func (s *Session) deliver(env *pb.Envelope) {
 		}
 	}
 	s.mu.Unlock()
+	s.redactDeviceFree(env)
 	if r.onDone != nil && env.End {
 		r.onDone(env)
 		return

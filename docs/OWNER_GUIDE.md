@@ -388,8 +388,14 @@ lower what that worker's allocator may reserve; quotas still apply),
 `torch.cuda.caching_allocator_enable()` (a worker with caching off is
 slower and records no [CUDA graphs](#cuda-graphs)), the cuBLAS and
 cuBLASLt workspace sizes (the worker's memory check counts the size the
-Guest sets toward your quotas), the cuDNN benchmark limit, and TunableOp's
-settings while it is off.
+Guest sets toward your quotas), the cuDNN benchmark limit, TunableOp's
+settings while it is off, and PyTorch's memory history, snapshots and
+memory pools. A snapshot shows only that worker's allocator: addresses
+shifted by an offset chosen per session, none of the worker's stacks or
+your paths, and the whole GPU's free memory (in out-of-memory entries) only
+for a Guest you allow `gpu-info`. The worker keeps at most 1,000,000
+history entries and 1,024 pools per session, and a pool's cached memory
+counts as used memory.
 
 With `tuning`, a Guest's TunableOp results file stays on the Guest's
 machine. The worker signs each result it reports with a key reflopd derives

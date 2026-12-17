@@ -771,6 +771,7 @@ class Executor:
         self.flops_quota = flops_quota
         self.device_memory_quota = device_memory_quota
         self.graphs = None  # cudagraphs.GraphCache (ADR-076)
+        self.memory = None  # memdebug.MemoryDebug of a CUDA session (ADR-169)
         self.cut_active = None  # callable: True while a snapshot or checkpoint holds the handles' tensors
         # Guarded programs (ADR-124): on_guards() is called once a program's
         # last reflop.guard has held; _released counts the handles let go of
@@ -1122,7 +1123,10 @@ class Executor:
         prog._compiled = (plans, nslots, [slot(r) for r in prog.outputs])
         return prog._compiled
 
-    def run(self, prog: Program, ex: cpb.Execute) -> cpb.ExecuteResult:
+    def run(self, prog: Program, ex: cpb.Execute, tags: tuple | None = None) -> cpb.ExecuteResult:
+        """tags: (sites, pools) of the nodes (memdebug.check_tags, ADR-169):
+        the plan runs with them, never a recorded CUDA graph, whose
+        allocations come from its own pool."""
         if self.flops_quota and prog.flops > self.flops_quota:
             raise ReflopError(cpb.ERROR_QUOTA, f"graph needs ~{prog.flops} FLOPs; the per-execute quota is "
                               f"{self.flops_quota}", cpb.STAGE_V5_SAFETY)
@@ -1140,11 +1144,11 @@ class Executor:
                 self._guard_last_us = prog.last_us
         try:
             # A timed execute (ADR-072) measures the plan itself, never a graph.
-            if self.graphs is not None and not ex.timed:
+            if self.graphs is not None and not ex.timed and tags is None:
                 res = self.graphs.run(self, prog, ex, env, scalars)
                 if res is not None:
                     return res
-            return self.run_plan(prog, ex, env, scalars)
+            return self.run_plan(prog, ex, env, scalars, tags)
         except ReflopError as e:
             released = self._released
             if released and self.handles.released:
@@ -1236,9 +1240,12 @@ class Executor:
                 held[k] += 1
         return frozenset(i for i in cand if bound[hs[i]] == 1 and held[id(env[i])] == 1)
 
-    def run_plan(self, prog: Program, ex: cpb.Execute, env: list, scalars: list) -> cpb.ExecuteResult:
+    def run_plan(self, prog: Program, ex: cpb.Execute, env: list, scalars: list,
+                 tags: tuple | None = None) -> cpb.ExecuteResult:
         """E2 + E3 on bound inputs, then the commit."""
         plans, _nslots, out_slots = prog._compiled
+        if tags is not None:
+            plans = self.memory.run_tagged(plans, *tags)
         # A timed execute (ADR-072) measures this graph's device time alone:
         # earlier work is finished first, and this graph's before the clock stops.
         if ex.timed and self.device.type == "cuda":
@@ -1252,6 +1259,9 @@ class Executor:
             if written:
                 self.lose(ex, written, e)
             raise
+        finally:
+            if tags is not None:
+                plans.close()  # the thread's pool and metadata end here, also on an error
         return self.finish(prog, ex, [env[s] for s in out_slots], moved, t0)
 
     def lose(self, ex: cpb.Execute, written: list, e: ReflopError) -> None:

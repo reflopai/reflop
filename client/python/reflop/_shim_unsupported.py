@@ -74,14 +74,14 @@ def _install_memory(cuda, accelerator):
     # Resets, the cache and the allocator backend work (_shim_session,
     # ADR-158). Statistics stay: each read would be a round trip. The memory
     # fraction, the caching switch, mem_get_info (with the Owner's gpu-info
-    # allowance) and the NVML telemetry calls work too (ADR-167).
+    # allowance) and the NVML telemetry calls work too (ADR-167), and so do
+    # the allocator history, snapshots and memory pools (_shim_memory, ADR-169).
     _reject_calls(
         (cuda, cuda.memory),
         """
         memory_allocated memory_reserved max_memory_allocated max_memory_reserved
         memory_cached max_memory_cached memory_stats memory_stats_as_nested_dict memory_summary
-        memory_snapshot host_memory_stats host_memory_stats_as_nested_dict
-        _dump_snapshot _record_memory_history _snapshot
+        host_memory_stats host_memory_stats_as_nested_dict
         """,
         feature, _MEMORY,
     )
@@ -100,13 +100,51 @@ def _install_memory(cuda, accelerator):
         "caching_allocator_alloc caching_allocator_delete change_current_allocator _get_current_allocator",
         "Native allocator pointers and libraries are local to a CUDA process.",
     )
-    _reject_calls((cuda, cuda.memory), "use_mem_pool", feature, _MEMORY)
-    # CPU-only PyTorch raises from the dummy base's __new__, before __init__.
-    _reject_constructor(cuda.memory, "MemPool", "__new__", feature, _MEMORY)
+    _install_allocator_state(cuda.memory)
     _reject_constructor(
         cuda.memory, "CUDAPluggableAllocator", "__init__",
         "Native allocator pointers and libraries are local to a CUDA process.",
     )
+
+
+def _install_allocator_state(memory):
+    """The allocator calls that take native pointers or restore the
+    allocator's internal pool state stay unsupported by policy (ADR-169,
+    issue #327). Torch.compile's CUDA graph trees use them, and those never
+    run under reflop run (ADR-164). Each binding is added only when the
+    installed PyTorch has it or its Python wrapper."""
+    C = torch._C
+    pointers = "It takes a native CUDA pointer, and reFLOP tensors have none."
+    state = ("It reads or restores the CUDA allocator's internal pool state by native storage pointers, which "
+             "reFLOP tensors do not have.")
+    trees = "torch.compile's CUDA graph trees, which use it, do not run under reflop run."
+    calls = (
+        ("_cuda_getCheckpointState", state, trees, None),
+        ("_cuda_setCheckpointPoolState", state, trees, None),
+        ("_cuda_checkPoolLiveAllocations", state, trees, None),
+        ("_cuda_annotateMemory", pointers, "Use torch.cuda.memory._annotate_tensor(tensor, metadata).",
+         "_annotate_tensor"),
+        ("_cuda_allocationTraceback", pointers,
+         "Use torch.cuda.memory._snapshot() after torch.cuda.memory._record_memory_history(): its blocks carry "
+         "the frames.", "_allocation_traceback"),
+    )
+    for name, feature, hint, wrapper in calls:
+        if name in C.__dict__ or (wrapper is not None and wrapper in memory.__dict__) or wrapper is None:
+            reject = _unavailable(f"torch._C.{name}", feature, hint)
+            reject.__name__ = reject.__qualname__ = name
+            setattr(C, name, reject)
+            if name in memory.__dict__:
+                setattr(memory, name, reject)
+    reject_state = _unavailable("torch._C._cuda_CUDAAllocator_AllocatorState", state, trees)
+
+    class _cuda_CUDAAllocator_AllocatorState:  # noqa: N801 - PyTorch's name
+        """The CUDA allocator's pool state; unsupported by policy under reflop run (ADR-169)."""
+
+        def __init__(self, *args, **kwargs):
+            reject_state()
+
+    _cuda_CUDAAllocator_AllocatorState.__module__ = "torch._C"
+    C._cuda_CUDAAllocator_AllocatorState = _cuda_CUDAAllocator_AllocatorState
 
 
 def _install_streams(cuda):

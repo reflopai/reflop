@@ -23,6 +23,7 @@ from .execute import Executor, graph_hash, oom_message, tensor_from_bytes
 from .graph import Builder
 from .handles import HandleTable, check_new
 from .hostwait import HostWait
+from .memdebug import MemoryDebug
 from .meta import infer
 from .ops_generated import OPS
 from .safetensors import MAX_HEADER, RESERVED, SafetensorsError, flat, parse_header, resolved
@@ -60,8 +61,10 @@ def detect_capabilities(device: torch.device, allowed: set[str] | None) -> list[
     # session_events: its timing event ops (ADR-160).
     # session_allocator: its memory fraction, caching, mem_get_info and sleep ops (ADR-167).
     # session_tuning: its TunableOp, workspace and cuDNN benchmark limit ops (ADR-168).
+    # session_memory: allocator history, snapshots and memory pools, and the
+    # sites and pools of executes, uploads and frees (ADR-169).
     caps = {"linalg", "complex", "ctc", "cdist_backward", "timed_execute", "rnn_sequence", "guarded_capture",
-            "session_runtime", "session_events", "session_allocator", "session_tuning"}
+            "session_runtime", "session_events", "session_allocator", "session_tuning", "session_memory"}
     if device.type == "cuda":
         caps.add("rnn_fused")  # the _thnn_fused_* cells have CUDA kernels only
         major, minor = torch.cuda.get_device_capability(device)
@@ -269,6 +272,11 @@ class Session:
         # TunableOp, the cuBLAS workspaces and the cuDNN benchmark limit
         # (ADR-168): a CUDA worker's own.
         self.tuning = Tuning(self, bytes(init.tuning_key), tuning_load) if self.device.type == "cuda" else None
+        # Allocator history, snapshots and the Guest's memory pools (ADR-169).
+        self.memory = MemoryDebug(self) if self.device.type == "cuda" else None
+        self.executor.memory = self.memory
+        if self.memory is not None:
+            allocator.pool_held = self.memory.held_free_bytes_of_weak()
 
     def _apply_numerics(self, n: kpb.Numerics) -> None:
         if self.device.type == "cuda":
@@ -338,14 +346,34 @@ class Session:
         except ReflopError as e:
             if which == "upload_tensor":
                 self._drop_upload(rid)
-            send(cpb.Envelope(request_id=rid, end=True, error=e.to_pb()))
+            send(cpb.Envelope(request_id=rid, end=True, error=self._error(e)))
         except torch.OutOfMemoryError as e:
             if which == "upload_tensor":
                 self._drop_upload(rid)
             if self.device.type == "cuda":
                 torch.cuda.empty_cache()
-            send(cpb.Envelope(request_id=rid, end=True, error=ReflopError(
-                cpb.ERROR_OUT_OF_MEMORY, f"out of memory: {oom_message(e)}").to_pb()))
+            send(cpb.Envelope(request_id=rid, end=True, error=self._error(ReflopError(
+                cpb.ERROR_OUT_OF_MEMORY, f"out of memory: {oom_message(e)}"))))
+
+    def _error(self, e: ReflopError) -> cpb.Error:
+        err = e.to_pb()
+        if self.memory is not None and self.memory.pending_oom():
+            # What the allocator's OOM observers get (ADR-169).
+            self.memory.oom(err)
+        return err
+
+    def free_tagged(self, handles, tags: cpb.Tags) -> None:
+        """OP_FREE_TAGGED: free handles as a Free does, each while its site
+        is the thread's memory metadata, so the allocator's history names
+        the Guest's call that dropped it (ADR-169)."""
+        sites = list(tags.sites)
+        if len(sites) != len(handles) or tags.pools:
+            raise ReflopError(cpb.ERROR_BINDING, f"{len(sites)} sites for {len(handles)} freed handles")
+        if self.graphs is not None:
+            self.graphs.released([self.handles.t.get(h) for h in handles])
+        for h, site in zip(handles, sites, strict=True):
+            with self.memory.tagged(site, 0):
+                self.handles.free(h)
 
     def register(self, g: gpb.Graph) -> cpb.GraphRegistered:
         h = graph_hash(g)
@@ -406,12 +434,55 @@ class Session:
         self.executes += 1
         if prog.last_guard < 0:
             return self.executor.run(prog, ex)
+        return self._execute_guarded(prog, ex, rid, send)
+
+    def tag_next_execute(self, tags: cpb.Tags) -> None:
+        """OP_TAG_NEXT_EXECUTE: the session's next Execute runs with these
+        sites and pools (ADR-169). The tags ride apart, and an instance
+        attribute stands in for execute once, so an execute without them
+        runs exactly as before."""
+        if tags.pools and any(tags.pools):
+            for p in set(tags.pools):
+                if p:
+                    self.memory.pool(p)
+        tags = cpb.Tags(sites=tags.sites, pools=tags.pools, graph_hash=tags.graph_hash)
+
+        def execute(ex: cpb.Execute, rid: int = 0, send=None) -> cpb.ExecuteResult:
+            del self.execute  # once
+            if ex.graph_hash != tags.graph_hash:
+                return Session.execute(self, ex, rid, send)  # not the execute they were for
+            return self._execute_tagged(ex, rid, send, tags)
+
+        self.execute = execute
+
+    def _execute_tagged(self, ex: cpb.Execute, rid: int, send, raw: cpb.Tags) -> cpb.ExecuteResult:
+        """An execute whose nodes carry sites or pools (ADR-169)."""
+        prog = self.programs.get(ex.graph_hash)
+        if prog is None:
+            raise ReflopError(cpb.ERROR_UNKNOWN_GRAPH, "graph is not registered in this session", cpb.STAGE_E1_BINDINGS)
+        if prog.charge_version != cost.charge_version():
+            self._analyze(prog)
+        tags = self.memory.check_tags(raw, len(prog.nodes))
+        self.executes += 1
+        r = self.executor.run(prog, ex, tags) if prog.last_guard < 0 else self._execute_guarded(prog, ex, rid, send,
+                                                                                                 tags)
+        if tags is not None and tags[0] and self.memory.recording:
+            sites = tags[0]
+            stored, made = [], []
+            for ref, spec in zip(prog.outputs, ex.outputs, strict=True):
+                if spec.handle and ref.node >= 0:
+                    stored.append(spec.handle)
+                    made.append(sites[ref.node])
+            self.memory.site_handles(stored, made)
+        return r
+
+    def _execute_guarded(self, prog, ex: cpb.Execute, rid: int, send, tags=None) -> cpb.ExecuteResult:
         if send is not None:
             # A frame before the result: the client may go on (ADR-124).
             self.executor.on_guards = lambda: send(cpb.Envelope(request_id=rid, end=False,
                                                                 guards_passed=cpb.GuardsPassed()))
         try:
-            return self.executor.run(prog, ex)
+            return self.executor.run(prog, ex, tags)
         except ReflopError as e:
             if e.code == cpb.ERROR_GUARD_FAILED:
                 self.fenced = True
@@ -478,6 +549,42 @@ class Session:
         self.handles.put_new(st["handle"], t)
         return cpb.Uploaded(handle=st["handle"])
 
+    def tag_next_upload(self, tags: cpb.Tags) -> None:
+        """OP_TAG_NEXT_UPLOAD: the session's next UploadTensor stream
+        allocates with this site and from this pool (ADR-169). An instance
+        attribute stands in for upload until that stream ends, so other
+        uploads run exactly as before."""
+        if len(tags.sites) > 1 or len(tags.pools) > 1:
+            raise ReflopError(cpb.ERROR_BINDING, "an upload has one site and one pool")
+        site = tags.sites[0] if tags.sites else 0
+        pool = tags.pools[0] if tags.pools else 0
+        if pool:
+            self.memory.pool(pool)
+        stream = []
+
+        def end() -> None:
+            if self.upload is upload:
+                del self.upload  # Session.upload again
+
+        def upload(rid: int, u: cpb.UploadTensor):
+            if not stream:
+                stream.append(rid)
+            if rid != stream[0]:
+                return Session.upload(self, rid, u)
+            try:
+                with self.memory.tagged(site, pool):
+                    done = Session.upload(self, rid, u)
+            except BaseException:
+                end()
+                raise
+            if done is not None:
+                end()
+                if site and self.memory.recording:
+                    self.memory.site_handles((done.handle,), (site,))
+            return done
+
+        self.upload = upload
+
     def _drop_upload(self, rid: int) -> None:
         st = self.uploads.pop(rid, None)
         if st is not None:
@@ -489,6 +596,10 @@ class Session:
         memory budget until then."""
         for rid in rids:
             self._drop_upload(rid)
+        try:
+            del self.upload  # a tagged upload's stream (tag_next_upload) ended with its connection
+        except AttributeError:
+            pass
 
     def fetch(self, rid: int, f: cpb.Fetch, send) -> None:
         tensors = [self.handles.get(h) for h in f.handles]
@@ -701,8 +812,18 @@ class Session:
         if self.device.type != "cuda":
             if op in TUNING_OPS:
                 raise ReflopError(cpb.ERROR_BINDING, "the session's device has no CUDA tuning settings")
+            if op == S.OP_RELEASE_MEM_POOLS:
+                return r  # a CPU session has no pools to release
+            if op == S.OP_FREE_TAGGED and not m.tags.pools:
+                for h in m.free_handles:  # no allocator history to name the calls in
+                    self.handles.free(h)
+                return r
+            if op in (S.OP_TAG_NEXT_EXECUTE, S.OP_TAG_NEXT_UPLOAD) and not any(m.tags.pools):
+                return r  # sites mean nothing without an allocator
             raise ReflopError(cpb.ERROR_BINDING, "the session's device has no CUDA allocator")
         dev = self.device
+        if m.released_pools:
+            self.memory.release_pools(m.released_pools)  # before op, whatever op is (ADR-169)
         if op == S.OP_RESET_PEAK_MEMORY:
             torch.cuda.reset_peak_memory_stats(dev)
         elif op == S.OP_RESET_ACCUMULATED_MEMORY:
@@ -738,6 +859,26 @@ class Session:
             self.tuning.read(m, r)
         elif op == S.OP_CLEAR_TUNABLEOP_RESULTS:
             self.tuning.clear()
+        elif op == S.OP_RECORD_MEMORY_HISTORY:
+            self.memory.record(m.memory_history)
+        elif op == S.OP_MEMORY_SNAPSHOT:
+            self.memory.snapshot(m.snapshot_pool, m.snapshot_traces, r.memory_snapshot)
+            budget = (self.limits.max_frame_bytes or (64 << 20)) - (64 << 10)
+            if r.ByteSize() > budget:
+                raise ReflopError(cpb.ERROR_RESOURCE_LIMIT, f"the memory snapshot is {r.ByteSize()} bytes, more "
+                                  "than one frame holds; record fewer entries (max_entries)")
+        elif op == S.OP_CREATE_MEM_POOL:
+            self.memory.create_pool(m.mem_pool)
+        elif op == S.OP_RELEASE_MEM_POOLS:
+            pass  # released above
+        elif op == S.OP_ANNOTATE_MEMORY:
+            self.memory.annotate(m.annotate_handle, m.annotate_site)
+        elif op == S.OP_TAG_NEXT_EXECUTE:
+            self.tag_next_execute(m.tags)
+        elif op == S.OP_TAG_NEXT_UPLOAD:
+            self.tag_next_upload(m.tags)
+        elif op == S.OP_FREE_TAGGED:
+            self.free_tagged(m.free_handles, m.tags)
         else:
             raise ReflopError(cpb.ERROR_PROTOCOL, f"unknown session runtime op {op}")
         return r

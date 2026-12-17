@@ -4,12 +4,21 @@
 A Guest may lower its worker's memory fraction and turn the caching
 allocator off, as a native CUDA process can for itself. The worker's own
 decisions about free memory (CUDA graphs, checkpoints, dataset copies) and
-its graph captures follow them here.
+its graph captures follow them here, and so do the Guest's memory pools
+(ADR-169), whose cache empty_cache does not release.
 """
 
 from __future__ import annotations
 
 import torch
+
+# MemoryDebug.held_free_bytes of the CUDA worker's session (memdebug.py).
+pool_held = None
+
+
+def held_by_pools() -> int:
+    """Cached memory the Guest's live memory pools keep from everything else."""
+    return pool_held() if pool_held is not None else 0
 
 
 def caching_enabled() -> bool:
@@ -23,10 +32,14 @@ def free_bytes(device: torch.device, *, reclaim: bool = False) -> int:
     """Device memory a new reservation can get: free on the device, but no
     more than the memory fraction leaves above what the allocator reserves.
     With reclaim, for a caller that empties the cache before allocating, the
-    fraction counts only what is allocated: the unused cache goes first."""
+    fraction counts only what is allocated and what the Guest's pools keep:
+    the rest of the unused cache goes first."""
     free, total = torch.cuda.mem_get_info(device)
     fraction = torch.cuda.get_per_process_memory_fraction(device.index or 0)
     if fraction < 1.0:
-        held = torch.cuda.memory_allocated(device) if reclaim else torch.cuda.memory_reserved(device)
+        if reclaim:
+            held = torch.cuda.memory_allocated(device) + held_by_pools()
+        else:
+            held = torch.cuda.memory_reserved(device)
         free = min(free, max(0, int(total * fraction) - held))
     return free

@@ -99,6 +99,29 @@ func (s *Server) notAllowed(name, allowance string) string {
 
 // allow reports whether sess's identity may use allowance a now, audits its
 // first use in the session, and answers a refusal on c.
+// redactDeviceFree zeroes the whole GPU's free memory in a worker's OOM
+// error or memory snapshot unless the identity is allowed gpu-info now
+// (ADR-169). The worker checks the allowances it has; this checks the
+// configuration in force, as allow does for requests.
+func (sess *Session) redactDeviceFree(env *pb.Envelope) {
+	oom := env.GetError().GetOom()
+	snap := env.GetSessionRuntimeReply().GetMemorySnapshot()
+	if oom == nil && snap == nil {
+		return
+	}
+	if sess.Identity.Name != "" && sess.srv.cfg().Allowed(sess.Identity.Name, "gpu-info") {
+		return
+	}
+	if oom != nil {
+		oom.DeviceFree = 0
+	}
+	for _, t := range snap.GetTraces() {
+		if t.DeviceFree != nil {
+			*t.DeviceFree = 0
+		}
+	}
+}
+
 func (sess *Session) allow(c *clientConn, rid uint64, a string) bool {
 	if !sess.srv.cfg().Allowed(sess.Identity.Name, a) {
 		c.sendErr(rid, pb.ErrorCode_ERROR_PERMISSION_DENIED, sess.srv.notAllowed(sess.Identity.Name, a))

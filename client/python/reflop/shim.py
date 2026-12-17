@@ -12,6 +12,7 @@ from operator import index
 import torch
 from torch.overrides import TorchFunctionMode
 
+from . import _shim_memory as _memory
 from . import _shim_runtime as _runtime
 from . import _shim_tuning as _tuning
 from . import session
@@ -508,5 +509,8 @@ def install() -> None:
     install_graphs(_target_session, _open_session, _runtime.in_bad_fork, _runtime._FORK_ERROR)
     install_compile(_target_session, _CudaToReflop, _logical_device)
     _tuning.install(_target_session, _open_session)
+    from ._shim_graphs import _pool_ids
+
+    _memory.install(_target_session, _open_session, _ordinal, _pool_ids)
     _install_thread_mode()
     _installed = True

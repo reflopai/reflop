@@ -77,6 +77,15 @@ message Error {
   bool has_node = 4;
   uint32 node_index = 5;    // valid when has_node
   uint32 op_id = 6;         // valid when has_node
+  // ERROR_OUT_OF_MEMORY from the worker's CUDA allocator (ADR-169): what
+  // torch._C._cuda_attach_out_of_memory_observer's callbacks get.
+  OutOfMemory oom = 7;
+}
+
+message OutOfMemory {
+  uint64 size = 1;          // bytes the failed allocation asked for
+  uint64 device_total = 2;  // the GPU's memory, or the memory fraction's limit when one is set
+  uint64 device_free = 3;   // whole GPU; 0 unless the Owner allowed gpu-info
 }
 
 // ---------------------------------------------------------------- hello
@@ -188,6 +197,21 @@ message Execute {
   // device time of this graph alone (capability "timed_execute", ADR-072).
   // reflop.capture times a few replays to choose between two graphs.
   bool timed = 4;
+}
+
+// The sites and memory pools of the session's next Execute or upload, or
+// of the handles a free names (SessionRuntime OP_TAG_NEXT_EXECUTE,
+// OP_TAG_NEXT_UPLOAD, OP_FREE_TAGGED; ADR-169). They travel apart from
+// those requests so that one without them costs the worker nothing. A site
+// is a Guest-chosen number (0: none) the worker's allocator history
+// attaches to the allocations; a pool is the Guest memory pool they come
+// from, 0 for the default one. For an execute each list is empty or has one
+// entry per graph node; for an upload, at most one entry each; for a free,
+// sites has one entry per handle and pools is empty.
+message Tags {
+  repeated uint32 sites = 1;
+  repeated uint64 pools = 2;
+  bytes graph_hash = 3;    // OP_TAG_NEXT_EXECUTE: the graph of that Execute; another one runs untagged
 }
 
 message TensorData {
@@ -418,6 +442,15 @@ message SessionRuntime {
     OP_READ_TUNABLEOP_RESULTS = 18;         // tunableop_validators, tunableop_results, tunableop_macs,
                                             // tunableop_skip_unsigned; reply: tunableop_read, tunableop_refused
     OP_CLEAR_TUNABLEOP_RESULTS = 19;        // drop every TunableOp result the worker holds
+    // ADR-169. These need the "session_memory" capability.
+    OP_RECORD_MEMORY_HISTORY = 20;          // memory_history: what the worker allocator records
+    OP_MEMORY_SNAPSHOT = 21;                // snapshot_pool, snapshot_traces; reply: memory_snapshot
+    OP_CREATE_MEM_POOL = 22;                // mem_pool
+    OP_RELEASE_MEM_POOLS = 23;              // only released_pools
+    OP_ANNOTATE_MEMORY = 24;                // annotate_handle, annotate_site
+    OP_TAG_NEXT_EXECUTE = 25;               // tags, for the session's next Execute only
+    OP_TAG_NEXT_UPLOAD = 26;                // tags, for the session's next UploadTensor stream only
+    OP_FREE_TAGGED = 27;                    // free free_handles with tags.sites, as a Free would
   }
   Op op = 1;
   bytes rng_state = 2;
@@ -435,6 +468,103 @@ message SessionRuntime {
   repeated TunableOpResult tunableop_results = 11;
   repeated bytes tunableop_macs = 12;
   bool tunableop_skip_unsigned = 13;        // drop records without a mac instead of refusing the file
+  MemoryHistory memory_history = 14;
+  uint64 snapshot_pool = 15;                // a Guest pool's number; 0: every pool
+  bool snapshot_traces = 16;                // include the history (memory_snapshot's include_traces)
+  MemPoolSpec mem_pool = 17;
+  repeated uint64 released_pools = 18;      // pools the Guest dropped, released before op
+  bytes annotate_handle = 19;
+  uint32 annotate_site = 20;                // nonzero; the annotation is the Guest's, behind this number
+  Tags tags = 21;
+  repeated bytes free_handles = 22;
+}
+
+// What the worker's CUDA allocator records (torch.cuda.memory.
+// _record_memory_history, ADR-169). The worker never records stacks: the
+// Guest has its own, behind the sites of Tags.
+message MemoryHistory {
+  enum Record {
+    RECORD_OFF = 0;
+    RECORD_STATE = 1;   // the live allocations
+    RECORD_ALL = 2;     // and the history of allocator actions
+  }
+  Record record = 1;
+  uint64 max_entries = 2;                   // the worker keeps no more than its own limit
+  bool clear = 3;
+  repeated MemoryAction skip_actions = 4;
+}
+
+enum MemoryAction {
+  MEMORY_ACTION_INVALID = 0;
+  MEMORY_ALLOC = 1;
+  MEMORY_FREE_REQUESTED = 2;
+  MEMORY_FREE_COMPLETED = 3;
+  MEMORY_SEGMENT_ALLOC = 4;
+  MEMORY_SEGMENT_FREE = 5;
+  MEMORY_SEGMENT_MAP = 6;
+  MEMORY_SEGMENT_UNMAP = 7;
+  MEMORY_SNAPSHOT = 8;
+  MEMORY_OOM = 9;
+  MEMORY_ANNOTATE = 10;
+}
+
+// A Guest memory pool (torch.cuda.MemPool with the default allocator).
+// The Guest numbers its pools; id is the n of the pool id (0, n).
+message MemPoolSpec {
+  uint64 id = 1;
+  bool use_on_oom = 2;
+  bool no_split = 3;
+}
+
+// The worker allocator's state, as torch.cuda.memory._snapshot() reports
+// it, without what belongs to the Owner's machine (ADR-169): addresses are
+// shifted by a per-session offset, streams are numbered, worker-internal
+// pools read as the default one, and there are no stacks. site is the
+// Guest's number (Tags.sites) of the call behind an entry, or 0.
+message MemorySnapshot {
+  repeated MemorySegment segments = 1;
+  repeated MemoryTrace traces = 2;          // the history, oldest first
+  string allocator_settings = 3;            // a JSON object, as the snapshot's allocator_settings
+}
+
+message MemorySegment {
+  uint64 address = 1;
+  uint64 total_size = 2;
+  uint64 allocated_size = 3;
+  uint64 active_size = 4;
+  uint64 requested_size = 5;
+  uint64 stream = 6;
+  bool large = 7;
+  uint64 pool = 8;                          // the Guest pool's number, 0 for the default
+  bool expandable = 9;
+  uint32 site = 10;
+  repeated MemoryBlock blocks = 11;
+}
+
+message MemoryBlock {
+  enum State {
+    STATE_INVALID = 0;
+    STATE_ACTIVE_ALLOCATED = 1;
+    STATE_ACTIVE_PENDING_FREE = 2;
+    STATE_INACTIVE = 3;
+  }
+  uint64 address = 1;
+  uint64 size = 2;
+  uint64 requested_size = 3;
+  State state = 4;
+  uint32 site = 5;
+}
+
+message MemoryTrace {
+  MemoryAction action = 1;
+  optional uint64 addr = 2;                 // absent for MEMORY_OOM
+  uint64 size = 3;
+  uint64 stream = 4;
+  int64 time_us = 5;
+  uint64 pool = 6;
+  uint32 site = 7;
+  optional uint64 device_free = 8;          // MEMORY_OOM: 0 unless the Owner allowed gpu-info
+  string internal_metadata = 9;
 }
 
 // The worker's tuning settings (ADR-168): TunableOp's, the cuBLAS and
@@ -489,6 +619,7 @@ message SessionRuntimeReply {
   bool tunableop_read = 10;                               // OP_READ_TUNABLEOP_RESULTS: what read_file returns
   uint32 tunableop_refused = 11;                          // records dropped for want of a mac
   repeated uint32 tunableop_refused_records = 12;         // their indices in tunableop_results
+  MemorySnapshot memory_snapshot = 13;                    // OP_MEMORY_SNAPSHOT
 }
 
 // Guarded capture (reflop.gcapture, ADR-124). When a reflop.guard fails, the
