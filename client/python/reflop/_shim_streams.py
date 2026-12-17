@@ -46,6 +46,7 @@ _RAW = "Native CUDA stream and event handles exist only in a local CUDA process.
 # Stream ids from here on are green contexts' streams (_shim_green, ADR-170).
 GREEN = 1 << 40
 on_green = None  # _shim_green.switched, called when a thread's stream changes to or from one
+green_owner = None  # _shim_green.owner: the context of a green stream id
 
 _local = threading.local()
 _pool_lock = threading.Lock()
@@ -116,7 +117,12 @@ def install(ordinal, target_session, open_session, synchronize, in_bad_fork, for
                     raise TypeError(f"unexpected keyword arguments {sorted(kwargs)}")
                 ordinal(device, negative_noop=True)
                 sid = _pool_id(priority)
-            return super().__new__(cls, stream_id=sid, device_index=0, device_type=CUDA)
+            self = super().__new__(cls, stream_id=sid, device_index=0, device_type=CUDA)
+            if sid >= GREEN and green_owner is not None:
+                # A green context's stream, also rebuilt from its id
+                # (current_stream()): the wrapper keeps the context alive.
+                self._green_context = green_owner(sid)
+            return self
 
         @staticmethod
         def priority_range():

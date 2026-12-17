@@ -251,7 +251,7 @@ def _send(sess, what: str, **fields) -> None:
     sess._track(sess.conn.request(cpb.Envelope(session_runtime=S(**fields))), what)
 
 
-def update_hooks(sess) -> None:
+def _update_hooks(sess) -> None:
     """Install the hooks on sess that this module needs now, and remove the
     others, so none costs anything while unused: the recording hooks while
     history is on, a thread is inside use_mem_pool or on a green context's
@@ -337,6 +337,17 @@ def update_hooks(sess) -> None:
                 return _send_frees(sess, cls, keep)
 
             sess._send_frees = send_frees
+
+
+_hooks_lock = threading.RLock()
+
+
+def update_hooks(sess) -> None:
+    """_update_hooks under one lock: threads that switch streams or open and
+    close pool blocks at once each decide from the counts as they are when
+    the decision is made, so the last one leaves the hooks the counts want."""
+    with _hooks_lock:
+        _update_hooks(sess)
 
 
 def record_wanted(sess) -> bool:

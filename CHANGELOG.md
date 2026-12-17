@@ -59,7 +59,9 @@
   and `split()`, `is_localization_supported()` and
   `get_num_locality_domains()`. They are real green contexts of your
   session's worker: ops on a context's stream run on its SMs only, still in
-  the order your program submits them. No allowance is needed. The Owner's
+  the order your program submits them (replays of `torch.cuda.graph()`,
+  `reflop.capture` and `reflop.gcapture` run on all SMs). No allowance is
+  needed. The Owner's
   CUDA driver decides what is available, with PyTorch's own errors. Since
   the driver keeps a context's memory until the worker exits, a session
   makes contexts with at most 64 different settings.

@@ -44,6 +44,8 @@ def _green_worker(sess):
         pytest.skip("needs CUDA")
     if G._info(sess).version < 13010:
         pytest.skip("the CUDA driver or cuda.bindings is older than 13.1")
+    if G._info(sess).device.sm_count < 24:
+        pytest.skip("these cases split 24 SMs")
 
 
 def _info(version, sms=48, domains=1):
@@ -230,8 +232,7 @@ def test_set_context_makes_its_stream_current(monkeypatch):
     with pytest.raises(RuntimeError, match="expected popped context to be the current ctx"):
         ctx.pop_context()
     other.pop_context()
-    ctx._parent_stream = "default"
-    ctx.pop_context()
+    ctx.pop_context()  # still set: the refused pop kept its saved stream
     assert current[0] == "default"
     with pytest.raises(RuntimeError, match="pop_context called without matching set_context"):
         ctx.pop_context()
@@ -239,6 +240,48 @@ def test_set_context_makes_its_stream_current(monkeypatch):
         warnings.simplefilter("always")
         G._deprecated(lambda self: None)(ctx)
     assert w and issubclass(w[0].category, FutureWarning)
+
+
+def test_a_context_stays_alive_while_its_stream_is_current(sess):
+    _green_worker(sess)
+    import weakref
+
+    ctx = G.GreenContext(num_sms=8)
+    n, ref = ctx._id, weakref.ref(ctx)
+    streams._set_current(G.GREEN + n * G.SLOTS + 1)
+    del ctx
+    gc.collect()
+    assert ref() is not None and G.current(sess)[0] == n  # the thread keeps it
+    streams._set_current(0)
+    gc.collect()
+    assert ref() is None and n in sess.green.dropped
+
+
+def test_a_rebuilt_stream_keeps_its_context(tmp_path):
+    """Under reflop run, current_stream() rebuilds a stream from its id: the
+    wrapper names its green context and so keeps it alive."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    (tmp_path / "probe.py").write_text(
+        "import torch\n"
+        "from reflop import _shim_streams as st\n"
+        "st.green_owner = lambda sid: ('owner', sid)\n"
+        "sid = st.GREEN + 65\n"
+        "s = torch.cuda.Stream(stream_id=sid, device_index=0, device_type=1)\n"
+        "assert s._green_context == ('owner', sid)\n"
+        "torch.cuda.set_stream(s)\n"
+        "assert torch.cuda.current_stream()._green_context == ('owner', sid)\n"
+        "assert not hasattr(torch.cuda.Stream(), '_green_context')\n"
+        "print('ok')\n")
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(root / "client/python"), str(root / "server/worker")]),
+               REFLOP_NO_KEYCHAIN="1", REFLOP_LOCAL="cpu", CUDA_VISIBLE_DEVICES="")
+    p = subprocess.run([sys.executable, "-m", "reflop", "run", sys.executable, str(tmp_path / "probe.py")], env=env,
+                       capture_output=True, text=True, timeout=120, cwd=tmp_path)
+    assert p.returncode == 0 and "ok" in p.stdout, p.stdout + p.stderr
 
 
 def test_streams_cycle_through_the_pool(monkeypatch):

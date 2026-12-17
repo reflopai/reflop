@@ -324,13 +324,14 @@ def reapply(sess) -> None:
 
     _shim_tuning.reapply(sess)
     _shim_memory.reapply(sess)
+    if ALLOCATOR in sess.caps.capabilities and sess.gdevice.kind == gpb.DEVICE_CUDA:
+        if sess.memory_fraction != 1.0:
+            _request(sess, S.OP_SET_MEMORY_FRACTION, memory_fraction=sess.memory_fraction, flush=False, wait=False)
+        if not sess.caching_enabled:
+            _request(sess, S.OP_SET_CACHING_ALLOCATOR, caching_enabled=False, flush=False, wait=False)
+    # Last: it waits for each green context, and a lost session or an
+    # interrupt there leaves every setting above applied.
     _shim_green.reapply(sess)
-    if ALLOCATOR not in sess.caps.capabilities or sess.gdevice.kind != gpb.DEVICE_CUDA:
-        return
-    if sess.memory_fraction != 1.0:
-        _request(sess, S.OP_SET_MEMORY_FRACTION, memory_fraction=sess.memory_fraction, flush=False, wait=False)
-    if not sess.caching_enabled:
-        _request(sess, S.OP_SET_CACHING_ALLOCATOR, caching_enabled=False, flush=False, wait=False)
 
 
 def sleep(sess, api: str, cycles: int) -> None:

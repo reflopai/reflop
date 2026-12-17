@@ -199,9 +199,12 @@ class GreenContexts:
                                       g.backfill, g.locality_domain_id if g.HasField("locality_domain_id") else -1)
                                      for g in st.groups), st.take))
             elif st.kind == _STEP.KIND_CONTEXT:
+                # The context's resource replaces everything before it, and
+                # so does its canonical form: a context made from another's
+                # resource shares that one's native context.
                 nat = self.context(st.context)
                 res = nat.sm
-                key.append((3, nat.sm_key))
+                key = list(nat.sm_key)
             else:
                 raise ReflopError(cpb.ERROR_BINDING, f"unknown SM resource step {st.kind}")
         return res, tuple(key)

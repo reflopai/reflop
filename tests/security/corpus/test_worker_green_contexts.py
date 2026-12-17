@@ -67,9 +67,11 @@ def _version(sess):
     return _ok(sess, op=S.OP_GREEN_CONTEXT_INFO).green_info.version
 
 
-def _need_green(sess, version=12080):
+def _need_green(sess, version=12080, sms=24):
     if _version(sess) < version:
         pytest.skip(f"the CUDA driver or cuda.bindings is older than {version}")
+    if torch.cuda.get_device_properties(0).multi_processor_count < sms:
+        pytest.skip(f"these cases split {sms} SMs")
 
 
 def test_a_cpu_worker_has_no_green_contexts():
@@ -271,3 +273,55 @@ def test_a_context_destroyed_after_a_failure_still_counts(monkeypatch):
     fail[0] = False
     _refused(sess, cpb.ERROR_RESOURCE_LIMIT, op=S.OP_CREATE_GREEN_CONTEXT,
              green_context=G(id=3, has_sm=True, sm=[_count(24)]))
+
+
+@cuda
+def test_a_context_from_another_shares_its_native_context():
+    """A context made from another's resource (ctx.sm_partition) has that
+    one's settings, so a chain of them never uses up the session's limit."""
+    sess = make_session("cuda")
+    _need_green(sess)
+    _create(sess, 1, has_sm=True, sm=[_count(8)])
+    for n in range(2, 6):
+        _create(sess, n, has_sm=True, sm=[STEP(kind=STEP.KIND_CONTEXT, context=n - 1)])
+    assert len(sess.green.natives) == 1 and sess.green.made == 1
+
+
+@cuda
+def test_releases_come_before_any_op():
+    """released_green_contexts is applied whatever the request's op is,
+    also one the worker answers early (RNG state, events)."""
+    sess = make_session("cuda")
+    _need_green(sess)
+    _create(sess, 1, has_sm=True, sm=[_count(8)])
+    _ok(sess, op=S.OP_GET_RNG_STATE, released_green_contexts=[1])
+    assert 1 not in sess.green.guest
+    _create(sess, 1, has_sm=True, sm=[_count(8)])  # the number is free again
+    _ok(sess, op=S.OP_FREE_EVENTS, free_events=[5], released_green_contexts=[1])
+    assert 1 not in sess.green.guest
+
+
+@cuda
+def test_an_execute_whose_tags_were_dropped_is_refused(monkeypatch):
+    """More tags waiting than reflopd can hold requests drops the oldest;
+    if that execute arrives anyway it is refused, not run outside its
+    green context."""
+    from reflop_worker import core
+
+    sess = make_session("cuda")
+    _need_green(sess)
+    _create(sess, 1, has_sm=True, sm=[_count(8)])
+    h = _graph(sess)
+    monkeypatch.setattr(core, "TAGS_PENDING", 1)
+    for nonce in (11, 12):
+        _ok(sess, op=S.OP_TAG_NEXT_EXECUTE, tags=cpb.Tags(contexts=[0, 1], nonce=nonce))
+    ex = cpb.Execute(graph_hash=h, tag_nonce=11)
+    ex.bindings.append(tensor_binding(torch.ones(64, 64)))
+    ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_STORE, handle=b"\x21" * 16))
+    r = call(sess, cpb.Envelope(request_id=3, execute=ex))[0]
+    assert r.WhichOneof("body") == "error" and r.error.code == cpb.ERROR_RESOURCE_LIMIT
+    assert b"\x21" * 16 not in sess.handles.t
+    ex.tag_nonce = 12
+    ex.outputs[0].handle = b"\x22" * 16
+    assert call(sess, cpb.Envelope(request_id=4, execute=ex))[0].WhichOneof("body") == "execute_result"
+    assert "execute" not in vars(sess)  # nothing waits: the plain path again

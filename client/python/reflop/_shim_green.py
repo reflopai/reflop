@@ -199,6 +199,7 @@ def reapply(sess) -> None:
     g.contexts.clear()
     g.dropped.clear()
     g.releasing.clear()
+    refusals = []
     for n in sorted(_live.keys()):
         ctx = _live.get(n)
         if ctx is None or ctx._sess() is not sess:
@@ -213,8 +214,13 @@ def reapply(sess) -> None:
             refused = str(e)  # the worker refused the spec
         if refused:
             g.contexts.discard(n)
-            warnings.warn(f"reFLOP: the new worker could not make green context {n} again ({refused}); the ops "
-                          "on its streams run on every SM", RuntimeWarning, stacklevel=2)
+            refusals.append((n, refused))
+        elif r.sm_partitions:
+            ctx._sm = r.sm_partitions[0]  # the new GPU's count
+    # After every context: warnings as errors must not leave the rest unmade.
+    for n, refused in refusals:
+        warnings.warn(f"reFLOP: the new worker could not make green context {n} again ({refused}); the ops "
+                      "on its streams run on every SM", RuntimeWarning, stacklevel=2)
 
 
 # ---------------------------------------------------------------- tags
@@ -233,10 +239,18 @@ def current(sess) -> tuple:
     return ctx._id, ctx
 
 
+def owner(sid: int):
+    """The live context whose stream has id sid, or None
+    (_shim_streams.green_owner: a stream rebuilt from its id keeps it)."""
+    return _live.get((sid - GREEN) // SLOTS) if sid >= GREEN else None
+
+
 def switched(old: int, new: int) -> None:
     """A thread's current stream changed, to or from a green context's
-    (_shim_streams.on_green)."""
+    (_shim_streams.on_green). The thread keeps that context alive while its
+    stream is current, as a native thread keeps using the stream."""
     global _active
+    _tls.current = owner(new)
     d = (new >= GREEN) - (old >= GREEN)
     if d:
         with _active_lock:
@@ -513,16 +527,16 @@ class GreenContext:
     def pop_context(self) -> None:
         r"""Assuming the green context is the current context, pop it from the
         context stack and restore the previous context."""
-        try:
-            if self._parent_stream is None:
-                raise RuntimeError("pop_context called without matching set_context")
-            stack = _context_stack()
-            if not stack or stack[-1] is not self:
-                raise RuntimeError("expected popped context to be the current ctx")
-            stack.pop()
-            torch.cuda.set_stream(self._parent_stream)
-        finally:
-            self._parent_stream = None
+        if self._parent_stream is None:
+            raise RuntimeError("pop_context called without matching set_context")
+        stack = _context_stack()
+        if not stack or stack[-1] is not self:
+            # Another context is on top: this one stays set, so it can be
+            # popped once that one is.
+            raise RuntimeError("expected popped context to be the current ctx")
+        stack.pop()
+        parent, self._parent_stream = self._parent_stream, None
+        torch.cuda.set_stream(parent)
 
     def Stream(self):
         r"""Return a CUDA stream of this green context. Its work runs on the
@@ -531,7 +545,7 @@ class GreenContext:
             self._curr_stream_idx += 1
             slot = self._curr_stream_idx % POOL + 1
         s = _stream(self._id, slot)
-        s._green_context = self  # the context outlives the streams the program keeps
+        s._green_context = self  # the context outlives the streams the program keeps (also via _stream's owner)
         return s
 
     def __repr__(self) -> str:
@@ -636,6 +650,7 @@ def install(target_session, open_session, ordinal) -> None:
     if "SUPPORTED" in mod.__dict__:
         mod.SUPPORTED = True  # PyTorch 2.10–2.13: the logical device has green contexts
     streams.on_green = switched
+    streams.green_owner = owner
 
 
 def _deprecated(fn):

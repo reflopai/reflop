@@ -298,6 +298,7 @@ class Session:
         # Tags of executes and uploads that have not arrived yet, and the
         # tagged upload streams in progress (ADR-169).
         self._exec_tags: dict = {}
+        self._evicted_tags: dict = {}  # nonces whose tags were dropped (an ordered set)
         self._tag_entries = 0  # sites, pools and green contexts in _exec_tags
         self._upload_tags: dict = {}
         self._tagged_streams: dict = {}
@@ -470,7 +471,9 @@ class Session:
         request, so it can arrive before an execute it held; the tags wait,
         keyed by nonce, at most TAGS_PENDING of them. While any wait, an
         instance attribute stands in for execute; an execute without such
-        tags runs untagged, so one without them runs exactly as before."""
+        tags runs untagged, so one without them runs exactly as before. An
+        execute whose tags were dropped (more waited than that) is refused:
+        it would run outside its pools and green contexts."""
         if not tags.nonce:
             raise ReflopError(cpb.ERROR_BINDING, "execute tags need a nonce")
         for p in set(tags.pools):
@@ -486,8 +489,14 @@ class Session:
         pending[tags.nonce] = cpb.Tags(sites=tags.sites, pools=tags.pools, contexts=tags.contexts, nonce=tags.nonce)
         self._tag_entries += _entries(tags)
         while len(pending) > TAGS_PENDING or self._tag_entries > TAG_ENTRIES_PENDING:
-            gone = pending.pop(next(iter(pending)))  # the oldest: its execute was refused
-            self._tag_entries -= _entries(gone)
+            n = next(iter(pending))  # the oldest: its execute was most likely refused
+            self._tag_entries -= _entries(pending.pop(n))
+            # If its execute does come, it is refused rather than run
+            # untagged (outside its pools and green contexts).
+            evicted = self._evicted_tags
+            evicted[n] = None
+            while len(evicted) > TAGS_PENDING:
+                del evicted[next(iter(evicted))]
         self.execute = self._execute_pending
 
     def _execute_pending(self, ex: cpb.Execute, rid: int = 0, send=None) -> cpb.ExecuteResult:
@@ -495,8 +504,15 @@ class Session:
         tags = pending.pop(ex.tag_nonce, None) if ex.tag_nonce else None
         if tags is not None:
             self._tag_entries -= _entries(tags)
-        if not pending:
+        evicted = self._evicted_tags
+        dropped = tags is None and ex.tag_nonce in evicted
+        if dropped:
+            del evicted[ex.tag_nonce]
+        if not pending and not evicted:
             del self.execute  # Session.execute again
+        if dropped:
+            raise ReflopError(cpb.ERROR_RESOURCE_LIMIT, f"this execute's tags were dropped: more than "
+                              f"{TAGS_PENDING} tagged requests waited for theirs", cpb.STAGE_E1_BINDINGS)
         if tags is None:
             return Session.execute(self, ex, rid, send)
         return self._execute_tagged(ex, rid, send, tags)
@@ -845,6 +861,16 @@ class Session:
         S = cpb.SessionRuntime
         r = cpb.SessionRuntimeReply()
         op = m.op
+        # Releases come before op, whatever op is (ADR-169, ADR-170).
+        if m.released_pools or m.released_green_contexts:
+            if self.device.type != "cuda":
+                if m.released_green_contexts:
+                    raise ReflopError(cpb.ERROR_BINDING, "the session's device has no green contexts")
+            else:
+                if m.released_pools:
+                    self.memory.release_pools(m.released_pools)
+                if m.released_green_contexts:
+                    self.green.release(m.released_green_contexts)
         if m.free_events or op in (S.OP_RECORD_EVENT, S.OP_EVENT_ELAPSED, S.OP_FREE_EVENTS):
             self._events(m, r)
             return r
@@ -870,8 +896,6 @@ class Session:
         if self.device.type != "cuda":
             if op in TUNING_OPS:
                 raise ReflopError(cpb.ERROR_BINDING, "the session's device has no CUDA tuning settings")
-            if m.released_green_contexts:
-                raise ReflopError(cpb.ERROR_BINDING, "the session's device has no green contexts")
             if op == S.OP_GREEN_CONTEXT_INFO:
                 return r  # version 0: no green contexts
             if op == S.OP_RELEASE_MEM_POOLS:
@@ -885,10 +909,6 @@ class Session:
                 return r  # sites mean nothing without an allocator
             raise ReflopError(cpb.ERROR_BINDING, "the session's device has no CUDA allocator")
         dev = self.device
-        if m.released_pools:
-            self.memory.release_pools(m.released_pools)  # before op, whatever op is (ADR-169)
-        if m.released_green_contexts:
-            self.green.release(m.released_green_contexts)  # the same (ADR-170)
         if op in GREEN_OPS:
             self._green(m, r)
             return r

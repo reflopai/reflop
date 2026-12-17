@@ -8802,7 +8802,17 @@ the next frees, after the work that used it (a trace keeps it), and reflopd
 holds a request that releases contexts while paused. Recover and resume
 make the live contexts again, oldest first, waiting for each; one the new
 worker refuses is left out with a `RuntimeWarning`, and the ops on its
-streams run on all SMs. On older PyTorch the shim
+streams run on all SMs. Recover records the checkpoint's new owner and
+rewinds the Guest's objects even when making contexts again fails, and
+applies the allocator settings before it makes them. A thread whose
+current stream is a context's keeps that context alive, and so does a
+stream wrapper rebuilt from its id (`current_stream()`). A context made
+from another's resource (`ctx.sm_partition`) has that one's settings, so a
+chain of them shares one native context. Releases of pools and contexts
+apply before any op, also one the worker answers early. An execute whose
+tags the worker dropped (more waited than reflopd can hold requests) is
+refused instead of running untagged, outside its pools and contexts; this
+changes ADR-169 for sites and pools too. On older PyTorch the shim
 keeps that version's API: `create`'s signature, only the attributes the
 installed class has, `set_context`'s deprecation warning only where
 PyTorch has it.

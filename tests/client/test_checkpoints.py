@@ -731,3 +731,33 @@ def test_copies_follow_the_checkpoints_they_belong_to():
     for g in (1, 2, 3):
         old._keep(g, C.Cut(), time.monotonic())
     assert sorted(old.cuts) == [2, 3]
+
+
+def test_a_failed_reapply_still_records_the_recovered_owner(owner_interval, monkeypatch):
+    """The server moves the checkpoint to the new session before reapply
+    runs. If reapply fails (a lost session while green contexts are made
+    again, ADR-170), the resume store must still name the new session and
+    the Guest's objects must still be rewound, and the error is raised."""
+    from reflop import _session_state
+
+    owner_interval(1)
+    dev = reflop.device(local="cpu", checkpoint=True)
+    sess = S.current()
+    m, step, x, y = model_on(dev)
+    step(x, y)
+    take_checkpoint(sess)
+    store = Mock()
+    sess.checkpoints.store = store
+    rewound = []
+    monkeypatch.setattr(sess.checkpoints, "rewind", lambda gen: rewound.append(gen))
+
+    def fail(s):
+        raise RuntimeError("reapply failed")
+
+    monkeypatch.setattr(_session_state, "reapply", fail)
+    sess.conn.kill_worker()
+    with pytest.raises(RuntimeError, match="reapply failed"):
+        reflop.recover()
+    store.set_session.assert_called_once_with(sess.conn.session_id)
+    assert len(rewound) == 1
+    sess.checkpoints.store = None
