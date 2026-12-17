@@ -197,7 +197,10 @@ def _turn_on(sess, api: str, t: cpb.TuningSettings, wait: bool = False) -> None:
         # and a grant made since then works.
         _send(sess, t, wait=wait or not listed)
     except ReflopError as e:
-        raise state._refusal(sess, api, ALLOWANCE, _WHAT, e) from None
+        refusal = state._refusal(sess, api, ALLOWANCE, _WHAT, e)
+        if refusal is not e:  # the Owner has not allowed tuning
+            refusal.tuning_refused = True
+        raise refusal from None
     _P.used = True
     _first_use(sess)
 
@@ -235,16 +238,19 @@ def ready(sess, again: bool = False) -> None:
                 # allowances are those of the first connection).
                 _turn_on(sess, api, cpb.TuningSettings(tunableop_enabled=True), wait=again)
             except ReflopError as e:
-                if not again:
+                if not again or not getattr(e, "tuning_refused", False):
                     raise
                 # The Owner took tuning away since: the program goes on
-                # without TunableOp, as the old worker already did, and
-                # is_enabled() says so.
-                with _P.lock:
-                    if not pinned_on:
+                # without TunableOp, as the old worker already did.
+                if pinned_on:
+                    warnings.warn("reFLOP: TunableOp is off in the new worker although PYTORCH_TUNABLEOP_ENABLED=1 "
+                                  "keeps is_enabled() True; it is on again after the next reflop.recover() or "
+                                  f"reflop.resume() once the Owner allows tuning again: {e}", stacklevel=2)
+                else:
+                    with _P.lock:  # is_enabled() says what the worker does
                         _P.values["tunableop_enabled"] = False
-                warnings.warn(f"reFLOP: TunableOp is off in the new worker; call torch.cuda.tunable.enable(True) "
-                              f"once the Owner allows tuning again: {e}", stacklevel=2)
+                    warnings.warn("reFLOP: TunableOp is off in the new worker; call torch.cuda.tunable.enable(True) "
+                                  f"once the Owner allows tuning again: {e}", stacklevel=2)
     except BaseException:
         sess.tuning_ready = False  # the next use asks again
         raise

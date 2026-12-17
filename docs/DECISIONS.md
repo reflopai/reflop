@@ -8523,7 +8523,10 @@ Guest numerics switch (`allowedNumerics`).
    message. A worker that replaces the session's after the Owner took
    `tuning` away gets the other settings; turning TunableOp on there is
    refused with a warning, and the Guest process then records TunableOp
-   as off until `enable(True)` is called again.
+   as off until `enable(True)` is called again (pinned on by
+   `PYTORCH_TUNABLEOP_ENABLED=1`, it stays recorded on and is tried again
+   at the next recover or resume). Only the missing allowance is handled
+   so; any other error is raised.
 3. The workspace sizes need no allowance: V5 charges each cuBLAS call the
    larger of the two sizes the session uses. While TunableOp tunes, it also
    charges each GEMM what tuning it allocates (`cost.tuning_bytes`): with a
@@ -8534,7 +8537,11 @@ Guest numerics switch (`allowedNumerics`).
    the operands are its inputs plus its own temporaries and the result its
    outputs plus its temporaries, since an inner GEMM may read a temporary
    (affine_grid's base grid) or write an output (cdist, an RNN backward's
-   weight gradients). A program registered before a change is
+   weight gradients). This over-bounds on purpose: the temporaries include
+   cuBLAS and cuSOLVER workspaces, which no GEMM reads or writes, and with
+   the numerical check they are charged nine times (about 340 MiB too
+   much for a 4096 x 4096 cdist). It costs only quota headroom, and only
+   while TunableOp tunes. A program registered before a change is
    analyzed again, and checked against the device and the quota, before
    its next execute or registration; a program that fails that check is
    checked again every time.

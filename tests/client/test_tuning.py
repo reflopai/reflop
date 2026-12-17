@@ -515,3 +515,39 @@ def test_an_owner_without_tuning_settings_says_so(devname, plain_dev):
     finally:
         del sess.caps.capabilities[:]
         sess.caps.capabilities.extend(caps)
+
+
+def test_a_new_worker_under_the_environment_pin_and_other_errors(devname, tuning_dev, monkeypatch):
+    """Pinned on by PYTORCH_TUNABLEOP_ENABLED=1, a refused turn-on keeps
+    is_enabled() True and says so; an error other than the Owner's refusal
+    is raised and changes no setting."""
+    _cuda(devname)
+    sess = session.of_device(tuning_dev)
+    B = _bind(sess)
+    B["_cuda_tunableop_enable"](True)
+    reflop.synchronize()
+    worker = sess.conn.worker
+    allowed = worker.owner_allowed
+    try:
+        worker.set_owner_allowed([])
+        monkeypatch.setenv("PYTORCH_TUNABLEOP_ENABLED", "1")
+        T._P.pins = None
+        with pytest.warns(UserWarning, match="PYTORCH_TUNABLEOP_ENABLED=1 keeps is_enabled"):
+            state.reapply(sess)
+        assert B["_cuda_tunableop_is_enabled"]()
+    finally:
+        worker.set_owner_allowed(allowed)
+    monkeypatch.delenv("PYTORCH_TUNABLEOP_ENABLED")
+    T._P.pins = None
+
+    real = T._send
+
+    def lost(s, t, wait=False):
+        if t.tunableop_enabled:
+            raise ReflopError("the worker is gone")
+        return real(s, t, wait=wait)
+
+    monkeypatch.setattr(T, "_send", lost)
+    with pytest.raises(ReflopError, match="the worker is gone"):
+        state.reapply(sess)
+    assert B["_cuda_tunableop_is_enabled"]()
