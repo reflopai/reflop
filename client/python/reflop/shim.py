@@ -535,5 +535,8 @@ def install() -> None:
 
     _memory.install(_target_session, _open_session, _ordinal, _pool_ids)
     _green.install(_target_session, _open_session, _ordinal)
+    from ._shim_profiler import install as install_profiler
+
+    install_profiler(_target_session, _open_session)
     _install_thread_mode()
     _installed = True

@@ -15,7 +15,8 @@ from .errors import ReflopError
 
 _STREAM = "Use torch.cuda.Stream() for a stream of the reFLOP device."
 _MEMORY = "Use reflop.usage() for the server's recorded peak memory for your identity."
-_PROFILE = "Use CPU profiler activities on the Guest."
+_PROFILE = ("Use torch.profiler.profile(activities=[..., ProfilerActivity.CUDA]): it records the Owner worker's "
+            "kernels.")
 
 
 def _unavailable(api, feature, hint=""):
@@ -157,8 +158,9 @@ def _install_cuda_runtime_calls(cuda, accelerator):
         "ipc_collect current_blas_handle current_solver_handle cudart",
         "This operation requires a process-local CUDA runtime.",
     )
+    # torch.cuda.profiler.start/stop/profile do nothing (_shim_profiler, ADR-173).
     _reject_calls(
-        (cuda.profiler,), "profile start stop cudart",
+        (cuda.profiler,), "cudart",
         "Native CUDA profiling requires a local CUDA context.", _PROFILE,
     )
     _reject_calls(
@@ -275,33 +277,7 @@ def _install_mixed_calls():
 
     torch.Tensor.pin_memory = pin_memory
 
-    profiler = torch.profiler.profile
-    profiler_init = profiler.__init__
-    reject_profiler = _unavailable(
-        "torch.profiler.profile", "CUDA profiling cannot observe the Owner's GPU.", _PROFILE,
-    )
-
-    @wraps(profiler_init)
-    def profile(self, *, activities=None, **kwargs):
-        requested = torch.profiler.supported_activities() if activities is None else tuple(activities)
-        cuda_activity = torch.profiler.ProfilerActivity.CUDA
-        if any(cuda_activity in item if isinstance(item, dict) else item == cuda_activity for item in requested):
-            reject_profiler()
-        if activities is not None:
-            activities = requested
-        return profiler_init(self, activities=activities, **kwargs)
-
-    profiler.__init__ = profile
-    legacy = torch.autograd.profiler.profile
-    legacy_init = legacy.__init__
-
-    @wraps(legacy_init)
-    def autograd_profile(self, enabled=True, **kwargs):
-        if enabled and (kwargs.get("use_cuda") or kwargs.get("use_device") in ("cuda", BACKEND)):
-            raise ReflopError(f"torch.autograd.profiler.profile is unsupported for reFLOP CUDA activity. {_PROFILE}")
-        return legacy_init(self, enabled, **kwargs)
-
-    legacy.__init__ = autograd_profile
+    # torch.profiler with CUDA activity records the worker's kernels (_shim_profiler, ADR-173).
 
     distributed = torch.distributed
     if hasattr(distributed, "init_process_group"):

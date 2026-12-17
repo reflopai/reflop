@@ -956,6 +956,32 @@ names the reflop device (`torch.reflop.FloatTensor`), as `tensor.device`
 does. The legacy storage classes (`torch.cuda.FloatStorage`) raise
 `ReflopError`.
 
+`torch.profiler.profile` with CUDA activity (and
+`torch.autograd.profiler.profile(use_device="cuda")`) works: your machine
+records your CPU activity as usual, and the Owner's worker records its own
+kernels while the profile records, with PyTorch's profiler. When a cycle
+ends, their names, times and streams join the profile as CUDA events:
+`key_averages().table()` shows their CUDA time, and `export_chrome_trace()`
+writes them on a "reFLOP GPU 0" track. Each start and stop waits for the
+work you sent before it: a start takes two round trips, a stop one. The
+kernels' times are placed on your clock at the middle of the start
+request, so they are off by up to half a round trip; their durations are
+exact. A cycle returns at most 200,000 kernels and one message's worth (a
+warning says how many are missing). A profile with default activities
+records the Owner's kernels when the session is already open on an Owner
+that supports it (reFLOP 0.8.10 or newer). `toggle_collection_dynamic()`
+for CUDA activity raises `ReflopError`: the worker records each whole
+cycle (use a schedule instead). Only the
+session's own kernels are recorded, and nothing of the Owner's process but
+their names. In the dict form of an activity, `{ProfilerActivity.CUDA:
+[]}` (or an empty `ProfilerActivityConfig`) records no CUDA activity; on
+its own it still records your CPU, since PyTorch needs one activity. Any
+other type list records all of the worker's CUDA activity. `torch.cuda.profiler.start()`,
+`stop()` and `profile()` do nothing: they control an external profiler
+attached to the process, and none can attach to the Owner's GPU from your
+machine. Naming CUDA activity (or `use_device="cuda"`) needs an Owner
+running reFLOP 0.8.10 or newer.
+
 `torch.cuda.nvtx` markers return what NVTX returns with no profiler
 attached. A Guest cannot attach one to the Owner's GPU. The private
 bindings `torch._C._cuda_getDevice`, `_cuda_getDeviceCount`,
