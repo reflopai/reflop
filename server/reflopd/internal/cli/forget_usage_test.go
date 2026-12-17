@@ -95,7 +95,7 @@ func TestDeletedGuestLeavesUsageButNotTheAuditLog(t *testing.T) {
 	mustContain(t, run(ExitOK, "audit"), "alice@gpu0")
 
 	mustContain(t, run(ExitOK, "unpair", "alice@gpu0", "--yes"),
-		`deleted "alice@gpu0", its stored datasets and snapshots, its quotas and its usage`, `unpaired "alice@gpu0"`)
+		`deleted "alice@gpu0", its stored datasets and snapshots, its quotas, its allowances and its usage`, `unpaired "alice@gpu0"`)
 
 	var f struct {
 		Identities map[string]json.RawMessage `json:"identities"`

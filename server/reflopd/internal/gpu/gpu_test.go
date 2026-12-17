@@ -78,3 +78,24 @@ func TestMinorForBusComparesTheDomain(t *testing.T) {
 		}
 	}
 }
+
+func TestParseTelemetry(t *testing.T) {
+	s, ok := parseTelemetry("48, 2, 7, 30, 180, 1.77\n")
+	if !ok || *s.MemoryUsedBytes != 48<<20 || *s.MemoryUtilization != 2 || *s.Utilization != 7 ||
+		*s.TemperatureC != 30 || *s.SMClockMHz != 180 || *s.PowerMW != 1770 {
+		t.Fatalf("%+v %v", s, ok)
+	}
+	s, ok = parseTelemetry("48, [N/A], 7, [Not Supported], 180, [N/A]")
+	if !ok || s.MemoryUtilization != nil || s.TemperatureC != nil || s.PowerMW != nil || *s.Utilization != 7 {
+		t.Fatalf("N/A fields: %+v %v", s, ok)
+	}
+	for _, bad := range []string{"", "1, 2, 3", "1, 2, 3, 4, 5, 6, 7", "-1, -2, x, 4, 5, -3"} {
+		s, ok := parseTelemetry(bad)
+		if bad != "-1, -2, x, 4, 5, -3" && ok {
+			t.Fatalf("%q parsed", bad)
+		}
+		if ok && (s.MemoryUsedBytes != nil || s.MemoryUtilization != nil || s.PowerMW != nil) {
+			t.Fatalf("%q: negative values kept: %+v", bad, s)
+		}
+	}
+}

@@ -343,9 +343,10 @@ func usersDeleteCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "delete <name>",
 		Aliases: []string{"rm"},
-		Short:   "Delete a revoked identity, its stored datasets and snapshots, its quotas and its usage",
+		Short:   "Delete a revoked identity, its stored datasets and snapshots, its quotas, its allowances and its usage",
 		Long: `Delete a revoked identity from reflopd. This removes it from ` + "`reflopd users`" + `,
-deletes its datasets and snapshots on disk, clears its quotas, removes it
+deletes its datasets and snapshots on disk, clears its quotas and
+allowances, removes it
 from ` + "`reflopd usage`" + `, and frees the name for a new invite. The audit log
 keeps its history.
 
@@ -416,14 +417,19 @@ func deleteIdentity(out io.Writer, l paths.Layout, ids *auth.Store, id auth.Iden
 		}
 	}
 	err := config.UpdateSettings(settingsPath(l), func(s *config.Settings) error {
-		if _, had := s.Quotas[name]; !had {
+		// Allowances go too (ADR-167): a later Guest paired under the same
+		// name must not inherit them.
+		_, hadQuota := s.Quotas[name]
+		_, hadAllow := s.Allow[name]
+		if !hadQuota && !hadAllow {
 			return errNoChange
 		}
 		delete(s.Quotas, name)
+		delete(s.Allow, name)
 		return nil
 	})
 	if err != nil && !errors.Is(err, errNoChange) {
-		return fmt.Errorf("deleted %q and its data, but not its quotas: %w", shown(name), err)
+		return fmt.Errorf("deleted %q and its data, but not its quotas or allowances: %w", shown(name), err)
 	}
 	if ak, err := sshpipe.AuthorizedKeysPath(); err == nil {
 		if n, err := sshpipe.RemoveIdentity(ak, id.ID); err == nil && n > 0 {
@@ -433,10 +439,14 @@ func deleteIdentity(out io.Writer, l paths.Layout, ids *auth.Store, id auth.Iden
 	if err := forgetUsage(l, id.ID); err != nil {
 		return fmt.Errorf("deleted %q, but its usage is still in %s: %w", shown(name), usagePath(l), err)
 	}
-	fmt.Fprintf(out, "deleted %q, its stored datasets and snapshots, its quotas and its usage\n", shown(name))
+	fmt.Fprintf(out, "deleted %q, its stored datasets and snapshots, its quotas, its allowances and its usage\n", shown(name))
 	if cfg, err := config.Load(l.ConfigFile(), settingsPath(l)); err == nil {
 		if _, still := cfg.Quotas[name]; still {
 			fmt.Fprintf(out, "note: %s still sets quotas for %q; a new identity with that name would get them\n", l.ConfigFile(), name)
+		}
+		if len(cfg.Allow[name]) > 0 {
+			fmt.Fprintf(out, "note: %s still allows %s for %q; a new identity with that name would get them\n",
+				l.ConfigFile(), strings.Join(cfg.Allow[name], ", "), name)
 		}
 	}
 	return nil

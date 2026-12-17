@@ -188,6 +188,8 @@ reFLOP device and pinned DataLoaders work. CUDA build queries such as
 uses the session's generator on the Owner, and CUDA streams, timing events and CUDA graphs
 (`torch.cuda.graph`, `make_graphed_callables`) work. `torch.compile` works too, without
 a speedup: the compiled function runs on the Owner as the uncompiled code does. Use `reflop.capture` for repeated steps.
+Calls that show the whole GPU, such as `torch.cuda.mem_get_info()` and `torch.cuda.utilization()`,
+work when the Owner allows them for you (`reflopd allow`).
 See the [PyTorch compatibility limits](docs/TORCH_COMPATIBILITY.md) for
 device queries and other CUDA APIs.
 
@@ -394,7 +396,7 @@ searchable site, with the Python API, the operator set and the changelog.
 
 | Guide | Covers |
 |---|---|
-| [Owner guide](docs/OWNER_GUIDE.md) | setup, exposure, Level 1, SSH mode, rails, quotas, troubleshooting |
+| [Owner guide](docs/OWNER_GUIDE.md) | setup, exposure, Level 1, SSH mode, rails, quotas, allowances, troubleshooting |
 | [Guest guide](docs/GUEST_GUIDE.md) | API, capture, datasets, placement, what works and what doesn't |
 | [C and C++ API](clib/README.md) | `libreflop` for non-Python programs |
 

@@ -99,3 +99,97 @@ def install(ordinal, target_session, open_session, device_info, accelerator_sess
 
         accelerator_rng_state.__name__ = accelerator_rng_state.__qualname__ = "get_rng_state"
         rnd.get_rng_state = accelerator_rng_state
+    _install_owner_calls(ordinal, target_session, open_session, accelerator_session)
+
+
+# NVML's telemetry calls under reflop run and the GpuSample field each reads.
+_TELEMETRY = {
+    "device_memory_used": "memory_used_bytes",
+    "memory_usage": "memory_utilization",
+    "utilization": "utilization",
+    "temperature": "temperature_c",
+    "clock_rate": "sm_clock_mhz",
+    "power_draw": "power_mw",
+}
+
+
+def _install_owner_calls(ordinal, target_session, open_session, accelerator_session) -> None:
+    """The worker allocator's memory fraction and caching switch, whole-GPU
+    memory and telemetry, and torch.cuda._sleep (ADR-167). PyTorch's own
+    Python functions stay where they call a binding; mem_get_info and the
+    NVML calls are replaced, as they reach the local CUDA runtime or NVML."""
+    C, cuda = torch._C, torch.cuda
+
+    def set_fraction(fraction, device):
+        ordinal(device)
+        state.set_memory_fraction(target_session(), "torch.cuda.set_per_process_memory_fraction", fraction)
+
+    def get_fraction(device):
+        ordinal(device)
+        sess = open_session()
+        return 1.0 if sess is None else sess.memory_fraction
+
+    def caching_enable(value):
+        sess = open_session()  # PyTorch calls it only once CUDA is initialized
+        if sess is not None:
+            state.set_caching(sess, "torch.cuda.caching_allocator_enable", value)
+
+    def caching_is_enabled():
+        sess = open_session()
+        return True if sess is None else sess.caching_enabled
+
+    def sleep(cycles):
+        if not isinstance(cycles, int) or isinstance(cycles, bool):
+            raise RuntimeError("torch.cuda._sleep(): expected 'int'")
+        if not -(1 << 63) <= cycles < 1 << 63:
+            raise ValueError("Overflow when unpacking long long")
+        state.sleep(target_session(), "torch.cuda._sleep", cycles)
+
+    bindings = {
+        "_cuda_setMemoryFraction": set_fraction,
+        "_cuda_getMemoryFraction": get_fraction,
+        "_cuda_cudaCachingAllocator_enable": caching_enable,
+        "_cuda_cudaCachingAllocator_is_enabled": caching_is_enabled,
+        "_cuda_sleep": sleep,
+    }
+    for name, fn in bindings.items():
+        fn.__name__ = fn.__qualname__ = name
+        setattr(C, name, fn)
+
+    def mem_get_info(device=None):
+        if device is not None:
+            ordinal(device)
+        return state.mem_get_info(target_session(), "torch.cuda.mem_get_info")
+
+    for mod in (cuda, cuda.memory):
+        mod.mem_get_info = mem_get_info
+
+    for mod in (torch.accelerator, getattr(torch.accelerator, "memory", None)):
+        original = getattr(mod, "get_memory_info", None)
+        if original is None:
+            continue
+
+        def get_memory_info(device_index=None, /, _original=original):
+            sess = accelerator_session(device_index)
+            if sess is None:
+                return _original(device_index)
+            return state.mem_get_info(sess, "torch.accelerator.get_memory_info")
+
+        get_memory_info.__name__ = get_memory_info.__qualname__ = "get_memory_info"
+        mod.get_memory_info = get_memory_info
+
+    for name, field in _TELEMETRY.items():
+        if not hasattr(cuda, name):  # older PyTorch: not there natively either
+            continue
+        api = f"torch.cuda.{name}"
+
+        def read(device=None, *, _api=api, _field=field):
+            if device is not None:
+                ordinal(device)
+            sample = state.gpu_sample(target_session(), _api)
+            if not sample.HasField(_field):
+                raise RuntimeError(f"{_api}: the reFLOP Owner's GPU does not report this value")
+            return getattr(sample, _field)
+
+        read.__name__ = read.__qualname__ = name
+        setattr(cuda, name, read)

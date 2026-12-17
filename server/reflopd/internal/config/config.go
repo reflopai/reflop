@@ -174,6 +174,43 @@ type Config struct {
 	} `toml:"yield"`
 	Checkpoints Checkpoints      `toml:"checkpoints"`
 	Quotas      map[string]Quota `toml:"quotas"`
+	// Allow lists, per identity name, what the Owner lets that Guest use
+	// beyond the default (`reflopd allow`, ADR-167). Keys as in Quotas.
+	Allow map[string][]string `toml:"allow"`
+}
+
+// Allowance is a group of PyTorch calls under `reflop run` that a Guest may
+// use only when the Owner allows it (ADR-167): they show the whole GPU or
+// hold it beyond the Guest's own work. Off for every Guest by default.
+type Allowance struct {
+	Name    string
+	Summary string // one line for `reflopd allow`
+}
+
+// Allowances are the names `reflopd allow` accepts, in the order shown.
+var Allowances = []Allowance{
+	{"gpu-info", "whole-GPU free memory and NVML telemetry (utilization, temperature, power, clock): shows the Owner's and other Guests' use of the GPU"},
+	{"sleep", "torch.cuda._sleep: a kernel that keeps the GPU busy for as many cycles as the Guest asks"},
+}
+
+// KnownAllowance reports whether name is an allowance.
+func KnownAllowance(name string) bool {
+	for _, a := range Allowances {
+		if a.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// Allowed reports whether identity name may use allowance a.
+func (c Config) Allowed(name, a string) bool {
+	for _, x := range c.Allow[name] {
+		if x == a {
+			return true
+		}
+	}
+	return false
 }
 
 // Checkpoints is the Owner's switch for Guest checkpoints (ADR-029). They
@@ -296,11 +333,14 @@ func Defaults() Config {
 
 // Settings are values changed at runtime by Owner commands.
 type Settings struct {
-	Rails        *Rails           `json:"rails,omitempty"`
-	Quotas       map[string]Quota `json:"quotas,omitempty"`
-	Yield        *bool            `json:"yield_auto,omitempty"`
-	YieldSuspend *bool            `json:"yield_suspend,omitempty"`
-	Checkpoints  *Checkpoints     `json:"checkpoints,omitempty"`
+	Rails  *Rails           `json:"rails,omitempty"`
+	Quotas map[string]Quota `json:"quotas,omitempty"`
+	// Allow replaces reflopd.toml's whole [allow] entry for a name; an
+	// empty list takes everything away.
+	Allow        map[string][]string `json:"allow,omitempty"`
+	Yield        *bool               `json:"yield_auto,omitempty"`
+	YieldSuspend *bool               `json:"yield_suspend,omitempty"`
+	Checkpoints  *Checkpoints        `json:"checkpoints,omitempty"`
 }
 
 // LoadFile reads the optional config file over Defaults(), without
@@ -317,6 +357,10 @@ func LoadFile(configFile string) (Config, error) {
 			return c, fmt.Errorf("%s: unknown keys: %v", configFile, und)
 		}
 		if err := checkQuotaZeros(md, c.Quotas); err != nil {
+			return c, fmt.Errorf("%s: %w", configFile, err)
+		}
+		// Here too: settings.json may replace the entry, hiding a typo.
+		if err := checkAllow(c.Allow); err != nil {
 			return c, fmt.Errorf("%s: %w", configFile, err)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -343,6 +387,12 @@ func Load(configFile, settingsFile string) (Config, error) {
 			c.Quotas = map[string]Quota{}
 		}
 		c.Quotas[k] = v
+	}
+	for k, v := range s.Allow {
+		if c.Allow == nil {
+			c.Allow = map[string][]string{}
+		}
+		c.Allow[k] = v
 	}
 	if s.Yield != nil {
 		c.Yield.Auto = *s.Yield
@@ -387,7 +437,22 @@ func checkQuotaZeros(md toml.MetaData, qs map[string]Quota) error {
 // Validate rejects nonsensical values. Every rail and limit has a range,
 // and none can be 0, so no setting silently turns a protection off
 // (SEC_SWEEP L5).
+// checkAllow refuses an allowance reflopd does not know (fail closed).
+func checkAllow(allow map[string][]string) error {
+	for name, list := range allow {
+		for _, a := range list {
+			if !KnownAllowance(a) {
+				return fmt.Errorf("allow.%s: unknown allowance %q", name, a)
+			}
+		}
+	}
+	return nil
+}
+
 func (c Config) Validate() error {
+	if err := checkAllow(c.Allow); err != nil {
+		return err
+	}
 	r := c.Rails
 	if r.DiskFreeFloorPercent < MinDiskFreeFloorPercent || r.DiskFreeFloorPercent > 90 {
 		return fmt.Errorf("rails.disk_free_floor_percent must be %d..90", MinDiskFreeFloorPercent)

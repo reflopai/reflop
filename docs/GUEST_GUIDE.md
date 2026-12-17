@@ -994,6 +994,50 @@ peak memory recorded for your identity. On an Owner older than reFLOP
 0.8.6, the resets and `empty_cache()` do nothing and
 `get_allocator_backend()` raises `ReflopError`.
 
+`torch.cuda.set_per_process_memory_fraction()` and
+`get_per_process_memory_fraction()` limit and report your worker's
+allocator, and `torch.cuda.caching_allocator_enable()` and
+`caching_allocator_disabled()` turn its caching off and on, as in a CUDA
+process of your own. Both apply to the work sent after the call and do not
+wait for the Owner. The fraction only limits your own worker; the Owner's
+quotas still apply. A worker with caching off records no
+[CUDA graphs on the server](#cuda-graphs-on-the-server) meanwhile, and a
+`torch.cuda.graph()` capture there still works, where native CUDA fails.
+After `reflop.recover()` or `reflop.resume()`, the new worker gets the
+settings this process made again, without waiting; like the calls
+themselves, a refusal shows up at your next synchronizing call. A new
+process that resumes an earlier run starts from the defaults, so set them
+again, before or after `reflop.resume()`, as your program's setup code
+does anyway.
+A fraction outside [0, 1] raises `RuntimeError` at once, as natively. They
+need a CUDA device and an Owner running reFLOP 0.8.10
+or newer.
+
+Some calls show the whole GPU or keep it busy beyond your own work, so
+they work only when the Owner allows them for you with `reflopd allow`.
+Until then they raise `ReflopError` naming what to ask the Owner for, such
+as `reflopd allow alice gpu-info`:
+
+- `gpu-info`: `torch.cuda.mem_get_info()` and
+  `torch.accelerator.get_memory_info()` (free and total memory of the whole
+  GPU, after the work you sent; each call waits for the Owner, a round trip
+  like `.item()`), and the NVML calls `torch.cuda.utilization()`,
+  `memory_usage()`, `temperature()`, `power_draw()`, `clock_rate()` and
+  `device_memory_used()`. You need no `nvidia-ml-py`. The first NVML call
+  asks the Owner; after it the Owner sends a new reading about every
+  second, and the calls return the latest one without waiting, so a value
+  can be up to a second old. Memory comes in whole MiB and power in 10 mW
+  steps (`nvidia-smi`'s resolution). A value the GPU does not report raises
+  `RuntimeError`.
+- `sleep`: `torch.cuda._sleep()` queues a kernel that spins for the given
+  number of GPU cycles, without waiting.
+
+The Owner can take an allowance away at any time. The Owner then stops
+sending samples, and the next call that asks the Owner raises
+`ReflopError`; an NVML call can still return the last sample it has for up
+to 3 seconds. An allowance given later reaches the sessions you open after
+it.
+
 CUDA streams and events work: `torch.cuda.Stream()`, `torch.cuda.stream()`,
 `current_stream()`, `set_stream()`, `wait_stream()`, `wait_event()`,
 `record_stream()`, `torch.cuda.Event()` with `record()`, `query()`,

@@ -102,6 +102,7 @@ type Server struct {
 	ramErrLogged atomic.Bool
 	yielding     atomic.Bool
 	events       *broadcaster
+	telemetry    *telemetryHub // GPU telemetry for Guests allowed gpu-info (allow.go)
 	throttles    map[string]*bucket
 
 	// Pause and resume ordering (control.go). pauseMu orders the decisions
@@ -170,6 +171,7 @@ func New(opts Options) (*Server, error) {
 	}
 	s := &Server{layout: l, opts: opts, config: cfg, key: key, ids: ids, audit: al, usage: ul, logger: logger,
 		sessions: map[string]*Session{}, conns: map[*clientConn]bool{}, preauth: map[string]int{}, events: newBroadcaster(),
+		telemetry: newTelemetryHub(),
 		throttles: map[string]*bucket{}, started: time.Now(), idReserved: map[string]uint64{},
 		persisting: map[string]chan struct{}{}}
 	s.baselines = newBaselineCache(s.baselinesFile())
@@ -528,6 +530,7 @@ func (s *Server) workerInit(sess *Session, requireSeccomp bool) *pb.WorkerInit {
 	}
 	init.CudaGraphs = s.cudaGraphs(slot)
 	if sess.Identity.Name != "" {
+		init.OwnerAllowed = s.allowances(sess.Identity.Name)
 		q := s.quota(sess.Identity.Name)
 		init.DeviceMemoryQuotaBytes = uint64(q.DeviceMemoryBytes)
 		init.ExecuteFlopsQuota = q.ExecuteFLOPs
@@ -690,6 +693,13 @@ func (s *Server) capabilitiesFor(id *auth.Identity) *pb.ServerCapabilities {
 		}
 	}
 	c.Capabilities = append(c.Capabilities, "usage", "snapshots", "checkpoints", "native_baseline", "keep_checkpoint", "require_checkpoint")
+	// owner_allow: this reflopd knows `reflopd allow`, so a call the
+	// identity lacks an "allow:" entry for is one the Owner has not allowed,
+	// not one an older Owner lacks (ADR-167).
+	c.Capabilities = append(c.Capabilities, "owner_allow")
+	for _, a := range s.allowances(id.Name) {
+		c.Capabilities = append(c.Capabilities, AllowCapability+a)
+	}
 	if ck := s.cfg().Checkpoints; ck.Enabled {
 		c.CheckpointIntervalS = uint64(ck.GuestInterval() / time.Second)
 		c.CheckpointDiskIntervalS = uint64(time.Duration(ck.Interval) / time.Second)
@@ -736,6 +746,22 @@ func (s *Server) allowedNumerics(req *pb.Numerics) *pb.Numerics {
 }
 
 func (s *Server) quota(name string) config.Quota { return s.cfg().Quotas[name] }
+
+// AllowCapability prefixes an allowance the identity has in its capabilities.
+const AllowCapability = "allow:"
+
+// allowances lists what the Owner allows identity name now (ADR-167), in
+// the order of config.Allowances.
+func (s *Server) allowances(name string) []string {
+	cfg := s.cfg()
+	var out []string
+	for _, a := range config.Allowances {
+		if cfg.Allowed(name, a.Name) {
+			out = append(out, a.Name)
+		}
+	}
+	return out
+}
 
 func (s *Server) quotaByID(idHex string) config.Quota {
 	for _, id := range s.ids.List() {
@@ -791,6 +817,7 @@ func (s *Server) removeConn(c *clientConn) {
 	delete(s.conns, c)
 	s.mu.Unlock()
 	s.events.unsubscribe(c)
+	s.telemetry.drop(c)
 }
 
 func (s *Server) allSessions() []*Session {

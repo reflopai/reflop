@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+- Under `reflop run`, more PyTorch CUDA calls work (GH#316, ADR-167):
+  - `torch.cuda.set_per_process_memory_fraction()`,
+    `get_per_process_memory_fraction()`, `caching_allocator_enable()` and
+    `caching_allocator_disabled()` act on your session's own worker, as in
+    a CUDA process of your own.
+  - Calls that show the whole GPU or keep it busy now work when the Owner
+    allows them for you with the new `reflopd allow` command, and say what
+    to ask for when not: `gpu-info` gives `torch.cuda.mem_get_info()`,
+    `torch.accelerator.get_memory_info()` and the NVML telemetry calls
+    (`utilization()`, `memory_usage()`, `temperature()`, `power_draw()`,
+    `clock_rate()`, `device_memory_used()`, no `nvidia-ml-py` needed), and
+    `sleep` gives `torch.cuda._sleep()`. Nothing is allowed by default.
+  - Owners: `reflopd allow <guest> gpu-info` and `reflopd disallow`, or an
+    `[allow]` table in `reflopd.toml`. `gpu-info` shows that Guest when the
+    GPU is busy and how much memory every process holds; turn it on for a
+    Guest you trust with that, or on a GPU nobody else uses. Changes and
+    each session's first use are in `reflopd audit`. If the running
+    reflopd cannot apply a change, the command says so. `reflopd users
+    delete` also removes the Guest's allowances. See "Allowing more to a
+    Guest" in the Owner guide, which also says how to go back to an older
+    reflopd.
+
+  These need reflopd and the client from this release.
+
 ## 0.8.9 (2026-12-17)
 
 - `reflop run` works with PyTorch 2.16 (GH#343). PyTorch 2.16 removed

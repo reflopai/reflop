@@ -34,6 +34,7 @@ import time
 
 import torch
 
+from . import _session_state
 from .errors import ReflopError, ReflopRemoteError, sanitize
 
 MANIFEST = "reflop-resume.json"
@@ -528,8 +529,16 @@ def _take_over(sess, path, man, server, objs, rng):
             # failed, its objects must not keep handles of the session
             # the takeover closed (GH#270).
             _adopt_new(sess, rec, set())
+            try:
+                _session_state.reapply(sess)
+            except Exception:  # the first error is the one to report
+                pass
             raise
         _adopt_new(sess, rec, binder.bound)
+        # After adoption, which forgets the old session's requests: the
+        # allocator settings this process set (ADR-167), tracked as the new
+        # session's.
+        _session_state.reapply(sess)
     cut = checkpoints.Cut({name: (obj, trees[name]) for name, obj in objs.items()}, rng_state)
     ck.objects = objs
     if rng is not None:

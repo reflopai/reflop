@@ -3,7 +3,7 @@
 `reflop run` maps CUDA tensor math to an Owner's device. Each remote tensor is a
 client-side wrapper for data in a separate process or on a different machine.
 The [Guest guide](GUEST_GUIDE.md#unmodified-cuda-scripts) describes the supported
-shim APIs. This reference covers the 264 entries from the compatibility review
+shim APIs. This reference covers the 240 entries from the compatibility review
 for [issue #316](https://github.com/reflopai/reflop/issues/316) that are
 still limited, including namespace aliases and PyTorch private bindings.
 Calls supported since that review are in the Guest guide: CUDA checkpoint
@@ -13,7 +13,10 @@ the private device bindings, the CUDA status helpers, single-device
 parallel data movement, the CUDA RNG state, the allocator resets,
 `empty_cache()`, `get_allocator_backend()`, CUDA streams and events,
 `torch._C._cuda_clearCublasWorkspaces()`, CUDA graphs with their pools,
-hooks, debug data and annotations, and `torch.compile` with any backend.
+hooks, debug data and annotations, `torch.compile` with any backend, the
+memory fraction and the caching allocator switch, and, once the Owner
+allows them for the Guest (`reflopd allow`), whole-GPU free memory, the
+NVML telemetry calls and `torch.cuda._sleep()`.
 
 The calls below describe remote use. The shim raises `ReflopError` at
 unsupported Python entry points it can identify before native CUDA runs.
@@ -33,7 +36,7 @@ Guest pointers and code stay outside the
 | Scope | Calls |
 |---|---:|
 | Correctness limits | 18 |
-| Features that would require new Owner controls | 128 |
+| Features that would require new Owner controls | 104 |
 | Features that would add execution or transport cost | 34 |
 | Native CUDA behavior that reFLOP cannot reproduce | 84 |
 
@@ -94,43 +97,6 @@ The existing client records conjugation as conj_physical in a view chain. It del
 
 ## Features that would require new Owner controls
 
-### Device-wide memory queries
-
-Native free/total memory or device memory used covers the whole physical GPU. A report can reveal other tenants' activity. Exact telemetry needs Owner authorization and a disclosure policy. A quota remaining or session-only number is useful with its own name and units.
-
-| PyTorch call |
-|---|
-| `torch.cuda.mem_get_info` |
-| `torch.cuda.memory.mem_get_info` |
-| `torch.accelerator.get_memory_info` |
-| `torch.accelerator.memory.get_memory_info` |
-| `torch.cuda.device_memory_used` |
-
-### Physical GPU telemetry
-
-Driver activity, utilization, temperature, clocks and power are host-wide signals on a shared GPU. Accurate exposure needs an explicitly authorized Owner telemetry surface, rate limits and device scoping. Do not infer them from a reFLOP session's own usage.
-
-| PyTorch call |
-|---|
-| `torch.cuda.memory_usage` |
-| `torch.cuda.utilization` |
-| `torch.cuda.temperature` |
-| `torch.cuda.clock_rate` |
-| `torch.cuda.power_draw` |
-
-### Per-process memory fractions
-
-The worker can apply or report a stricter session allocator limit bounded by the Owner's quotas and reservation policy. A Guest-controlled setter must never relax the effective cap or let pools evade accounting. Full hardware capacity and permitted quota can differ.
-
-| PyTorch call |
-|---|
-| `torch.cuda.memory.set_per_process_memory_fraction` |
-| `torch.cuda.set_per_process_memory_fraction` |
-| `torch.cuda.get_per_process_memory_fraction` |
-| `torch.cuda.memory.get_per_process_memory_fraction` |
-| `torch._C._cuda_getMemoryFraction` |
-| `torch._C._cuda_setMemoryFraction` |
-
 ### Allocator snapshots, histories, callbacks and state
 
 Worker-local diagnostics can be offered after authorization, with bounded counters, synthetic IDs and redacted traces. Raw snapshots or native state can contain process addresses, stacks or paths. OOM notification can carry a structured event to a Guest callback, with distinct delivery timing. Full allocator checkpoint/pool restore needs validation, quota and lifetime checks. Worker pointers, native state objects, and Guest callbacks executing in the worker remain outside the boundary.
@@ -173,19 +139,6 @@ A restricted session-owned pool could be supported with opaque IDs, validated al
 | `torch.cuda.MemPool.use_count` |
 | `torch._C._cuda_beginAllocateCurrentStreamToPool` |
 | `torch._C._cuda_checkPoolLiveAllocations` |
-
-### Allocator caching controls
-
-A fixed session command could change or query its allocator policy. Disabling caching or allowing a Guest to hold or evict caches changes worker memory pressure and timing, so the Owner must bound the setting and account for allocations. This is a different operation from clearing only unused cache.
-
-| PyTorch call |
-|---|
-| `torch.cuda.caching_allocator_enable` |
-| `torch.cuda.memory.caching_allocator_enable` |
-| `torch._C._cuda_cudaCachingAllocator_enable` |
-| `torch._C._cuda_cudaCachingAllocator_is_enabled` |
-| `torch.cuda.caching_allocator_disabled` |
-| `torch.cuda.memory.caching_allocator_disabled` |
 
 ### Worker tuning and numerical controls
 
@@ -258,15 +211,6 @@ For tuning buffers, validate sizes against Owner budgets. For file operations an
 | `torch.cuda.tunable.get_filename` |
 | `torch.cuda.tunable.read_file` |
 | `torch.cuda.tunable.tune_gemm_in_file` |
-
-### Device sleep
-
-A fixed, tightly bounded test-only command could run in the authorized worker. Arbitrary delays would consume shared GPU time and can undermine execution deadlines, especially when kernels cannot be interrupted. Keep it outside production compatibility unless the Owner approves a metered diagnostic.
-
-| PyTorch call |
-|---|
-| `torch._C._cuda_sleep` |
-| `torch.cuda._sleep` |
 
 ### Green contexts and SM partitioning
 

@@ -825,6 +825,7 @@ The client never builds CUDA code, so the server's CUDA, driver and PyTorch vers
 | `reflopd invite --name … [--via ssh] [--expires …]` | Pairing |
 | `reflopd users` / `reflopd revoke <name>` / `reflopd users delete <name>` | Identity management (ADR-024) |
 | `reflopd quota set <name> …` / `reflopd quota clear <name>` | Optional quotas (off by default) |
+| `reflopd allow <name> <allowance>…` / `reflopd disallow <name> …` | Calls under `reflop run` that show or hold the whole GPU (none by default, ADR-167) |
 | `reflopd rails show` / `reflopd rails set …` | Safety rail configuration |
 | `reflopd pause [--now]` / `resume` / `kill …` / `yield --auto` / `say "…"` | Owner controls |
 | `reflopd top` / `reflopd audit [--name …]` / `reflopd usage [name]` | Monitoring, compute used per Guest |

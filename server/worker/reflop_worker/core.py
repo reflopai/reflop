@@ -10,7 +10,7 @@ import time
 
 import torch
 
-from . import dtypes, natives, rewrites
+from . import allocator, dtypes, natives, rewrites
 from ._pb import capabilities_pb2 as kpb
 from ._pb import compute_pb2 as cpb
 from ._pb import graph_pb2 as gpb
@@ -53,8 +53,9 @@ def detect_capabilities(device: torch.device, allowed: set[str] | None) -> list[
     # GuardsPassed, ADR-124) are not Tier 2 groups: always understood.
     # session_runtime: SessionRuntime, the allocator and RNG state (ADR-158).
     # session_events: its timing event ops (ADR-160).
+    # session_allocator: its memory fraction, caching, mem_get_info and sleep ops (ADR-167).
     caps = {"linalg", "complex", "ctc", "cdist_backward", "timed_execute", "rnn_sequence", "guarded_capture",
-            "session_runtime", "session_events"}
+            "session_runtime", "session_events", "session_allocator"}
     if device.type == "cuda":
         caps.add("rnn_fused")  # the _thnn_fused_* cells have CUDA kernels only
         major, minor = torch.cuda.get_device_capability(device)
@@ -255,6 +256,9 @@ class Session:
         # run (ADR-160): CUDA events, or perf_counter_ns stamps on a CPU device.
         self.events: dict[int, object] = {}
         self.capability_metas = init.capability_metas  # GH#237
+        # What the Owner allowed this identity when the session started
+        # (ADR-167); reflopd checks the allowance in force as well.
+        self.owner_allowed = frozenset(init.owner_allowed)
 
     def _apply_numerics(self, n: kpb.Numerics) -> None:
         if self.device.type == "cuda":
@@ -505,8 +509,7 @@ class Session:
             old.close()
         budget = 0
         if self.device.type == "cuda":
-            free, _total = torch.cuda.mem_get_info(self.device)
-            budget = free // 4
+            budget = allocator.free_bytes(self.device) // 4
         self.datasets[msg.dataset_id] = open_dataset(msg, fds, self.device, self.limits.max_tensor_numel, budget)
 
     def close_dataset(self, dataset_id: bytes) -> None:
@@ -680,9 +683,29 @@ class Session:
             torch.cuda.reset_accumulated_host_memory_stats()
         elif op == S.OP_EMPTY_CACHE:
             torch.cuda.empty_cache()
+        elif op == S.OP_MEM_GET_INFO:
+            self._allowed("gpu-info")
+            r.free_bytes, r.total_bytes = torch.cuda.mem_get_info(dev)
+        elif op == S.OP_SET_MEMORY_FRACTION:
+            # It only lowers what this worker's allocator may reserve; the
+            # Owner's quotas are checked before allocating, as always.
+            f = m.memory_fraction
+            if not 0.0 <= f <= 1.0:  # NaN fails too
+                raise ReflopError(cpb.ERROR_BINDING, f"a memory fraction is in [0, 1], got {f}")
+            torch.cuda.set_per_process_memory_fraction(f, dev)
+        elif op == S.OP_SET_CACHING_ALLOCATOR:
+            torch.cuda.memory.caching_allocator_enable(m.caching_enabled)
+        elif op == S.OP_SLEEP:
+            self._allowed("sleep")
+            torch.cuda._sleep(m.sleep_cycles)  # on the stream the session's work runs on
         else:
             raise ReflopError(cpb.ERROR_PROTOCOL, f"unknown session runtime op {op}")
         return r
+
+    def _allowed(self, allowance: str) -> None:
+        if allowance not in self.owner_allowed:
+            raise ReflopError(cpb.ERROR_PERMISSION_DENIED, f"the reFLOP Owner has not allowed {allowance} for this "
+                              "Guest")
 
     def _events(self, m: cpb.SessionRuntime, r: cpb.SessionRuntimeReply) -> None:
         """Timing events (ADR-160). The Guest records them between its

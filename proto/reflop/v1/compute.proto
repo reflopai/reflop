@@ -353,10 +353,33 @@ message Event {
     KIND_SHUTDOWN = 6;
     KIND_PROGRESS = 7;
     KIND_SUSPENDED = 8;     // the Owner paused now; the session's GPU memory was moved to host RAM
+    KIND_GPU_TELEMETRY = 9; // gpu_sample: a sample for a connection that asked (ADR-167); not printed
   }
   Kind kind = 1;
   string text = 2;          // informational; clients sanitize before printing
   int64 time_unix_ms = 3;
+  GpuSample gpu_sample = 4;  // KIND_GPU_TELEMETRY only
+}
+
+// GetGpuTelemetry asks for the session GPU's whole-device telemetry, for
+// torch.cuda.utilization and the other NVML calls under reflop run
+// (ADR-167). It needs the Owner's gpu-info allowance for the identity
+// (capability "allow:gpu-info"); without it reflopd answers
+// ERROR_PERMISSION_DENIED. The reply is a sample; after it, reflopd sends a
+// KIND_GPU_TELEMETRY event with a new sample about once a second while the
+// connection has a session and the allowance holds.
+message GetGpuTelemetry {}
+
+// One nvidia-smi sample of the session's GPU. A field the GPU does not
+// report is unset.
+message GpuSample {
+  optional uint64 memory_used_bytes = 1;   // whole device, every process
+  optional uint32 memory_utilization = 2;  // percent of time memory was read or written
+  optional uint32 utilization = 3;         // percent of time a kernel ran
+  optional uint32 temperature_c = 4;
+  optional uint32 sm_clock_mhz = 5;
+  optional uint64 power_mw = 6;
+  int64 time_unix_ms = 7;
 }
 
 // Reseed replaces the session generator's seed (reflop.seed(n)).
@@ -382,18 +405,28 @@ message SessionRuntime {
     OP_RECORD_EVENT = 8;                    // (re)record timing event `event` after the earlier requests
     OP_EVENT_ELAPSED = 9;                   // wait for `end_event`; reply: elapsed_ms from `event` to it
     OP_FREE_EVENTS = 10;                    // only free_events
+    // ADR-167. These need the "session_allocator" capability.
+    OP_MEM_GET_INFO = 11;                   // reply: free_bytes, total_bytes; needs the Owner's gpu-info allowance
+    OP_SET_MEMORY_FRACTION = 12;            // memory_fraction in [0, 1]: the worker allocator's limit
+    OP_SET_CACHING_ALLOCATOR = 13;          // caching_enabled
+    OP_SLEEP = 14;                          // sleep_cycles; needs the Owner's sleep allowance
   }
   Op op = 1;
   bytes rng_state = 2;
   uint64 event = 3;                         // a Guest-chosen timing event id, nonzero
   uint64 end_event = 4;
   repeated uint64 free_events = 5;          // timing events the Guest dropped, freed before op
+  double memory_fraction = 6;
+  bool caching_enabled = 7;
+  int64 sleep_cycles = 8;
 }
 
 message SessionRuntimeReply {
   bytes rng_state = 1;      // the generator of the session's device
   uint64 initial_seed = 2;
   double elapsed_ms = 3;    // OP_EVENT_ELAPSED
+  uint64 free_bytes = 4;    // OP_MEM_GET_INFO: whole device, as cudaMemGetInfo
+  uint64 total_bytes = 5;
 }
 
 // Guarded capture (reflop.gcapture, ADR-124). When a reflop.guard fails, the
@@ -505,6 +538,7 @@ message Envelope {
     NativeBaseline native_baseline = 37;
     ClearGuardFence clear_guard_fence = 38;
     SessionRuntime session_runtime = 39;
+    GetGpuTelemetry get_gpu_telemetry = 40;
 
     // server → client
     Error error = 100;
@@ -537,5 +571,6 @@ message Envelope {
     GuardFenceCleared guard_fence_cleared = 127;
     GuardsPassed guards_passed = 128;
     SessionRuntimeReply session_runtime_reply = 129;
+    GpuSample gpu_sample = 130;
   }
 }

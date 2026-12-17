@@ -128,7 +128,7 @@ reflopd users delete alice
 
 A revoked identity stays in `reflopd users`, and its name cannot be invited
 again. `reflopd users delete` removes a revoked identity for good: it deletes
-the identity, its datasets and snapshots on disk, its quotas and its usage
+the identity, its datasets and snapshots on disk, its quotas, its allowances and its usage
 (it leaves `reflopd usage`), and frees the name. A new Guest invited with
 that name starts from zero. The audit log keeps the deleted Guest's history
 until it ages out (`reflopd audit --name alice`). It refuses an identity
@@ -337,6 +337,55 @@ the quota under that name anyway, so `reflopd quota set alice` without
 `--gpu` limited nobody for a Guest paired since 0.2.10. `reflopd quota show` marks
 such a quota with "limits nobody"; remove it with `reflopd quota clear alice`
 and set it again.
+
+### Allowing more to a Guest
+
+A Guest's PyTorch program under `reflop run` sees only its own session.
+A few PyTorch calls show the whole GPU or keep it busy beyond the Guest's
+own work, so a Guest gets them only when you allow them for that Guest.
+Nothing is allowed by default; the Guest's error says which allowance to
+ask you for.
+
+| Allowance | The Guest can | What it shows or uses |
+|---|---|---|
+| `gpu-info` | read whole-GPU free memory (`torch.cuda.mem_get_info()`) and the NVML telemetry: utilization, memory activity, temperature, power, SM clock, device memory used | your own and other Guests' use of the GPU: when it is busy, how much memory every process holds |
+| `sleep` | run `torch.cuda._sleep()`, a kernel that spins for as many GPU cycles as it asks | GPU time, as any kernel does, but one call can keep the GPU busy for minutes; `reflopd kill` still ends it |
+
+```sh
+reflopd allow alice gpu-info        # turn one on
+reflopd allow alice                 # show what alice is allowed
+reflopd disallow alice gpu-info     # take one back
+reflopd disallow alice --all
+```
+
+Turn `gpu-info` on for a Guest you trust with what it shows, or on a GPU
+nobody else uses (then it shows only your own use). For telemetry, reflopd
+runs `nvidia-smi` for that GPU about once a second while an allowed Guest
+follows it, whatever the number of Guests, and never more often. Allowances
+belong to one pairing and `--gpu` picks it, as for quotas. They are kept in
+`settings.json`. An `[allow]` entry in `reflopd.toml` works too, and
+`settings.json` replaces it for that name. There the key is the pairing's
+stored name, which carries the card's UUID as `reflopd gpu list` shows it:
+`"alice@GPU-<uuid>" = ["gpu-info"]`. The `alice@gpu0` form, and plain `alice`
+for a Guest paired since 0.2.10, match nothing there; `reflopd allow` finds the
+stored name for you. A Guest gets an allowance in the sessions it opens after
+you turn it on. `disallow` takes it away at once, also in running sessions,
+once the running reflopd has reloaded: if the reload fails, the command says
+so and the Guest keeps the allowances it had until you fix the error and run
+the command again. `reflopd users delete` removes the Guest's allowances with
+its quotas. `reflopd audit` shows each change (`allowances_changed`) and the
+first use of an allowance in each session (`allowance_used`).
+
+Going back to a reflopd older than 0.8.10: it does not know allowances and
+refuses to start with them saved. Run `reflopd disallow <name> --all` for
+each Guest, then delete the `"allow"` entry from `settings.json` and any
+`[allow]` table from `reflopd.toml`.
+
+Two related calls need no allowance, because they act only on the Guest's
+own worker: `torch.cuda.set_per_process_memory_fraction()` (it can only
+lower what that worker's allocator may reserve; quotas still apply) and
+`torch.cuda.caching_allocator_enable()` (a worker with caching off is
+slower and records no [CUDA graphs](#cuda-graphs)).
 
 ## Controls while Guests train
 
@@ -599,6 +648,9 @@ suspend = false   # `yield --auto --suspend`
 
 [sandbox]
 accept_weak_isolation = false
+
+[allow]           # also set by `reflopd allow`; see "Allowing more to a Guest"
+"alice@GPU-<uuid>" = ["gpu-info"]   # the pairing's stored name, with the UUID from `reflopd gpu list`
 ```
 
 ### CUDA graphs

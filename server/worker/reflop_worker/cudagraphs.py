@@ -63,7 +63,7 @@ import weakref
 
 import torch
 
-from . import natives, validators
+from . import allocator, natives, validators
 from ._pb import compute_pb2 as cpb
 from .datasets import DatasetTensor
 from .errors import ReflopError
@@ -395,8 +395,8 @@ class GraphCache:
             self.trial(key, e, TRIAL_PLAN, dt)
             return res
         if e.state == CAPTURE:
-            if self.busy is not None and self.busy():
-                return None
+            if (self.busy is not None and self.busy()) or not allocator.caching_enabled():
+                return None  # a Guest turned caching off: a capture would fail (ADR-167)
             if not self.capture(prog, env, scalars, e):
                 return None
             e.state = TRIAL_GRAPH
@@ -484,7 +484,7 @@ class GraphCache:
         need = sum(_nbytes(env[i]) for i in changing) + prog.peak_bytes + out_bytes
         if self.stream is None:
             need += STREAM_POOL
-        free, _total = torch.cuda.mem_get_info(dev)
+        free = allocator.free_bytes(dev, reclaim=True)  # the cache is emptied below, before the capture
         quota = x.device_memory_quota
         if need > free // 2 or (quota and torch.cuda.memory_allocated(dev) + need > quota):
             e.tries = MAX_TRIES

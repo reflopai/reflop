@@ -18,8 +18,8 @@ _E1 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14})  # reflop.v1
 _E2 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29})  # reflop.v1.ErrorCode
 _E3 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8, 9})  # reflop.v1.ValidationStage
 _E4 = frozenset({0, 1, 2, 3, 4})  # reflop.v1.OutputSpec.Kind
-_E5 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8})  # reflop.v1.Event.Kind
-_E6 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10})  # reflop.v1.SessionRuntime.Op
+_E5 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8, 9})  # reflop.v1.Event.Kind
+_E6 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14})  # reflop.v1.SessionRuntime.Op
 _E7 = frozenset({0, 1, 2})  # reflop.v1.DeviceKind
 _E8 = frozenset({0, 1, 2, 3, 4})  # reflop.v1.GraphInput.Kind
 _E9 = frozenset({0, 1, 2, 3, 4})  # reflop.v1.MemoryFormat
@@ -344,6 +344,18 @@ def _m_reflop_v1_Event(m, u, e):
     if e:
         if m.kind not in _E5:
             raise ProtocolError(f"unknown enum value {m.kind} for reflop.v1.Event.kind")
+    if m.HasField("gpu_sample"):
+        _m_reflop_v1_GpuSample(m.gpu_sample, u, e)
+
+
+def _m_reflop_v1_GetGpuTelemetry(m, u, e):
+    if u and len(_uf.UnknownFieldSet(m)):
+        raise ProtocolError("unknown fields in reflop.v1.GetGpuTelemetry")
+
+
+def _m_reflop_v1_GpuSample(m, u, e):
+    if u and len(_uf.UnknownFieldSet(m)):
+        raise ProtocolError("unknown fields in reflop.v1.GpuSample")
 
 
 def _m_reflop_v1_Reseed(m, u, e):
@@ -495,6 +507,8 @@ def _m_reflop_v1_Envelope(m, u, e):
         _m_reflop_v1_ClearGuardFence(m.clear_guard_fence, u, e)
     elif w == "session_runtime":
         _m_reflop_v1_SessionRuntime(m.session_runtime, u, e)
+    elif w == "get_gpu_telemetry":
+        _m_reflop_v1_GetGpuTelemetry(m.get_gpu_telemetry, u, e)
     elif w == "error":
         _m_reflop_v1_Error(m.error, u, e)
     elif w == "hello_response":
@@ -555,6 +569,8 @@ def _m_reflop_v1_Envelope(m, u, e):
         _m_reflop_v1_GuardsPassed(m.guards_passed, u, e)
     elif w == "session_runtime_reply":
         _m_reflop_v1_SessionRuntimeReply(m.session_runtime_reply, u, e)
+    elif w == "gpu_sample":
+        _m_reflop_v1_GpuSample(m.gpu_sample, u, e)
 
 
 def _m_reflop_v1_PackBegin(m, u, e):
@@ -921,6 +937,8 @@ CHECKS = {
     compute_pb2.SessionRecovered: _m_reflop_v1_SessionRecovered,
     compute_pb2.SubscribeEvents: _m_reflop_v1_SubscribeEvents,
     compute_pb2.Event: _m_reflop_v1_Event,
+    compute_pb2.GetGpuTelemetry: _m_reflop_v1_GetGpuTelemetry,
+    compute_pb2.GpuSample: _m_reflop_v1_GpuSample,
     compute_pb2.Reseed: _m_reflop_v1_Reseed,
     compute_pb2.Reseeded: _m_reflop_v1_Reseeded,
     compute_pb2.SessionRuntime: _m_reflop_v1_SessionRuntime,
