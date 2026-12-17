@@ -78,6 +78,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__)) + os.sep
 # the shim's mode (torch.nn.functional's has_torch_function checks).
 _DISPATCH = os.path.join(os.path.dirname(os.path.abspath(torch.__file__)), "overrides.py")
 
+_intern_lock = threading.RLock()
 _tls = threading.local()  # .meta: the thread's memory metadata; .pools: its use_mem_pool stack
 _observers: list = []  # torch._C._cuda_attach_out_of_memory_observer
 _stream_pools: dict = {}  # stream id -> pool ids begun on it (capture only)
@@ -177,10 +178,16 @@ def _intern(m: Memory, meta: str, frames: tuple) -> int:
     key = (meta, frames, m.context)
     s = m.keys.get(key)
     if s is None:
-        if len(m.sites) > SITES_MAX:
-            return 0
-        s = m.keys[key] = len(m.sites)
-        m.sites.append(key)
+        # Threads record ops, and the GC releases tensors, at once: the
+        # number and the entry must be taken together. Reentrant: a
+        # finalizer run by an allocation in here interns too.
+        with _intern_lock:
+            s = m.keys.get(key)
+            if s is None:
+                if len(m.sites) > SITES_MAX:
+                    return 0
+                m.sites.append(key)
+                s = m.keys[key] = len(m.sites) - 1
     return s
 
 

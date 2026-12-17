@@ -468,3 +468,23 @@ def test_a_release_that_cannot_be_sent_is_kept(dev, devname, monkeypatch):
     monkeypatch.setattr(sess.conn, "request", real)
     torch.ones(1).to(dev).cpu()
     assert n not in sess.memdebug.pools
+
+
+def test_sites_from_many_threads_stay_distinct():
+    import threading
+
+    m = M.Memory()
+    m.enabled, m.context = "all", None
+    out: dict = {}
+
+    def work(k):
+        for i in range(2000):
+            out[(k, i)] = M._intern(m, f"{k}-{i}", ())
+
+    ts = [threading.Thread(target=work, args=(k,)) for k in range(8)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert len(set(out.values())) == len(out)
+    assert all(m.sites[s][0] == f"{k}-{i}" for (k, i), s in out.items())
