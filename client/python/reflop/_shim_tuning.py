@@ -48,6 +48,7 @@ FILE_MAX = 64 << 20  # bytes of a results file read here
 SIG_MAX = 8 << 20
 RECORDS_MAX = 1 << 16
 DIMS_MASK_MAX = 15
+EXIT_TIMEOUT_S = 5.0  # how long the process's end waits for the worker's results
 _INT32 = 1 << 31
 _WHAT = "tunes GEMMs on the Owner's GPU"
 _ENABLE_API = "torch.cuda.tunable.enable"
@@ -174,7 +175,9 @@ def _send(sess, t: cpb.TuningSettings, *, wait: bool = False) -> None:
 
 def _turn_on(sess, api: str, t: cpb.TuningSettings, wait: bool = False) -> None:
     """Send settings that turn TunableOp on: the Owner's tuning allowance
-    is checked first, so its absence is the error, before anything is sent."""
+    is checked first, so its absence is the error, before anything is sent.
+    Once the worker took them, nothing here raises: the first read of the
+    results file only warns."""
     listed = state.check_allowed(sess, api, ALLOWANCE)
     state._need_cuda_allowed(sess, api, ALLOWANCE, _WHAT, listed)
     if CAPABILITY not in sess.caps.capabilities:
@@ -189,30 +192,36 @@ def _turn_on(sess, api: str, t: cpb.TuningSettings, wait: bool = False) -> None:
     _first_use(sess)
 
 
+# Locking: _P.lock guards only this module's state and is never held while
+# a session is opened or a request is sent (those take the shim's and the
+# session's locks, which recovery holds when it calls reapply).
+
+
 def ready(sess, again: bool = False) -> None:
     """The logical device's session is ready (or a new worker replaced its
-    worker, again=True): give it the settings this process has."""
+    worker, again=True): give it the settings this process has, and the
+    results files read before to a new worker."""
     if sess.tuning_ready and not again:
         return
     sess.tuning_ready = True
     with _P.lock:
         _P.session = weakref.ref(sess)
         t = _P.settings()
-        if not t.ListFields():
-            return
+        files = list(_P.read_from) if again else []
+        if t.tunableop_record_untuned:
+            _P.recorded = True
+        pinned_on = bool(_P.pinned().get("tunableop_enabled"))
+    try:
         if t.tunableop_enabled:
-            api = "PYTORCH_TUNABLEOP_ENABLED=1" if _P.pinned().get("tunableop_enabled") else _ENABLE_API
-            try:
-                _turn_on(sess, api, t)
-            except BaseException:
-                sess.tuning_ready = False  # the next use asks again
-                raise
-            if again:
-                for path in list(_P.read_from):
-                    _read(sess, "torch.cuda.tunable.read_file", path, auto=True)
-            return
-        if _usable(sess):  # elsewhere nothing runs GEMMs these settings would change
+            _turn_on(sess, "PYTORCH_TUNABLEOP_ENABLED=1" if pinned_on else _ENABLE_API, t)
+        elif t.ListFields() and _usable(sess):  # elsewhere nothing runs GEMMs these settings would change
             _send(sess, t)
+    except BaseException:
+        sess.tuning_ready = False  # the next use asks again
+        raise
+    if files and _usable(sess):
+        for path in files:
+            _read_quietly(sess, path)
 
 
 def _session(open_session):
@@ -225,15 +234,25 @@ def _session(open_session):
 def _first_use(sess) -> None:
     """TunableOp's first use in this process: fix the results file's name
     and read it, as PyTorch does when its first TunableOp runs."""
-    if _P.resolved is not None:
-        return
-    name = _P.filename
-    if not name:
-        env = os.environ.get("PYTORCH_TUNABLEOP_FILENAME")
-        name = _with_ordinal(env or "tunableop_results.csv")
-    _P.resolved = name
+    with _P.lock:
+        if _P.resolved is not None:
+            return
+        name = _P.filename
+        if not name:
+            env = os.environ.get("PYTORCH_TUNABLEOP_FILENAME")
+            name = _with_ordinal(env or "tunableop_results.csv")
+        _P.resolved = name
     if os.path.isfile(name):
-        _read(sess, "torch.cuda.tunable.enable", name, auto=True)
+        _read_quietly(sess, name)
+
+
+def _read_quietly(sess, path: str) -> None:
+    """A read PyTorch makes on its own: unsigned records are skipped, and
+    a file reFLOP cannot read is reported, not raised."""
+    try:
+        _read(sess, "torch.cuda.tunable.enable", path, auto=True)
+    except ReflopError as e:
+        warnings.warn(f"reFLOP did not read the TunableOp results in {path}: {e}", stacklevel=4)
 
 
 def _check_bool(api: str, v) -> bool:
@@ -306,9 +325,12 @@ def _read(sess, api: str, path: str, auto: bool) -> bool:
                           f"workers found for you, signed in {os.path.basename(path)}{SIG_SUFFIX} beside them, "
                           "and records with the Default solution") from None
     if r.tunableop_read:
-        _P.loaded.update((x.op_signature, x.params_signature) for x in records)
-        if path not in _P.read_from:
-            _P.read_from.append(path)
+        refused = set(r.tunableop_refused_records)
+        with _P.lock:
+            # Skipped records are not loaded: tuned again, they count as new.
+            _P.loaded.update((x.op_signature, x.params_signature) for i, x in enumerate(records) if i not in refused)
+            if path not in _P.read_from:
+                _P.read_from.append(path)
     if r.tunableop_refused:
         warnings.warn(f"reFLOP loaded no solution for {r.tunableop_refused} TunableOp results in {path}: the "
                       f"Owner's workers did not find them for you (no matching {SIG_SUFFIX} entry), so TunableOp "
@@ -333,18 +355,22 @@ def at_exit(sess) -> None:
     untuned, as PyTorch does in a process with CUDA."""
     with _P.lock:
         ref = _P.session
-        if ref is None or ref() is not sess or not (_P.used or _P.recorded) or not _usable(sess):
-            return
-        r = state._request(sess, S.OP_GET_TUNABLEOP_RESULTS)
-        if _P.used and any((x.op_signature, x.params_signature) not in _P.loaded for x in r.tunableop_results):
-            _write_results(_P.filename or _P.resolved or _with_ordinal("tunableop_results.csv"), r)
-        # In-process, the worker is this process: PyTorch appended them itself.
-        from .connection import LocalConnection
+        used, recorded, loaded = _P.used, _P.recorded, set(_P.loaded)
+        name = _P.filename or _P.resolved or _with_ordinal("tunableop_results.csv")
+    if ref is None or ref() is not sess or not (used or recorded) or not _usable(sess):
+        return
+    # Within the exit budget, and sending no queued work: what runs is
+    # whatever the program's end left running.
+    r = state._request(sess, S.OP_GET_TUNABLEOP_RESULTS, flush=False, timeout=EXIT_TIMEOUT_S)
+    if used and any((x.op_signature, x.params_signature) not in loaded for x in r.tunableop_results):
+        _write_results(name, r)
+    # In-process, the worker is this process: PyTorch appended them itself.
+    from .connection import LocalConnection
 
-        if _P.recorded and r.tunableop_untuned and not isinstance(sess.conn, LocalConnection):
-            name = _with_ordinal(os.environ.get("PYTORCH_TUNABLEOP_UNTUNED_FILENAME") or "tunableop_untuned.csv")
-            with open(name, "a", encoding="utf-8") as f:
-                f.writelines(line + "\n" for line in r.tunableop_untuned)
+    if recorded and r.tunableop_untuned and not isinstance(sess.conn, LocalConnection):
+        untuned = _with_ordinal(os.environ.get("PYTORCH_TUNABLEOP_UNTUNED_FILENAME") or "tunableop_untuned.csv")
+        with open(untuned, "a", encoding="utf-8") as f:
+            f.writelines(line + "\n" for line in r.tunableop_untuned)
 
 
 def at_exit_hook(sess) -> None:
@@ -401,13 +427,14 @@ def bindings(target_session, open_session) -> dict:
     def setting(api: str, field: str, value) -> None:
         """Keep value for field and give it to the open session's worker,
         after the ops queued so far. A pinned field keeps its pin."""
+        sess = _session(open_session)  # first: a session made ready now gets the earlier settings
         with _P.lock:
-            sess = _session(open_session)  # first: a session made ready now gets the earlier settings
             _P.values[field] = value
-            if field in _P.pinned() or sess is None:
-                return
-            _need(sess, api)
-            _send(sess, cpb.TuningSettings(**{field: value}))
+            pinned = field in _P.pinned()
+        if pinned or sess is None:
+            return
+        _need(sess, api)
+        _send(sess, cpb.TuningSettings(**{field: value}))
 
     def switch(field: str, api: str):
         def set_value(val):
@@ -426,25 +453,28 @@ def bindings(target_session, open_session) -> dict:
         with _P.lock:
             before = _P.values.get("tunableop_enabled")
             _P.values["tunableop_enabled"] = val
-            if "tunableop_enabled" in _P.pinned():
-                return
-            if not val:
-                sess = _session(open_session)
-                if sess is not None and _usable(sess):
-                    _send(sess, cpb.TuningSettings(tunableop_enabled=False))
-                return
-            try:
-                sess = target_session()  # the Owner's allowance is checked now
-                if not sess.tuning_ready:
-                    ready(sess)  # sends this setting with the rest
-                else:
-                    _turn_on(sess, _ENABLE_API, cpb.TuningSettings(tunableop_enabled=True))
-            except BaseException:
+            pinned = "tunableop_enabled" in _P.pinned()
+        if pinned:
+            return
+        if not val:
+            sess = _session(open_session)
+            if sess is not None and _usable(sess):
+                _send(sess, cpb.TuningSettings(tunableop_enabled=False))
+            return
+        try:
+            sess = target_session()  # the Owner's allowance is checked now
+            if not sess.tuning_ready:
+                ready(sess)  # sends this setting with the rest
+            else:
+                _turn_on(sess, _ENABLE_API, cpb.TuningSettings(tunableop_enabled=True))
+        except BaseException:
+            # Raised before the worker took it (_turn_on raises nothing after).
+            with _P.lock:
                 if before is None:
                     _P.values.pop("tunableop_enabled", None)
                 else:
                     _P.values["tunableop_enabled"] = before
-                raise
+            raise
 
     def number(field: str, api: str):
         def set_value(val):
@@ -471,16 +501,18 @@ def bindings(target_session, open_session) -> dict:
         api = "torch.cuda.tunable.set_numerical_check_tolerances"
         enable_check = _check_bool(api, enable_check)
         atol, rtol = float(atol), float(rtol)
+        if not (atol > 0 and rtol > 0):  # PyTorch's check, before anything is kept
+            raise RuntimeError(f"Numerical check tolerances must be positive. Got atol={atol:g}, rtol={rtol:g}")
+        sess = _session(open_session)
         with _P.lock:
-            sess = _session(open_session)
             _P.values["tunableop_atol"], _P.values["tunableop_rtol"] = atol, rtol
             _P.values["tunableop_numerical_check"] = enable_check
             if "tunableop_numerical_check" in _P.pinned():
                 enable_check = True
-            if sess is None:
-                return
-            _need(sess, api)
-            _send(sess, cpb.TuningSettings(tunableop_numerical_check=enable_check, tunableop_atol=atol,
+        if sess is None:
+            return
+        _need(sess, api)
+        _send(sess, cpb.TuningSettings(tunableop_numerical_check=enable_check, tunableop_atol=atol,
                                            tunableop_rtol=rtol))
 
     def set_filename(filename, insert_device_ordinal=False):
@@ -516,40 +548,42 @@ def bindings(target_session, open_session) -> dict:
         _need(sess, api)
         if not sess.tuning_ready:
             ready(sess)
-        with _P.lock:
-            return _read(sess, api, filename, auto=False)
+        return _read(sess, api, filename, auto=False)
 
     def clear_all():
+        sess = _session(open_session)
         with _P.lock:
             _P.loaded.clear()
-            sess = _session(open_session)
-            if sess is not None and _usable(sess):
-                state._request(sess, S.OP_CLEAR_TUNABLEOP_RESULTS, wait=False)
+            _P.read_from.clear()  # a new worker does not get them back either
+        if sess is not None and _usable(sess):
+            state._request(sess, S.OP_CLEAR_TUNABLEOP_RESULTS, wait=False)
 
     def push_mask(bits):
         api = "torch.cuda.tunable.dynamic_dims_mask"
         bits = _check_int(api, bits)
         if not 0 <= bits <= DIMS_MASK_MAX:
             raise RuntimeError(f"{api}: a dynamic dims mask is in [0, {DIMS_MASK_MAX}], got {bits}")
+        sess = _session(open_session)
         with _P.lock:
-            sess = _session(open_session)
             _P.masks.append(bits)
-            _send_mask(sess)
+            top = _P.masks[-1]
+        _send_mask(sess, top)
         return _DimsMask(bits)
 
     def pop_mask(handle):
         if not isinstance(handle, _DimsMask):
             raise TypeError("pop_dynamic_dims_mask expects the handle push_dynamic_dims_mask returned")
+        sess = _session(open_session)
         with _P.lock:
-            sess = _session(open_session)
             if _P.masks:  # PyTorch pops whichever mask is on top
                 _P.masks.pop()
-            _send_mask(sess)
+            top = _P.masks[-1] if _P.masks else 0
+        _send_mask(sess, top)
 
-    def _send_mask(sess) -> None:
+    def _send_mask(sess, top: int) -> None:
         if sess is None or not _usable(sess):
             return
-        _send(sess, cpb.TuningSettings(tunableop_dynamic_dims_mask=_P.masks[-1] if _P.masks else 0))
+        _send(sess, cpb.TuningSettings(tunableop_dynamic_dims_mask=top))
 
     def workspace(field: str, reset: str, api: str):
         def set_size(size):
@@ -563,12 +597,12 @@ def bindings(target_session, open_session) -> dict:
             return int(v) if v is not None else int(getattr_field(worker_values(api), field))
 
         def reset_size():
+            sess = _session(open_session)
             with _P.lock:
-                sess = _session(open_session)
                 _P.values.pop(field, None)
-                if sess is None or not _usable(sess):
-                    return
-                _send(sess, cpb.TuningSettings(**{reset: True}))
+            if sess is None or not _usable(sess):
+                return
+            _send(sess, cpb.TuningSettings(**{reset: True}))
 
         return set_size, get_size, reset_size
 

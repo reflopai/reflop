@@ -63,7 +63,9 @@ type Session struct {
 	executes       uint64
 	flops          uint64
 	statsWait      []chan *pb.WorkerStats
-	statsAsked     bool // a StatsRequest is on its way to the worker or not yet answered
+	workerAllowed  []string   // the allowances the worker has (WorkerInit, then OwnerAllowed)
+	allowMu        sync.Mutex // serializes OwnerAllowed sends
+	statsAsked     bool       // a StatsRequest is on its way to the worker or not yet answered
 	lastStats      *pb.WorkerStats
 
 	// Snapshots and checkpoints (snapshots.go).

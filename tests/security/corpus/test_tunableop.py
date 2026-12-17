@@ -149,9 +149,9 @@ def test_only_signed_results_and_default_load():
         msg = _err(_rt(sess, op=S.OP_READ_TUNABLEOP_RESULTS, tunableop_validators=vals, tunableop_results=[bad],
                        tunableop_macs=macs), cpb.ERROR_PERMISSION_DENIED)
         assert bad.solution in msg
-        r = _ok(_rt(sess, op=S.OP_READ_TUNABLEOP_RESULTS, tunableop_validators=vals, tunableop_results=[bad],
+        r = _ok(_rt(sess, op=S.OP_READ_TUNABLEOP_RESULTS, tunableop_validators=vals, tunableop_results=recs + [bad],
                     tunableop_macs=macs, tunableop_skip_unsigned=True))
-        assert r.tunableop_refused == 1
+        assert r.tunableop_refused == 1 and list(r.tunableop_refused_records) == [len(recs)]
     assert not any(x[1] == "nn_8_8_8_ld_8_8_8" for x in torch.cuda.tunable.get_results())
 
     # Default names no algorithm: it needs no signature.
@@ -259,6 +259,43 @@ def test_v5_charges_the_workspace_the_session_set():
         assert _execute(sess, reg.graph_hash, n).error.code == cpb.ERROR_QUOTA
     _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=cpb.TuningSettings(reset_cublaslt_workspace=True)))
     assert _execute(sess, reg.graph_hash, n).WhichOneof("body") == "execute_result"
+
+
+@cuda
+def test_a_refused_tolerance_changes_nothing_and_a_valid_one_is_charged():
+    """PyTorch refuses tolerances that are not positive. Checked before
+    anything changes: otherwise TunableOp and its rotating buffer would be on
+    with V5 still charging the old workspace."""
+    sess = _session(("tuning",), quota=96 << 20)
+    reg = _mm(sess, 64)
+    bad = cpb.TuningSettings(tunableop_enabled=True, tunableop_rotating_buffer_mb=512, tunableop_numerical_check=True,
+                             tunableop_atol=0.0, tunableop_rtol=1e-5)
+    assert "must be positive" in _err(_rt(sess, op=S.OP_SET_TUNING, tuning=bad), cpb.ERROR_BINDING)
+    assert not torch.cuda.tunable.is_enabled() and cost.gemm_workspace() == cost.GEMM_WORKSPACE
+    assert _execute(sess, reg.graph_hash, 64).WhichOneof("body") == "execute_result"
+    bad.tunableop_atol = 1e-3
+    _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=bad))
+    assert cost.gemm_workspace() == cost.GEMM_WORKSPACE + (512 << 20)
+    assert _execute(sess, reg.graph_hash, 64).error.code == cpb.ERROR_QUOTA
+
+
+@cuda
+def test_taking_the_allowance_away_stops_tuning_at_once():
+    """reflopd sends OwnerAllowed when a reload changes the identity's
+    allowances; without tuning, the worker turns TunableOp off."""
+    sess = _session(("tuning", "gpu-info"))
+    _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=cpb.TuningSettings(tunableop_enabled=True,
+                                                                 tunableop_rotating_buffer_mb=64)))
+    assert torch.cuda.tunable.is_enabled() and cost.gemm_workspace() > cost.GEMM_WORKSPACE
+    sess.set_owner_allowed(["gpu-info"])
+    assert not torch.cuda.tunable.is_enabled() and cost.gemm_workspace() == cost.GEMM_WORKSPACE
+    a = torch.randn(88, 88, device="cuda")
+    (a @ a).sum().item()
+    assert not any("_88_" in r[1] for r in torch.cuda.tunable.get_results())
+    _err(_rt(sess, op=S.OP_SET_TUNING, tuning=cpb.TuningSettings(tunableop_enabled=True)),
+         cpb.ERROR_PERMISSION_DENIED)
+    sess.set_owner_allowed(["gpu-info", "tuning"])  # given back: the Guest may turn it on again
+    _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=cpb.TuningSettings(tunableop_enabled=True)))
 
 
 def _tuning_memory(tune: bool) -> int:

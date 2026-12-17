@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -38,6 +39,40 @@ func runtimeAllowance(m *pb.SessionRuntime) string {
 		}
 	}
 	return ""
+}
+
+// allowedUpdate returns the allowances sess's identity has now when they
+// differ from what its worker has, or nil.
+func (sess *Session) allowedUpdate() []string {
+	now := sess.srv.allowances(sess.Identity.Name)
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if sess.closed || slices.Equal(now, sess.workerAllowed) {
+		return nil
+	}
+	if now == nil {
+		now = []string{}
+	}
+	return now
+}
+
+// pushAllowed sends sess's worker the allowances in force when they
+// changed. Each send reads the configuration again under allowMu, so of
+// two quick reloads the worker ends with the later one.
+func (sess *Session) pushAllowed() {
+	sess.allowMu.Lock()
+	defer sess.allowMu.Unlock()
+	now := sess.allowedUpdate()
+	if now == nil || sess.worker == nil {
+		return
+	}
+	if err := sess.worker.Send(&pb.WorkerEnvelope{Body: &pb.WorkerEnvelope_OwnerAllowed{
+		OwnerAllowed: &pb.OwnerAllowed{Allowed: now}}}); err != nil {
+		return // the worker is gone; its session ends
+	}
+	sess.mu.Lock()
+	sess.workerAllowed = now
+	sess.mu.Unlock()
 }
 
 // tuningKey is the key the workers of identity id sign and check

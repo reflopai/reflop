@@ -50,7 +50,8 @@ def check_events(sess, api: str) -> None:
         raise ReflopError(f"{api} needs reflopd 0.8.8 or newer on the Owner")
 
 
-def _request(sess, op: int, *, rng_state: bytes = b"", flush: bool = True, wait: bool = True, **fields):
+def _request(sess, op: int, *, rng_state: bytes = b"", flush: bool = True, wait: bool = True,
+             timeout: float | None = None, **fields):
     env = cpb.Envelope(session_runtime=S(op=op, rng_state=rng_state, **fields))
     # Sending runs the guard hook: confirm first (see _confirm_guards). A
     # caller that holds the lock already confirmed, so this returns at once.
@@ -61,7 +62,7 @@ def _request(sess, op: int, *, rng_state: bytes = b"", flush: bool = True, wait:
         if not wait:
             sess._track(sess.conn.request(env), S.Op.Name(op))
             return None
-        return sess.conn.call(env).session_runtime_reply
+        return sess.conn.call(env, timeout=timeout).session_runtime_reply
 
 
 def _has_allocator(sess) -> bool:

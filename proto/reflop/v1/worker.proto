@@ -158,6 +158,13 @@ message WorkerStats {
   uint64 executes = 6;
 }
 
+// What the Owner allows the session's identity now (ADR-167, ADR-168),
+// sent when a reload changed it: the worker's own checks follow it, and a
+// worker whose tuning allowance went turns TunableOp off.
+message OwnerAllowed {
+  repeated string allowed = 1;
+}
+
 message WorkerEnvelope {
   oneof body {
     // reflopd → worker
@@ -170,6 +177,7 @@ message WorkerEnvelope {
     StatsRequest stats_request = 7;
     SnapshotGo snapshot_go = 8;
     UploadAbort upload_abort = 9;
+    OwnerAllowed owner_allowed = 10;
     // worker → reflopd
     WorkerReady ready = 20;
     WorkerStats stats = 21;

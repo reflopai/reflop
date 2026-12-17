@@ -254,6 +254,8 @@ def test_results_files_load_only_what_the_owner_signed(devname, tuning_dev, tmp_
     with pytest.warns(UserWarning, match="no solution for 1 TunableOp results"):
         _tune(tuning_dev, B, 72)
     assert not any("nn_9_9_9" in r[1] for r in torch.cuda.tunable.get_results())
+    # What was skipped is not "read": tuned again, it is new at the process's end.
+    assert not any(k[1].startswith("nn_9_9_9") for k in T._P.loaded) and T._P.loaded
     T._P.filename = "res.csv"
     T.at_exit(sess)
     assert Path("res.csv").stat().st_mtime_ns == written
@@ -286,8 +288,8 @@ tun = torch.cuda.tunable
 assert not tun.is_enabled() and tun.tuning_is_enabled()
 try:
     tun.tune_gemm_in_file("untuned.csv")
-except AssertionError as e:
-    assert "not enabled" in str(e)
+except AssertionError:  # PyTorch 2.10 asserts without a message
+    pass
 else:
     raise AssertionError("tune_gemm_in_file ran without TunableOp")
 try:
@@ -318,3 +320,120 @@ for call in (lambda: torch.backends.cudnn.benchmark_limit, tun.get_max_tuning_du
     p = subprocess.run([sys.executable, "-m", "reflop", "run", sys.executable, str(tmp_path / "probe.py")], env=env,
                        capture_output=True, text=True, timeout=120, cwd=tmp_path)
     assert p.returncode == 0, p.stdout + p.stderr
+
+
+def test_no_request_is_sent_holding_the_settings_lock(devname, tuning_dev, monkeypatch):
+    """Recovery holds the session's lock when it gives a new worker the
+    settings, and the shim holds its own while a session becomes ready:
+    the settings lock is never held across a request, so the orders cannot
+    cross."""
+    _cuda(devname)
+    sess = session.of_device(tuning_dev)
+    B = _bind(sess)
+    real = state._request
+
+    def request(*args, **kwargs):
+        assert not T._P.lock._is_owned(), "a request sent under the settings lock"
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(state, "_request", request)
+    B["_cuda_tunableop_set_max_tuning_iterations"](12)
+    B["_cuda_tunableop_enable"](True)
+    B["_cuda_tunableop_set_numerical_check_tolerances"](True, 1e-3, 1e-3)
+    B["_cuda_tunableop_pop_dynamic_dims_mask"](B["_cuda_tunableop_push_dynamic_dims_mask"](2))
+    B["_cuda_setCublasWorkspaceSize"](40 << 20)
+    B["_cuda_resetCublasWorkspaceSize"]()
+    B["_cuda_tunableop_get_results"]()
+    B["_cuda_tunableop_clear_all"]()
+    state.reapply(sess)
+    T.at_exit(sess)
+    reflop.synchronize()
+
+
+def test_settings_from_the_environment_are_tracked(plain_dev, monkeypatch):
+    """PYTORCH_TUNABLEOP_RECORD_UNTUNED=1 records untuned GEMMs as the API
+    does: the process's end appends them."""
+    monkeypatch.setenv("PYTORCH_TUNABLEOP_RECORD_UNTUNED", "1")
+    sess = session.of_device(plain_dev)
+    sess.tuning_ready = False
+    T.ready(sess)
+    assert T._P.recorded
+
+
+def test_tolerances_are_checked_before_they_are_kept():
+    B = T.bindings(lambda: None, lambda: None)
+    for atol, rtol in ((0.0, 1e-5), (1e-5, -1.0), (float("nan"), 1e-5)):
+        with pytest.raises(RuntimeError, match="must be positive"):
+            B["_cuda_tunableop_set_numerical_check_tolerances"](True, atol, rtol)
+    assert "tunableop_numerical_check" not in T._P.values
+
+
+def test_recovery_reloads_read_files_and_clear_forgets_them(devname, tuning_dev):
+    _cuda(devname)
+    sess = session.of_device(tuning_dev)
+    B = _bind(sess)
+    B["_cuda_tunableop_set_filename"]("keep.csv", False)
+    _tune(tuning_dev, B, 40)
+    T.at_exit(sess)
+    torch.cuda.tunable._clear_all()
+    T._P = T._Process()
+    B = _bind(sess)
+    assert B["_cuda_tunableop_read_file"]("keep.csv")
+    # A new worker with TunableOp off still gets the results read before.
+    torch.cuda.tunable._clear_all()
+    state.reapply(sess)
+    reflop.synchronize()
+    assert any("_40_" in r[1] for r in torch.cuda.tunable.get_results())
+    B["_cuda_tunableop_clear_all"]()
+    reflop.synchronize()
+    assert T._P.read_from == [] and torch.cuda.tunable.get_results() == ()
+    state.reapply(sess)
+    reflop.synchronize()
+    assert torch.cuda.tunable.get_results() == ()
+
+
+def test_a_results_file_reflop_cannot_read_does_not_undo_enable(devname, tuning_dev, monkeypatch):
+    """TunableOp is on in the worker once it took the setting: a file over
+    reFLOP's size limit at the first read only warns."""
+    _cuda(devname)
+    sess = session.of_device(tuning_dev)
+    B = _bind(sess)
+    Path("big.csv").write_text("x" * 64)
+    B["_cuda_tunableop_set_filename"]("big.csv", False)
+    monkeypatch.setattr(T, "FILE_MAX", 16)
+    with pytest.warns(UserWarning, match="did not read the TunableOp results in big.csv"):
+        B["_cuda_tunableop_enable"](True)
+    reflop.synchronize()
+    assert B["_cuda_tunableop_is_enabled"]() and torch.cuda.tunable.is_enabled()
+
+
+def test_the_process_end_waits_a_bounded_time_and_sends_no_work(devname, tuning_dev, monkeypatch):
+    _cuda(devname)
+    sess = session.of_device(tuning_dev)
+    B = _bind(sess)
+    _tune(tuning_dev, B, 24)
+    seen = {}
+    real = state._request
+
+    def request(s, op, **kwargs):
+        if op == T.S.OP_GET_TUNABLEOP_RESULTS:
+            seen.update(kwargs)
+        return real(s, op, **kwargs)
+
+    monkeypatch.setattr(state, "_request", request)
+    T.at_exit(sess)
+    assert seen == {"flush": False, "timeout": T.EXIT_TIMEOUT_S}
+
+
+def test_an_in_process_worker_closes_its_load_file(devname):
+    _cuda(devname)
+    from reflop.connection import LocalConnection
+
+    c = LocalConnection("cuda")
+    first = c._tuning_load
+    c.new_session()  # a new worker: the old one's file goes
+    assert first.fd == -1 and not os.path.exists(first.path)
+    second = c._tuning_load
+    assert second.fd >= 0 and os.path.exists(second.path)
+    c.close()
+    assert second.fd == -1 and not os.path.exists(second.path)

@@ -225,10 +225,12 @@ func (s *Server) Reload() error {
 	}
 	// Revoked identities lose their sessions immediately (§15.1).
 	s.mu.Lock()
-	var kill []*Session
+	var kill, live []*Session
 	for _, sess := range s.sessions {
 		if !s.ids.IsActive(sess.Identity.ID) {
 			kill = append(kill, sess)
+		} else if sess.Identity.Name != "" {
+			live = append(live, sess)
 		}
 	}
 	var drop []*clientConn
@@ -240,6 +242,11 @@ func (s *Server) Reload() error {
 	s.mu.Unlock()
 	for _, sess := range kill {
 		go sess.closeFinal("identity revoked")
+	}
+	// Changed allowances reach running workers too (ADR-168): a worker
+	// that loses tuning turns TunableOp off.
+	for _, sess := range live {
+		go sess.pushAllowed()
 	}
 	for _, c := range drop {
 		c.close()
@@ -532,6 +539,9 @@ func (s *Server) workerInit(sess *Session, requireSeccomp bool) *pb.WorkerInit {
 	init.TuningKey = s.tuningKey(sess.Identity.ID)
 	if sess.Identity.Name != "" {
 		init.OwnerAllowed = s.allowances(sess.Identity.Name)
+		sess.mu.Lock()
+		sess.workerAllowed = init.OwnerAllowed
+		sess.mu.Unlock()
 		q := s.quota(sess.Identity.Name)
 		init.DeviceMemoryQuotaBytes = uint64(q.DeviceMemoryBytes)
 		init.ExecuteFlopsQuota = q.ExecuteFLOPs

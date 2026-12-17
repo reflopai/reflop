@@ -742,6 +742,14 @@ class Session:
             raise ReflopError(cpb.ERROR_PROTOCOL, f"unknown session runtime op {op}")
         return r
 
+    def set_owner_allowed(self, allowed) -> None:
+        """reflopd: the Owner changed what this identity is allowed
+        (WorkerEnvelope.owner_allowed). Later requests are checked against
+        it; tuning taken away turns TunableOp off now (ADR-168)."""
+        self.owner_allowed = frozenset(allowed)
+        if self.tuning is not None and "tuning" not in self.owner_allowed:
+            self.tuning.revoked()
+
     def _allowed(self, allowance: str) -> None:
         if allowance not in self.owner_allowed:
             raise ReflopError(cpb.ERROR_PERMISSION_DENIED, f"the reFLOP Owner has not allowed {allowance} for this "

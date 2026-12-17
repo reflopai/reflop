@@ -513,15 +513,27 @@ def _local_tuning_key() -> bytes:
 
 def _local_tuning_file():
     """What reflopd passes a worker to load TunableOp results from: a file
-    of its own (ADR-168). Removed when the process exits."""
+    of its own (ADR-168). The connection drops it with the worker
+    (_drop_tuning_file); one left at exit is removed then."""
     import atexit
     import tempfile
 
     from reflop_worker.tuning import LoadFile
 
     fd, path = tempfile.mkstemp(prefix="reflop-tunableop-", suffix=".csv")
-    atexit.register(os.unlink, path)
-    return LoadFile(fd, path)
+    load = LoadFile(fd, path)
+    atexit.register(_drop_tuning_file, load)
+    return load
+
+
+def _drop_tuning_file(load) -> None:
+    if load is None:
+        return
+    load.close()
+    try:
+        os.unlink(load.path)
+    except FileNotFoundError:
+        pass
 
 
 class LocalConnection(Connection):
@@ -617,7 +629,15 @@ class LocalConnection(Connection):
             from reflop_worker._pb import graph_pb2 as wgpb
 
             cuda = self._init.device.kind == wgpb.DEVICE_CUDA
-            worker = self._Session(self._init, tuning_load=_local_tuning_file() if cuda else None)
+            load = _local_tuning_file() if cuda else None
+            try:
+                worker = self._Session(self._init, tuning_load=load)
+            except BaseException:
+                _drop_tuning_file(load)
+                raise
+            # The worker this one replaces (recover, a new session) loads no more.
+            _drop_tuning_file(getattr(self, "_tuning_load", None))
+            self._tuning_load = load
             # The worker applied its numerics to the whole process (#18):
             # keep them for its requests and give the caller's back.
             self._worker_numerics = _numerics.snapshot()
@@ -699,6 +719,8 @@ class LocalConnection(Connection):
         with self._wlock:
             super().close()
             _LOCAL_LIVE.pop(self.session_id, None)
+            _drop_tuning_file(getattr(self, "_tuning_load", None))
+            self._tuning_load = None
             try:
                 self.worker.writer.close()
             finally:

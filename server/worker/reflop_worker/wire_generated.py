@@ -880,6 +880,11 @@ def _m_reflop_v1_WorkerStats(m, u, e):
         raise ProtocolError("unknown fields in reflop.v1.WorkerStats")
 
 
+def _m_reflop_v1_OwnerAllowed(m, u, e):
+    if u and len(_uf.UnknownFieldSet(m)):
+        raise ProtocolError("unknown fields in reflop.v1.OwnerAllowed")
+
+
 def _m_reflop_v1_WorkerEnvelope(m, u, e):
     if u and len(_uf.UnknownFieldSet(m)):
         raise ProtocolError("unknown fields in reflop.v1.WorkerEnvelope")
@@ -902,6 +907,8 @@ def _m_reflop_v1_WorkerEnvelope(m, u, e):
         _m_reflop_v1_SnapshotGo(m.snapshot_go, u, e)
     elif w == "upload_abort":
         _m_reflop_v1_UploadAbort(m.upload_abort, u, e)
+    elif w == "owner_allowed":
+        _m_reflop_v1_OwnerAllowed(m.owner_allowed, u, e)
     elif w == "ready":
         _m_reflop_v1_WorkerReady(m.ready, u, e)
     elif w == "stats":
@@ -1025,5 +1032,6 @@ CHECKS = {
     worker_pb2.StatsRequest: _m_reflop_v1_StatsRequest,
     worker_pb2.UploadAbort: _m_reflop_v1_UploadAbort,
     worker_pb2.WorkerStats: _m_reflop_v1_WorkerStats,
+    worker_pb2.OwnerAllowed: _m_reflop_v1_OwnerAllowed,
     worker_pb2.WorkerEnvelope: _m_reflop_v1_WorkerEnvelope,
 }

@@ -56,7 +56,16 @@ class LoadFile:
     def __init__(self, fd: int, path: str) -> None:
         self.fd, self.path = fd, path
 
+    def close(self) -> None:
+        """For the in-process worker, whose file the client made: reflopd's
+        worker keeps its descriptor until it exits."""
+        if self.fd >= 0:
+            os.close(self.fd)
+            self.fd = -1
+
     def fill(self, data: bytes) -> None:
+        if self.fd < 0:
+            raise ReflopError(cpb.ERROR_INTERNAL, "the TunableOp results file is closed")
         # The descriptor must still be the file at path: TunableOp reads the path.
         st, at = os.fstat(self.fd), os.stat(self.path)
         if (st.st_dev, st.st_ino) != (at.st_dev, at.st_ino):
@@ -158,8 +167,21 @@ class Tuning:
         if (t.HasField("cublas_workspace_bytes") and t.cublas_workspace_bytes >= WORKSPACE_MAX) or (
                 t.HasField("cublaslt_workspace_bytes") and t.cublaslt_workspace_bytes >= WORKSPACE_MAX):
             raise ReflopError(cpb.ERROR_BINDING, "a cuBLAS workspace that size is not valid")
+        # PyTorch's own check, made here so that it refuses before any change.
+        if t.HasField("tunableop_numerical_check") and not (t.tunableop_atol > 0 and t.tunableop_rtol > 0):
+            raise ReflopError(cpb.ERROR_BINDING, "Numerical check tolerances must be positive. "
+                              f"Got atol={t.tunableop_atol}, rtol={t.tunableop_rtol}")
 
-        before = (tun.is_enabled(), self.cublas, self.cublaslt)
+        before = self._state()
+        try:
+            self._apply(t)
+        finally:
+            # Also after an unexpected refusal by PyTorch midway: V5's charge
+            # and the recorded graphs follow what PyTorch uses now.
+            self._settle(before)
+
+    def _apply(self, t: cpb.TuningSettings) -> None:
+        tun = torch.cuda.tunable
         if t.HasField("tunableop_enabled"):
             tun.enable(t.tunableop_enabled)
         if t.HasField("tunableop_tuning"):
@@ -192,6 +214,12 @@ class Tuning:
             torch._C._cuda_setCublasWorkspaceSize(t.cublas_workspace_bytes)
         if t.HasField("cublaslt_workspace_bytes"):
             torch._C._cuda_setCublasLtWorkspaceSize(t.cublaslt_workspace_bytes)
+
+    def _state(self) -> tuple:
+        return torch.cuda.tunable.is_enabled(), self.cublas, self.cublaslt
+
+    def _settle(self, before: tuple) -> None:
+        tun = torch.cuda.tunable
         # What PyTorch uses now, in case it adjusted a value.
         self.cublas = torch._C._cuda_getCublasWorkspaceSize()
         self.cublaslt = torch._C._cuda_getCublasLtWorkspaceSize()
@@ -199,13 +227,25 @@ class Tuning:
         # (get_rotating_buffer_size, what PyTorch uses after its own checks).
         tuning = tun.get_rotating_buffer_size() if tun.is_enabled() and tun.tuning_is_enabled() else 0
         cost.set_gemm_workspace(self.cublas, self.cublaslt, max(0, tuning))
-        if (tun.is_enabled(), self.cublas, self.cublaslt) != before:
+        if self._state() != before:
             # Graphs this worker recorded keep the algorithms and workspaces
             # chosen when they were recorded: record them again, as each
             # eager call would choose now. The other settings change only
             # how shapes not tuned yet are tuned, which happens in the eager
             # runs before a graph is recorded (no tuning during a capture).
             self._drop_graphs()
+
+    def revoked(self) -> None:
+        """The Owner took the tuning allowance away while the session runs:
+        TunableOp stops tuning at once (results it has stay in use, as a
+        file read without the allowance would load them)."""
+        tun = torch.cuda.tunable
+        if tun.is_enabled():
+            before = self._state()
+            try:
+                tun.enable(False)
+            finally:
+                self._settle(before)
 
     def _set_mask(self, mask: int) -> None:
         # TunableOp's mask stack is per thread: the worker runs every
@@ -262,7 +302,7 @@ class Tuning:
         blind = os.urandom(32)
         macs = {_blinded(blind, bytes(x)) for x in m.tunableop_macs if len(x) == MAC_BYTES}
         lines = [f"Validator,{k},{v}\n" for k, v in val]
-        for x in m.tunableop_results:
+        for i, x in enumerate(m.tunableop_results):
             op, params, solution = x.op_signature, x.params_signature, x.solution
             _check_field("operator", op)
             _check_field("parameters", params)
@@ -271,6 +311,7 @@ class Tuning:
             if solution != DEFAULT_SOLUTION and not signed:
                 if m.tunableop_skip_unsigned:
                     r.tunableop_refused += 1
+                    r.tunableop_refused_records.append(i)
                     continue
                 raise ReflopError(cpb.ERROR_PERMISSION_DENIED,
                                   f"the TunableOp result {op},{params},{solution} was not found by this reFLOP "

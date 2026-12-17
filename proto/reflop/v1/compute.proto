@@ -488,6 +488,7 @@ message SessionRuntimeReply {
   repeated string tunableop_untuned = 9;                  // OP_GET_TUNABLEOP_RESULTS: GEMMs recorded untuned
   bool tunableop_read = 10;                               // OP_READ_TUNABLEOP_RESULTS: what read_file returns
   uint32 tunableop_refused = 11;                          // records dropped for want of a mac
+  repeated uint32 tunableop_refused_records = 12;         // their indices in tunableop_results
 }
 
 // Guarded capture (reflop.gcapture, ADR-124). When a reflop.guard fails, the

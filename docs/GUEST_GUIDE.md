@@ -1064,7 +1064,10 @@ Keep the two files together. `tune_gemm_in_file()` works;
 device). The dynamic dims mask applies to your whole process, not to the
 thread that set it. After `reflop.recover()` or `reflop.resume()`, the new
 worker gets your settings and the files read before, but not results
-tuned since the last write. While TunableOp tunes, the Owner's memory
+tuned since the last write. If the Owner takes `tuning` away, your worker
+stops tuning at once and uses the results it has; `is_enabled()` still
+reports your setting. Writing the results file waits at most 5 seconds
+for the Owner when your program ends. While TunableOp tunes, the Owner's memory
 check counts its rotating buffer for each matrix multiply, so a program
 close to your quota may need less.
 

@@ -398,6 +398,8 @@ that Guest, plus records that name PyTorch's default kernel: a result names
 a cuBLASLt algorithm setting, which a Guest must not choose. While
 TunableOp tunes, the worker's memory check also counts its rotating buffer
 (up to about 2 GiB, as the Guest sets it) for each matrix multiply.
+`reflopd disallow <guest> tuning` turns TunableOp off in that Guest's
+running workers as soon as the running reflopd has reloaded.
 
 ## Controls while Guests train
 

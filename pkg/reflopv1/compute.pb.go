@@ -3518,20 +3518,21 @@ func (x *TunableOpResult) GetMac() []byte {
 }
 
 type SessionRuntimeReply struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	RngState            []byte                 `protobuf:"bytes,1,opt,name=rng_state,json=rngState,proto3" json:"rng_state,omitempty"` // the generator of the session's device
-	InitialSeed         uint64                 `protobuf:"varint,2,opt,name=initial_seed,json=initialSeed,proto3" json:"initial_seed,omitempty"`
-	ElapsedMs           float64                `protobuf:"fixed64,3,opt,name=elapsed_ms,json=elapsedMs,proto3" json:"elapsed_ms,omitempty"` // OP_EVENT_ELAPSED
-	FreeBytes           uint64                 `protobuf:"varint,4,opt,name=free_bytes,json=freeBytes,proto3" json:"free_bytes,omitempty"`  // OP_MEM_GET_INFO: whole device, as cudaMemGetInfo
-	TotalBytes          uint64                 `protobuf:"varint,5,opt,name=total_bytes,json=totalBytes,proto3" json:"total_bytes,omitempty"`
-	Tuning              *TuningSettings        `protobuf:"bytes,6,opt,name=tuning,proto3" json:"tuning,omitempty"`                                                      // OP_GET_TUNING
-	TunableopValidators []*TunableOpValidator  `protobuf:"bytes,7,rep,name=tunableop_validators,json=tunableopValidators,proto3" json:"tunableop_validators,omitempty"` // OP_GET_TUNING, OP_GET_TUNABLEOP_RESULTS
-	TunableopResults    []*TunableOpResult     `protobuf:"bytes,8,rep,name=tunableop_results,json=tunableopResults,proto3" json:"tunableop_results,omitempty"`          // OP_GET_TUNABLEOP_RESULTS
-	TunableopUntuned    []string               `protobuf:"bytes,9,rep,name=tunableop_untuned,json=tunableopUntuned,proto3" json:"tunableop_untuned,omitempty"`          // OP_GET_TUNABLEOP_RESULTS: GEMMs recorded untuned
-	TunableopRead       bool                   `protobuf:"varint,10,opt,name=tunableop_read,json=tunableopRead,proto3" json:"tunableop_read,omitempty"`                 // OP_READ_TUNABLEOP_RESULTS: what read_file returns
-	TunableopRefused    uint32                 `protobuf:"varint,11,opt,name=tunableop_refused,json=tunableopRefused,proto3" json:"tunableop_refused,omitempty"`        // records dropped for want of a mac
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	state                   protoimpl.MessageState `protogen:"open.v1"`
+	RngState                []byte                 `protobuf:"bytes,1,opt,name=rng_state,json=rngState,proto3" json:"rng_state,omitempty"` // the generator of the session's device
+	InitialSeed             uint64                 `protobuf:"varint,2,opt,name=initial_seed,json=initialSeed,proto3" json:"initial_seed,omitempty"`
+	ElapsedMs               float64                `protobuf:"fixed64,3,opt,name=elapsed_ms,json=elapsedMs,proto3" json:"elapsed_ms,omitempty"` // OP_EVENT_ELAPSED
+	FreeBytes               uint64                 `protobuf:"varint,4,opt,name=free_bytes,json=freeBytes,proto3" json:"free_bytes,omitempty"`  // OP_MEM_GET_INFO: whole device, as cudaMemGetInfo
+	TotalBytes              uint64                 `protobuf:"varint,5,opt,name=total_bytes,json=totalBytes,proto3" json:"total_bytes,omitempty"`
+	Tuning                  *TuningSettings        `protobuf:"bytes,6,opt,name=tuning,proto3" json:"tuning,omitempty"`                                                                             // OP_GET_TUNING
+	TunableopValidators     []*TunableOpValidator  `protobuf:"bytes,7,rep,name=tunableop_validators,json=tunableopValidators,proto3" json:"tunableop_validators,omitempty"`                        // OP_GET_TUNING, OP_GET_TUNABLEOP_RESULTS
+	TunableopResults        []*TunableOpResult     `protobuf:"bytes,8,rep,name=tunableop_results,json=tunableopResults,proto3" json:"tunableop_results,omitempty"`                                 // OP_GET_TUNABLEOP_RESULTS
+	TunableopUntuned        []string               `protobuf:"bytes,9,rep,name=tunableop_untuned,json=tunableopUntuned,proto3" json:"tunableop_untuned,omitempty"`                                 // OP_GET_TUNABLEOP_RESULTS: GEMMs recorded untuned
+	TunableopRead           bool                   `protobuf:"varint,10,opt,name=tunableop_read,json=tunableopRead,proto3" json:"tunableop_read,omitempty"`                                        // OP_READ_TUNABLEOP_RESULTS: what read_file returns
+	TunableopRefused        uint32                 `protobuf:"varint,11,opt,name=tunableop_refused,json=tunableopRefused,proto3" json:"tunableop_refused,omitempty"`                               // records dropped for want of a mac
+	TunableopRefusedRecords []uint32               `protobuf:"varint,12,rep,packed,name=tunableop_refused_records,json=tunableopRefusedRecords,proto3" json:"tunableop_refused_records,omitempty"` // their indices in tunableop_results
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *SessionRuntimeReply) Reset() {
@@ -3639,6 +3640,13 @@ func (x *SessionRuntimeReply) GetTunableopRefused() uint32 {
 		return x.TunableopRefused
 	}
 	return 0
+}
+
+func (x *SessionRuntimeReply) GetTunableopRefusedRecords() []uint32 {
+	if x != nil {
+		return x.TunableopRefusedRecords
+	}
+	return nil
 }
 
 // Guarded capture (reflop.gcapture, ADR-124). When a reflop.guard fails, the
@@ -5672,7 +5680,7 @@ const file_reflop_v1_compute_proto_rawDesc = "" +
 	"\x10params_signature\x18\x02 \x01(\tR\x0fparamsSignature\x12\x1a\n" +
 	"\bsolution\x18\x03 \x01(\tR\bsolution\x12\x17\n" +
 	"\atime_ms\x18\x04 \x01(\x01R\x06timeMs\x12\x10\n" +
-	"\x03mac\x18\x05 \x01(\fR\x03mac\"\x83\x04\n" +
+	"\x03mac\x18\x05 \x01(\fR\x03mac\"\xbf\x04\n" +
 	"\x13SessionRuntimeReply\x12\x1b\n" +
 	"\trng_state\x18\x01 \x01(\fR\brngState\x12!\n" +
 	"\finitial_seed\x18\x02 \x01(\x04R\vinitialSeed\x12\x1d\n" +
@@ -5688,7 +5696,8 @@ const file_reflop_v1_compute_proto_rawDesc = "" +
 	"\x11tunableop_untuned\x18\t \x03(\tR\x10tunableopUntuned\x12%\n" +
 	"\x0etunableop_read\x18\n" +
 	" \x01(\bR\rtunableopRead\x12+\n" +
-	"\x11tunableop_refused\x18\v \x01(\rR\x10tunableopRefused\"\x11\n" +
+	"\x11tunableop_refused\x18\v \x01(\rR\x10tunableopRefused\x12:\n" +
+	"\x19tunableop_refused_records\x18\f \x03(\rR\x17tunableopRefusedRecords\"\x11\n" +
 	"\x0fClearGuardFence\"\x13\n" +
 	"\x11GuardFenceCleared\"\x0e\n" +
 	"\fGuardsPassed\"\n" +

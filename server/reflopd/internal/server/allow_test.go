@@ -314,3 +314,28 @@ func TestTuningKey(t *testing.T) {
 		t.Fatal("WorkerInit has another key")
 	}
 }
+
+// A reload that changes an identity's allowances is sent to its running
+// worker; an unchanged one is not (ADR-168).
+func TestAllowanceChangesReachRunningWorkers(t *testing.T) {
+	srv, sess, _, _ := snapFixture(t)
+	srv.config.Allow = map[string][]string{"alice": {"tuning"}}
+	if init := srv.workerInit(sess, false); !slices.Equal(init.OwnerAllowed, []string{"tuning"}) {
+		t.Fatalf("init %v", init.OwnerAllowed)
+	}
+	if u := sess.allowedUpdate(); u != nil {
+		t.Fatalf("unchanged, yet %v", u)
+	}
+	srv.config.Allow = map[string][]string{}
+	if u := sess.allowedUpdate(); u == nil || len(u) != 0 {
+		t.Fatalf("revoked: %v", u)
+	}
+	sess.pushAllowed() // no worker here: nothing is sent, nothing recorded
+	if u := sess.allowedUpdate(); u == nil {
+		t.Fatal("an update that was not sent was recorded as sent")
+	}
+	sess.closed = true
+	if u := sess.allowedUpdate(); u != nil {
+		t.Fatal("a closed session gets updates")
+	}
+}

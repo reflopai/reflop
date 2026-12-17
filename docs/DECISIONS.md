@@ -8511,6 +8511,12 @@ Guest numerics switch (`allowedNumerics`).
    TunableOp is first turned on, the file it would read (PyTorch reads it
    at first use) is loaded the same way, but other records are skipped
    with a warning.
+   Taking `tuning` away applies to running sessions too: when a reload
+   changes an identity's allowances, reflopd sends each of its running
+   workers an `OwnerAllowed` message, and a worker that lost `tuning`
+   turns TunableOp off at once (results it holds stay in use, as a file
+   read without the allowance would). The worker's own checks of the
+   other allowances follow the same message.
 3. The workspace sizes need no allowance: V5 charges each cuBLAS call the
    larger of the two sizes the session uses, plus, while TunableOp tunes,
    the rotating buffer's size (`get_rotating_buffer_size()`, what PyTorch
@@ -8527,9 +8533,11 @@ the Guest's environment pin the settings PyTorch's C++ reads before its
 API (`ENABLED=1`, `TUNING=0`, `RECORD_UNTUNED=1`, `WILDCARD_FALLBACK=1`,
 the numeric limits, `NUMERICAL_CHECK=1`) and name the files. Getters
 answer from the process; values the worker computes (the defaults, the
-rotating buffer in bytes, the validators) are asked once per change. The
+rotating buffer in bytes, the validators) are asked once per change. A
+worker that replaces the session's also reads the files read before. The
 process writes the results file at exit, with all the worker's results,
-when TunableOp found any it had not read; GEMMs recorded untuned are
+when TunableOp found any it had not read (records skipped as unsigned
+count as not read), waiting at most 5 seconds and sending no queued work; GEMMs recorded untuned are
 appended to `tunableop_untuned0.csv` (or `PYTORCH_TUNABLEOP_UNTUNED_FILENAME`).
 `torch.backends.cudnn.benchmark_limit` is installed on the module, which
 otherwise holds the bindings it found at import. `tune_gemm_in_file` is
@@ -8544,7 +8552,11 @@ Python writes only through descriptors reflopd passes (R6): reflopd passes a
 fresh file in the worker's own scratch directory as fd 6
 (`supervisor.TuningLoadFile`), which the sandbox helper now keeps open with
 fds 3 and 4. The worker checks that the descriptor is still the file at
-that path before each load. The worker's own TunableOp files (results at
+that path before each load. The worker checks every value before it
+changes anything, PyTorch's positive tolerances included, and V5's charge
+and the recorded graphs follow what PyTorch uses even if PyTorch refuses a
+value midway. On the Guest, the settings lock is never held across a
+request, so it cannot cross the session lock recovery holds. The worker's own TunableOp files (results at
 exit, untuned records) are in its scratch directory, its working directory,
 which is per session.
 
