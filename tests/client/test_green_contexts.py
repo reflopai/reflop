@@ -184,11 +184,24 @@ def test_a_new_worker_gets_the_live_contexts_again(sess, monkeypatch):
     a = G.GreenContext(num_sms=8)
     b = G.GreenContext(sm_partition=a.sm_partition)
     sent = []
-    monkeypatch.setattr(G.state, "_request", lambda s, op, **kw: sent.append((op, kw["green_context"].id)))
-    G.reapply(sess)
-    mine = [n for op, n in sent if n in (a._id, b._id)]
-    assert mine == [a._id, b._id]  # oldest first: b's SMs name a
-    assert {a._id, b._id} <= sess.green.contexts and sess.green.info is None
+
+    def request(s, op, **kw):
+        n = kw["green_context"].id
+        sent.append((n, kw["wait"]))
+        return cpb.SessionRuntimeReply(green_error="CUDA error: no" if n == b._id else "")
+
+    monkeypatch.setattr(G.state, "_request", request)
+    with pytest.warns(RuntimeWarning, match=f"could not make green context {b._id} again"):
+        G.reapply(sess)
+    mine = [x for x in sent if x[0] in (a._id, b._id)]
+    assert mine == [(a._id, True), (b._id, True)]  # oldest first (b's SMs name a), each answered
+    assert a._id in sess.green.contexts and b._id not in sess.green.contexts and sess.green.info is None
+    # Ops on the refused context's streams go untagged: they run on every SM.
+    streams._set_current(G.GREEN + b._id * G.SLOTS + 1)
+    assert G.current(sess) == (0, None)
+    streams._set_current(G.GREEN + a._id * G.SLOTS + 1)
+    assert G.current(sess) == (a._id, a)
+    streams._set_current(0)
 
 
 def test_set_context_makes_its_stream_current(monkeypatch):

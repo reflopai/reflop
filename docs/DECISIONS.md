@@ -8767,9 +8767,10 @@ with ratings):
    next node elsewhere and at the end, the session's stream waits for it.
    The order of ADR-160 holds and nothing overlaps, so a block the caching
    allocator frees on one stream is reused there only after the other
-   stream's earlier work. Tagged executes never use worker CUDA graphs, and
-   inside a `torch.cuda.graph()` capture the ops carry no context (the
-   replay is one execute on all SMs).
+   stream's earlier work. Tagged executes never use worker CUDA graphs.
+   Inside a `torch.cuda.graph()` capture the ops carry no context, and
+   replays of it and of `reflop.capture` and `reflop.gcapture` steps send an
+   untagged execute: they run on all SMs.
 2. Workqueue options as native (5/3/5; 4): `workqueue_scope="balanced"`,
    `workqueue_concurrency_limit` and `max_workqueue_concurrency()` work
    with no allowance, knowing a balanced context shares hardware queues
@@ -8790,7 +8791,8 @@ driver refuses comes back as `green_error` and is raised as PyTorch's
 `RuntimeError`. The worker never destroys a native context while the
 session lasts: contexts with the same settings (canonical steps, scope,
 limit) share one native context and one stream, a dropped one serves the
-next with its settings, and a session makes at most 64 (`ERROR_RESOURCE_LIMIT`),
+next with its settings, and a session makes at most 64, counting any the
+worker had to destroy after a later call failed (`ERROR_RESOURCE_LIMIT`),
 about 350 MiB at most. At most 4,096 Guest contexts are alive at once. A
 Guest stream of context n has id 2^40 + 64n + slot (`Stream()` hands out 32
 in turn, as PyTorch's pool does; slot 0 is `set_context`'s); the Guest's
@@ -8798,7 +8800,9 @@ record hook is installed only while some thread's current stream is a
 context's (`_shim_streams.on_green`). A dropped context is released with
 the next frees, after the work that used it (a trace keeps it), and reflopd
 holds a request that releases contexts while paused. Recover and resume
-make the live contexts again, oldest first. On older PyTorch the shim
+make the live contexts again, oldest first, waiting for each; one the new
+worker refuses is left out with a `RuntimeWarning`, and the ops on its
+streams run on all SMs. On older PyTorch the shim
 keeps that version's API: `create`'s signature, only the attributes the
 installed class has, `set_context`'s deprecation warning only where
 PyTorch has it.
@@ -8822,4 +8826,10 @@ execute and no worker CUDA graph; programs without green contexts pay
 nothing. Contexts with the same settings are one context on the Owner,
 which a program cannot tell apart, since their work never overlaps. A
 program that needs more than 64 different settings in one session gets
-`ReflopError`. Inside a graph capture a context's SM limit does not apply.
+`ReflopError`. In replays of a graph capture, `reflop.capture` or
+`reflop.gcapture` a context's SM limit does not apply. Each context's
+stream keeps its own caching-allocator cache, as any CUDA stream does, so a
+GEMM's cuBLAS workspace stays cached there (the worker runs without
+`TORCH_CUBLAS_WORKSPACE_CACHE`, ADR-161, so nothing stays allocated;
+measured: 8 green streams, 272 MiB reserved, 0 allocated); `empty_cache()`
+and the allocator's retry after an OOM free it.

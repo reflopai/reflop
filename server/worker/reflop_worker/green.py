@@ -20,8 +20,13 @@ does not give it back when a context is destroyed (measured with driver
 595.71: about 4 MiB stays per context created and destroyed). So the worker
 never destroys one while the session lasts. Contexts with the same settings
 share one native context and one stream; their work never overlaps, so
-nothing tells them apart. A session makes at most CONTEXTS_MAX of them; the
-memory goes when the worker exits.
+nothing tells them apart. A session makes at most CONTEXTS_MAX of them,
+counting any it had to destroy; the memory goes when the worker exits.
+
+Each context's stream keeps its own caching-allocator cache, as any CUDA
+stream does (a GEMM's cuBLAS workspace goes back to it): memory that is
+only cached, which empty_cache() and the allocator's retry after an OOM
+free.
 """
 
 from __future__ import annotations
@@ -96,6 +101,7 @@ class GreenContexts:
         self.index = device.index or 0
         self.natives: dict[tuple, _Native] = {}  # canonical settings -> its native context
         self.guest: dict[int, _Native] = {}  # Guest number -> native context
+        self.made = 0  # native contexts CUDA made for this session, kept or not (their memory stays)
         self._version: int | None = None
         self._dev = None
 
@@ -275,7 +281,7 @@ class GreenContexts:
         key = (sm_key, scope, limit)
         nat = self.natives.get(key)
         if nat is None:
-            if len(self.natives) >= CONTEXTS_MAX:
+            if self.made >= CONTEXTS_MAX:
                 raise ReflopError(cpb.ERROR_RESOURCE_LIMIT, f"a session makes green contexts with at most "
                                   f"{CONTEXTS_MAX} different settings: their memory stays until the session ends")
             nat = self.natives[key] = self._make(res, scope, limit, sm_key)
@@ -295,6 +301,7 @@ class GreenContexts:
             resources.append(wq)
         desc = _check(drv.cuDevResourceGenerateDesc(resources, len(resources)))
         ctx = _check(drv.cuGreenCtxCreate(desc, dev, drv.CUgreenCtxCreate_flags.CU_GREEN_CTX_DEFAULT_STREAM))
+        self.made += 1  # counted even if the rest fails: the driver keeps its memory
         try:
             raw = _check(drv.cuGreenCtxStreamCreate(ctx, drv.CUstream_flags.CU_STREAM_NON_BLOCKING, 0))
             sm = _check(drv.cuGreenCtxGetDevResource(ctx, drv.CUdevResourceType.CU_DEV_RESOURCE_TYPE_SM))

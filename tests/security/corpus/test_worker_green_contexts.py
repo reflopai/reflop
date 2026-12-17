@@ -206,3 +206,68 @@ def test_uploads_and_frees_carry_no_contexts():
     sess = make_session("cuda")
     _refused(sess, op=S.OP_TAG_NEXT_UPLOAD, tags=cpb.Tags(contexts=[1], handle=b"\x01" * 16))
     _refused(sess, op=S.OP_FREE_TAGGED, free_handles=[b"\x01" * 16], tags=cpb.Tags(sites=[1], contexts=[1]))
+
+
+@cuda
+def test_each_switch_waits_for_the_stream_before_it(monkeypatch):
+    """A node on another stream waits for everything queued before it, and
+    the session's stream waits for a context's work when the plan ends, an
+    error included: without these waits the caching allocator could reuse
+    a block one stream freed while the other still uses it."""
+    from types import SimpleNamespace
+
+    sess = make_session("cuda")
+    _need_green(sess)
+    _create(sess, 1, has_sm=True, sm=[_count(8)])
+    _create(sess, 2, has_sm=True, sm=[_count(16)])
+    g1, g2 = sess.green.stream(1), sess.green.stream(2)
+    base = torch.cuda.current_stream()
+    waits = []
+    real = torch.cuda.Stream.wait_stream
+
+    def wait_stream(self, other):
+        waits.append((self, other))
+        return real(self, other)
+
+    monkeypatch.setattr(torch.cuda.Stream, "wait_stream", wait_stream)
+
+    def plans(n):
+        return [(0, SimpleNamespace(index=i)) for i in range(n)]
+
+    for got in sess.memory.run_tagged(plans(4), None, None, [g1, g1, None, g2]):
+        assert torch.cuda.current_stream() == [g1, g1, base, g2][got[1].index]
+    assert waits == [(g1, base), (base, g1), (g2, base), (base, g2)]
+    assert torch.cuda.current_stream() == base
+    waits.clear()
+    gen = sess.memory.run_tagged(plans(3), None, None, [None, g2, g1])
+    next(gen)
+    next(gen)  # on g2 when the plan fails
+    gen.close()
+    assert waits == [(g2, base), (base, g2)] and torch.cuda.current_stream() == base
+
+
+@cuda
+def test_a_context_destroyed_after_a_failure_still_counts(monkeypatch):
+    """The driver keeps a destroyed context's memory, so every context CUDA
+    made counts toward the session's limit, also one the worker had to
+    destroy because a later call failed."""
+    sess = make_session("cuda")
+    _need_green(sess)
+    monkeypatch.setattr(green, "CONTEXTS_MAX", 2)
+    fail = [True]
+    real = green.drv.cuGreenCtxStreamCreate
+
+    class Drv:
+        def __getattr__(self, name):
+            if name == "cuGreenCtxStreamCreate" and fail[0]:
+                return lambda *a: (green.drv.CUresult.CUDA_ERROR_INVALID_VALUE, None)
+            return real if name == "cuGreenCtxStreamCreate" else getattr(green.drv_module, name)
+
+    monkeypatch.setattr(green, "drv_module", green.drv, raising=False)
+    monkeypatch.setattr(green, "drv", Drv())
+    for n in (1, 2):
+        assert "CUDA_ERROR_INVALID_VALUE" in _create(sess, n, has_sm=True, sm=[_count(8 * n)]).green_error
+    assert sess.green.made == 2 and not sess.green.natives
+    fail[0] = False
+    _refused(sess, cpb.ERROR_RESOURCE_LIMIT, op=S.OP_CREATE_GREEN_CONTEXT,
+             green_context=G(id=3, has_sm=True, sm=[_count(24)]))

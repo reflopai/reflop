@@ -188,7 +188,10 @@ def _dropped(sess_ref, n: int) -> None:
 
 def reapply(sess) -> None:
     """A new worker took over the session: make the live contexts there
-    again, oldest first (a context's SMs can name an older one's)."""
+    again, oldest first (a context's SMs can name an older one's), and wait
+    for each: a tag must not reach the worker before its context. A context
+    the new worker refuses (a GPU with fewer SMs, an older driver) is left
+    out with a warning, and the ops on its streams run on every SM."""
     g = sess.green
     if g is None or CAPABILITY not in sess.caps.capabilities or sess.gdevice.kind != gpb.DEVICE_CUDA:
         return
@@ -198,9 +201,18 @@ def reapply(sess) -> None:
     g.releasing.clear()
     for n in sorted(_live.keys()):
         ctx = _live.get(n)
-        if ctx is not None and ctx._sess() is sess:
-            g.contexts.add(n)
-            state._request(sess, S.OP_CREATE_GREEN_CONTEXT, flush=False, wait=False, green_context=ctx._spec)
+        if ctx is None or ctx._sess() is not sess:
+            continue
+        g.contexts.add(n)
+        try:
+            r = state._request(sess, S.OP_CREATE_GREEN_CONTEXT, flush=False, wait=True, green_context=ctx._spec)
+            refused = r.green_error
+        except ReflopError as e:
+            refused = str(e)
+        if refused:
+            g.contexts.discard(n)
+            warnings.warn(f"reFLOP: the new worker could not make green context {n} again ({refused}); the ops "
+                          "on its streams run on every SM", RuntimeWarning, stacklevel=2)
 
 
 # ---------------------------------------------------------------- tags
@@ -214,8 +226,8 @@ def current(sess) -> tuple:
     if sid < GREEN:
         return 0, None
     ctx = _live.get((sid - GREEN) // SLOTS)
-    if ctx is None or ctx._sess() is not sess:
-        return 0, None
+    if ctx is None or ctx._sess() is not sess or ctx._id not in sess.green.contexts:
+        return 0, None  # not this session's, or refused by a worker that took over (reapply)
     return ctx._id, ctx
 
 

@@ -1147,9 +1147,12 @@ errors: green contexts need CUDA 12.8, splits and workqueue settings 13.1,
 locality domains 13.4. A context's memory stays on the GPU until your
 session ends, even after you drop the context, so a session makes contexts
 with at most 64 different settings (`ReflopError` beyond); contexts with the
-same settings share one. Inside a `torch.cuda.graph()` capture, ops on a
-context's stream run on all SMs at each replay. After `reflop.recover()` or
-`reflop.resume()`, the new worker gets your live contexts again. These calls
+same settings share one. Replays of a `torch.cuda.graph()` capture and of
+`reflop.capture` or `reflop.gcapture` steps run on all SMs, even for ops
+recorded on a context's stream. After `reflop.recover()` or
+`reflop.resume()`, the new worker gets your live contexts again; one it
+cannot make (a GPU with fewer SMs, an older driver) gives a
+`RuntimeWarning`, and its streams' ops run on all SMs. These calls
 need a CUDA device and an Owner running reFLOP 0.8.10 or newer.
 
 The calls that take a native CUDA pointer or the allocator's internal pool
