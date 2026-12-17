@@ -137,15 +137,18 @@ def test_conj_part_autograd(dev, part):
     close(rz.grad, z.grad)
 
 
-def test_reflop_tensors_never_report_conj(dev):
+def test_reflop_tensors_report_conj_as_pytorch_does(dev):
+    # The bit PyTorch would set (ADR-172); the meta never carries it.
     w = cplx(3).to(dev).conj()
-    assert not w.is_conj() and not w._rf_meta.is_conj()
+    assert w.is_conj() and not w._rf_meta.is_conj()
+    assert not w.clone().is_conj() and not w.conj().is_conj()
 
 
-def test_as_strided_on_conj_view_fails_closed(dev):
+def test_as_strided_on_conj_view_matches_pytorch(dev):
     z = cplx(6)
     rz = z.to(dev)
-    with pytest.raises(UnsupportedOperatorError, match="as_strided on a conj"):
+    close(rz.conj()[2:].as_strided((2,), (1,), 1).resolve_conj(), z.conj()[2:].as_strided((2,), (1,), 1).resolve_conj())
+    with pytest.raises(UnsupportedOperatorError, match="whole contiguous tensor"):
         rz[2:].conj().as_strided((2,), (1,), 1)
     close(rz[2:].conj().clone().as_strided((2,), (1,), 1), z[2:].conj().clone().as_strided((2,), (1,), 1))
 

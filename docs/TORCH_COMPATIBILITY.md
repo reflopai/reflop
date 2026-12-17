@@ -3,7 +3,7 @@
 `reflop run` maps CUDA tensor math to an Owner's device. Each remote tensor is a
 client-side wrapper for data in a separate process or on a different machine.
 The [Guest guide](GUEST_GUIDE.md#unmodified-cuda-scripts) describes the supported
-shim APIs. This reference covers the 139 entries from the compatibility review
+shim APIs. This reference covers the 134 entries from the compatibility review
 for [issue #316](https://github.com/reflopai/reflop/issues/316) that are
 still limited, including namespace aliases and PyTorch private bindings.
 Calls supported since that review are in the Guest guide: CUDA checkpoint
@@ -18,7 +18,8 @@ memory fraction and the caching allocator switch, the cuBLAS and cuBLASLt
 workspace sizes, the cuDNN benchmark limit, TunableOp's settings, results
 files and offline tuning, the allocator history and snapshots with their
 metadata and OOM observers, memory pools of the default allocator, green
-contexts and SM partitions, explicit CUDA generators, and,
+contexts and SM partitions, explicit CUDA generators, attention kernel
+eligibility, conjugate views, and,
 once the Owner allows them for the Guest
 (`reflopd allow`), whole-GPU free memory, the NVML telemetry calls,
 `torch.cuda._sleep()` and turning TunableOp on.
@@ -39,22 +40,12 @@ Guest pointers and code stay outside the
 
 | Scope | Calls |
 |---|---:|
-| Correctness limits | 15 |
+| Correctness limits | 10 |
 | Features that would require new Owner controls | 6 |
 | Features that would add execution or transport cost | 34 |
 | Native CUDA behavior that reFLOP cannot reproduce | 84 |
 
 ## Correctness limits
-
-### Per-tensor backend eligibility
-
-These predicates depend on the actual tensors, shapes, strides, dtype, layout, runtime and policy. An enabled op or hardware version alone cannot answer. A reFLOP-scoped query must evaluate the same decision the worker will use, including fallback and numerical policy. A conservative False is safe but can select a different algorithm, and a remote exact query also costs time.
-
-| PyTorch call |
-|---|
-| `torch.backends.cuda.can_use_flash_attention` |
-| `torch.backends.cuda.can_use_cudnn_attention` |
-| `torch.backends.cuda.can_use_efficient_attention` |
 
 ### CUDA profiling and kernel annotations
 
@@ -70,7 +61,16 @@ Correlate a Guest trace with opt-in, session-scoped worker GPU timings. Guest-on
 
 ### Sparse, nested and quantized layouts
 
-Current FlopIR excludes these layouts. Full support requires a validated representation, alias and autograd rules, dtype/backend coverage, and resource accounting. A dense or dequantized stand-in changes layout, operators or numerical semantics. A native-CUDA-unsupported overload should still fail and ordinary CPU use should pass through.
+These calls are not supported by policy: they fail the project's tradeoff
+limits, and [issue #327](https://github.com/reflopai/reflop/issues/327)
+tracks what a safe design would need. Under `reflop run` they raise
+`ReflopError` naming the API, and ordinary CPU use is unchanged. reFLOP's
+graphs hold strided tensors only. Supporting these layouts would need new
+graph layouts, alias and autograd rules, and, for sparse tensors, a bounds
+check of every Guest index before any kernel reads it, the kind of check
+whose absence caused worker memory errors before (W8 decision 4,
+2026-12-18). A dense or dequantized stand-in would change the layout, the
+operators or the numbers.
 
 | PyTorch call |
 |---|
@@ -79,15 +79,6 @@ Current FlopIR excludes these layouts. Full support requires a validated represe
 | `torch.nested.nested_tensor` |
 | `torch.quantize_per_tensor` |
 | `torch.sparse_csr_tensor` |
-
-### Conjugate views
-
-The existing client records conjugation as conj_physical in a view chain. It deliberately reports is_conj False and rejects as_strided over a conjugated view because as_strided addresses base storage. Full compatibility needs lazy conjugate metadata and correct read, write, alias and bounds semantics. Changing the predicate or materializing a copy by itself breaks those semantics.
-
-| PyTorch call |
-|---|
-| `torch.as_strided [conjugate view]` |
-| `torch.is_conj [conjugate view]` |
 
 ## Features that would require new Owner controls
 

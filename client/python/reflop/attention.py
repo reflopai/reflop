@@ -47,6 +47,26 @@ def _bind(args, kwargs):
     return vals
 
 
+def _causal_variant():
+    from torch.nn.attention.bias import CausalVariant
+
+    return CausalVariant
+
+
+def _graph_pb2():
+    from ._pb import graph_pb2
+
+    return graph_pb2
+
+
+def _is_causal_bias(mask) -> bool:
+    try:
+        from torch.nn.attention.bias import CausalBias
+    except ImportError:  # pragma: no cover - every supported PyTorch has it
+        return False
+    return isinstance(mask, CausalBias)
+
+
 def _fits(q, k, v, gqa: bool = False) -> bool:
     if q.dim() != 4 or k.dim() != 4 or v.dim() != 4:
         return False
@@ -117,7 +137,20 @@ def sdpa(sess, args, kwargs):
     if not all(isinstance(t, RemoteTensor) and t._rf_storage.session is sess for t in (q, k, v)):
         return NotImplemented
     gqa = a["enable_gqa"]
-    if a["attn_mask"] is not None or not isinstance(gqa, bool) or isinstance(a["is_causal"], torch.Tensor):
+    mask = a["attn_mask"]
+    if mask is not None and _is_causal_bias(mask):
+        # torch.nn.attention.bias.CausalBias: an uninitialized tensor whose
+        # own dispatch picks fused kernels by name. Its meaning, here:
+        # is_causal for the upper-left variant (or square), else its mask.
+        from torch.nn.attention.bias import CausalVariant
+
+        if a["is_causal"]:
+            raise ValueError("CausalBias should not be used with causal=True")  # as CausalBias._dispatch
+        kw = {k: a[k] for k in ("dropout_p", "scale", "enable_gqa")}
+        if mask.variant == CausalVariant.UPPER_LEFT or mask.seq_len_q == mask.seq_len_kv:
+            return SDPA(q, k, v, attn_mask=None, is_causal=True, **kw)
+        return SDPA(q, k, v, attn_mask=mask._materialize(q.device), is_causal=False, **kw)
+    if mask is not None or not isinstance(gqa, bool) or isinstance(a["is_causal"], torch.Tensor):
         return NotImplemented
     if gqa and not _backward.TORCH_FUNCTION_IN_BACKWARD:
         # Before torch 2.13 a checkpoint's recompute decomposes what the
@@ -213,3 +246,94 @@ def reference_backward(g, q, k, v, is_causal, scale):
         y = SDPA(q2, k2, v2, is_causal=is_causal, scale=scale)
         return tuple(t.contiguous() for t in torch.autograd.grad(y, (q2, k2, v2), g))
 
+
+
+# ---------------------------------------------------------------- can_use_*_attention (ADR-172)
+
+_LOW = (torch.float16, torch.bfloat16)
+MAX_HEAD_DIM = 256  # natives.MAX_HEAD_DIM
+_NAMES = {torch.float16: "float16", torch.bfloat16: "bfloat16", torch.float32: "float32"}
+
+
+def _numel(shape) -> int:
+    n = 1
+    for d in shape:
+        n *= d
+    return n
+
+
+def kernel(qs, ks, vs, dtype, causal: bool, caps, deterministic: bool) -> tuple[str, str]:
+    """The kernel the worker's reflop.sdpa runs (natives.kernel) for query,
+    key and value of these shapes (key and value with the query's heads, as
+    sdpa() repeats them for GQA), with the reason it is not a fused one.
+    caps: the session's capabilities, which carry the worker's probe."""
+    if deterministic:
+        return "math", "the session runs deterministic algorithms"
+    if not all(n > 0 for n in (*qs, *ks, *vs)):
+        return "math", "a dimension is empty"
+    e, ev = qs[-1], vs[-1]
+    if dtype not in (torch.float16, torch.bfloat16, torch.float32):
+        return "math", f"the dtype is {dtype}"
+    if e % 8 or ev % 8 or e > MAX_HEAD_DIM or ev > MAX_HEAD_DIM:
+        return "math", "the head dims are not multiples of 8 up to 256"
+    b, h, l_ = qs[:3]
+    if max(_numel(qs), _numel(ks), _numel(vs), b * h * l_ * ev) >= 1 << 31:
+        return "math", "a tensor has 2**31 elements or more"
+    if ("sdpa_flash" in caps and dtype in _LOW and e == ev and b <= 65535 and h <= 65535
+            and (not causal or qs[-2] == ks[-2])):
+        return "flash", ""
+    if "sdpa_efficient_" + _NAMES[dtype] in caps:
+        return "efficient", "flash needs float16 or bfloat16, equal head dims, a GPU that has it, and for "\
+            "is_causal equal sequence lengths"
+    if "fused_attention" in caps and not any(c == "sdpa_flash" or c.startswith("sdpa_efficient_") for c in caps):
+        return "math", "the Owner's reflopd does not report its attention kernels (needs reflopd 0.8.10 or newer)"
+    if not any(c == "sdpa_flash" or c.startswith("sdpa_efficient_") for c in caps):
+        return "math", "the Owner's device runs no fused attention kernel"
+    return "math", "the Owner's GPU has no fused kernel for this dtype"
+
+
+def can_use(params, which: str, debug: bool, sess, deterministic: bool):
+    """torch.backends.cuda.can_use_{flash,efficient,cudnn}_attention for
+    reflop tensors: whether reFLOP's worker runs that kernel for these
+    params (the user's call, W8 decision 2), or NotImplemented for other
+    tensors. With debug, each reason it does not is a warning."""
+    from .tensor import RemoteTensor
+
+    q, k, v = params.query, params.key, params.value
+    if not all(isinstance(t, RemoteTensor) and t._rf_storage.session is sess for t in (q, k, v)):
+        return NotImplemented
+    gqa = bool(params.enable_gqa)
+    mask, causal = params.attn_mask, bool(params.is_causal)
+    if mask is not None and _is_causal_bias(mask) and not causal and (
+            mask.variant == _causal_variant().UPPER_LEFT or mask.seq_len_q == mask.seq_len_kv):
+        mask, causal = None, True  # as sdpa() runs it
+    why = []
+    if which == "cudnn":
+        why.append("reFLOP runs no cuDNN attention kernel")
+    elif sess.gdevice.kind != _graph_pb2().DEVICE_CUDA:
+        why.append("the session runs on the Owner's CPU, which has no CUDA attention kernels")
+    elif mask is not None:
+        why.append("with an attn_mask reFLOP computes attention with separate ops")
+    elif params.dropout != 0.0:
+        why.append("with dropout reFLOP computes attention with separate ops")
+    elif not _fits(q, k, v, gqa):
+        why.append("the query, key and value shapes or dtypes do not fit reflop.sdpa")
+    elif gqa and not _backward.TORCH_FUNCTION_IN_BACKWARD:
+        why.append("before PyTorch 2.13 reFLOP computes enable_gqa attention with separate ops")
+    elif not all(sess.op_enabled(n) for n in _OPS):
+        why.append("the Owner does not enable reflop.sdpa")
+    elif _math_only():
+        why.append("the flash and memory-efficient backends are turned off")
+    else:
+        h = q.shape[1]
+        ks = (k.shape[0], h, *k.shape[2:])
+        vs = (v.shape[0], h, *v.shape[2:])
+        kind, reason = kernel(tuple(q.shape), ks, vs, q.dtype, causal, set(sess.caps.capabilities), deterministic)
+        if kind != which:
+            why.append(f"reFLOP's worker runs the {kind} kernel for these inputs" + (f": {reason}" if reason else ""))
+    if debug:
+        import warnings
+
+        for w in why:
+            warnings.warn(f"{which} attention is not used: {w}", UserWarning, stacklevel=3)
+    return not why

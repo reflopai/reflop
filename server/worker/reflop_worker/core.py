@@ -93,6 +93,12 @@ def detect_capabilities(device: torch.device, allowed: set[str] | None) -> list[
             natives.CUDA_FUSED.update(probe_fused_attention(device))
             if any(natives.CUDA_FUSED.values()):
                 caps.add("fused_attention")
+                # What reflop.sdpa runs, for can_use_*_attention (ADR-172):
+                # strings, which older clients ignore.
+                if natives.CUDA_FUSED.get("flash"):
+                    caps.add("sdpa_flash")
+                for dt in natives.CUDA_FUSED.get("efficient", ()):
+                    caps.add("sdpa_efficient_" + str(dt).removeprefix("torch."))
     keep = set()
     for c in caps:
         if c in CAPABILITY_KEYS and allowed is not None and c not in allowed:

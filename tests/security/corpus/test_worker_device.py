@@ -112,3 +112,17 @@ def test_device_info_reports_the_cuda_build_without_paths():
     else:
         assert not build.HasField("nccl_version")
     assert "/" not in build.arch_flags and "/" not in build.nccl_version_suffix
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_capabilities_report_the_fused_attention_reflop_sdpa_runs():
+    """can_use_*_attention reads the worker's probe from the capabilities
+    (ADR-172): strings, which older clients ignore."""
+    from reflop_worker import core, natives
+
+    caps = set(core.detect_capabilities(torch.device("cuda", 0), None))
+    fused = natives.CUDA_FUSED
+    assert ("sdpa_flash" in caps) == bool(fused.get("flash"))
+    assert {c for c in caps if c.startswith("sdpa_efficient_")} == {
+        "sdpa_efficient_" + str(dt).removeprefix("torch.") for dt in fused.get("efficient", ())}
+    assert "sdpa_flash" not in core.detect_capabilities(torch.device("cuda", 0), set())  # fused_attention off

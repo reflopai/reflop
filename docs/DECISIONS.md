@@ -8963,3 +8963,93 @@ capability from Guests without refusing it on the worker, as for every
 `session_` capability, which are protocol features, not Owner toggles
 (the toggles are the Tier 2 groups the Owner guide lists).
 
+## ADR-172: conjugate views, attention eligibility and sparse layouts under reflop run (GH#316 W8b)
+
+**Context.** GH#316's category 2 still held, among others, the conjugate
+bit of `conj()` views (2 rows), the three `torch.backends.cuda.can_use_*_attention`
+checks (3) and sparse, nested and quantized layouts (5). The client stores a
+`conj()` view as a materialized `conj_physical` step of the view chain (the
+wrapper and its meta cannot carry PyTorch's bit), so values were right but
+`is_conj()` was always `False` and `as_strided` on such a view was refused,
+because `as_strided` addresses the storage and the conjugated step has a
+storage of its own. Under reFLOP the worker, not PyTorch's dispatcher,
+chooses the attention kernel (`natives.kernel`, ADR-071). reFLOP graphs hold
+strided tensors only.
+
+**Decision.** The user's calls (2026-12-18, W8 decisions 2, 4 and 5, each
+option A; asked in Korean with ratings):
+- Conjugate views (5/5/5; 5): `RemoteTensor.__torch_function__` answers
+  `is_conj`, `resolve_conj` and `view_as_real` (one membership test shared
+  with the backward calls, which had one of their own, so other calls pay
+  nothing new). The bit is the
+  parity of conjugating steps in the view chain, for complex dtypes: views
+  keep it, `clone`, copies and arithmetic drop it, two `conj()` cancel, as
+  natively. `resolve_conj` of such a view is a clone; `view_as_real` refuses
+  it with PyTorch's message. `as_strided` on it applies to the chain
+  without its conjugating steps, then conjugates once more if they were
+  odd in number, which is what PyTorch's bit does. A `conj()` step reports a
+  new tensor's contiguous layout with offset 0, not its source's, so this
+  holds only when what every `conj()` in the chain conjugates has that
+  layout in its storage (a view, reshape or unsqueeze of the whole tensor,
+  or an `as_strided` of it): `as_strided` on the `conj()` of a slice, step
+  or transpose is refused, even under a second `conj()`, since arguments taken from its `stride()` or
+  `storage_offset()` would read other elements than natively, and so is
+  `as_strided_` on any `conj()` view.
+- Attention eligibility (4/5/5; 5): for reflop tensors the checks say
+  whether the worker's `reflop.sdpa` runs that kernel for the params: the
+  worker's rule, evaluated on the Guest from the shapes, dtypes, the
+  session's deterministic setting and the worker's probe, which the worker
+  now reports as capabilities (`sdpa_flash`, `sdpa_efficient_<dtype>`):
+  strings, which older clients ignore, where new `DeviceInfo` fields would
+  fail their unknown-field check. Key and value count at the query's heads,
+  as `sdpa()` repeats them for `enable_gqa`, which before PyTorch 2.13 reFLOP
+  decomposes. A mask or dropout (reFLOP computes those with separate ops),
+  shapes that do not fit `reflop.sdpa`, an Owner that disabled it, and cuDNN
+  attention (never run) give `False`. A test checks the Guest's rule
+  against the worker's over a grid. reflopd offers an identity that may
+  use several GPUs the `sdpa_` capabilities only if all of them report
+  the same set. The `debug` reason tells an older reflopd (it reports
+  `fused_attention` but no `sdpa_` capability) from a device that runs no
+  fused attention kernel.
+  Found on the way: a `torch.nn.attention.bias.CausalBias` mask sent its
+  uninitialized buffer as the mask, giving wrong values (since reflop.sdpa
+  existed); `sdpa()` now runs it as `is_causal` (upper-left, or square) or
+  with its materialized mask, never through its own dispatch, which names
+  fused kernels reFLOP does not offer; with `is_causal=True` it raises
+  PyTorch's `ValueError`.
+  No round trip. `debug=True` gives each reason as a warning. Other tensors
+  get PyTorch's answer.
+- From the GitHub CodeRabbit review of PR #352:
+  - `can_use_*` reads a `CausalBias` mask as `sdpa()` runs it, and a
+    session on the Owner's CPU answers `False`.
+  - reflopd offers an identity with several GPUs no `sdpa_` capability
+    unless all of them report the same set. Otherwise the shared ones
+    could predict a fallback kernel where the chosen GPU runs flash, a
+    wrong yes; this way the answer is a wrong no.
+  - `as_strided` on a view of a `conj()` that changes the dtype after
+    the `conj()` (`.imag`) is refused, since moving the `conj()` past it would change the
+    values.
+  - The view `as_strided` makes from a `conj()` view keeps the chain's
+    metas, so a second `as_strided` can check its layout.
+  - `reflop.gcapture` treats a rerun result whose conjugate bit differs
+    from the tensor it handed out as it treats one of another shape.
+  - The errors and the guide say `clone()`: `resolve_conj()` keeps the
+    view when the `conj()` steps are even in number.
+- Sparse, nested and quantized layouts move to #327 (1/5/5; 4): they need
+  new graph layouts and a bounds check of every Guest index before any
+  kernel reads it (#155-class risk). The errors link the issue.
+
+**Alternatives.** Rated by the user. Conjugate views: PyTorch's real bit on
+the wrapper, 3/5/5, 2 (the wrapper and the meta would disagree, and
+PyTorch's conjugate fallback could compute wrong values); keep or move to
+#327, 2/5/5, 1. Attention: PyTorch's own checks on the worker, 4/4/2, 2 (a
+round trip each, and tensors of the real size or strides); #327, 2/5/5, 1.
+Layouts: implement them, 5/3/4, 2; CPU stand-ins, 2/5/3, 1.
+
+**Consequences.** Five more category 2 calls are supported, and five move
+to #327; the profiler (5) is left (W8c). Where PyTorch would allow both
+flash and efficient attention, only the kernel reFLOP runs answers `True`.
+An Owner that does not report its probe answers `False`. `is_neg()` stays
+`False`, also for the negated view that `.imag` of a conjugate view gives
+natively.
+
