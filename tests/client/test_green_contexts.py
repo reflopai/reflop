@@ -202,6 +202,15 @@ def test_a_new_worker_gets_the_live_contexts_again(sess, monkeypatch):
     streams._set_current(G.GREEN + a._id * G.SLOTS + 1)
     assert G.current(sess) == (a._id, a)
     streams._set_current(0)
+    # A lost session is not a refusal: it reaches the caller.
+    from reflop.errors import SessionLostError
+
+    def lost(s, op, **kw):
+        raise SessionLostError(cpb.ERROR_SESSION_LOST, "session lost: the worker exited")
+
+    monkeypatch.setattr(G.state, "_request", lost)
+    with pytest.raises(SessionLostError):
+        G.reapply(sess)
 
 
 def test_set_context_makes_its_stream_current(monkeypatch):

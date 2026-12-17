@@ -36,7 +36,7 @@ from . import _session_state as state
 from . import _shim_streams as streams
 from ._pb import compute_pb2 as cpb
 from ._pb import graph_pb2 as gpb
-from .errors import ReflopError
+from .errors import ReflopError, ReflopRemoteError, SessionLostError
 
 S = cpb.SessionRuntime
 CAPABILITY = "session_green_contexts"
@@ -207,8 +207,10 @@ def reapply(sess) -> None:
         try:
             r = state._request(sess, S.OP_CREATE_GREEN_CONTEXT, flush=False, wait=True, green_context=ctx._spec)
             refused = r.green_error
-        except ReflopError as e:
-            refused = str(e)
+        except SessionLostError:
+            raise  # the new worker is gone: recover() says so, not a warning per context
+        except ReflopRemoteError as e:
+            refused = str(e)  # the worker refused the spec
         if refused:
             g.contexts.discard(n)
             warnings.warn(f"reFLOP: the new worker could not make green context {n} again ({refused}); the ops "
