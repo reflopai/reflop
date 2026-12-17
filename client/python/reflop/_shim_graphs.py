@@ -82,6 +82,22 @@ def _pool_handle(pid) -> tuple:
     return getattr(torch.cuda, "_POOL_HANDLE", tuple)(pid)
 
 
+def _memory_pool_used(graph, pid) -> None:
+    from ._shim_memory import pool_used
+
+    pool_used(graph, pid)
+
+
+def capturing_graph():
+    """The torch.cuda.CUDAGraph whose capture is underway on this thread's
+    current stream, or None."""
+    cap = _active
+    if cap is None or cap is _RESERVED or _current_id() != cap.stream_id:
+        return None
+    owner = getattr(cap, "owner", None)
+    return owner() if owner is not None else None
+
+
 def _pool_id(pool):
     """The token a pool argument names (a pool handle, or a MemPool's id)."""
     if pool is None:
@@ -172,6 +188,11 @@ class Capture:
             sess.__dict__.pop(name, None)
         Storage.set = _set
         Captured._replay_locked = _replay_locked
+        if sess.memdebug is not None:
+            # The capture replaced the memory module's frees hook (ADR-169).
+            from ._shim_memory import update_hooks
+
+            update_hooks(sess)
 
     def _refuse(self, message: str) -> ReflopError:
         e = ReflopError(message)
@@ -490,7 +511,10 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
                 _active = cap
             self._cap, self._sess, self._state, self._stream = cap, sess, "capturing", cap.stream_id
             self._retained.cap = cap
+            cap.owner = weakref.ref(self)
             self._pool = pid if pid is not None else self._own_pool
+            if pid is not None:
+                _memory_pool_used(self, pid)
             try:
                 _run_global("_global_capture_start_hooks", self)
                 for hook in list(self._capture_start_hooks.values()):
@@ -509,6 +533,7 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
             finally:
                 self._clear()
                 self._state = "empty"
+                self._retained_pools = []  # a failed capture holds no pool
 
         def capture_end_pre(self) -> None:
             cap = self._cap
@@ -526,6 +551,7 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
             except BaseException:
                 self._clear()
                 self._state = "empty"
+                self._retained_pools = []
                 raise
             if built is not None:
                 self._graph, self._hash = built.graph, built.graph_hash
@@ -674,6 +700,7 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
             self._clear()
             self._state, self._template, self._exec = "empty", False, False
             self._pool = self._own_pool
+            self._retained_pools = []  # natively a reset gives its pools back
 
         # ------------------------------------------------------------ pools
 
@@ -688,6 +715,11 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
             if pid is None:
                 raise RuntimeError("CUDAGraph._retain_pool expected a memory pool")
             self._retained_pools.append(pid)
+            _memory_pool_used(self, pid)
+
+        def _holds_pool(self, pid) -> bool:
+            """Whether this graph holds pool pid (torch.cuda.MemPool.use_count)."""
+            return self._state != "empty" and (self._pool == pid or pid in self._retained_pools)
 
         # ------------------------------------------------------------ debug (the Guest's reFLOP graph)
 

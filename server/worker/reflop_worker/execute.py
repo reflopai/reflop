@@ -16,7 +16,7 @@ import time
 import torch
 from torch.utils._pytree import tree_flatten
 
-from . import cost, dtypes, meta, natives, rewrites, validators, writes
+from . import cost, dtypes, memdebug, meta, natives, rewrites, validators, writes
 from ._pb import compute_pb2 as cpb
 from ._pb import graph_pb2 as gpb
 from .errors import FatalError, ReflopError
@@ -771,6 +771,7 @@ class Executor:
         self.flops_quota = flops_quota
         self.device_memory_quota = device_memory_quota
         self.graphs = None  # cudagraphs.GraphCache (ADR-076)
+        self.memory = None  # memdebug.MemoryDebug of a CUDA session (ADR-169)
         self.cut_active = None  # callable: True while a snapshot or checkpoint holds the handles' tensors
         # Guarded programs (ADR-124): on_guards() is called once a program's
         # last reflop.guard has held; _released counts the handles let go of
@@ -938,7 +939,8 @@ class Executor:
         except torch.OutOfMemoryError as e:
             if t.device.type == "cuda":
                 torch.cuda.empty_cache()
-            raise ReflopError(cpb.ERROR_OUT_OF_MEMORY, f"out of device memory: {oom_message(e)}", E1) from None
+            raise memdebug.caught(ReflopError(cpb.ERROR_OUT_OF_MEMORY, f"out of device memory: {oom_message(e)}",
+                                              E1)) from None
         validators.set_range(c, validators.known_range(t))
         copies[id(t)] = (t, c)
         return c
@@ -1122,7 +1124,10 @@ class Executor:
         prog._compiled = (plans, nslots, [slot(r) for r in prog.outputs])
         return prog._compiled
 
-    def run(self, prog: Program, ex: cpb.Execute) -> cpb.ExecuteResult:
+    def run(self, prog: Program, ex: cpb.Execute, tags: tuple | None = None) -> cpb.ExecuteResult:
+        """tags: (sites, pools) of the nodes (memdebug.check_tags, ADR-169):
+        the plan runs with them, never a recorded CUDA graph, whose
+        allocations come from its own pool."""
         if self.flops_quota and prog.flops > self.flops_quota:
             raise ReflopError(cpb.ERROR_QUOTA, f"graph needs ~{prog.flops} FLOPs; the per-execute quota is "
                               f"{self.flops_quota}", cpb.STAGE_V5_SAFETY)
@@ -1140,6 +1145,8 @@ class Executor:
                 self._guard_last_us = prog.last_us
         try:
             # A timed execute (ADR-072) measures the plan itself, never a graph.
+            if tags is not None:
+                return self.run_plan_tagged(prog, ex, env, scalars, tags)
             if self.graphs is not None and not ex.timed:
                 res = self.graphs.run(self, prog, ex, env, scalars)
                 if res is not None:
@@ -1253,6 +1260,33 @@ class Executor:
                 self.lose(ex, written, e)
             raise
         return self.finish(prog, ex, [env[s] for s in out_slots], moved, t0)
+
+    def run_plan_tagged(self, prog: Program, ex: cpb.Execute, env: list, scalars: list,
+                        tags: tuple) -> cpb.ExecuteResult:
+        """run_plan with the nodes' sites and pools (ADR-169): each node runs
+        while its site is the thread's memory metadata and its pool takes the
+        thread's allocations, and so do the outputs it leaves to resolve. With
+        pools, no node reuses another buffer (donation, clone elision): it
+        would keep another pool's memory."""
+        sites, pools = tags
+        plans, _nslots, out_slots = prog._compiled
+        gen = self.memory.run_tagged(plans, sites, pools)
+        if ex.timed and self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
+        t0 = time.perf_counter()
+        moved: dict = {}
+        written: list = []
+        try:
+            try:
+                self.nodes(gen, env, scalars, moved, None if pools else self.donatable(prog, ex, env), written)
+            except ReflopError as e:
+                if written:
+                    self.lose(ex, written, e)
+                raise
+        finally:
+            gen.close()  # the thread's pool and metadata end here, also on an error
+        outs = self.memory.resolve_outputs(prog, [env[s] for s in out_slots], sites, pools)
+        return self.finish(prog, ex, outs, moved, t0)
 
     def lose(self, ex: cpb.Execute, written: list, e: ReflopError) -> None:
         """The execute failed after writing these inputs' buffers in place: their
@@ -1438,7 +1472,8 @@ class Executor:
         except torch.OutOfMemoryError as e:
             if dev.type == "cuda":
                 torch.cuda.empty_cache()
-            raise ReflopError(cpb.ERROR_OUT_OF_MEMORY, f"out of device memory: {oom_message(e)}", E3) from None
+            raise memdebug.caught(ReflopError(cpb.ERROR_OUT_OF_MEMORY, f"out of device memory: {oom_message(e)}",
+                                              E3)) from None
         except Exception as e:  # noqa: BLE001 - every kernel error becomes a structured error
             if is_cuda_fatal(e):
                 raise FatalError(f"CUDA context lost: {e}") from None

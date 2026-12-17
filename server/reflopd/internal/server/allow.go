@@ -99,11 +99,47 @@ func (s *Server) notAllowed(name, allowance string) string {
 
 // allow reports whether sess's identity may use allowance a now, audits its
 // first use in the session, and answers a refusal on c.
+// redactDeviceFree zeroes the whole GPU's free memory in a worker's OOM
+// error or memory snapshot unless the identity is allowed gpu-info now
+// (ADR-169). The worker checks the allowances it has; this checks the
+// configuration in force, as allow does for requests.
+func (sess *Session) redactDeviceFree(env *pb.Envelope) {
+	oom := env.GetError().GetOom()
+	snap := env.GetSessionRuntimeReply().GetMemorySnapshot()
+	if oom == nil && snap == nil {
+		return
+	}
+	if sess.Identity.Name != "" && sess.srv.cfg().Allowed(sess.Identity.Name, "gpu-info") {
+		if oom.GetDeviceFree() != 0 || slices.ContainsFunc(snap.GetTraces(), func(t *pb.MemoryTrace) bool {
+			return t.GetDeviceFree() != 0
+		}) {
+			sess.used("gpu-info") // it shows the whole GPU: the session's first use is audited
+		}
+		return
+	}
+	if oom != nil {
+		oom.DeviceFree = 0
+	}
+	for _, t := range snap.GetTraces() {
+		if t.DeviceFree != nil {
+			*t.DeviceFree = 0
+		}
+	}
+}
+
 func (sess *Session) allow(c *clientConn, rid uint64, a string) bool {
 	if !sess.srv.cfg().Allowed(sess.Identity.Name, a) {
 		c.sendErr(rid, pb.ErrorCode_ERROR_PERMISSION_DENIED, sess.srv.notAllowed(sess.Identity.Name, a))
 		return false
 	}
+	sess.used(a)
+	return true
+}
+
+// used records the session's first use of allowance a (audit
+// allowance_used), once per session; a failed write is tried again at the
+// next use.
+func (sess *Session) used(a string) {
 	sess.mu.Lock()
 	first := !sess.allowUsed[a]
 	if first {
@@ -122,7 +158,6 @@ func (sess *Session) allow(c *clientConn, rid uint64, a string) bool {
 			sess.mu.Unlock()
 		}
 	}
-	return true
 }
 
 // telemetryInterval is how often a GPU's telemetry is sampled while

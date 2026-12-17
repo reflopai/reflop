@@ -339,3 +339,52 @@ func TestAllowanceChangesReachRunningWorkers(t *testing.T) {
 		t.Fatal("a closed session gets updates")
 	}
 }
+
+// ADR-169: the whole GPU's free memory in an OOM error or a memory snapshot
+// reaches the Guest only while the Owner allows gpu-info, whatever the
+// worker sent.
+func TestDeviceFreeNeedsGPUInfo(t *testing.T) {
+	srv, sess, _, _ := snapFixture(t)
+	free := uint64(5 << 30)
+	msgs := func() (*pb.Envelope, *pb.Envelope) {
+		f := free
+		oom := &pb.Envelope{RequestId: 1, End: true, Body: &pb.Envelope_Error{Error: &pb.Error{
+			Code: pb.ErrorCode_ERROR_OUT_OF_MEMORY, Oom: &pb.OutOfMemory{Size: 1 << 20, DeviceTotal: 12 << 30, DeviceFree: free}}}}
+		snap := &pb.Envelope{RequestId: 2, End: true, Body: &pb.Envelope_SessionRuntimeReply{SessionRuntimeReply: &pb.SessionRuntimeReply{
+			MemorySnapshot: &pb.MemorySnapshot{Traces: []*pb.MemoryTrace{{Action: pb.MemoryAction_MEMORY_OOM, DeviceFree: &f}}}}}}
+		return oom, snap
+	}
+	oom, snap := msgs()
+	sess.redactDeviceFree(oom)
+	sess.redactDeviceFree(snap)
+	if got := oom.GetError().GetOom(); got.DeviceFree != 0 || got.Size != 1<<20 || got.DeviceTotal != 12<<30 {
+		t.Fatalf("not allowed, error: %+v", got)
+	}
+	if tr := snap.GetSessionRuntimeReply().GetMemorySnapshot().GetTraces()[0]; tr.GetDeviceFree() != 0 || tr.DeviceFree == nil {
+		t.Fatalf("not allowed, snapshot: %+v", tr)
+	}
+	srv.config.Allow = map[string][]string{"alice": {"gpu-info"}}
+	oom, snap = msgs()
+	sess.redactDeviceFree(oom)
+	sess.redactDeviceFree(snap)
+	if oom.GetError().GetOom().DeviceFree != free ||
+		snap.GetSessionRuntimeReply().GetMemorySnapshot().GetTraces()[0].GetDeviceFree() != free {
+		t.Fatal("allowed: device_free was dropped")
+	}
+	// Showing it is a use of gpu-info: the session's first one is audited, once.
+	recs, err := audit.QueryFunc(srv.layout.Audit(), func(r audit.Record) bool { return r.Event == "allowance_used" },
+		time.Now().Add(-time.Hour), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 1 || recs[0].Fields["allowance"] != "gpu-info" {
+		t.Fatalf("audit: %+v", recs)
+	}
+	// The new ops need no allowance: they show only the Guest's own worker.
+	for _, op := range []pb.SessionRuntime_Op{pb.SessionRuntime_OP_RECORD_MEMORY_HISTORY, pb.SessionRuntime_OP_MEMORY_SNAPSHOT,
+		pb.SessionRuntime_OP_CREATE_MEM_POOL, pb.SessionRuntime_OP_RELEASE_MEM_POOLS, pb.SessionRuntime_OP_ANNOTATE_MEMORY} {
+		if a := runtimeAllowance(&pb.SessionRuntime{Op: op}); a != "" {
+			t.Fatalf("%v needs %q", op, a)
+		}
+	}
+}

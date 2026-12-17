@@ -69,10 +69,19 @@ practice": the main agent must stop and ask the user.
       worker use (workspaces, TunableOp's rotating buffer) is charged by V5,
       and programs counted before the change are counted again before they
       run.
-- [ ] **Host-wide or other tenants' information.** Device-wide memory, GPU
-      telemetry, allocator snapshots, worker addresses, stacks or paths reach
-      a Guest only behind an Owner opt-in (BUGS.md W7 policy; ADRs cite it),
-      with an error that names the Owner's setting.
+- [ ] **Host-wide or other tenants' information.** Device-wide memory and
+      GPU telemetry reach a Guest only behind an Owner opt-in (BUGS.md W7
+      policy; ADRs cite it), with an error that names the Owner's setting.
+      Worker addresses, stacks, paths and stream pointers never reach a
+      Guest: an allocator snapshot shifts addresses, numbers streams and
+      carries only Guest site numbers (ADR-169), and its whole-GPU free
+      memory needs `gpu-info`, checked by the worker and by reflopd.
+- [ ] **No cost when unused.** A change to a hot path (each op the client
+      records, each flush, each execute, upload or free in the worker) must
+      not cost anything when its feature is off: optional per-request data
+      travels in its own request or behind an instance hook installed only
+      while needed (ADR-169), not as a field every request is checked for.
+      Claims are backed by a shuffled A/B against `main`.
 
 ## 2. Correctness against native PyTorch
 

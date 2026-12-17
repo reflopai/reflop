@@ -293,13 +293,27 @@ def sent(n: int = 1) -> None:
         _sends += n
 
 
+# _shim_memory.observe while reflop run's shim is installed: runs the OOM
+# observers for an error the worker's allocator raised (ADR-169).
+oom_observer = None
+
+
 def wait(fut, timeout: float | None = None, deferred: bool = False):
     """fut.result(timeout), recorded while tracing is on."""
     if not on:
-        return fut.result(timeout)
+        try:
+            return fut.result(timeout)
+        except BaseException as e:
+            if oom_observer is not None:
+                oom_observer(e)
+            raise
     t0 = time.perf_counter()
     try:
         return fut.result(timeout)
+    except BaseException as e:
+        if oom_observer is not None:
+            oom_observer(e)
+        raise
     finally:
         _record(time.perf_counter() - t0, deferred)
 

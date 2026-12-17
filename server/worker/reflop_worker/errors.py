@@ -7,6 +7,10 @@ from ._pb import compute_pb2 as cpb
 
 
 class ReflopError(Exception):
+    # The allocator's (size, device_total, device_free) when this error is a
+    # caught torch.OutOfMemoryError (memdebug.caught, ADR-169).
+    oom = None
+
     def __init__(self, code: int, message: str, stage: int = cpb.STAGE_NONE, node: int | None = None,
                  op_id: int = 0) -> None:
         super().__init__(message)

@@ -3,7 +3,7 @@
 `reflop run` maps CUDA tensor math to an Owner's device. Each remote tensor is a
 client-side wrapper for data in a separate process or on a different machine.
 The [Guest guide](GUEST_GUIDE.md#unmodified-cuda-scripts) describes the supported
-shim APIs. This reference covers the 182 entries from the compatibility review
+shim APIs. This reference covers the 159 entries from the compatibility review
 for [issue #316](https://github.com/reflopai/reflop/issues/316) that are
 still limited, including namespace aliases and PyTorch private bindings.
 Calls supported since that review are in the Guest guide: CUDA checkpoint
@@ -16,7 +16,9 @@ parallel data movement, the CUDA RNG state, the allocator resets,
 hooks, debug data and annotations, `torch.compile` with any backend, the
 memory fraction and the caching allocator switch, the cuBLAS and cuBLASLt
 workspace sizes, the cuDNN benchmark limit, TunableOp's settings, results
-files and offline tuning, and, once the Owner allows them for the Guest
+files and offline tuning, the allocator history and snapshots with their
+metadata and OOM observers, memory pools of the default allocator, and,
+once the Owner allows them for the Guest
 (`reflopd allow`), whole-GPU free memory, the NVML telemetry calls,
 `torch.cuda._sleep()` and turning TunableOp on.
 
@@ -37,7 +39,7 @@ Guest pointers and code stay outside the
 | Scope | Calls |
 |---|---:|
 | Correctness limits | 18 |
-| Features that would require new Owner controls | 46 |
+| Features that would require new Owner controls | 23 |
 | Features that would add execution or transport cost | 34 |
 | Native CUDA behavior that reFLOP cannot reproduce | 84 |
 
@@ -98,47 +100,26 @@ The existing client records conjugation as conj_physical in a view chain. It del
 
 ## Features that would require new Owner controls
 
-### Allocator snapshots, histories, callbacks and state
+### Allocator pool state and native pointers
 
-Worker-local diagnostics can be offered after authorization, with bounded counters, synthetic IDs and redacted traces. Raw snapshots or native state can contain process addresses, stacks or paths. OOM notification can carry a structured event to a Guest callback, with distinct delivery timing. Full allocator checkpoint/pool restore needs validation, quota and lifetime checks. Worker pointers, native state objects, and Guest callbacks executing in the worker remain outside the boundary.
+These calls are not supported by policy: they fail the project's tradeoff
+limits even if the Owner allowed them, and
+[issue #327](https://github.com/reflopai/reflop/issues/327) tracks what a
+safe design would need. Under `reflop run` they raise `ReflopError`
+(ADR-169). They take native CUDA pointers, which reFLOP tensors do not
+have, or read and restore the allocator's internal pool state by storage
+pointers; only `torch.compile`'s CUDA graph trees use them, and those do not
+run under `reflop run` (ADR-164). `torch.cuda.memory._annotate_tensor(tensor,
+metadata)` works in place of `_cuda_annotateMemory`, and a snapshot's blocks
+carry the frames `_cuda_allocationTraceback` would return.
 
 | PyTorch call |
 |---|
-| `torch.cuda.memory.memory_snapshot` |
-| `torch.cuda.memory_snapshot` |
-| `torch.cuda.memory._dump_snapshot` |
-| `torch.cuda.memory._record_memory_history` |
-| `torch.cuda.memory._snapshot` |
 | `torch._C._cuda_allocationTraceback` |
 | `torch._C._cuda_annotateMemory` |
-| `torch._C._cuda_attach_out_of_memory_observer` |
 | `torch._C._cuda_CUDAAllocator_AllocatorState` |
-| `torch._C._cuda_getAllocator` |
 | `torch._C._cuda_getCheckpointState` |
-| `torch._C._cuda_getMemoryMetadata` |
-| `torch._C._cuda_isHistoryEnabled` |
-| `torch._C._cuda_memoryMetadataSupported` |
-| `torch._C._cuda_memorySnapshot` |
-| `torch._C._cuda_record_memory_history` |
-| `torch._C._cuda_record_memory_history_legacy` |
 | `torch._C._cuda_setCheckpointPoolState` |
-| `torch._C._cuda_setMemoryMetadata` |
-
-### Custom memory pool control using the default allocator
-
-A restricted session-owned pool could be supported with opaque IDs, validated allocation lifetimes, donation rules and accounting for reserved bytes. Snapshot and live-allocation checks need redaction and bounded work. Guest-supplied allocator functions and raw pool pointers are category 5.
-
-| PyTorch call |
-|---|
-| `torch.cuda.memory.MemPool` |
-| `torch.cuda.memory.use_mem_pool` |
-| `torch.cuda.MemPool` |
-| `torch.cuda.use_mem_pool` |
-| `torch.cuda.memory.MemPool.snapshot` |
-| `torch.cuda.memory.MemPool.use_count` |
-| `torch.cuda.MemPool.snapshot` |
-| `torch.cuda.MemPool.use_count` |
-| `torch._C._cuda_beginAllocateCurrentStreamToPool` |
 | `torch._C._cuda_checkPoolLiveAllocations` |
 
 ### Green contexts and SM partitioning

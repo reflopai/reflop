@@ -1085,6 +1085,56 @@ your worker as in a CUDA process of your own, for the work sent after the
 call. The workspace size counts toward the Owner's memory quota. These and
 TunableOp need a CUDA device and an Owner running reFLOP 0.8.10 or newer.
 
+PyTorch's memory history and snapshots show your own worker's CUDA
+allocator, with no allowance: `torch.cuda.memory._record_memory_history()`,
+`_snapshot()`, `_dump_snapshot()`, `memory_snapshot()`,
+`torch.cuda.memory._set_memory_metadata()` and the `torch._C` calls behind
+them. The pickle `_dump_snapshot()` writes opens in
+[pytorch.org/memory_viz](https://pytorch.org/memory_viz) and
+`torch.cuda._memory_viz`. Each snapshot asks the Owner, a round trip like
+`.item()`. The frames are the Python frames of your program where it called
+each op, as PyTorch records them with `stacks="python"`; your stacks and
+metadata stay on your machine, and the Owner gets only a number for each.
+There are no C++ frames, also with `stacks="all"`. Addresses are shifted by
+an offset chosen per session, so they do not match any pointer, and streams
+are numbered 0, 1, 2. Memory the Owner's worker uses for itself (the cuBLAS
+workspace, server-side CUDA graphs) shows in the default pool. A tensor your
+program dropped before its work was sent is freed after the last op that
+reads it, so its free shows that op's line. While history is on, every op
+records its stack (a few microseconds each on your side), and the Owner
+keeps at most 1,000,000 entries. A snapshot must fit in one frame, the
+Owner's `[limits] max_frame_bytes` (64 MiB by default) less 64 KiB, or it
+raises `ReflopError`: record fewer entries (`max_entries`), keep fewer
+tensors alive (each live block is part of the snapshot, also with history
+off), or ask the Owner to raise the limit.
+`torch._C._cuda_attach_out_of_memory_observer()` callbacks run on your
+machine when an out-of-memory error from the Owner's allocator reaches your
+program, just before it is raised, which can be on a later line than the op
+that failed. A callback that raises gets a warning, and your program still
+gets the out-of-memory error. The free memory of the whole GPU, in those callbacks and in a
+snapshot's `oom` entries, is 0 unless the Owner allows you `gpu-info`.
+
+`torch.cuda.MemPool()` makes a pool in your worker's allocator, and the ops
+a thread runs inside `torch.cuda.use_mem_pool(pool)` allocate from it, as
+on a GPU of your own (the innermost block wins). `use_count()`,
+`snapshot()`, `use_on_oom` and `no_split` work, and `torch._C._cuda_getAllocator()`
+gives a token for the default allocator that `MemPool(allocator=...)`
+accepts. Other allocators (`CUDAPluggableAllocator`,
+`MemPool.from_py_allocator()`) raise `ReflopError`. A pool's cached memory
+stays reserved for it until you drop the pool, as natively, and counts as
+used memory on the Owner. Inside a `torch.cuda.graph()` capture, pools are
+names only, as the capture's own pool is. After `reflop.recover()` or
+`reflop.resume()`, the new worker gets your live pools (empty) and your
+history settings again.
+
+The calls that take a native CUDA pointer or the allocator's internal pool
+state (`torch._C._cuda_annotateMemory`, `_cuda_allocationTraceback`,
+`_cuda_getCheckpointState`, `_cuda_setCheckpointPoolState`,
+`_cuda_checkPoolLiveAllocations`) raise `ReflopError`: reFLOP tensors have
+no native pointers. Use `torch.cuda.memory._annotate_tensor()` instead of
+the first. These calls need a CUDA device and an Owner running reFLOP
+0.8.10 or newer.
+
 CUDA streams and events work: `torch.cuda.Stream()`, `torch.cuda.stream()`,
 `current_stream()`, `set_stream()`, `wait_stream()`, `wait_event()`,
 `record_stream()`, `torch.cuda.Event()` with `record()`, `query()`,

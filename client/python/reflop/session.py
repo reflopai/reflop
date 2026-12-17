@@ -389,6 +389,9 @@ class Session:
     tuning_ready = False
     tuning_values = None
     tuning_validators = None
+    # The allocator history settings, sites and memory pools under reflop
+    # run (_shim_memory.Memory, ADR-169), from the first such call.
+    memdebug = None
 
     def __init__(self, conn, device_index: int | None, gdevice: gpb.Device, caps, *,
                  allow_local_fallback: bool = True, make_default: bool = True) -> None:
@@ -644,6 +647,8 @@ class Session:
             # later line than the operation that caused it. Name the
             # request and keep the class (OutOfMemoryError stays one).
             what = _ASYNC_WHAT.get(what, "a request")
+            if _syncs.oom_observer is not None:
+                _syncs.oom_observer(e)  # torch.cuda OOM observers, on this thread (ADR-169)
             raise type(e)(e.code, f"{what} failed: {e.message}", e.stage, e.node, e.op_name) from e
         raise e
 

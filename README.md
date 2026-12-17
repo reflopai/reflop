@@ -190,6 +190,8 @@ uses the session's generator on the Owner, and CUDA streams, timing events and C
 a speedup: the compiled function runs on the Owner as the uncompiled code does. Use `reflop.capture` for repeated steps.
 Calls that show the whole GPU, such as `torch.cuda.mem_get_info()` and `torch.cuda.utilization()`,
 and TunableOp (`torch.cuda.tunable`) work when the Owner allows them for you (`reflopd allow`).
+PyTorch's memory snapshots (`torch.cuda.memory._snapshot()`, for pytorch.org/memory_viz) and
+`torch.cuda.MemPool` work on your own worker, with your own stack frames.
 See the [PyTorch compatibility limits](docs/TORCH_COMPATIBILITY.md) for
 device queries and other CUDA APIs.
 
