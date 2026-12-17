@@ -8521,16 +8521,20 @@ Guest numerics switch (`allowedNumerics`).
    again; given back, it turns TunableOp on again if the Guest had it on.
    The worker's own checks of the other allowances follow the same
    message. A worker that replaces the session's after the Owner took
-   `tuning` away gets the other settings, and turning TunableOp on there
-   is refused with a warning.
+   `tuning` away gets the other settings; turning TunableOp on there is
+   refused with a warning, and the Guest process then records TunableOp
+   as off until `enable(True)` is called again.
 3. The workspace sizes need no allowance: V5 charges each cuBLAS call the
    larger of the two sizes the session uses. While TunableOp tunes, it also
    charges each GEMM what tuning it allocates (`cost.tuning_bytes`): with a
    rotating buffer of R bytes (`get_rotating_buffer_size()`, what PyTorch
    uses after its own checks), R plus its operands and result, otherwise
-   its result, plus 8 times its result with the numerical check on. Ops
-   with GEMMs inside (the RNN natives, cdist, sdpa) are charged the same
-   way, with their own temporaries standing for the GEMMs' operands. A program registered before a change is
+   its result, plus 8 times its result with the numerical check on. For a
+   cuBLAS op or an op with GEMMs inside (the RNN natives, cdist, sdpa),
+   the operands are its inputs plus its own temporaries and the result its
+   outputs plus its temporaries, since an inner GEMM may read a temporary
+   (affine_grid's base grid) or write an output (cdist, an RNN backward's
+   weight gradients). A program registered before a change is
    analyzed again, and checked against the device and the quota, before
    its next execute or registration; a program that fails that check is
    checked again every time.

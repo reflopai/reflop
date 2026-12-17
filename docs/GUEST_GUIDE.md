@@ -1067,7 +1067,10 @@ worker gets your settings and the files read before, but not results
 tuned since the last write. If the Owner takes `tuning` away, your worker
 turns TunableOp off at once, and your GEMMs use PyTorch's default kernels
 again; `is_enabled()` still reports your setting, and TunableOp is on
-again if the Owner allows `tuning` again. Writing the results file waits at most 5 seconds
+again if the Owner allows `tuning` again. A worker that takes over after
+that (`reflop.recover()`, `reflop.resume()`) starts with TunableOp off,
+with a warning, and `is_enabled()` then reports False: call `enable(True)`
+once the Owner allows `tuning` again. Writing the results file waits at most 5 seconds
 for the Owner when your program ends. While TunableOp tunes, the Owner's memory
 check counts the copies it makes for each matrix multiply (its rotating
 buffer, or a copy of the result, and more with the numerical check), so a program

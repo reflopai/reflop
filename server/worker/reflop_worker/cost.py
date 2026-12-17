@@ -777,15 +777,19 @@ def analyze(prog: Program, input_bytes: int = 0) -> None:
         live += written_bytes(node, metas, pre.get(node.index, ()))
         w = WORKSPACE.get(node.op.name)
         ws = w(node, ins, outs, device_type) if w else 0
+        temps = ws  # the op's own temporaries, before the copies counted below
         # A copying view's copy is its output, counted above.
         if not getattr(node.op.fn, "is_view", False) and node.op.name not in COPIES_IN_WORKSPACE:
             ws += input_copy_bytes(ins)
-        if device_type == "cuda" and node.op.name in CUBLAS:
-            ws += gemm + tuning_bytes(sum(_bytes(t) for t in ins if isinstance(t, torch.Tensor)),
-                                      sum(_bytes(m) for m in outs))
-        elif device_type == "cuda" and w is not None and getattr(w, "inner_gemm", False):
-            # GEMMs inside the op: its own temporaries bound their operands.
-            ws += tuning_bytes(ws + sum(_bytes(t) for t in ins if isinstance(t, torch.Tensor)), ws)
+        cublas = node.op.name in CUBLAS
+        if device_type == "cuda" and (cublas or getattr(w, "inner_gemm", False)):
+            # A GEMM's operands and result are among the op's inputs, outputs
+            # and temporaries (affine_grid's base grid, cdist's padded copies
+            # and its output, an RNN backward's weight gradients): charge as
+            # if all of them were one GEMM's.
+            ws += (gemm if cublas else 0) + tuning_bytes(
+                temps + sum(_bytes(t) for t in ins if isinstance(t, torch.Tensor)),
+                temps + sum(_bytes(m) for m in outs))
         if relayouts(node, metas):
             # The executor's copies of outputs laid out other than V4 says,
             # made after the kernel has freed its workspace.

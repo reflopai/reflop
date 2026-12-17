@@ -24,7 +24,7 @@ import tempfile
 
 import pytest
 import torch
-from helpers import call, graph, register, tensor_binding, tin
+from helpers import NONE, F, call, graph, register, tensor_binding, tin
 from reflop_worker import cost
 from reflop_worker._pb import compute_pb2 as cpb
 from reflop_worker._pb import graph_pb2 as gpb
@@ -346,9 +346,20 @@ def _tuning_memory(case: str) -> int:
     elif case == "check":
         t.tunableop_rotating_buffer_mb = 0
         t.tunableop_numerical_check, t.tunableop_atol, t.tunableop_rtol = True, 1e-1, 1e-1
+    if case == "cdist":  # an op with a GEMM inside, whose result is the op's output
+        t.tunableop_rotating_buffer_mb = 0
+        t.tunableop_numerical_check, t.tunableop_atol, t.tunableop_rtol = True, 1e-1, 1e-1
     if case != "untuned":
         _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=t))
-    reg = _mm_shaped(sess, m, k)
+    if case == "cdist":
+        f32 = torch.float32
+        g = graph(sess, [(f32, (m, k)), (f32, (m, k))],
+                  [("aten._cdist_forward.default", [tin(0), tin(1), F(2.0), NONE])], [(f32, (m, m))])
+        r = register(sess, g)
+        assert r.WhichOneof("body") == "graph_registered", r
+        reg = r.graph_registered
+    else:
+        reg = _mm_shaped(sess, m, k)
     torch.cuda.synchronize()
     torch.cuda.empty_cache()
     free0 = torch.cuda.mem_get_info()[0]
@@ -364,7 +375,7 @@ def _tuning_memory(case: str) -> int:
     try:
         ex = cpb.Execute(graph_hash=reg.graph_hash)
         ex.bindings.append(tensor_binding(torch.ones(m, k)))
-        ex.bindings.append(tensor_binding(torch.ones(k, m)))
+        ex.bindings.append(tensor_binding(torch.ones(m, k) if case == "cdist" else torch.ones(k, m)))
         ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_DISCARD))
         r = call(sess, cpb.Envelope(request_id=2, execute=ex))[0]
         assert r.WhichOneof("body") == "execute_result", r.error
@@ -405,7 +416,7 @@ def test_tuning_allocates_little_beyond_v5():
     env = dict(os.environ, CUBLAS_WORKSPACE_CONFIG=":4096:8",
                PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
     extra = {}
-    for case in ("untuned", "rotating", "check"):
+    for case in ("untuned", "rotating", "check", "cdist"):
         with tempfile.TemporaryDirectory() as d:
             p = subprocess.run([sys.executable, __file__, case], env=env, capture_output=True, text=True,
                                timeout=300, cwd=d)
@@ -415,8 +426,9 @@ def test_tuning_allocates_little_beyond_v5():
     # does not count, 36 MiB): measured 0 for both on an RTX 5070 (torch
     # 2.15). Without V5's tuning charge, the rotating buffer's copies (over
     # 512 MiB) and the numerical check's copies of the 64 MiB result (about
-    # 7.5 of them) were not counted.
-    for case in ("rotating", "check"):
+    # 7.5 of them) were not counted, nor were cdist's, whose inner GEMM
+    # writes its output.
+    for case in ("rotating", "check", "cdist"):
         assert extra[case] - extra["untuned"] < 64, f"tuning used {extra} MiB beyond V5's count"
 
 if __name__ == "__main__":

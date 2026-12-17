@@ -459,6 +459,7 @@ def test_a_new_worker_after_tuning_was_taken_away_gets_the_other_settings(devnam
             state.reapply(sess)
         reflop.synchronize()
         assert torch._C._cuda_getCublasWorkspaceSize() == 40 << 20 and not torch.cuda.tunable.is_enabled()
+        assert not B["_cuda_tunableop_is_enabled"]()  # the process says what the worker does
     finally:
         worker.set_owner_allowed(allowed)
 

@@ -238,8 +238,13 @@ def ready(sess, again: bool = False) -> None:
                 if not again:
                     raise
                 # The Owner took tuning away since: the program goes on
-                # without TunableOp, as the old worker already did.
-                warnings.warn(f"reFLOP: TunableOp is off in the new worker: {e}", stacklevel=2)
+                # without TunableOp, as the old worker already did, and
+                # is_enabled() says so.
+                with _P.lock:
+                    if not pinned_on:
+                        _P.values["tunableop_enabled"] = False
+                warnings.warn(f"reFLOP: TunableOp is off in the new worker; call torch.cuda.tunable.enable(True) "
+                              f"once the Owner allows tuning again: {e}", stacklevel=2)
     except BaseException:
         sess.tuning_ready = False  # the next use asks again
         raise
