@@ -20,7 +20,7 @@ from . import cost, dtypes, memdebug, meta, natives, rewrites, validators, write
 from ._pb import compute_pb2 as cpb
 from ._pb import graph_pb2 as gpb
 from .errors import FatalError, ReflopError
-from .graph import Program, Ref, ScalarRef
+from .graph import GenRef, Program, Ref, ScalarRef
 from .handles import RECOVER_HINT, check_new
 from .ops_generated import FLAG_UNINIT, INPLACE
 
@@ -772,6 +772,7 @@ class Executor:
         self.device_memory_quota = device_memory_quota
         self.graphs = None  # cudagraphs.GraphCache (ADR-076)
         self.memory = None  # memdebug.MemoryDebug of a CUDA session (ADR-169)
+        self.generators = None  # the session's explicit generators: id -> torch.Generator (ADR-171)
         self.cut_active = None  # callable: True while a snapshot or checkpoint holds the handles' tensors
         # Guarded programs (ADR-124): on_guards() is called once a program's
         # last reflop.guard has held; _released counts the handles let go of
@@ -798,7 +799,7 @@ class Executor:
         if len(ex.outputs) != len(prog.outputs):
             raise binding_error(f"graph has {len(prog.outputs)} outputs, got {len(ex.outputs)} output specs")
         env: list = [None] * nslots
-        scalars: list = [None] * len(prog.inputs)
+        scalars: list = [None] * prog.nscalars
         table = self.handles.t
         hs: dict = {}  # graph input -> the handle bound to it (Executor.donatable)
         copies: dict = {}  # id(bound tensor) -> its contiguous copy or view (_contiguous, _canonical)
@@ -1020,6 +1021,9 @@ class Executor:
                     kind, val = 0, slot(a)
                 elif isinstance(a, ScalarRef):
                     kind, val = 1, a.input
+                elif isinstance(a, GenRef):
+                    # The session generator, bound before each execute (run).
+                    kind, val = 1, len(prog.inputs) + prog.generators.index(a.id)
                 elif isinstance(a, list) and any(isinstance(x, ScalarRef) for x in a):
                     # Scalar[] of scalar inputs: all ScalarRef (graph.py).
                     kind, val = 5, tuple(x.input for x in a)
@@ -1132,9 +1136,16 @@ class Executor:
             raise ReflopError(cpb.ERROR_QUOTA, f"graph needs ~{prog.flops} FLOPs; the per-execute quota is "
                               f"{self.flops_quota}", cpb.STAGE_V5_SAFETY)
         plans, nslots, out_slots = self.compile(prog)
+        e2 = prog.e2
+        # The session's generators the program names, before bind allocates
+        # anything (ADR-171).
+        gens = self.generators_of(prog) if e2 and prog.generators else None
         env, scalars = self.bind(prog, ex, nslots)
-        if prog.rechecks:
-            meta.recheck_scalars(prog, scalars)
+        if e2:
+            if gens:
+                scalars[len(prog.inputs):] = gens
+            if prog.rechecks:
+                meta.recheck_scalars(prog, scalars)
         # A guarded program lets go of them once its last guard has held
         # (_guards_held), so a failed guard loses nothing.
         self._released = 0
@@ -1164,6 +1175,20 @@ class Executor:
                 self.handles.lose_released()  # anything a commit did not give back (none after a commit)
             self._released = 0
             self._copies = {}
+
+    def generators_of(self, prog: Program) -> list:
+        """The session generators the program names, for their scalar slots
+        (after the inputs'), looked up at every execute before bind
+        allocates: a generator the session no longer holds fails the execute
+        before anything runs (ADR-171)."""
+        table = self.generators
+        out = []
+        for gid in prog.generators:
+            g = table.get(gid) if table is not None else None
+            if g is None:
+                raise ReflopError(cpb.ERROR_BINDING, f"generator {gid:#x} is not in this session", E1)
+            out.append(g)
+        return out
 
     def _guards_held(self, node, pos, kw, flat) -> None:
         """The post hook of a program's last reflop.guard (ADR-124)."""

@@ -43,8 +43,8 @@ from collections import OrderedDict
 
 import torch
 
+from . import _generators, _syncs
 from . import _opset_generated as opset
-from . import _syncs
 from . import session as _session
 from ._pb import compute_pb2 as cpb
 from ._pb import graph_pb2 as gpb
@@ -259,6 +259,10 @@ class Capture:
         with sess.lock:
             written = list(sess.dirty)
             nodes = len(sess.trace)
+            # The generators the captured ops name: each replay draws from
+            # them, so the graph keeps them alive, registered or not.
+            self.generators = list({id(a[1]): a[1] for node in sess.trace.nodes for a in node.args
+                                    if isinstance(a, tuple) and a and a[0] == "gen"}.values())
             plan: dict = {"record_only": True}
             built = None
             sources: list = []
@@ -424,6 +428,7 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
             self._hash = None
             self._sources: list = []
             self._owners: list = []
+            self._generators: list = []  # the generators the captured ops name
             self._stores: list = []  # (storage, handle, request) of outputs first stored by a replay
 
         def _arm_retained(self) -> None:
@@ -464,16 +469,16 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
             return _hook(self._retained.objects, obj)
 
         def register_generator_state(self, state_or_generator) -> None:
-            # The worker's default CUDA generator advances on every replay, as
-            # a registered generator does natively. Explicit CUDA generators
-            # are not available under reflop run.
+            # Each replay is an execute of the captured graph, whose random
+            # ops name their generator (ADR-171): the worker's generator
+            # advances on every replay, as a registered one does natively,
+            # registered or not. The graph keeps it alive, as natively.
             device = getattr(state_or_generator, "device", None)
-            if isinstance(device, torch.device) and device.type != "cuda":
+            if not isinstance(state_or_generator, torch._C.Generator) or not isinstance(device, torch.device):
+                raise TypeError("register_generator_state expects a torch.Generator")
+            if device.type != "cuda" and not _generators.is_remote(state_or_generator):
                 raise RuntimeError(f"Expected a 'cuda' device type for generator but found '{device.type}'")
-            raise ReflopError(
-                "torch.cuda.CUDAGraph.register_generator_state is unsupported under reflop run: explicit CUDA "
-                "generators are not available. Random ops on the default CUDA generator draw new values at "
-                "every replay without registration.")
+            self.__dict__.setdefault("_registered_generators", []).append(state_or_generator)
 
         # ------------------------------------------------------------ capture
 
@@ -556,6 +561,7 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
             if built is not None:
                 self._graph, self._hash = built.graph, built.graph_hash
             self._sources, self._owners = sources, owners
+            self._generators = cap.generators
             self._retained.sess = weakref.ref(self._sess)
             self._retained.owned.extend(owned)
             self._state, self._template, self._exec = "captured", True, False

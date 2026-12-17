@@ -193,7 +193,8 @@ and TunableOp (`torch.cuda.tunable`) work when the Owner allows them for you (`r
 PyTorch's memory snapshots (`torch.cuda.memory._snapshot()`, for pytorch.org/memory_viz) and
 `torch.cuda.MemPool` work on your own worker, with your own stack frames, and so do
 green contexts (`torch.cuda.green_contexts`), which limit your work to some of the GPU's SMs
-(graph and `reflop.capture` replays run on all of them).
+(graph and `reflop.capture` replays run on all of them). `torch.Generator(device="cuda")` makes a
+generator on the Owner's GPU that draws the numbers a native CUDA generator draws.
 See the [PyTorch compatibility limits](docs/TORCH_COMPATIBILITY.md) for
 device queries and other CUDA APIs.
 

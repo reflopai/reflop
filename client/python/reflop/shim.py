@@ -12,11 +12,11 @@ from operator import index
 import torch
 from torch.overrides import TorchFunctionMode
 
+from . import _generators, session
 from . import _shim_green as _green
 from . import _shim_memory as _memory
 from . import _shim_runtime as _runtime
 from . import _shim_tuning as _tuning
-from . import session
 from ._pb import graph_pb2 as gpb
 from .device import BACKEND
 from .errors import ReflopError, sanitize
@@ -435,7 +435,28 @@ class _CudaToReflop(TorchFunctionMode):
         if func in (torch.Tensor.to, torch.nn.Module.to) or getattr(func, "__name__", "") == "to":
             if args:
                 args = (args[0], *(_map(a) for a in args[1:]))
+        gen = kwargs.get("generator")  # keyword-only in PyTorch's signatures
+        if gen is not None and _generators.is_remote(gen) and not _runs_remote(args, kwargs):
+            # Natively a CPU op refuses a CUDA generator; its stand-in's
+            # CPU state is not the worker's (ADR-171).
+            raise RuntimeError(f"Expected a 'cpu' device type for generator but found '{gen.device.type}'")
         return func(*args, **kwargs)
+
+
+def _runs_remote(args, kwargs) -> bool:
+    """Whether a call with these arguments runs on a reFLOP device: it takes
+    one of its tensors; or, with no tensor, it names one or the default
+    device is one (a factory)."""
+    from torch.overrides import _get_current_function_mode_stack
+    from torch.utils._device import DeviceContext
+
+    tensors = [a for a in (*args, *kwargs.values()) if isinstance(a, torch.Tensor)]
+    if tensors:
+        return any(t.device.type == BACKEND for t in tensors)
+    device = kwargs.get("device")
+    if device is None:
+        device = next((m.device for m in _get_current_function_mode_stack() if isinstance(m, DeviceContext)), None)
+    return device is not None and torch.device(device).type == BACKEND
 
 
 def _install_thread_mode() -> None:
@@ -468,11 +489,11 @@ def install() -> None:
     from ._shim_session import install as install_session
     from ._shim_streams import install as install_streams
     from ._shim_unsupported import install as install_unsupported
-    from ._torch_compat import enable_cuda_generator_error
+    from ._torch_compat import enable_cuda_generators
     from .device import register
 
     register()
-    enable_cuda_generator_error()
+    enable_cuda_generators(_target_session)
     _logical_device = torch.device(BACKEND, 0)
     torch.Tensor.cuda = _tensor_cuda
     torch.nn.Module.cuda = _module_cuda

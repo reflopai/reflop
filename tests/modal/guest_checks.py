@@ -85,7 +85,10 @@ def check_errors(_args) -> None:
         return None
     expect_raise("cuda_oom_by_growth", dev, grow, (reflop.OutOfMemoryError, reflop.ReflopRemoteError),
                  note=" after 4 TiB of allocations")
-    expect_raise("device_generator", dev, lambda: torch.Generator(device=dev), (reflop.ReflopError,))
+    # A CPU generator on a reflop op is refused as PyTorch refuses it on CUDA;
+    # torch.Generator(device=dev) is the session's own (ADR-171).
+    expect_raise("cpu_generator_on_device", dev, lambda: torch.randn(2, device=dev, generator=torch.Generator()),
+                 (RuntimeError,))
     expect_raise("unsupported_dtype_complex32", dev, lambda: torch.zeros(4, dtype=torch.complex32).to(dev),
                  (reflop.ReflopError, TypeError, RuntimeError, NotImplementedError))
     expect_raise("binary_cross_entropy_out_of_range", dev,

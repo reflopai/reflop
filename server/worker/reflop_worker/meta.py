@@ -15,7 +15,7 @@ from . import dtypes, natives, outmeta, prechecks, validators, writes
 from ._pb import compute_pb2 as cpb
 from ._pb import graph_pb2 as gpb
 from .errors import ReflopError, invalid, limit
-from .graph import Program, Ref, ScalarRef, placeholder
+from .graph import GenRef, Program, Ref, ScalarRef, placeholder
 
 
 class DatasetMeta:
@@ -509,6 +509,8 @@ def infer(prog: Program, limits: cpb.Limits, capability_metas: bool = True) -> N
                 return metas[a]
             if isinstance(a, ScalarRef):
                 return placeholder(prog.inputs[a.input].scalar_kind)
+            if isinstance(a, GenRef):
+                return None  # meta kernels draw no numbers
             if isinstance(a, list):
                 return [resolve(x) for x in a]
             if a == "session-device":
@@ -581,6 +583,10 @@ def infer(prog: Program, limits: cpb.Limits, capability_metas: bool = True) -> N
     prog.metas = metas
     prog.last_use = last_use
     prog.rechecks = rechecks
+    # E2 before each execute: the rechecks, and the session's generators
+    # the graph names (ADR-171). One attribute for both keeps the execute
+    # path of other programs as it was.
+    prog.e2 = bool(rechecks or prog.generators)
 
 
 def _takes_scalar(node) -> bool:
@@ -613,6 +619,8 @@ def recheck_scalars(prog: Program, scalars: list) -> None:
             return metas[a]
         if isinstance(a, ScalarRef):
             return scalars[a.input]
+        if isinstance(a, GenRef):
+            return None
         if isinstance(a, list):
             return [resolve(x) for x in a]
         if a == "session-device":

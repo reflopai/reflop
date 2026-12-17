@@ -2,7 +2,7 @@
 
 # reFLOP opset v1
 
-Pinned PyTorch: 2.15.0. 606 operators. Flags are explained in [PLAN.md §8.3](PLAN.md#83-security-flags). "In place" marks the ops the worker may run in place on a buffer it owns (buffer donation, ADR-120); Guests always send the functional op.
+Pinned PyTorch: 2.15.0. 607 operators. Flags are explained in [PLAN.md §8.3](PLAN.md#83-security-flags). "In place" marks the ops the worker may run in place on a buffer it owns (buffer donation, ADR-120); Guests always send the functional op.
 
 ## Tier 0: Core ATen (194)
 
@@ -203,7 +203,7 @@ Pinned PyTorch: 2.15.0. 606 operators. Flags are explained in [PLAN.md §8.3](PL
 | 193 | `aten.resize_.default` | BANNED |  |  |  |
 | 602 | `aten.sort.stable` |  |  |  |  |
 
-## Tier 1: performance and training extensions (371)
+## Tier 1: performance and training extensions (372)
 
 | id | operator | flags | validator | capability | in place |
 |---:|---|---|---|---|---|
@@ -578,6 +578,7 @@ Pinned PyTorch: 2.15.0. 606 operators. Flags are explained in [PLAN.md §8.3](PL
 | 604 | `aten.histc.default` | ALLOC RESTRICTED | histc |  |  |
 | 605 | `reflop.bincount_size.default` | RESTRICTED | bincount_size |  |  |
 | 606 | `reflop.bincount_static.default` | IDX ALLOC | bincount |  |  |
+| 607 | `aten.randint.low_generator` | RNG ALLOC | alloc |  |  |
 
 ## Tier 2: capability-gated (41)
 

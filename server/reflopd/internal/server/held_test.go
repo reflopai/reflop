@@ -162,6 +162,9 @@ func TestTagOpsAreNeverHeld(t *testing.T) {
 		if bypassesHold(runtimeMsg(&pb.SessionRuntime{Op: op, ReleasedGreenContexts: []uint64{2}})) {
 			t.Fatalf("%v that releases green contexts bypasses the queue", op)
 		}
+		if bypassesHold(runtimeMsg(&pb.SessionRuntime{Op: op, ReleasedGenerators: []uint64{2}})) {
+			t.Fatalf("%v that releases generators bypasses the queue", op)
+		}
 	}
 	for _, op := range []pb.SessionRuntime_Op{pb.SessionRuntime_OP_CREATE_GREEN_CONTEXT,
 		pb.SessionRuntime_OP_RELEASE_GREEN_CONTEXTS, pb.SessionRuntime_OP_GREEN_CONTEXT_INFO} {

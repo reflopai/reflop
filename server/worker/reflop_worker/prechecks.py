@@ -1169,6 +1169,7 @@ _RANDOM = {
     "aten.rand_like.default": _no("bi", "self"),
     "aten.randint.default": _all(_no("c"), _random_range(None, "high")),
     "aten.randint.low": _all(_no("c"), _random_range("low", "high")),
+    "aten.randint.low_generator": _all(_no("c"), _random_range("low", "high")),
     "aten.randint_like.default": _all(_no("c", "self"), _random_range(None, "high", "self")),
     "aten.randint_like.low_dtype": _all(_no("c", "self"), _random_range("low", "high", "self")),
     "aten.randperm.default": _randperm,

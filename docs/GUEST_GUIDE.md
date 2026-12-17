@@ -152,6 +152,42 @@ Explicit session indexes are integers from 0 through 127.
 to seed all open sessions and set the initial seed for sessions opened later.
 You can call it before `reflop.device()`.
 
+`torch.Generator(device=dev)` (and `torch.Generator(device="cuda")` under
+`reflop run`) makes a generator of your session's worker, on its device.
+Random ops given it with `generator=` draw on the Owner, exactly the numbers
+the same generator draws on that device natively: on a CUDA Owner, a CUDA
+generator's. `manual_seed()`, `seed()`, `initial_seed()`, `get_state()`,
+`set_state()`, `get_offset()`, `set_offset()`, `clone_state()`,
+`graphsafe_get_state()`, `graphsafe_set_state()` and `philox_state()` act on
+it in order with the ops you queued before them; the ones that return a
+value (`get_state()`, `get_offset()`, `philox_state()`) and the ones whose
+argument the Owner checks (`set_state()`, `set_offset()`, `clone_state()`,
+`graphsafe_get_state()`) wait for the Owner, a round trip like `.item()`.
+A generator you drop is released on the Owner after the work that used it.
+It cannot be pickled: its state is on the Owner (use `get_state()`). A
+session holds at most 1,024. A checkpoint keeps their states, so after
+`reflop.recover()` they draw what they drew after the checkpoint; one made
+after the checkpoint starts again from its seed, and after
+`reflop.resume()` in a new process, generators are new. Ops that reFLOP
+runs on your CPU (`torch.randperm` with a generator, `cauchy_`,
+`log_normal_`, `geometric_`, `poisson`, `randint_like`), `random_()`
+without bounds and `random_(low, None)` on an int64 tensor (give the upper
+bound), cannot take such a generator and raise
+`UnsupportedOperatorError`; `torch.randint` and `random_(low, high)` work.
+An ordinary CPU generator works on CPU ops, and on a reFLOP op raises
+PyTorch's `RuntimeError` ("Expected a 'cuda' device type for generator"),
+as natively. Under `reflop run`, a session generator on an op that runs on
+your CPU raises PyTorch's `RuntimeError` too ("Expected a 'cpu' device
+type"). A session holds at most 1,024 generators. Two differences from
+native: with `reflop.device()` in your own program (no `reflop run`), the
+session generator is also a CPU generator on your machine, so a CPU op
+given it draws from that local stand-in instead of raising (keep it to ops
+on the reflop device); and the generator's
+identity is part of each graph that uses it, so code that makes a new
+generator for every call (as diffusers pipelines do) registers new graphs
+on the Owner for each call, which costs a few milliseconds more on that
+call's first step. These need an Owner running reFLOP 0.8.10 or newer.
+
 ## When work is sent
 
 Operations on reFLOP tensors are recorded, not executed. The recording is sent
@@ -1215,9 +1251,10 @@ operations (1,000,000 by default). `debug_dump()` and `get_graph_data()`
 describe the reFLOP graph that your Guest built, one node per operation, not
 the CUDA kernels the Owner runs. Graph annotations behave as on a machine
 without `cuda-bindings`: `torch.cuda.graph_annotations.is_available()` is
-false and `mark_kernels()` records nothing. Raw CUDA graph handles and
-`register_generator_state()` raise `ReflopError`. Random ops on the default
-generator need no registration.
+false and `mark_kernels()` records nothing. Raw CUDA graph handles raise
+`ReflopError`. `register_generator_state()` takes a generator of the session
+(`torch.Generator(device="cuda")`): every replay draws from it and advances
+it, registered or not, as random ops on the default generator do.
 
 `torch.compile` works with any backend, as a decorator, through
 `torch.compiler.compile()` and through `nn.Module.compile()`. Dynamo traces
@@ -1774,12 +1811,11 @@ Does not work:
   with `dim=` runs on your CPU in `"auto"` placement)
 - sparse, nested or quantized tensors
 - multi-GPU training, `torch.distributed`
-- device generators: `torch.Generator(device=dev)` raises a `ReflopError` (also a
-  `NotImplementedError`), because the server keeps one generator per session,
-  not independent ones, and PyTorch 2.15 lets only C++ backends provide them. Seed with
-  `reflop.seed(n)` or `torch.manual_seed(n)`, or make a CPU generator
-  (`torch.Generator()`), draw on the CPU and move the result. timm's
-  `ModelEmaV3` makes one on the model's device; use `ModelEmaV2`
+- a generator of the device (`torch.Generator(device=dev)`) with the ops
+  reFLOP runs on your CPU: `torch.randperm`, `cauchy_`, `log_normal_`,
+  `geometric_`, `poisson`, `randint_like`, `random_()` without bounds and
+  `random_(low, None)` on an int64 tensor raise `UnsupportedOperatorError`
+  with one
 - memory statistics from `torch.accelerator` (`memory_allocated`,
   `memory_stats`, `get_memory_info` and the `max_` variants) raise a
   `ReflopError`: the memory is on the Owner's server. `reflop.usage()` reports

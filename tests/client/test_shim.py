@@ -557,7 +557,6 @@ rejects("cuda.FloatStorage", 1)
 rejects("distributed.init_process_group", "cpu:gloo,cuda:nccl")
 rejects("profiler.profile", activities=[torch.profiler.ProfilerActivity.CUDA])
 rejects("autograd.profiler.profile", use_device="cuda")
-rejects("Generator", device="cuda")
 rejects("empty", 1, pin_memory=True)
 rejects("empty", 1, pin_memory=True, device="cuda")
 rejects("sparse_coo_tensor", [[0]], [1.0], (1,), device="cuda")
@@ -1905,6 +1904,7 @@ if hasattr(torch.accelerator, "Graph"):
 raises(g.raw_cuda_graph, reflop.ReflopError, "raw_cuda_graph")
 raises(g.raw_cuda_graph_exec, reflop.ReflopError, "raw_cuda_graph_exec")
 raises(lambda: g.register_generator_state(torch.Generator()), RuntimeError, "'cuda' device type")
+g.register_generator_state(torch.Generator(device="cuda"))  # replays advance it on the worker (ADR-171)
 """)
 
 
@@ -2096,3 +2096,84 @@ print("ok")
                REFLOP_NO_KEYCHAIN="1", CUDA_VISIBLE_DEVICES="")
     p = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60)
     assert p.returncode == 0 and p.stdout.strip() == "ok", p.stderr
+
+
+def test_run_cuda_generators_are_the_sessions(tmp_path):
+    """W8a (ADR-171): torch.Generator(device="cuda") under reflop run is a
+    generator of the session's worker. On this CPU worker it draws what a
+    CPU generator seeded alike draws; it reports the CUDA device; graphs
+    and capture replays advance it."""
+    _run_script(tmp_path, """
+import torch
+
+g = torch.Generator(device="cuda").manual_seed(42)
+assert isinstance(g, torch.Generator) and g.device == torch.device("cuda", 0), g.device
+ref = torch.Generator().manual_seed(42)
+assert torch.equal(torch.randn(6, device="cuda", generator=g).cpu(), torch.randn(6, generator=ref))
+x = torch.empty(5, device="cuda").uniform_(generator=g)
+assert torch.equal(x.cpu(), torch.empty(5).uniform_(generator=ref))
+assert torch.equal(g.get_state(), ref.get_state())
+try:
+    torch.Generator(device="cuda:1")
+except Exception as e:
+    assert "cuda:0" in str(e), str(e)
+else:
+    raise AssertionError("cuda:1")
+try:
+    torch.randn(2, device="cuda", generator=torch.Generator())
+except RuntimeError as e:
+    assert "Expected a 'cuda' device type for generator" in str(e)
+else:
+    raise AssertionError("a CPU generator")
+graph = torch.cuda.CUDAGraph()
+graph.register_generator_state(g)
+static = torch.zeros(3, device="cuda")
+with torch.cuda.graph(graph):
+    static.copy_(torch.rand(3, device="cuda", generator=g))
+seen = set()
+for _ in range(3):
+    graph.replay()
+    seen.add(tuple(static.cpu().tolist()))
+assert len(seen) == 3, seen
+
+# A CPU op refuses it, as natively (its stand-in's CPU state is not the
+# worker's); a CPU generator still works there (W8a review).
+for call in (lambda: torch.rand(3, generator=g), lambda: torch.empty(3).uniform_(generator=g),
+             lambda: torch.randperm(4, generator=g)):
+    try:
+        call()
+    except RuntimeError as e:
+        assert "Expected a 'cpu' device type for generator but found 'cuda'" in str(e), str(e)
+    else:
+        raise AssertionError("a CPU op drew from a session generator")
+torch.rand(2, generator=torch.Generator().manual_seed(1))
+torch.set_default_device("cuda")
+try:
+    torch.rand(2, generator=g)  # the default device is the logical one
+    try:
+        torch.empty(3, device="cpu").uniform_(generator=g)  # but this tensor is on the CPU
+    except RuntimeError as e:
+        assert "Expected a 'cpu' device type" in str(e), str(e)
+    else:
+        raise AssertionError("a CPU tensor's op under a CUDA default device")
+finally:
+    torch.set_default_device(None)
+
+# A capture keeps the generators its ops name alive, registered or not; a
+# generator of the reflop device registers too.
+import gc
+import reflop
+graph2 = torch.cuda.CUDAGraph()
+h = torch.Generator(device="cuda").manual_seed(1)
+static2 = torch.zeros(3, device="cuda")
+with torch.cuda.graph(graph2):
+    static2.copy_(torch.rand(3, device="cuda", generator=h))
+del h
+gc.collect()
+(torch.ones(1, device="cuda") + 1).cpu()  # the frees go out
+graph2.replay()
+graph2.replay()
+graph3 = torch.cuda.CUDAGraph()
+graph3.register_generator_state(torch.Generator(device=torch.zeros(1, device="cuda").device))
+print("ok")
+""")

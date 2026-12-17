@@ -515,7 +515,17 @@ _META_OVERRIDES = {aten._ctc_loss_backward.default: _ctc_loss_backward_meta}
 
 def run_meta(func, args, kwargs):
     with torch._C._DisableTorchDispatch():
-        return _META_OVERRIDES.get(func, func)(*tree_map(_to_meta, args), **tree_map(_to_meta, kwargs))
+        fn = _META_OVERRIDES.get(func, func)
+        try:
+            return fn(*tree_map(_to_meta, args), **tree_map(_to_meta, kwargs))
+        except AssertionError:
+            # Some reference meta kernels refuse any generator (exponential:
+            # "generator is not supported in refs"); a meta kernel draws no
+            # numbers, so try once without it (ADR-171).
+            if not any(isinstance(v, torch._C.Generator) for v in kwargs.values()):
+                raise
+            kwargs = {k: None if isinstance(v, torch._C.Generator) else v for k, v in kwargs.items()}
+            return fn(*tree_map(_to_meta, args), **tree_map(_to_meta, kwargs))
 
 
 def device_meta(func, args, kwargs, cuda: tuple[int, int] | None):
@@ -1444,6 +1454,8 @@ def _fallback(sess, func, args, kwargs):
             pass
 
     if local_ok:
+        _refuse_session_generator(name, args, kwargs)
+    if local_ok:
         if name not in _warned_local:
             _warned_local.add(name)
             warnings.warn(f"reflop: {name} is not supported by the server; running it on the client CPU",
@@ -1466,7 +1478,21 @@ _CPU_OUTPUTS = {
 }
 
 
+def _refuse_session_generator(name, args, kwargs) -> None:
+    from . import _generators
+
+    if any(_generators.is_remote(v) for v in (*args, *kwargs.values())):
+        # Its state is on the Owner (ADR-171): the client CPU would draw
+        # from the local stand-in, not from the generator.
+        raise UnsupportedOperatorError(
+            f"{name} cannot take a generator of the reflop device: the server does not run it, and the "
+            "client CPU cannot draw from that generator's state. Use the default generator "
+            "(torch.manual_seed), or a CPU generator and move the result to the device.")
+
+
 def _run_locally(sess, func, args, kwargs, keep_local=False):
+    # Every path that runs an op on the client CPU (placement("local") too).
+    _refuse_session_generator(str(func), args, kwargs)
     local = tree_map(lambda x: x._rf_storage.session.fetch(value_of(x), x._rf_meta) if isinstance(x, RemoteTensor) else
                      (torch.device("cpu") if isinstance(x, torch.device) and x.type == "reflop" else x), (args, kwargs))
     with torch._C._DisableTorchDispatch():
@@ -1767,11 +1793,22 @@ def _fill_(sess, func, args, kwargs):
     return dst
 
 
+# The integers a floating-point dtype holds exactly: up to 2**digits.
+_FLOAT_DIGITS = {torch.float16: 11, torch.bfloat16: 8, torch.float32: 24, torch.float64: 53}
+
+
 def _random_(sess, func, args, kwargs):
-    """random_(from, to) → randint.low on the session generator (functional)."""
+    """random_(from, to) → randint.low on the session generator, or
+    randint.low_generator on the one given (functional)."""
     vals = normalize(func, args, kwargs)
     dst = vals[0]
     name = _op_name(func)
+    gen = vals[-1]  # every random_ overload ends with its generator
+    if gen is not None and name == "aten.random_.default":
+        # Natively a kernel of its own, which reFLOP does not have: it would
+        # not draw the generator's numbers.
+        raise UnsupportedOperatorError("aten.random_.default (random_() without bounds) cannot take a generator on "
+                                       "the reflop device: give the bounds (random_(0, n)) or use torch.randint")
     if name == "aten.random_.from":
         lo, hi = vals[1], vals[2]
     elif name == "aten.random_.to":
@@ -1780,11 +1817,38 @@ def _random_(sess, func, args, kwargs):
         lo = 0
         hi = (1 << 63) - 1 if dst.dtype == torch.int64 else (
             2 if dst.dtype == torch.bool else int(torch.iinfo(dst.dtype).max) + 1
-            if not dst.dtype.is_floating_point else 1 << torch.finfo(dst.dtype).nmant + 1)
+            if not dst.dtype.is_floating_point else (1 << _FLOAT_DIGITS.get(dst.dtype, 24)) + 1)
     if hi is None:
-        hi = int(torch.iinfo(dst.dtype).max) + 1 if not dst.dtype.is_floating_point else 1 << 24
-    r = dispatch(sess, aten.randint.low, (lo, hi, list(dst.shape)),
-                 {"dtype": dst.dtype, "device": dst.device})
+        # Natively up to the largest value the dtype holds exactly, inclusive.
+        if dst.dtype == torch.bool:
+            hi = 2
+        elif dst.dtype == torch.int64:
+            # randint cannot reach 2**63 - 1 inclusive.
+            if gen is not None:
+                raise UnsupportedOperatorError("random_(low, None) on an int64 tensor cannot take a generator on the "
+                                               "reflop device: give the upper bound")
+            hi = (1 << 63) - 1
+        elif dst.dtype.is_floating_point:
+            hi = (1 << _FLOAT_DIGITS.get(dst.dtype, 24)) + 1
+        else:
+            hi = int(torch.iinfo(dst.dtype).max) + 1
+    # Refused before the draw is recorded (it would advance the generator),
+    # by the check write() uses, which also settles PyTorch's "too hard".
+    _refuse_overlap(dst._rf_meta)
+    # Natively the draws fill the destination in its memory order (dims by
+    # stride, as PyTorch's TensorIterator walks them): draw in that order,
+    # then give the result the destination's logical layout.
+    perm = None if dst.is_contiguous() else sorted(range(dst.dim()), key=lambda d: -dst.stride(d))
+    shape = list(dst.shape) if perm is None else [dst.shape[d] for d in perm]
+    if gen is not None:
+        # randint.low_generator draws as random_ does natively with it (ADR-171);
+        # a generator of another device is refused as PyTorch refuses it.
+        r = dispatch(sess, aten.randint.low_generator, (lo, hi, shape),
+                     {"generator": gen, "dtype": dst.dtype, "device": dst.device})
+    else:
+        r = dispatch(sess, aten.randint.low, (lo, hi, shape), {"dtype": dst.dtype, "device": dst.device})
+    if perm is not None:
+        r = r.permute(sorted(range(len(perm)), key=perm.__getitem__))
     write(dst, value_of(r), r._rf_meta)
     return dst
 

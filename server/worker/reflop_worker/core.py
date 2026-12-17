@@ -10,16 +10,17 @@ import time
 
 import torch
 
-from . import allocator, cost, dtypes, memdebug, natives, rewrites
+from . import allocator, cost, dtypes, generators, memdebug, natives, rewrites
 from ._pb import capabilities_pb2 as kpb
 from ._pb import compute_pb2 as cpb
 from ._pb import graph_pb2 as gpb
 from ._pb import worker_pb2 as wpb
-from .checkpoint import RNG_CPU_KEY, RNG_CUDA_KEY, Writer
+from .checkpoint import RNG_CPU_KEY, RNG_CUDA_KEY, RNG_GEN_PREFIX, Writer
 from .cost import analyze, input_bytes
 from .datasets import open_dataset
 from .errors import FatalError, ReflopError
 from .execute import Executor, graph_hash, oom_message, tensor_from_bytes
+from .generators import Generators
 from .graph import Builder
 from .green import GreenContexts, Refused
 from .handles import HandleTable, check_new
@@ -79,9 +80,10 @@ def detect_capabilities(device: torch.device, allowed: set[str] | None) -> list[
     # session_green_contexts: CUDA green contexts and SM partitions, and the
     # contexts of an execute's nodes (ADR-170); GreenInfo says what the
     # driver supports.
+    # session_generators: explicit generators (graph Arg.generator, OP_GENERATOR, ADR-171).
     caps = {"linalg", "complex", "ctc", "cdist_backward", "timed_execute", "rnn_sequence", "guarded_capture",
             "session_runtime", "session_events", "session_allocator", "session_tuning", "session_memory",
-            "session_green_contexts"}
+            "session_green_contexts", "session_generators"}
     if device.type == "cuda":
         caps.add("rnn_fused")  # the _thnn_fused_* cells have CUDA kernels only
         major, minor = torch.cuda.get_device_capability(device)
@@ -293,6 +295,9 @@ class Session:
         self.memory = MemoryDebug(self) if self.device.type == "cuda" else None
         # CUDA green contexts (ADR-170).
         self.green = GreenContexts(self.device) if self.device.type == "cuda" else None
+        # Explicit generators, on either device (ADR-171).
+        self.generators = Generators(self.device)
+        self.executor.generators = self.generators
         if self.memory is not None:
             self.memory.green = self.green
         # Tags of executes and uploads that have not arrived yet, and the
@@ -806,6 +811,24 @@ class Session:
                 if ent is None or ent[0] != torch.uint8 or ent[1] != (numel,):
                     raise ReflopError(cpb.ERROR_PROTOCOL, "checkpoint RNG state is missing or has the wrong size")
                 rng[k] = ent
+            # The explicit generators' states (ADR-171).
+            gen_keys = [k for k in hdr if k.startswith(RNG_GEN_PREFIX)]
+            if len(gen_keys) > generators.GENERATORS_MAX:
+                raise ReflopError(cpb.ERROR_PROTOCOL, "checkpoint holds too many generator states")
+            numel = self.generators.state_numel() if gen_keys else 0
+            for k in gen_keys:
+                ent = hdr[k]
+                hexid = k[len(RNG_GEN_PREFIX):]
+                if len(hexid) != 16 or any(c not in "0123456789abcdef" for c in hexid) or int(hexid, 16) == 0 \
+                        or ent[0] != torch.uint8 or ent[1] != (numel,):
+                    raise ReflopError(cpb.ERROR_PROTOCOL, "checkpoint generator state is not valid")
+                rng[k] = ent
+            # The restored generators join the table: its bound holds across
+            # restores too (Generators._add's).
+            ids = {int(k[len(RNG_GEN_PREFIX):], 16) for k in gen_keys}
+            if len(ids | set(self.generators.t)) > generators.GENERATORS_MAX:
+                raise ReflopError(cpb.ERROR_RESOURCE_LIMIT, f"a session holds at most {generators.GENERATORS_MAX} "
+                                  "generators: release some before restoring this checkpoint")
         total = sum(hdr[k][3] - hdr[k][2] for k in msg.keys)
         if self.device.type == "cuda":
             from .checkpoint import free_device_bytes
@@ -840,7 +863,8 @@ class Session:
                 # out of range, a Philox offset not a multiple of 4): try it on
                 # a scratch generator first, so the commit below cannot fail.
                 try:
-                    torch.Generator(self.device if k == RNG_CUDA_KEY else "cpu").set_state(states[k])
+                    gen_dev = self.device if k == RNG_CUDA_KEY or k.startswith(RNG_GEN_PREFIX) else "cpu"
+                    torch.Generator(gen_dev).set_state(states[k])
                 except RuntimeError:
                     raise ReflopError(cpb.ERROR_PROTOCOL, "checkpoint RNG state is not valid") from None
         except torch.OutOfMemoryError:
@@ -863,6 +887,11 @@ class Session:
             torch.set_rng_state(states[RNG_CPU_KEY])
         if RNG_CUDA_KEY in states:
             torch.cuda.set_rng_state(states[RNG_CUDA_KEY], self.device)
+        for k, st in states.items():
+            if k.startswith(RNG_GEN_PREFIX):
+                g = torch.Generator(self.device)
+                g.set_state(st)
+                self.generators.t[int(k[len(RNG_GEN_PREFIX):], 16)] = g
 
     def runtime(self, m: cpb.SessionRuntime) -> cpb.SessionRuntimeReply:
         """The allocator and RNG state of this session's worker for the CUDA
@@ -872,7 +901,9 @@ class Session:
         S = cpb.SessionRuntime
         r = cpb.SessionRuntimeReply()
         op = m.op
-        # Releases come before op, whatever op is (ADR-169, ADR-170).
+        # Releases come before op, whatever op is (ADR-169, ADR-170, ADR-171).
+        if m.released_generators:
+            self.generators.release(m.released_generators)
         if m.released_pools or m.released_green_contexts:
             if self.device.type != "cuda":
                 if m.released_green_contexts:
@@ -884,6 +915,10 @@ class Session:
                     self.green.release(m.released_green_contexts)
         if m.free_events or op in (S.OP_RECORD_EVENT, S.OP_EVENT_ELAPSED, S.OP_FREE_EVENTS):
             self._events(m, r)
+            return r
+        if op == S.OP_GENERATOR:
+            if m.HasField("generator"):  # absent: a release only
+                self.generators.handle(m.generator, r)
             return r
         if op in (S.OP_GET_RNG_STATE, S.OP_SET_RNG_STATE):
             gen = torch.cuda.default_generators[self.device.index or 0] if self.device.type == "cuda" \
