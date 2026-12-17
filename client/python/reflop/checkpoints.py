@@ -461,12 +461,21 @@ def recover(sess):
             sess.gdevice = conn.gdevice
         _adopt(sess, rec)
         # A new worker: the allocator settings this process set (ADR-167).
-        _session_state.reapply(sess)
+        # The server has moved the checkpoint already, so a failure here
+        # (a lost session while green contexts are made again) still
+        # records the new owner and rewinds before it is raised.
+        failed = None
+        try:
+            _session_state.reapply(sess)
+        except BaseException as e:  # noqa: BLE001 - raised below
+            failed = e
     if sess.checkpoints is not None:
         if sess.checkpoints.store is not None:
             # The server moved the checkpoint to this session (ADR-075).
             sess.checkpoints.store.set_session(conn.session_id)
         sess.checkpoints.rewind(rec.generation)
+    if failed is not None:
+        raise failed
     tag = bytes(rec.tag)
     if not tag:
         return None

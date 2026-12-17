@@ -44,6 +44,7 @@ from operator import index
 import torch
 
 from . import _session_state as state
+from . import _shim_green as green
 from ._pb import compute_pb2 as cpb
 from ._pb import graph_pb2 as gpb
 from .errors import ReflopError, ReflopRemoteError
@@ -213,33 +214,36 @@ def current_pool() -> int:
 
 
 def tags(sess) -> tuple:
-    """(site, pool, pool object) for an op or upload the current thread
-    records now. A trace keeps the pool object, so the pool is not released
-    on the Owner before the work that uses it."""
+    """(site, pool, kept objects, green context) for an op or upload the
+    current thread records now. A trace keeps the pool and context objects,
+    so neither is released on the Owner before the work that uses it."""
     m = sess.memdebug
     s = site(m) if m is not None else 0
     p = current_pool()
-    if p and sess.graph_capture is not None:
-        p = 0  # a capture's pools are tokens (ADR-162)
+    g, gobj = green.current(sess) if green.active() else (0, None)
+    if sess.graph_capture is not None:
+        p = g = 0  # a capture's pools are tokens (ADR-162), and its work one execute (ADR-170)
+        gobj = None
     obj = None
     if p:
         obj = _live_pools.get(p)
         _ensure_pool(sess, p)
-    return s, p, obj
+    return s, p, (obj, gobj) if gobj is not None else obj, g
 
 
 def graph_tags(index: dict, tagged: dict, n: int):
     """The Tags of a graph's n nodes: the trace's tags (trace node ->
-    (site, pool, pool object)) at the graph's node numbers (index:
-    GraphBuilder.node_index), or None."""
-    sites, pools = [0] * n, [0] * n
-    for i, (s, p, _keep) in tagged.items():
+    tags()) at the graph's node numbers (index: GraphBuilder.node_index),
+    or None."""
+    sites, pools, contexts = [0] * n, [0] * n, [0] * n
+    for i, (s, p, _keep, g) in tagged.items():
         j = index.get(i)
         if j is not None:
-            sites[j], pools[j] = s, p
-    if not any(sites) and not any(pools):
+            sites[j], pools[j], contexts[j] = s, p, g
+    if not any(sites) and not any(pools) and not any(contexts):
         return None
-    return cpb.Tags(sites=sites if any(sites) else [], pools=pools if any(pools) else [])
+    return cpb.Tags(sites=sites if any(sites) else [], pools=pools if any(pools) else [],
+                    contexts=contexts if any(contexts) else [])
 
 
 def _send(sess, what: str, **fields) -> None:
@@ -247,18 +251,20 @@ def _send(sess, what: str, **fields) -> None:
     sess._track(sess.conn.request(cpb.Envelope(session_runtime=S(**fields))), what)
 
 
-def update_hooks(sess) -> None:
+def _update_hooks(sess) -> None:
     """Install the hooks on sess that this module needs now, and remove the
     others, so none costs anything while unused: the recording hooks while
-    history is on or a thread is inside use_mem_pool; the execute hook while
-    those are on or the trace still holds tagged ops (a pool block can end
-    before its ops are sent); the frees hook while history is on or the
-    session has memory pools."""
+    history is on, a thread is inside use_mem_pool or on a green context's
+    stream; the execute hook while those are on or the trace still holds
+    tagged ops (a pool block can end before its ops are sent); the frees
+    hook while history is on or the session has memory pools or green
+    contexts."""
     m = sess.memdebug
     recording = m is not None and m.enabled is not None
-    record = recording or _pools_active > 0
+    record = recording or _pools_active > 0 or green.active()
     execute = record or bool(sess.trace.__dict__.get("tags"))
-    frees = recording or (m is not None and bool(m.pools or m.dropped or m.releasing))
+    frees = (recording or (m is not None and bool(m.pools or m.dropped or m.releasing))
+             or green.holds(sess))
     cls = type(sess)
     d = sess.__dict__
     if record != ("record_values" in d):
@@ -269,7 +275,7 @@ def update_hooks(sess) -> None:
             def record_values(name, func, vals, metas, self_is_value=False):
                 out = cls.record_values(sess, name, func, vals, metas, self_is_value)
                 tag = tags(sess)
-                if tag[0] or tag[1]:
+                if tag[0] or tag[1] or tag[3]:
                     t = sess.trace
                     tagged = t.__dict__.get("tags")
                     if tagged is None:
@@ -278,7 +284,7 @@ def update_hooks(sess) -> None:
                 return out
 
             def upload(h, t):
-                s, p, _obj = tags(sess)
+                s, p, _obj, _g = tags(sess)  # an upload runs on the session's stream
                 if s or p:
                     # The upload's site and pool, right before it, for this
                     # handle only (ADR-169).
@@ -317,10 +323,14 @@ def update_hooks(sess) -> None:
                                                    plan)
                     return cls._execute(sess, outputs, specs, owners, ret_pos, results, wait=wait, plan=plan)
                 finally:
-                    if not record_wanted(sess) and sess.__dict__.get("_execute") is run:
-                        # This trace's tagged ops are sent (flush starts a new
-                        # trace next, under the lock this caller holds).
-                        del sess._execute
+                    # Under _hooks_lock: a thread switching onto a green stream
+                    # meanwhile must not see the hook as installed and then
+                    # lose it here (its ops would go out untagged).
+                    with _hooks_lock:
+                        if not record_wanted(sess) and sess.__dict__.get("_execute") is run:
+                            # This trace's tagged ops are sent (flush starts a new
+                            # trace next, under the lock this caller holds).
+                            del sess._execute
 
             sess._execute = run
     if frees != ("_send_frees" in d) and sess.graph_capture is None:  # a capture holds frees itself
@@ -333,9 +343,20 @@ def update_hooks(sess) -> None:
             sess._send_frees = send_frees
 
 
+_hooks_lock = threading.RLock()
+
+
+def update_hooks(sess) -> None:
+    """_update_hooks under one lock: threads that switch streams or open and
+    close pool blocks at once each decide from the counts as they are when
+    the decision is made, so the last one leaves the hooks the counts want."""
+    with _hooks_lock:
+        _update_hooks(sess)
+
+
 def record_wanted(sess) -> bool:
     m = sess.memdebug
-    return (m is not None and m.enabled is not None) or _pools_active > 0
+    return (m is not None and m.enabled is not None) or _pools_active > 0 or green.active()
 
 
 _nonces = itertools.count(1)
@@ -372,10 +393,10 @@ def _execute_tagged(sess, cls, tg, outputs, specs, owners, ret_pos, results, wai
 
 
 def _send_frees(sess, cls, keep) -> list:
-    """Session._send_frees while history is on or the session has pools:
-    handles dropped with a site go in an OP_FREE_TAGGED, then the rest as
-    usual, then the pools the program dropped are released. The caller
-    holds the lock."""
+    """Session._send_frees while history is on or the session has pools or
+    green contexts: handles dropped with a site go in an OP_FREE_TAGGED,
+    then the rest as usual, then the pools and green contexts the program
+    dropped are released. The caller holds the lock."""
     m = sess.memdebug
     tagged: list = []
     pending = sess.pending_free
@@ -391,6 +412,9 @@ def _send_frees(sess, cls, keep) -> list:
     sent = cls._send_frees(sess, keep)
     if m is not None and m.dropped:
         _release(sess, m)
+    g = sess.green
+    if g is not None and g.dropped:
+        green.release(sess)
     return tagged + sent if tagged else sent
 
 

@@ -50,12 +50,6 @@ def _reject_constructor(namespace, name, method, feature, hint=""):
     setattr(cls, method, wraps(getattr(cls, method))(reject))
 
 
-def _false_if_present(namespace, name):
-    original = getattr(namespace, name, None)
-    if original is not None:
-        setattr(namespace, name, wraps(original)(lambda *args, **kwargs: False))
-
-
 def _accelerator_guard(original, reject):
     @wraps(original)
     def call(*args, **kwargs):
@@ -183,16 +177,7 @@ def _install_cuda_runtime_calls(cuda, accelerator):
         getattr(cuda, "gds", None), "GdsFile", "__new__",
         "GPUDirect Storage requires a native CUDA buffer and local files.",
     )
-    green = getattr(cuda, "green_contexts", None)
-    partition = "GPU partitioning is controlled by the Owner."
-    for name in ("GreenContext", "SMPartition"):
-        _reject_constructor(green, name, "__init__", partition)
-    for name, method in (("GreenContext", "create"), ("SMPartition", "from_device")):
-        cls = getattr(green, name, None)
-        if cls is not None and hasattr(cls, method):
-            reject = _unavailable(f"{green.__name__}.{name}.{method}", partition)
-            setattr(cls, method, classmethod(reject))
-    _false_if_present(green, "is_localization_supported")
+    # Green contexts work (_shim_green, ADR-170).
     # TunableOp works (_shim_tuning, ADR-168), on the one logical device.
     _reject_calls(
         (getattr(cuda, "tunable", None),), "mgpu_tune_gemm_in_file",

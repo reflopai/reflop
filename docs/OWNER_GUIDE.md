@@ -395,7 +395,13 @@ shifted by an offset chosen per session, none of the worker's stacks or
 your paths, and the whole GPU's free memory (in out-of-memory entries) only
 for a Guest you allow `gpu-info`. The worker keeps at most 1,000,000
 history entries and 1,024 pools per session, and a pool's cached memory
-counts as used memory.
+counts as used memory. CUDA green contexts need no allowance either: they
+limit the Guest's own work to some of the GPU's SMs and never let it overlap
+the Guest's other work. A Guest context with the `balanced` workqueue
+scope shares hardware work queues with other balanced contexts on the GPU,
+as it would natively. Each context takes about 5 MiB of GPU memory outside
+PyTorch's allocator, which the CUDA driver keeps until the worker exits, so
+a session makes contexts with at most 64 different settings.
 
 With `tuning`, a Guest's TunableOp results file stays on the Guest's
 machine. The worker signs each result it reports with a key reflopd derives

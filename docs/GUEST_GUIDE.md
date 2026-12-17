@@ -1127,6 +1127,34 @@ names only, as the capture's own pool is. After `reflop.recover()` or
 `reflop.resume()`, the new worker gets your live pools (empty) and your
 history settings again.
 
+CUDA green contexts work on your worker's GPU, with no allowance:
+`torch.cuda.green_contexts.GreenContext` (and `torch.cuda.GreenContext`),
+with `num_sms`, `sm_partition` or a workqueue scope, `GreenContext.split()`,
+`create()`, `Stream()`, `sm_count`, `sm_partition`,
+`max_workqueue_concurrency()`, the deprecated `set_context()` and
+`pop_context()`, `SMPartition.from_device()` and `split()`,
+`is_localization_supported()` and `get_num_locality_domains()`. The ops you
+run while a context's stream is current run on that context's SMs only: a
+matmul on 8 of 48 SMs takes about six times as long. They still run in the
+order your program submits them, as every stream's work does (see below), so
+two contexts limit where kernels run but never make them overlap. Each
+context, partition and split asks the Owner once, a round trip like
+`.item()`. Ops on a context's stream cost a little more on your side (a
+small MLP training step took 1.18 times as long on a loopback connection),
+and the Owner's worker does not record them as a CUDA graph. The Owner's
+CUDA driver and `cuda.bindings` decide what works, with PyTorch's own
+errors: green contexts need CUDA 12.8, splits and workqueue settings 13.1,
+locality domains 13.4. A context's memory stays on the GPU until your
+session ends, even after you drop the context, so a session makes contexts
+with at most 64 different settings (`ReflopError` beyond); contexts with the
+same settings share one. Replays of a `torch.cuda.graph()` capture and of
+`reflop.capture` or `reflop.gcapture` steps run on all SMs, even for ops
+recorded on a context's stream. After `reflop.recover()` or
+`reflop.resume()`, the new worker gets your live contexts again; one it
+cannot make (a GPU with fewer SMs, an older driver) gives a
+`RuntimeWarning`, and its streams' ops run on all SMs. These calls
+need a CUDA device and an Owner running reFLOP 0.8.10 or newer.
+
 The calls that take a native CUDA pointer or the allocator's internal pool
 state (`torch._C._cuda_annotateMemory`, `_cuda_allocationTraceback`,
 `_cuda_getCheckpointState`, `_cuda_setCheckpointPoolState`,

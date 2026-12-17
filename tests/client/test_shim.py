@@ -553,7 +553,6 @@ rejects("cuda.CUDAPluggableAllocator", "no-library.so", "alloc", "free")
 rejects("cuda.gds.GdsFile", "must-not-be-created", os.O_CREAT | os.O_RDWR)
 assert not Path("must-not-be-created").exists()
 rejects("cuda.jiterator._create_jit_fn", "")
-rejects("cuda.GreenContext.create", num_sms=1)
 rejects("cuda.FloatStorage", 1)
 rejects("distributed.init_process_group", "cpu:gloo,cuda:nccl")
 rejects("profiler.profile", activities=[torch.profiler.ProfilerActivity.CUDA])
@@ -605,6 +604,14 @@ for call in (cpu.pin_memory, remote.data_ptr, remote.__dlpack__, remote.__dlpack
         pass
     else:
         raise AssertionError(f"{call} should raise a reFLOP error")
+# Green contexts are the worker's (ADR-170): a CPU Owner has none. Last: it opens the session.
+assert torch.cuda.GreenContext is torch.cuda.green_contexts.GreenContext
+try:
+    torch.cuda.GreenContext.create(num_sms=1)
+except ReflopError as exc:
+    assert "needs a CUDA device" in str(exc), str(exc)
+else:
+    raise AssertionError("a CPU session has no green contexts")
 """)
     assert "Exception ignored" not in p.stderr
 

@@ -191,7 +191,9 @@ a speedup: the compiled function runs on the Owner as the uncompiled code does. 
 Calls that show the whole GPU, such as `torch.cuda.mem_get_info()` and `torch.cuda.utilization()`,
 and TunableOp (`torch.cuda.tunable`) work when the Owner allows them for you (`reflopd allow`).
 PyTorch's memory snapshots (`torch.cuda.memory._snapshot()`, for pytorch.org/memory_viz) and
-`torch.cuda.MemPool` work on your own worker, with your own stack frames.
+`torch.cuda.MemPool` work on your own worker, with your own stack frames, and so do
+green contexts (`torch.cuda.green_contexts`), which limit your work to some of the GPU's SMs
+(graph and `reflop.capture` replays run on all of them).
 See the [PyTorch compatibility limits](docs/TORCH_COMPATIBILITY.md) for
 device queries and other CUDA APIs.
 

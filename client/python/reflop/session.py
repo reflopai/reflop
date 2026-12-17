@@ -392,6 +392,8 @@ class Session:
     # The allocator history settings, sites and memory pools under reflop
     # run (_shim_memory.Memory, ADR-169), from the first such call.
     memdebug = None
+    # Green contexts under reflop run (_shim_green.Green, ADR-170).
+    green = None
 
     def __init__(self, conn, device_index: int | None, gdevice: gpb.Device, caps, *,
                  allow_local_fallback: bool = True, make_default: bool = True) -> None:

@@ -300,7 +300,9 @@ func bypassesHold(env *pb.Envelope) bool {
 	switch m.GetOp() {
 	case pb.SessionRuntime_OP_TAG_NEXT_EXECUTE, pb.SessionRuntime_OP_TAG_NEXT_UPLOAD,
 		pb.SessionRuntime_OP_CREATE_MEM_POOL:
-		return len(m.GetReleasedPools()) == 0
+		// A release of pools or green contexts must wait its turn: work
+		// queued before it may still use them (ADR-169, ADR-170).
+		return len(m.GetReleasedPools()) == 0 && len(m.GetReleasedGreenContexts()) == 0
 	}
 	return false
 }

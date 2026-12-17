@@ -43,6 +43,10 @@ CUDA = 1  # c10::DeviceType::CUDA, as torch.Stream.device_type reports it
 POOL = 32
 PRIORITY_RANGE = (0, -3)
 _RAW = "Native CUDA stream and event handles exist only in a local CUDA process."
+# Stream ids from here on are green contexts' streams (_shim_green, ADR-170).
+GREEN = 1 << 40
+on_green = None  # _shim_green.switched, called when a thread's stream changes to or from one
+green_owner = None  # _shim_green.owner: the context of a green stream id
 
 _local = threading.local()
 _pool_lock = threading.Lock()
@@ -51,6 +55,13 @@ _pool_next = [0] * (1 - PRIORITY_RANGE[1])
 
 def _current_id() -> int:
     return getattr(_local, "stream", 0)
+
+
+def _set_current(sid: int) -> None:
+    old = getattr(_local, "stream", 0)
+    _local.stream = sid
+    if (old >= GREEN or sid >= GREEN) and on_green is not None:
+        on_green(old, sid)
 
 
 def _pool_id(priority) -> int:
@@ -106,7 +117,12 @@ def install(ordinal, target_session, open_session, synchronize, in_bad_fork, for
                     raise TypeError(f"unexpected keyword arguments {sorted(kwargs)}")
                 ordinal(device, negative_noop=True)
                 sid = _pool_id(priority)
-            return super().__new__(cls, stream_id=sid, device_index=0, device_type=CUDA)
+            self = super().__new__(cls, stream_id=sid, device_index=0, device_type=CUDA)
+            if sid >= GREEN and green_owner is not None:
+                # A green context's stream, also rebuilt from its id
+                # (current_stream()): the wrapper keeps the context alive.
+                self._green_context = green_owner(sid)
+            return self
 
         @staticmethod
         def priority_range():
@@ -144,12 +160,16 @@ def install(ordinal, target_session, open_session, synchronize, in_bad_fork, for
             prev = getattr(_local, "saved", None)
             if prev is None:
                 prev = _local.saved = []
-            prev.append(_current_id())
-            _local.stream = self.stream_id
+            old = _current_id()
+            # A green context's stream saved here keeps its context alive
+            # until it is current again (_shim_green, ADR-170).
+            prev.append((old, green_owner(old) if old >= GREEN and green_owner is not None else None))
+            _set_current(self.stream_id)
             return self
 
         def __exit__(self, *exc):
-            _local.stream = _local.saved.pop()
+            sid, _keep = _local.saved.pop()
+            _set_current(sid)
             return False
 
         def __eq__(self, o):
@@ -268,7 +288,7 @@ def install(ordinal, target_session, open_session, synchronize, in_bad_fork, for
         if device_type != CUDA:
             raise ValueError("torch.cuda.set_stream needs a CUDA stream")
         ordinal(device_index)
-        _local.stream = int(stream_id)
+        _set_current(int(stream_id))
 
     for name, fn in (("_cuda_getCurrentStream", get_current), ("_cuda_getDefaultStream", get_default),
                      ("_cuda_setStream", set_current)):
