@@ -1102,8 +1102,11 @@ workspace, server-side CUDA graphs) shows in the default pool. A tensor your
 program dropped before its work was sent is freed after the last op that
 reads it, so its free shows that op's line. While history is on, every op
 records its stack (a few microseconds each on your side), and the Owner
-keeps at most 1,000,000 entries; a snapshot larger than one frame (64 MiB)
-raises `ReflopError` asking for a smaller `max_entries`.
+keeps at most 1,000,000 entries. A snapshot must fit in one frame, the
+Owner's `[limits] max_frame_bytes` (64 MiB by default) less 64 KiB, or it
+raises `ReflopError`: record fewer entries (`max_entries`), keep fewer
+tensors alive (each live block is part of the snapshot, also with history
+off), or ask the Owner to raise the limit.
 `torch._C._cuda_attach_out_of_memory_observer()` callbacks run on your
 machine when an out-of-memory error from the Owner's allocator reaches your
 program, just before it is raised, which can be on a later line than the op

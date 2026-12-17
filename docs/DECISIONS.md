@@ -8653,8 +8653,12 @@ observer's total is the fraction's limit.
    counts the object, open blocks and CUDA graphs that captured into or
    retained the pool. A trace keeps the pool object alive, and a dropped
    pool is released on the Owner with the next frees, after the work that
-   used it. A session holds at most 1,024 pools; their cache is subtracted
-   from the worker's free-memory estimates (`allocator.held_by_pools`).
+   used it; it stays the session's until the Owner confirms, and a refused
+   release is sent again. A session holds at most 1,024 pools; the cache of
+   pools without `use_on_oom` is subtracted from the worker's free-memory
+   estimates (`allocator.held_by_pools`). A program with pool tags reuses
+   no buffer (donation, clone elision), which would leave memory in another
+   pool, and its outputs' lazy conj/neg bits resolve in their node's pool.
    Inside a `torch.cuda.graph()` capture pools stay tokens (ADR-162).
    `_cuda_getAllocator()` is a token for the default allocator.
 3. `_cuda_getCheckpointState`, `_cuda_setCheckpointPoolState`,
@@ -8667,7 +8671,8 @@ observer's total is the fraction's limit.
 4. The whole GPU's free memory (OOM observer argument, OOM trace entries)
    is the real value with `gpu-info` and 0 without it. The worker checks the
    allowances it has; reflopd zeroes it again in `deliver` unless the
-   configuration in force allows `gpu-info`. Observers run on the Guest
+   configuration in force allows `gpu-info`, and records the session's
+   first such disclosure as a use of `gpu-info` (`allowance_used`). Observers run on the Guest
    thread that is about to raise the OOM error (`_syncs.wait`,
    `Session.raise_failed`), with the worker allocator's size, total and
    free memory. The record goes only with the error that caught that OOM.
@@ -8677,9 +8682,13 @@ observer's total is the fraction's limit.
 How it works. SessionRuntime ops 20–27 (capability `session_memory`):
 record history, snapshot, create and release pools, annotate, and three
 tag ops. An execute's sites and pools travel in `OP_TAG_NEXT_EXECUTE`
-right before it, naming its graph; the worker stands an instance attribute
-in for `execute` once. An upload's go in `OP_TAG_NEXT_UPLOAD`, and the
-worker wraps that one stream. Frees with sites go as `OP_FREE_TAGGED`. On
+right before it with a nonce the Execute carries (`tag_nonce`); the worker
+stands an instance attribute in for `execute` once, and an execute without
+that nonce (reflopd refused the tagged one) runs untagged and drops the
+tags. An upload's go in `OP_TAG_NEXT_UPLOAD`, naming its handle, and the
+worker wraps that one stream. Frees with sites go as `OP_FREE_TAGGED`.
+A trace entry shows frames by the context it was recorded with, as PyTorch
+keeps them. On
 the Guest, the hooks (`record_values`, `_upload`, `release`, `_execute`,
 `_send_frees`) are instance attributes installed only while history is on,
 a pool block is open or the session has pools. A tagged execute builds its

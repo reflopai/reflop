@@ -447,12 +447,14 @@ class Session:
             for p in set(tags.pools):
                 if p:
                     self.memory.pool(p)
-        tags = cpb.Tags(sites=tags.sites, pools=tags.pools, graph_hash=tags.graph_hash)
+        tags = cpb.Tags(sites=tags.sites, pools=tags.pools, nonce=tags.nonce)
 
         def execute(ex: cpb.Execute, rid: int = 0, send=None) -> cpb.ExecuteResult:
             del self.execute  # once
-            if ex.graph_hash != tags.graph_hash:
-                return Session.execute(self, ex, rid, send)  # not the execute they were for
+            if not tags.nonce or ex.tag_nonce != tags.nonce:
+                # Not the execute they were for (reflopd refused that one):
+                # this one runs untagged, and the tags are gone.
+                return Session.execute(self, ex, rid, send)
             return self._execute_tagged(ex, rid, send, tags)
 
         self.execute = execute
@@ -563,6 +565,7 @@ class Session:
         if pool:
             self.memory.pool(pool)
         stream = []
+        handle = bytes(tags.handle)
 
         def end() -> None:
             if self.upload is upload:
@@ -571,6 +574,13 @@ class Session:
 
         def upload(rid: int, u: cpb.UploadTensor):
             if not stream:
+                if rid in self.uploads:
+                    return Session.upload(self, rid, u)  # a stream begun before
+                if u.handle != handle:
+                    # The next upload is not the one they were for (reflopd
+                    # refused that one): it runs untagged, and the tags are gone.
+                    end()
+                    return Session.upload(self, rid, u)
                 stream.append(rid)
             if rid != stream[0]:
                 return Session.upload(self, rid, u)
@@ -869,7 +879,8 @@ class Session:
             budget = (self.limits.max_frame_bytes or (64 << 20)) - (64 << 10)
             if r.ByteSize() > budget:
                 raise ReflopError(cpb.ERROR_RESOURCE_LIMIT, f"the memory snapshot is {r.ByteSize()} bytes, more "
-                                  "than one frame holds; record fewer entries (max_entries)")
+                                  "than one frame holds: record fewer entries (max_entries), keep fewer tensors "
+                                  "alive, or ask the Owner to raise [limits] max_frame_bytes")
         elif op == S.OP_CREATE_MEM_POOL:
             self.memory.create_pool(m.mem_pool)
         elif op == S.OP_RELEASE_MEM_POOLS:

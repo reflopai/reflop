@@ -53,6 +53,8 @@ def info_dev(devname):
 
 def _bind(sess):
     sess.memdebug = None
+    for name in ("record_values", "_upload", "release", "_execute", "_send_frees"):
+        sess.__dict__.pop(name, None)  # hooks an earlier test left on the shared session
     return M.bindings(lambda: sess, lambda: sess, lambda d, **k: 0, _pool_ids)
 
 
@@ -319,3 +321,96 @@ def test_annotate_confirms_guards_before_the_lock(dev, devname, monkeypatch):
     B["_annotate_tensor"](x, "note") if "_annotate_tensor" in B else M.annotate(sess, "a", x, "note")
     assert held and held[0] is False
     _off(B)
+
+
+def test_ops_recorded_in_a_pool_block_keep_the_pool_after_it(dev, devname):
+    _cuda(devname)
+    sess = session.of_device(dev)
+    B = _bind(sess)
+    P = B["MemPool"]()
+    x = torch.ones(1 << 18).to(dev)
+    x.cpu()
+    with B["use_mem_pool"](P):
+        y = x * 2  # recorded in the block, sent after it
+    assert "record_values" not in sess.__dict__ and "_execute" in sess.__dict__
+    y.cpu()
+    assert "_execute" not in sess.__dict__  # sent: the hook is gone again
+    segs = B["_cuda_memorySnapshot"]((*P.id, False))["segments"]
+    assert segs and all(s["segment_pool_id"] == P.id for s in segs)
+    del P
+
+
+def test_a_refused_release_is_tried_again(dev, devname, monkeypatch):
+    _cuda(devname)
+    from concurrent.futures import Future
+
+    sess = session.of_device(dev)
+    B = _bind(sess)
+    P = B["MemPool"]()
+    n = P.id[1]
+    real = sess.conn.request
+
+    def refuse(env, *a, **k):
+        if env.WhichOneof("body") == "session_runtime" and env.session_runtime.op == cpb.SessionRuntime.OP_RELEASE_MEM_POOLS:
+            f = Future()
+            f.set_exception(ReflopError("the paused queue is full"))
+            return f
+        return real(env, *a, **k)
+
+    monkeypatch.setattr(sess.conn, "request", refuse)
+    del P
+    gc.collect()
+    with pytest.raises(ReflopError):
+        torch.ones(1).to(dev).cpu()  # the refused release surfaces at the next read
+    assert n in sess.memdebug.pools and n in sess.memdebug.dropped
+    monkeypatch.setattr(sess.conn, "request", real)
+    torch.ones(1).to(dev).cpu()
+    assert n not in sess.memdebug.pools and not sess.memdebug.dropped
+
+
+def test_entries_keep_the_frames_of_the_context_they_were_recorded_with(dev, devname):
+    """As natively: switching history to context=None keeps the frames of
+    the entries recorded before, and later entries have none."""
+    _cuda(devname)
+    sess = session.of_device(dev)
+    B = _bind(sess)
+    B["_cuda_record_memory_history"]("all", "all", "python", 10**6, True)
+    y = torch.ones(1 << 16).to(dev) * 3
+    y.cpu()
+    B["_cuda_record_memory_history"]("all", None, "python", 10**6)
+    z = torch.ones(1 << 17).to(dev) * 3
+    z.cpu()
+    traces = B["_cuda_memorySnapshot"](None)["device_traces"][0]
+    first = [e for e in traces if e["action"] == "alloc" and e["size"] == 4 << 16]
+    later = [e for e in traces if e["action"] == "alloc" and e["size"] == 4 << 17]
+    assert first and all(e.get("frames") for e in first)
+    assert later and all("frames" not in e for e in later)
+    _off(B)
+
+
+def test_annotating_a_view_names_its_storage(dev, devname):
+    _cuda(devname)
+    sess = session.of_device(dev)
+    B = _bind(sess)
+    B["_cuda_record_memory_history"]("all", "all", "python", 1000, True)
+    x = torch.ones(8).to(dev) * 2
+    x.cpu()
+    M.annotate(sess, "torch.cuda.memory._annotate_tensor", x.view(2, 4), "note")
+    traces = B["_cuda_memorySnapshot"](None)["device_traces"][0]
+    assert any(e["action"] == "annotate" and e["user_metadata"] == "note" for e in traces)
+    _off(B)
+
+
+def test_an_observer_error_under_warnings_as_errors_leaves_the_oom():
+    import warnings
+
+    from reflop.errors import OutOfMemoryError
+
+    err = OutOfMemoryError(cpb.ERROR_OUT_OF_MEMORY, "out of memory")
+    err.oom = cpb.OutOfMemory(size=8, device_total=16, device_free=0)
+    seen = []
+    M._observers.extend([lambda *a: 1 / 0, lambda *a: seen.append(a)])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        M.observe(err)
+    assert seen == [(0, 8, 16, 0)]

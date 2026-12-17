@@ -1145,13 +1145,13 @@ class Executor:
                 self._guard_last_us = prog.last_us
         try:
             # A timed execute (ADR-072) measures the plan itself, never a graph.
-            if self.graphs is not None and not ex.timed and tags is None:
+            if tags is not None:
+                return self.run_plan_tagged(prog, ex, env, scalars, tags)
+            if self.graphs is not None and not ex.timed:
                 res = self.graphs.run(self, prog, ex, env, scalars)
                 if res is not None:
                     return res
-            if tags is None:
-                return self.run_plan(prog, ex, env, scalars)
-            return self.run_plan(prog, ex, env, scalars, tags)
+            return self.run_plan(prog, ex, env, scalars)
         except ReflopError as e:
             released = self._released
             if released and self.handles.released:
@@ -1243,12 +1243,9 @@ class Executor:
                 held[k] += 1
         return frozenset(i for i in cand if bound[hs[i]] == 1 and held[id(env[i])] == 1)
 
-    def run_plan(self, prog: Program, ex: cpb.Execute, env: list, scalars: list,
-                 tags: tuple | None = None) -> cpb.ExecuteResult:
+    def run_plan(self, prog: Program, ex: cpb.Execute, env: list, scalars: list) -> cpb.ExecuteResult:
         """E2 + E3 on bound inputs, then the commit."""
         plans, _nslots, out_slots = prog._compiled
-        if tags is not None:
-            plans = self.memory.run_tagged(plans, *tags)
         # A timed execute (ADR-072) measures this graph's device time alone:
         # earlier work is finished first, and this graph's before the clock stops.
         if ex.timed and self.device.type == "cuda":
@@ -1262,10 +1259,34 @@ class Executor:
             if written:
                 self.lose(ex, written, e)
             raise
-        finally:
-            if tags is not None:
-                plans.close()  # the thread's pool and metadata end here, also on an error
         return self.finish(prog, ex, [env[s] for s in out_slots], moved, t0)
+
+    def run_plan_tagged(self, prog: Program, ex: cpb.Execute, env: list, scalars: list,
+                        tags: tuple) -> cpb.ExecuteResult:
+        """run_plan with the nodes' sites and pools (ADR-169): each node runs
+        while its site is the thread's memory metadata and its pool takes the
+        thread's allocations, and so do the outputs it leaves to resolve. With
+        pools, no node reuses another buffer (donation, clone elision): it
+        would keep another pool's memory."""
+        sites, pools = tags
+        plans, _nslots, out_slots = prog._compiled
+        gen = self.memory.run_tagged(plans, sites, pools)
+        if ex.timed and self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
+        t0 = time.perf_counter()
+        moved: dict = {}
+        written: list = []
+        try:
+            try:
+                self.nodes(gen, env, scalars, moved, None if pools else self.donatable(prog, ex, env), written)
+            except ReflopError as e:
+                if written:
+                    self.lose(ex, written, e)
+                raise
+        finally:
+            gen.close()  # the thread's pool and metadata end here, also on an error
+        outs = self.memory.resolve_outputs(prog, [env[s] for s in out_slots], sites, pools)
+        return self.finish(prog, ex, outs, moved, t0)
 
     def lose(self, ex: cpb.Execute, written: list, e: ReflopError) -> None:
         """The execute failed after writing these inputs' buffers in place: their

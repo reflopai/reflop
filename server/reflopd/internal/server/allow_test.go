@@ -371,6 +371,15 @@ func TestDeviceFreeNeedsGPUInfo(t *testing.T) {
 		snap.GetSessionRuntimeReply().GetMemorySnapshot().GetTraces()[0].GetDeviceFree() != free {
 		t.Fatal("allowed: device_free was dropped")
 	}
+	// Showing it is a use of gpu-info: the session's first one is audited, once.
+	recs, err := audit.QueryFunc(srv.layout.Audit(), func(r audit.Record) bool { return r.Event == "allowance_used" },
+		time.Now().Add(-time.Hour), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 1 || recs[0].Fields["allowance"] != "gpu-info" {
+		t.Fatalf("audit: %+v", recs)
+	}
 	// The new ops need no allowance: they show only the Guest's own worker.
 	for _, op := range []pb.SessionRuntime_Op{pb.SessionRuntime_OP_RECORD_MEMORY_HISTORY, pb.SessionRuntime_OP_MEMORY_SNAPSHOT,
 		pb.SessionRuntime_OP_CREATE_MEM_POOL, pb.SessionRuntime_OP_RELEASE_MEM_POOLS, pb.SessionRuntime_OP_ANNOTATE_MEMORY} {

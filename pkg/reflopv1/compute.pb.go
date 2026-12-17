@@ -467,7 +467,7 @@ const (
 	SessionRuntime_OP_RELEASE_MEM_POOLS     SessionRuntime_Op = 23 // only released_pools
 	SessionRuntime_OP_ANNOTATE_MEMORY       SessionRuntime_Op = 24 // annotate_handle, annotate_site
 	SessionRuntime_OP_TAG_NEXT_EXECUTE      SessionRuntime_Op = 25 // tags, for the session's next Execute only
-	SessionRuntime_OP_TAG_NEXT_UPLOAD       SessionRuntime_Op = 26 // tags, for the session's next UploadTensor stream only
+	SessionRuntime_OP_TAG_NEXT_UPLOAD       SessionRuntime_Op = 26 // tags, for the session's next upload of tags.handle only
 	SessionRuntime_OP_FREE_TAGGED           SessionRuntime_Op = 27 // free free_handles with tags.sites, as a Free would
 )
 
@@ -1664,7 +1664,10 @@ type Execute struct {
 	// Wait for the device before and after running, so that duration_us is the
 	// device time of this graph alone (capability "timed_execute", ADR-072).
 	// reflop.capture times a few replays to choose between two graphs.
-	Timed         bool `protobuf:"varint,4,opt,name=timed,proto3" json:"timed,omitempty"`
+	Timed bool `protobuf:"varint,4,opt,name=timed,proto3" json:"timed,omitempty"`
+	// OP_TAG_NEXT_EXECUTE's nonce, on the execute it tags (ADR-169). Only a
+	// worker holding tags reads it; an execute it does not match runs untagged.
+	TagNonce      uint64 `protobuf:"varint,5,opt,name=tag_nonce,json=tagNonce,proto3" json:"tag_nonce,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1727,6 +1730,13 @@ func (x *Execute) GetTimed() bool {
 	return false
 }
 
+func (x *Execute) GetTagNonce() uint64 {
+	if x != nil {
+		return x.TagNonce
+	}
+	return 0
+}
+
 // The sites and memory pools of the session's next Execute or upload, or
 // of the handles a free names (SessionRuntime OP_TAG_NEXT_EXECUTE,
 // OP_TAG_NEXT_UPLOAD, OP_FREE_TAGGED; ADR-169). They travel apart from
@@ -1740,7 +1750,8 @@ type Tags struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Sites         []uint32               `protobuf:"varint,1,rep,packed,name=sites,proto3" json:"sites,omitempty"`
 	Pools         []uint64               `protobuf:"varint,2,rep,packed,name=pools,proto3" json:"pools,omitempty"`
-	GraphHash     []byte                 `protobuf:"bytes,3,opt,name=graph_hash,json=graphHash,proto3" json:"graph_hash,omitempty"` // OP_TAG_NEXT_EXECUTE: the graph of that Execute; another one runs untagged
+	Nonce         uint64                 `protobuf:"varint,3,opt,name=nonce,proto3" json:"nonce,omitempty"`  // OP_TAG_NEXT_EXECUTE: the Execute's tag_nonce (nonzero)
+	Handle        []byte                 `protobuf:"bytes,4,opt,name=handle,proto3" json:"handle,omitempty"` // OP_TAG_NEXT_UPLOAD: the handle of that upload
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1789,9 +1800,16 @@ func (x *Tags) GetPools() []uint64 {
 	return nil
 }
 
-func (x *Tags) GetGraphHash() []byte {
+func (x *Tags) GetNonce() uint64 {
 	if x != nil {
-		return x.GraphHash
+		return x.Nonce
+	}
+	return 0
+}
+
+func (x *Tags) GetHandle() []byte {
+	if x != nil {
+		return x.Handle
 	}
 	return nil
 }
@@ -6392,18 +6410,19 @@ const file_reflop_v1_compute_proto_rawDesc = "" +
 	"KIND_STORE\x10\x01\x12\x0f\n" +
 	"\vKIND_REBIND\x10\x02\x12\x0f\n" +
 	"\vKIND_RETURN\x10\x03\x12\x10\n" +
-	"\fKIND_DISCARD\x10\x04\"\x9f\x01\n" +
+	"\fKIND_DISCARD\x10\x04\"\xbc\x01\n" +
 	"\aExecute\x12\x1d\n" +
 	"\n" +
 	"graph_hash\x18\x01 \x01(\fR\tgraphHash\x12.\n" +
 	"\bbindings\x18\x02 \x03(\v2\x12.reflop.v1.BindingR\bbindings\x12/\n" +
 	"\aoutputs\x18\x03 \x03(\v2\x15.reflop.v1.OutputSpecR\aoutputs\x12\x14\n" +
-	"\x05timed\x18\x04 \x01(\bR\x05timed\"Q\n" +
+	"\x05timed\x18\x04 \x01(\bR\x05timed\x12\x1b\n" +
+	"\ttag_nonce\x18\x05 \x01(\x04R\btagNonce\"`\n" +
 	"\x04Tags\x12\x14\n" +
 	"\x05sites\x18\x01 \x03(\rR\x05sites\x12\x14\n" +
-	"\x05pools\x18\x02 \x03(\x04R\x05pools\x12\x1d\n" +
-	"\n" +
-	"graph_hash\x18\x03 \x01(\fR\tgraphHash\"K\n" +
+	"\x05pools\x18\x02 \x03(\x04R\x05pools\x12\x14\n" +
+	"\x05nonce\x18\x03 \x01(\x04R\x05nonce\x12\x16\n" +
+	"\x06handle\x18\x04 \x01(\fR\x06handle\"K\n" +
 	"\n" +
 	"TensorData\x12)\n" +
 	"\x04meta\x18\x01 \x01(\v2\x15.reflop.v1.TensorMetaR\x04meta\x12\x12\n" +

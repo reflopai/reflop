@@ -32,6 +32,8 @@ import torch
 from ._pb import compute_pb2 as cpb
 from .errors import ReflopError
 
+_FULL = 2  # execute.FULL: a plan with every check (execute.py imports this module)
+
 HISTORY_MAX_ENTRIES = 1_000_000  # trace entries the worker keeps at most (about 60 MB of host memory)
 POOLS_MAX = 1024  # Guest memory pools a session holds at once
 SITE_MAX = (1 << 32) - 1
@@ -113,6 +115,7 @@ class MemoryDebug:
         self.streams: dict[int, int] = {0: 0}
         self.pools: dict[int, torch.cuda.MemPool] = {}  # Guest number -> the worker's pool
         self.pool_numbers: dict[tuple, int] = {}  # the worker's pool id -> Guest number
+        self.use_on_oom: dict[int, bool] = {}  # Guest number -> MemPool(use_on_oom=...)
         # The site of each stored handle's call, recorded while history is
         # on: blocks carry no metadata.
         self.handle_sites: dict[bytes, tuple] = {}  # handle -> (site, its storage's address then)
@@ -220,6 +223,13 @@ class MemoryDebug:
                         set_meta(tag)
                         meta = tag
                 if pools:
+                    # No buffer reuse across pools: donation is off for the
+                    # whole program (run_plan_tagged), and clone elision too.
+                    if plan[0] == _FULL:
+                        if plan[15] is not None:
+                            plan = plan[:15] + (None,) + plan[16:]
+                    elif plan[9] is not None:
+                        plan = plan[:9] + (None,)
                     want = self.pools[pools[i]] if pools[i] else None
                     if want is not cur:
                         if cur is not None:
@@ -235,6 +245,20 @@ class MemoryDebug:
                 release(dev, cur.id)
             if meta:
                 set_meta("")
+
+    def resolve_outputs(self, prog, outs: list, sites, pools) -> list:
+        """The program's outputs with their lazy conj/neg bits resolved in the
+        pool, and under the site, of the node that made each (Executor.finish
+        would resolve them later, outside both)."""
+        from .safetensors import resolved
+
+        out = []
+        for ref, t in zip(prog.outputs, outs, strict=True):
+            if isinstance(t, torch.Tensor) and (t.is_conj() or t.is_neg()) and ref.node >= 0:
+                with self.tagged(sites[ref.node] if sites else 0, pools[ref.node] if pools else 0):
+                    t = resolved(t)
+            out.append(t)
+        return out
 
     # ------------------------------------------------------------ pools
 
@@ -252,6 +276,7 @@ class MemoryDebug:
         p = torch.cuda.MemPool(use_on_oom=spec.use_on_oom, no_split=spec.no_split)
         self.pools[spec.id] = p
         self.pool_numbers[tuple(p.id)] = spec.id
+        self.use_on_oom[spec.id] = spec.use_on_oom
 
     def release_pools(self, ids) -> None:
         """The Guest dropped these pools. Their blocks stay valid while
@@ -262,6 +287,7 @@ class MemoryDebug:
             p = self.pools.pop(n, None)
             if p is not None:
                 self.pool_numbers.pop(tuple(p.id), None)
+                self.use_on_oom.pop(n, None)
                 del p
 
     def held_free_bytes_of_weak(self):
@@ -277,9 +303,11 @@ class MemoryDebug:
     def held_free_bytes(self) -> int:
         """Cached memory the Guest's live pools keep: empty_cache does not
         release it, and other allocations cannot use it."""
-        if not self.pools:
+        # A use_on_oom pool's cache serves other allocations when they would
+        # otherwise fail, so it is not held from them.
+        mine = {tuple(p.id) for n, p in self.pools.items() if not self.use_on_oom.get(n)}
+        if not mine:
             return 0
-        mine = {tuple(p.id) for p in self.pools.values()}
         return sum(seg["total_size"] - seg["allocated_size"] for seg in _raw_snapshot(False)["segments"]
                    if tuple(seg["segment_pool_id"]) in mine)
 

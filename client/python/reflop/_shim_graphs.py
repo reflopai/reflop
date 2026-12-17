@@ -533,6 +533,7 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
             finally:
                 self._clear()
                 self._state = "empty"
+                self._retained_pools = []  # a failed capture holds no pool
 
         def capture_end_pre(self) -> None:
             cap = self._cap
@@ -550,6 +551,7 @@ def install(target_session, open_session, in_bad_fork, fork_error) -> None:
             except BaseException:
                 self._clear()
                 self._state = "empty"
+                self._retained_pools = []
                 raise
             if built is not None:
                 self._graph, self._hash = built.graph, built.graph_hash

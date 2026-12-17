@@ -17,7 +17,8 @@ pool_held = None
 
 
 def held_by_pools() -> int:
-    """Cached memory the Guest's live memory pools keep from everything else."""
+    """Cached memory the Guest's live memory pools keep from everything else
+    (a use_on_oom pool's cache serves an allocation that would fail)."""
     return pool_held() if pool_held is not None else 0
 
 

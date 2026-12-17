@@ -197,6 +197,9 @@ message Execute {
   // device time of this graph alone (capability "timed_execute", ADR-072).
   // reflop.capture times a few replays to choose between two graphs.
   bool timed = 4;
+  // OP_TAG_NEXT_EXECUTE's nonce, on the execute it tags (ADR-169). Only a
+  // worker holding tags reads it; an execute it does not match runs untagged.
+  uint64 tag_nonce = 5;
 }
 
 // The sites and memory pools of the session's next Execute or upload, or
@@ -211,7 +214,8 @@ message Execute {
 message Tags {
   repeated uint32 sites = 1;
   repeated uint64 pools = 2;
-  bytes graph_hash = 3;    // OP_TAG_NEXT_EXECUTE: the graph of that Execute; another one runs untagged
+  uint64 nonce = 3;        // OP_TAG_NEXT_EXECUTE: the Execute's tag_nonce (nonzero)
+  bytes handle = 4;        // OP_TAG_NEXT_UPLOAD: the handle of that upload
 }
 
 message TensorData {
@@ -449,7 +453,7 @@ message SessionRuntime {
     OP_RELEASE_MEM_POOLS = 23;              // only released_pools
     OP_ANNOTATE_MEMORY = 24;                // annotate_handle, annotate_site
     OP_TAG_NEXT_EXECUTE = 25;               // tags, for the session's next Execute only
-    OP_TAG_NEXT_UPLOAD = 26;                // tags, for the session's next UploadTensor stream only
+    OP_TAG_NEXT_UPLOAD = 26;                // tags, for the session's next upload of tags.handle only
     OP_FREE_TAGGED = 27;                    // free free_handles with tags.sites, as a Free would
   }
   Op op = 1;

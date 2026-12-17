@@ -31,6 +31,7 @@ the Guest had queued.
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import os
 import sys
@@ -101,6 +102,7 @@ class Memory:
     def __init__(self) -> None:
         self.enabled: str | None = None
         self.context: str | None = None
+        self.last_context: str | None = None  # the context of the last recording, for entries without a site
         self.history: cpb.MemoryHistory | None = None  # the last settings sent (reapply)
         self.keys: dict = {}
         self.sites: list = [None]  # site -> (metadata, ((code, line), ...))
@@ -108,6 +110,7 @@ class Memory:
         self.free_sites: dict = {}  # handle -> site of the call that dropped it
         self.pools: set = set()  # Guest pool numbers made on this session's worker
         self.dropped: list = []  # pool numbers to release on the worker
+        self.releasing: set = set()  # sent for release, not confirmed yet
 
 
 def _mem(sess) -> Memory:
@@ -126,21 +129,15 @@ def _need(sess, api: str) -> None:
 
 def _request(sess, op: int, *, wait: bool, **fields):
     """A memory request after the ops queued so far; the pools the program
-    dropped are released first."""
+    dropped are released first. Callers that hold the lock already confirmed
+    guards (ADR-124)."""
     m = _mem(sess)
     state._confirm_guards(sess)
     with sess.lock:
         sess.flush()
-        released = _take_dropped(sess, m)
-        return state._request(sess, op, flush=False, wait=wait, released_pools=released, **fields)
-
-
-def _take_dropped(sess, m: Memory) -> list:
-    n = len(m.dropped)
-    out = m.dropped[:n]
-    del m.dropped[:n]
-    m.pools.difference_update(out)
-    return out
+        if m.dropped:
+            _release(sess, m)
+        return state._request(sess, op, flush=False, wait=wait, **fields)
 
 
 # ---------------------------------------------------------------- sites
@@ -169,7 +166,14 @@ def site(m: Memory, frames: bool = True) -> int:
     frames = _frames() if frames and m.context is not None else ()
     if not meta and not frames:
         return 0
-    key = (meta, frames)
+    return _intern(m, meta, frames)
+
+
+def _intern(m: Memory, meta: str, frames: tuple) -> int:
+    """A site for (meta, frames) under the context recording now: a trace
+    entry shows frames by the context it was recorded with, also after
+    history is off (PyTorch keeps them with the entry)."""
+    key = (meta, frames, m.context)
     s = m.keys.get(key)
     if s is None:
         if len(m.sites) > SITES_MAX:
@@ -180,15 +184,7 @@ def site(m: Memory, frames: bool = True) -> int:
 
 
 def _annotation_site(m: Memory, text: str) -> int:
-    frames = _frames() if m.context is not None else ()
-    key = (text, frames)
-    s = m.keys.get(key)
-    if s is None:
-        if len(m.sites) > SITES_MAX:
-            return 0
-        s = m.keys[key] = len(m.sites)
-        m.sites.append(key)
-    return s
+    return _intern(m, text, _frames() if m.context is not None else ())
 
 
 def _frame_dicts(m: Memory, s: int) -> list:
@@ -246,17 +242,20 @@ def _send(sess, what: str, **fields) -> None:
 def update_hooks(sess) -> None:
     """Install the hooks on sess that this module needs now, and remove the
     others, so none costs anything while unused: the recording hooks while
-    history is on or a thread is inside use_mem_pool; the frees hook while
-    history is on or the session has memory pools."""
+    history is on or a thread is inside use_mem_pool; the execute hook while
+    those are on or the trace still holds tagged ops (a pool block can end
+    before its ops are sent); the frees hook while history is on or the
+    session has memory pools."""
     m = sess.memdebug
     recording = m is not None and m.enabled is not None
     record = recording or _pools_active > 0
-    frees = recording or (m is not None and bool(m.pools or m.dropped))
+    execute = record or bool(sess.trace.__dict__.get("tags"))
+    frees = recording or (m is not None and bool(m.pools or m.dropped or m.releasing))
     cls = type(sess)
     d = sess.__dict__
     if record != ("record_values" in d):
         if not record:
-            for name in ("record_values", "_upload", "release", "_execute"):
+            for name in ("record_values", "_upload", "release"):
                 d.pop(name, None)
         else:
             def record_values(name, func, vals, metas, self_is_value=False):
@@ -273,9 +272,10 @@ def update_hooks(sess) -> None:
             def upload(h, t):
                 s, p, _obj = tags(sess)
                 if s or p:
-                    # The upload's site and pool, right before it (ADR-169).
+                    # The upload's site and pool, right before it, for this
+                    # handle only (ADR-169).
                     _send(sess, "upload", op=S.OP_TAG_NEXT_UPLOAD,
-                          tags=cpb.Tags(sites=[s] if s else [], pools=[p] if p else []))
+                          tags=cpb.Tags(sites=[s] if s else [], pools=[p] if p else [], handle=h))
                 cls._upload(sess, h, t)
 
             def release(h):
@@ -288,24 +288,33 @@ def update_hooks(sess) -> None:
                         mm.free_sites[h] = s
                 cls.release(sess, h)
 
-            def execute(outputs, specs, owners, ret_pos, results, *, wait, plan):
-                t = sess.trace
-                tagged = t.__dict__.get("tags")
-                if tagged and not (plan is not None and plan.get("record_only")):
-                    gb = GraphBuilder(t, sess.gdevice, outputs, as_strided="aten.as_strided.default" in sess.enabled)
-                    built = gb.build()
-                    tg = graph_tags(gb.node_index, tagged, len(built.graph.nodes))
-                    if tg is not None:
-                        # Its nodes' sites and pools, ahead of it: the worker
-                        # applies them to the next execute of this graph.
-                        tg.graph_hash = built.graph_hash
-                        _send(sess, "execute", op=S.OP_TAG_NEXT_EXECUTE, tags=tg)
-                return cls._execute(sess, outputs, specs, owners, ret_pos, results, wait=wait, plan=plan)
-
             sess.record_values = record_values
             sess._upload = upload
             sess.release = release
-            sess._execute = execute
+    if execute != ("_execute" in d):
+        if not execute:
+            d.pop("_execute", None)
+        else:
+            def run(outputs, specs, owners, ret_pos, results, *, wait, plan):
+                t = sess.trace
+                tagged = t.__dict__.get("tags")
+                try:
+                    if tagged and not (plan is not None and plan.get("record_only")):
+                        gb = GraphBuilder(t, sess.gdevice, outputs,
+                                          as_strided="aten.as_strided.default" in sess.enabled)
+                        built = gb.build()
+                        tg = graph_tags(gb.node_index, tagged, len(built.graph.nodes))
+                        if tg is not None:
+                            return _execute_tagged(sess, cls, tg, outputs, specs, owners, ret_pos, results, wait,
+                                                   plan)
+                    return cls._execute(sess, outputs, specs, owners, ret_pos, results, wait=wait, plan=plan)
+                finally:
+                    if not record_wanted(sess) and sess.__dict__.get("_execute") is run:
+                        # This trace's tagged ops are sent (flush starts a new
+                        # trace next, under the lock this caller holds).
+                        del sess._execute
+
+            sess._execute = run
     if frees != ("_send_frees" in d) and sess.graph_capture is None:  # a capture holds frees itself
         if not frees:
             d.pop("_send_frees", None)
@@ -314,6 +323,43 @@ def update_hooks(sess) -> None:
                 return _send_frees(sess, cls, keep)
 
             sess._send_frees = send_frees
+
+
+def record_wanted(sess) -> bool:
+    m = sess.memdebug
+    return (m is not None and m.enabled is not None) or _pools_active > 0
+
+
+_nonces = itertools.count(1)
+
+
+class _TagConn:
+    """The session's connection for one tagged execute: the Execute it sends
+    carries a nonce, and the tags with the same nonce go right before it, so
+    the worker applies them to that execute only (ADR-169)."""
+
+    def __init__(self, conn, sess, tags) -> None:
+        self._conn, self._sess, self._tags = conn, sess, tags
+
+    def request(self, env, *args, **kwargs):
+        if self._tags is not None and env.WhichOneof("body") == "execute":
+            n = next(_nonces)
+            self._tags.nonce = env.execute.tag_nonce = n
+            self._conn.request(cpb.Envelope(session_runtime=S(op=S.OP_TAG_NEXT_EXECUTE, tags=self._tags)))
+            self._tags = None
+        return self._conn.request(env, *args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
+def _execute_tagged(sess, cls, tg, outputs, specs, owners, ret_pos, results, wait, plan):
+    conn = sess.conn
+    sess.conn = _TagConn(conn, sess, tg)
+    try:
+        return cls._execute(sess, outputs, specs, owners, ret_pos, results, wait=wait, plan=plan)
+    finally:
+        sess.conn = conn
 
 
 def _send_frees(sess, cls, keep) -> list:
@@ -335,9 +381,29 @@ def _send_frees(sess, cls, keep) -> list:
             _send(sess, "free", op=S.OP_FREE_TAGGED, free_handles=tagged, tags=cpb.Tags(sites=sites))
     sent = cls._send_frees(sess, keep)
     if m is not None and m.dropped:
-        _send(sess, "free", op=S.OP_RELEASE_MEM_POOLS, released_pools=_take_dropped(sess, m))
-        update_hooks(sess)
+        _release(sess, m)
     return tagged + sent if tagged else sent
+
+
+def _release(sess, m: Memory) -> None:
+    """Release the pools the program dropped. They stay the session's until
+    the Owner confirms; one it refused (a full paused queue) goes back on the
+    list for the next frees. The caller holds the lock."""
+    n = len(m.dropped)
+    ids = m.dropped[:n]
+    del m.dropped[:n]
+    m.releasing.update(ids)
+    fut = sess.conn.request(cpb.Envelope(session_runtime=S(op=S.OP_RELEASE_MEM_POOLS, released_pools=ids)))
+
+    def done(f):
+        m.releasing.difference_update(ids)
+        if f.exception() is None:
+            m.pools.difference_update(ids)
+        else:
+            m.dropped.extend(ids)  # appends only: safe from the reader thread
+
+    fut.add_done_callback(done)
+    sess._track(fut, "free")
 
 
 # ---------------------------------------------------------------- history
@@ -365,11 +431,15 @@ def record_history(sess, api: str, enabled, context, stacks, max_entries, clear_
     _need(sess, api)
     h = cpb.MemoryHistory(record=_ENABLED[enabled], max_entries=min(max_entries, (1 << 64) - 1),
                           clear=bool(clear_history), skip_actions=skip)
-    _request(sess, S.OP_RECORD_MEMORY_HISTORY, wait=False, memory_history=h)
     m = _mem(sess)
-    m.enabled, m.context = enabled, context if enabled is not None else None
-    m.history = h if enabled is not None else None
-    update_hooks(sess)
+    state._confirm_guards(sess)
+    with sess.lock:  # the settings this process shows are the ones the worker got, in that order
+        _request(sess, S.OP_RECORD_MEMORY_HISTORY, wait=False, memory_history=h)
+        m.enabled, m.context = enabled, context if enabled is not None else None
+        if enabled is not None:
+            m.last_context = m.context
+        m.history = h if enabled is not None else None
+        update_hooks(sess)
 
 
 def is_history_enabled(sess) -> bool:
@@ -449,7 +519,6 @@ def _build(m: Memory, snap: cpb.MemorySnapshot, traces: bool) -> dict:
     device_traces = []
     if traces:
         out = []
-        frames = m.context in ("alloc", "all")
         alloc_site: dict = {}
         for t in snap.traces:
             name = _ACTION_NAMES.get(t.action)
@@ -464,11 +533,14 @@ def _build(m: Memory, snap: cpb.MemorySnapshot, traces: bool) -> dict:
                      user_metadata=_meta(m, t.site), pool_id=_pool_tuple(t.pool))
             if t.internal_metadata:
                 e["internal_metadata"] = t.internal_metadata
-            if frames:
-                s = t.site
-                if t.action == cpb.MEMORY_ALLOC and t.HasField("addr"):
-                    alloc_site[t.addr] = s
-                elif t.action not in _ALLOCS and m.context == "alloc":
+            s = t.site
+            if t.action == cpb.MEMORY_ALLOC and t.HasField("addr"):
+                alloc_site[t.addr] = s
+            # The context the entry was recorded with (its site's; an entry
+            # without one, the last recording's).
+            ctx = m.sites[s][2] if 0 < s < len(m.sites) else m.last_context
+            if ctx in ("alloc", "all"):
+                if t.action not in _ALLOCS and ctx == "alloc":
                     # With context "alloc", a free shows the stack of its allocation.
                     s = alloc_site.get(t.addr, 0) if t.HasField("addr") else 0
                 e["frames"] = _frame_dicts(m, s) if s and _has(m, s) else []
@@ -503,11 +575,15 @@ def annotate(sess, api: str, tensor, metadata: str) -> None:
         return  # natively nothing is recorded either
     state._confirm_guards(sess)  # before the lock: a failed guard's rerun takes it (ADR-124)
     with sess.lock:
-        v = value_of(tensor)
-        if v.kind != "handle":
+        # The storage's handle, a view's too: an annotation names the
+        # allocation behind the tensor (PyTorch keys it to the storage).
+        st = tensor._rf_storage
+        v = st.value
+        if v is None or v.kind != "handle":
+            value_of(tensor)
             sess.flush()
-            v = value_of(tensor)
-        if v.kind != "handle":
+            v = st.value
+        if v is None or v.kind != "handle":
             return
         s = _annotation_site(m, metadata)
         if s:
@@ -528,8 +604,11 @@ def observe(exc) -> None:
         try:
             cb(0, info.size, info.device_total, info.device_free)
         except Exception as e:  # noqa: BLE001 - the OOM is what the program gets
-            warnings.warn(f"a CUDA out-of-memory observer raised {type(e).__name__}: {e}", RuntimeWarning,
-                          stacklevel=2)
+            try:
+                warnings.warn(f"a CUDA out-of-memory observer raised {type(e).__name__}", RuntimeWarning,
+                              stacklevel=2)
+            except Exception:  # noqa: BLE001, S110 - warnings as errors must not replace the OOM either
+                pass
 
 
 # ---------------------------------------------------------------- pools

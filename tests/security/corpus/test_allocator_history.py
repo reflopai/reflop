@@ -47,16 +47,16 @@ def _graph(sess, n=256):
     return register(sess, g).graph_registered.graph_hash
 
 
-def _execute(sess, h, handle, sites=(), pools=(), n=256, tag_hash=None):
+def _execute(sess, h, handle, sites=(), pools=(), n=256, nonce=None):
     ex = cpb.Execute(graph_hash=h)
     ex.bindings.append(tensor_binding(torch.ones(n, n)))
     ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_STORE, handle=handle))
     if sites or pools:
-        # The tags ride ahead of the execute (OP_TAG_NEXT_EXECUTE).
-        r = _rt(sess, op=S.OP_TAG_NEXT_EXECUTE,
-                tags=cpb.Tags(sites=sites, pools=pools, graph_hash=h if tag_hash is None else tag_hash))
+        # The tags ride ahead of the execute (OP_TAG_NEXT_EXECUTE), with its nonce.
+        r = _rt(sess, op=S.OP_TAG_NEXT_EXECUTE, tags=cpb.Tags(sites=sites, pools=pools, nonce=77))
         if r.WhichOneof("body") == "error":
             return r
+        ex.tag_nonce = 77 if nonce is None else nonce
     return call(sess, cpb.Envelope(request_id=2, execute=ex))[0]
 
 
@@ -89,10 +89,10 @@ def test_tags_are_checked_before_anything_runs():
         assert b"\x03" * 16 not in sess.handles.t
     r = _rt(sess, op=S.OP_FREE_TAGGED, free_handles=[b"\x04" * 16], tags=cpb.Tags(sites=[1, 2]))
     assert r.WhichOneof("body") == "error" and r.error.code == cpb.ERROR_BINDING
-    # Tags name their execute's graph: another graph runs untagged, and the
-    # tags do not outlive the next execute.
+    # Tags name their execute: another one (reflopd refused the tagged one)
+    # runs untagged, and the tags do not outlive the next execute.
     _ok(sess, op=S.OP_CREATE_MEM_POOL, mem_pool=cpb.MemPoolSpec(id=8))
-    e = _execute(sess, h, b"\x13" * 16, pools=[8, 8], tag_hash=b"\x00" * 32)
+    e = _execute(sess, h, b"\x13" * 16, pools=[8, 8], nonce=0)
     assert e.WhichOneof("body") == "execute_result"
     assert sess.memory.held_free_bytes() == 0  # nothing went to pool 8
     assert "execute" not in vars(sess)
@@ -233,7 +233,7 @@ def test_an_upload_takes_its_site_and_pool():
     m = meta(torch.float32, (1 << 18,))
     u = cpb.UploadTensor(handle=b"\x0e" * 16, offset=0, data=data, final=True)
     u.meta.CopyFrom(m)
-    _ok(sess, op=S.OP_TAG_NEXT_UPLOAD, tags=cpb.Tags(sites=[33], pools=[2]))
+    _ok(sess, op=S.OP_TAG_NEXT_UPLOAD, tags=cpb.Tags(sites=[33], pools=[2], handle=b"\x0e" * 16))
     r = call(sess, cpb.Envelope(request_id=4, upload_tensor=u))[0]
     assert r.WhichOneof("body") == "uploaded", r
     assert sess.memory.handle_sites[b"\x0e" * 16][0] == 33
@@ -292,7 +292,7 @@ def test_an_oom_record_goes_only_with_its_own_error():
 def test_an_aborted_upload_keeps_another_uploads_tag():
     sess = make_session("cuda")
     _ok(sess, op=S.OP_CREATE_MEM_POOL, mem_pool=cpb.MemPoolSpec(id=3))
-    _ok(sess, op=S.OP_TAG_NEXT_UPLOAD, tags=cpb.Tags(pools=[3]))
+    _ok(sess, op=S.OP_TAG_NEXT_UPLOAD, tags=cpb.Tags(pools=[3], handle=b"\x16" * 16))
     data = torch.ones(1 << 18).numpy().tobytes()
     u = cpb.UploadTensor(handle=b"\x16" * 16, offset=0, data=data[: len(data) // 2], final=False)
     u.meta.CopyFrom(meta(torch.float32, (1 << 18,)))
@@ -341,3 +341,63 @@ def test_a_reused_segment_address_takes_the_new_segments_site(monkeypatch):
     snap = _ok(sess, op=S.OP_MEMORY_SNAPSHOT, snapshot_traces=True).memory_snapshot
     assert [s.site for s in snap.segments] == [0]
     assert [t.site for t in snap.traces] == [7, 0, 0]
+
+
+@cuda
+def test_an_upload_tag_for_another_handle_is_dropped():
+    sess = make_session("cuda")
+    _ok(sess, op=S.OP_CREATE_MEM_POOL, mem_pool=cpb.MemPoolSpec(id=5))
+    _ok(sess, op=S.OP_TAG_NEXT_UPLOAD, tags=cpb.Tags(pools=[5], handle=b"\x17" * 16))  # its upload was refused
+    u = cpb.UploadTensor(handle=b"\x18" * 16, offset=0, data=torch.ones(1 << 18).numpy().tobytes(), final=True)
+    u.meta.CopyFrom(meta(torch.float32, (1 << 18,)))
+    assert call(sess, cpb.Envelope(request_id=7, upload_tensor=u))[0].WhichOneof("body") == "uploaded"
+    assert "upload" not in vars(sess)
+    assert not [s for s in memdebug._raw_snapshot(False)["segments"]
+                if tuple(s["segment_pool_id"]) == tuple(sess.memory.pools[5].id)]
+
+
+@cuda
+def test_pool_tags_stop_buffer_reuse_across_pools():
+    """With pools, no node reuses another's buffer: an in-place reuse would
+    leave the output in the other pool's memory."""
+    from reflop_worker import execute
+
+    assert memdebug._FULL == execute.FULL
+    sess = make_session("cuda")
+    for i in (1, 2):
+        _ok(sess, op=S.OP_CREATE_MEM_POOL, mem_pool=cpb.MemPoolSpec(id=i))
+    h = _graph(sess)  # mul (pool 1) -> add (pool 2): add could reuse mul's buffer
+    assert _execute(sess, h, b"\x19" * 16, pools=[1, 2]).WhichOneof("body") == "execute_result"
+    ptr = sess.handles.t[b"\x19" * 16].untyped_storage().data_ptr()
+    p2 = tuple(sess.memory.pools[2].id)
+    segs = [s for s in memdebug._raw_snapshot(False)["segments"] if tuple(s["segment_pool_id"]) == p2]
+    assert any(s["address"] <= ptr < s["address"] + s["total_size"] for s in segs)
+
+
+@cuda
+def test_a_lazy_output_resolves_in_its_pool():
+    sess = make_session("cuda")
+    _ok(sess, op=S.OP_CREATE_MEM_POOL, mem_pool=cpb.MemPoolSpec(id=6))
+    g = graph(sess, [(torch.complex64, (64, 64))], [("aten._conj.default", [tin(0)])], [(torch.complex64, (64, 64))])
+    h = register(sess, g).graph_registered.graph_hash
+    ex = cpb.Execute(graph_hash=h, tag_nonce=9)
+    ex.bindings.append(tensor_binding(torch.ones(64, 64, dtype=torch.complex64)))
+    ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_STORE, handle=b"\x1a" * 16))
+    _ok(sess, op=S.OP_TAG_NEXT_EXECUTE, tags=cpb.Tags(pools=[6], nonce=9))
+    assert call(sess, cpb.Envelope(request_id=2, execute=ex))[0].WhichOneof("body") == "execute_result"
+    t = sess.handles.t[b"\x1a" * 16]
+    assert not t.is_conj()
+    p = tuple(sess.memory.pools[6].id)
+    segs = [s for s in memdebug._raw_snapshot(False)["segments"] if tuple(s["segment_pool_id"]) == p]
+    ptr = t.untyped_storage().data_ptr()
+    assert any(s["address"] <= ptr < s["address"] + s["total_size"] for s in segs)
+
+
+@cuda
+def test_a_use_on_oom_pools_cache_is_not_held():
+    sess = make_session("cuda")
+    _ok(sess, op=S.OP_CREATE_MEM_POOL, mem_pool=cpb.MemPoolSpec(id=1, use_on_oom=True))
+    h = _graph(sess)
+    _execute(sess, h, b"\x1b" * 16, pools=[1, 1])
+    call(sess, cpb.Envelope(request_id=3, free=cpb.Free(handles=[b"\x1b" * 16])))
+    assert sess.memory.held_free_bytes() == 0

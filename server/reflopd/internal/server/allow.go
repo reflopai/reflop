@@ -110,6 +110,11 @@ func (sess *Session) redactDeviceFree(env *pb.Envelope) {
 		return
 	}
 	if sess.Identity.Name != "" && sess.srv.cfg().Allowed(sess.Identity.Name, "gpu-info") {
+		if oom.GetDeviceFree() != 0 || slices.ContainsFunc(snap.GetTraces(), func(t *pb.MemoryTrace) bool {
+			return t.GetDeviceFree() != 0
+		}) {
+			sess.used("gpu-info") // it shows the whole GPU: the session's first use is audited
+		}
 		return
 	}
 	if oom != nil {
@@ -127,6 +132,14 @@ func (sess *Session) allow(c *clientConn, rid uint64, a string) bool {
 		c.sendErr(rid, pb.ErrorCode_ERROR_PERMISSION_DENIED, sess.srv.notAllowed(sess.Identity.Name, a))
 		return false
 	}
+	sess.used(a)
+	return true
+}
+
+// used records the session's first use of allowance a (audit
+// allowance_used), once per session; a failed write is tried again at the
+// next use.
+func (sess *Session) used(a string) {
 	sess.mu.Lock()
 	first := !sess.allowUsed[a]
 	if first {
@@ -145,7 +158,6 @@ func (sess *Session) allow(c *clientConn, rid uint64, a string) bool {
 			sess.mu.Unlock()
 		}
 	}
-	return true
 }
 
 // telemetryInterval is how often a GPU's telemetry is sampled while
