@@ -323,10 +323,14 @@ def _update_hooks(sess) -> None:
                                                    plan)
                     return cls._execute(sess, outputs, specs, owners, ret_pos, results, wait=wait, plan=plan)
                 finally:
-                    if not record_wanted(sess) and sess.__dict__.get("_execute") is run:
-                        # This trace's tagged ops are sent (flush starts a new
-                        # trace next, under the lock this caller holds).
-                        del sess._execute
+                    # Under _hooks_lock: a thread switching onto a green stream
+                    # meanwhile must not see the hook as installed and then
+                    # lose it here (its ops would go out untagged).
+                    with _hooks_lock:
+                        if not record_wanted(sess) and sess.__dict__.get("_execute") is run:
+                            # This trace's tagged ops are sent (flush starts a new
+                            # trace next, under the lock this caller holds).
+                            del sess._execute
 
             sess._execute = run
     if frees != ("_send_frees" in d) and sess.graph_capture is None:  # a capture holds frees itself

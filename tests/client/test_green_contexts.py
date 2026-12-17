@@ -324,3 +324,39 @@ def test_the_installed_pytorch_shapes_the_classes(monkeypatch):
     assert made == [{"num_sms": 16, "device_id": 0}]
     with pytest.raises(TypeError):
         (create.__func__ if isinstance(create, staticmethod) else create)(1, 2, 3)
+
+
+def test_a_switch_during_a_flush_keeps_the_execute_hook(sess, dev, monkeypatch):
+    """A flush that removes the execute hook and a thread switching onto a
+    green stream meanwhile are serialized (the CodeRabbit review of PR #350):
+    the switch must not see the hook, then lose it to the flush, or its ops
+    would go out untagged."""
+    import threading
+
+    from reflop import _shim_memory as M
+
+    monkeypatch.setattr(G, "_active", 1)
+    M.update_hooks(sess)
+    assert "_execute" in vars(sess)
+    x = torch.ones(4, device=dev) + 1  # recorded while the hooks are on
+    monkeypatch.setattr(G, "_active", 0)
+    real = M.record_wanted
+    other = []
+
+    def record_wanted(s):
+        wanted = real(s)  # the flush decides first...
+        if not other:
+            def switch():
+                G._active = 1  # another thread switches onto a green stream
+                M.update_hooks(s)
+
+            t = threading.Thread(target=switch)
+            other.append(t)
+            t.start()
+            t.join(0.2)  # ...then the switch runs, or blocks on the hooks lock until the flush is done
+        return wanted
+
+    monkeypatch.setattr(M, "record_wanted", record_wanted)
+    x.cpu()
+    other[0].join(5)
+    assert "_execute" in vars(sess) and "record_values" in vars(sess)
