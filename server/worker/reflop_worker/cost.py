@@ -290,18 +290,40 @@ def _sdpa_workspace(backward):
         tensors = sum(_numel(t) for t in ts)
         return (scores * ((5 if backward else 4) * ea + 1) + l_ * s * (2 + ea)
                 + tensors * ea * (3 if backward else 2) + sum(_numel(t) for t in outs) * ea
-                + (GEMM_WORKSPACE if device_type == "cuda" else 0))
+                + (gemm_workspace() if device_type == "cuda" else 0))
     return ws
 
 
 GEMM_WORKSPACE = 32 << 20
 # Ops whose CUDA kernels call cuBLAS (directly, or inside cuSOLVER's batched
-# and triangular paths): PyTorch takes GEMM_WORKSPACE from the caching
+# and triangular paths): PyTorch takes the cuBLAS workspace from the caching
 # allocator for each such call and gives it back afterwards. reflopd starts
-# workers with CUBLAS_WORKSPACE_CONFIG=:4096:8, which is that size. Measured
-# for every seed of the parity corpus on an RTX 5070 (torch 2.15); cuBLASLt's
-# paths (_addmm_activation, _scaled_mm) take 1 MiB, under the same bound.
-# reflop's RNN natives and cdist count it in their WORKSPACE entries.
+# workers with CUBLAS_WORKSPACE_CONFIG=:4096:8, which is GEMM_WORKSPACE.
+# Measured for every seed of the parity corpus on an RTX 5070 (torch 2.15);
+# cuBLASLt's paths (_addmm_activation, _scaled_mm) take its own workspace,
+# 1 MiB unless the Guest sets it. The Guest may set either size under
+# reflop run (ADR-168): each call is charged the larger of the two the
+# session uses now (gemm_workspace). While TunableOp tunes, a call whose
+# shape is not tuned yet also fills a rotating buffer with copies of its
+# operands (up to about 2 GiB, as the Guest sets it; measured on an RTX 5070,
+# torch 2.15): every cuBLAS call is charged that buffer then. reflop's RNN
+# natives and cdist count it in their WORKSPACE entries.
+_gemm_workspace = GEMM_WORKSPACE
+
+
+def gemm_workspace() -> int:
+    """The cuBLAS memory V5 charges each cuBLAS call of this worker."""
+    return _gemm_workspace
+
+
+def set_gemm_workspace(cublas: int, cublaslt: int, tuning: int = 0) -> None:
+    """The session changed its cuBLAS or cuBLASLt workspace size, or
+    TunableOp's rotating buffer while it tunes (ADR-168). Programs analyzed
+    for another charge are analyzed again before their next execute
+    (Program.gemm_workspace)."""
+    global _gemm_workspace
+    _gemm_workspace = max(cublas, cublaslt) + tuning
+
 CUBLAS = frozenset({
     "aten.mm.default", "aten.bmm.default", "aten.addmm.default", "aten.addbmm.default", "aten.baddbmm.default",
     "aten.addmv.default", "aten.mv.default", "aten.dot.default", "aten.vdot.default",
@@ -482,7 +504,7 @@ def _rnn_workspace(node, ins, outs, device_type) -> int:
                 n += T * B * H
     copies = sum(_bytes(t) for t in ts if not t.is_contiguous())
     step = 24 * B * max(G, 5 * H) * L
-    return (n + step) * el + copies + L * ((16 << 20) + (GEMM_WORKSPACE if device_type == "cuda" else 0))
+    return (n + step) * el + copies + L * ((16 << 20) + (gemm_workspace() if device_type == "cuda" else 0))
 
 
 def _cdist_sizes(x1, x2):
@@ -510,7 +532,7 @@ def _cdist_workspace(node, ins, outs, device_type) -> int:
     if p == 2 and (mode == 1 or (mode == 0 and (r1 > 25 or r2 > 25))):
         el = x1.element_size()
         copies += max(2 * bt * r1 * m, bt * (r1 + r2) * (m + 2)) * el
-        copies += GEMM_WORKSPACE if device_type == "cuda" else 0
+        copies += gemm_workspace() if device_type == "cuda" else 0
     return copies
 
 
@@ -682,9 +704,11 @@ def relayouts(node, metas) -> bool:
 
 
 def analyze(prog: Program, input_bytes: int = 0) -> None:
-    """Fill prog.flops and prog.peak_bytes."""
+    """Fill prog.flops and prog.peak_bytes, for the cuBLAS workspace the
+    worker uses now (prog.gemm_workspace)."""
     metas = prog.metas
     device_type = "cuda" if prog.device.kind == gpb.DEVICE_CUDA else "cpu"
+    gemm = prog.gemm_workspace = gemm_workspace()
     flops = 0
     # Batch norm running statistics may be copied together at the first
     # batch norm node of a run (writes.precopied, GH#209): charged from the
@@ -730,7 +754,7 @@ def analyze(prog: Program, input_bytes: int = 0) -> None:
         if not getattr(node.op.fn, "is_view", False) and node.op.name not in COPIES_IN_WORKSPACE:
             ws += input_copy_bytes(ins)
         if device_type == "cuda" and node.op.name in CUBLAS:
-            ws += GEMM_WORKSPACE
+            ws += gemm
         if relayouts(node, metas):
             # The executor's copies of outputs laid out other than V4 says,
             # made after the kernel has freed its workspace.

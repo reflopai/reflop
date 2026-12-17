@@ -317,7 +317,11 @@ def set_caching(sess, api: str, enabled: bool) -> None:
 
 def reapply(sess) -> None:
     """After a new worker took over the session (reflop.recover,
-    reflop.resume): give it the allocator settings this process set."""
+    reflop.resume): give it the allocator and tuning settings this process
+    set."""
+    from . import _shim_tuning
+
+    _shim_tuning.reapply(sess)
     if ALLOCATOR not in sess.caps.capabilities or sess.gdevice.kind != gpb.DEVICE_CUDA:
         return
     if sess.memory_fraction != 1.0:

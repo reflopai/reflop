@@ -178,6 +178,9 @@ def synchronize() -> None:
 
 
 _atexit_done = False
+# Called with each session when the process exits, before it closes
+# (_shim_tuning writes TunableOp's results file, ADR-168).
+exit_hooks: list = []
 
 
 def _register_atexit() -> None:
@@ -243,6 +246,8 @@ def _close_at_exit() -> None:
             s.report_at_exit(EXIT_WAIT_S)
         except Exception:  # noqa: BLE001 - best effort at exit
             pass
+        for hook in exit_hooks:
+            hook(s)
         store = s.checkpoints.store if s.checkpoints is not None else None
         keep = s.keep_checkpoint_on_close or (store is not None and resuming.keep_at_exit())
         try:
@@ -378,6 +383,12 @@ class Session:
     memory_fraction = 1.0
     caching_enabled = True
     graph_capture = None  # _shim_graphs.Capture while a torch.cuda.CUDAGraph captures (ADR-162)
+    # The tuning settings under reflop run (ADR-168): whether this process's
+    # went to the worker, and the worker's values and TunableOp validators
+    # once asked.
+    tuning_ready = False
+    tuning_values = None
+    tuning_validators = None
 
     def __init__(self, conn, device_index: int | None, gdevice: gpb.Device, caps, *,
                  allow_local_fallback: bool = True, make_default: bool = True) -> None:

@@ -410,6 +410,14 @@ message SessionRuntime {
     OP_SET_MEMORY_FRACTION = 12;            // memory_fraction in [0, 1]: the worker allocator's limit
     OP_SET_CACHING_ALLOCATOR = 13;          // caching_enabled
     OP_SLEEP = 14;                          // sleep_cycles; needs the Owner's sleep allowance
+    // ADR-168. These need the "session_tuning" capability.
+    OP_SET_TUNING = 15;                     // tuning: the settings it has; turning TunableOp on needs the
+                                            // Owner's tuning allowance
+    OP_GET_TUNING = 16;                     // reply: tuning (every setting), tunableop_validators
+    OP_GET_TUNABLEOP_RESULTS = 17;          // reply: tunableop_results (each with its mac), tunableop_untuned
+    OP_READ_TUNABLEOP_RESULTS = 18;         // tunableop_validators, tunableop_results, tunableop_macs,
+                                            // tunableop_skip_unsigned; reply: tunableop_read, tunableop_refused
+    OP_CLEAR_TUNABLEOP_RESULTS = 19;        // drop every TunableOp result the worker holds
   }
   Op op = 1;
   bytes rng_state = 2;
@@ -419,6 +427,53 @@ message SessionRuntime {
   double memory_fraction = 6;
   bool caching_enabled = 7;
   int64 sleep_cycles = 8;
+  TuningSettings tuning = 9;
+  // OP_READ_TUNABLEOP_RESULTS: a results file the Guest read. The worker
+  // loads only records whose mac is among tunableop_macs (it made them for
+  // this identity) and records with the Default solution.
+  repeated TunableOpValidator tunableop_validators = 10;
+  repeated TunableOpResult tunableop_results = 11;
+  repeated bytes tunableop_macs = 12;
+  bool tunableop_skip_unsigned = 13;        // drop records without a mac instead of refusing the file
+}
+
+// The worker's tuning settings (ADR-168): TunableOp's, the cuBLAS and
+// cuBLASLt workspace sizes and the cuDNN benchmark limit. OP_SET_TUNING
+// changes the fields that are set; OP_GET_TUNING's reply has them all.
+message TuningSettings {
+  optional bool tunableop_enabled = 1;
+  optional bool tunableop_tuning = 2;
+  optional bool tunableop_record_untuned = 3;
+  optional bool tunableop_wildcard_fallback = 4;
+  optional int64 tunableop_max_tuning_duration_ms = 5;
+  optional int64 tunableop_max_tuning_iterations = 6;
+  optional int64 tunableop_cublaslt_algo_count = 7;
+  optional int64 tunableop_rotating_buffer_mb = 8;     // set: as set_rotating_buffer_size takes it
+  optional uint64 tunableop_rotating_buffer_bytes = 9; // get: as get_rotating_buffer_size returns it
+  optional bool tunableop_numerical_check = 10;
+  optional double tunableop_atol = 11;
+  optional double tunableop_rtol = 12;
+  optional uint32 tunableop_dynamic_dims_mask = 13;    // the mask of the innermost dynamic_dims_mask, or 0
+  optional uint64 cublas_workspace_bytes = 14;
+  optional uint64 cublaslt_workspace_bytes = 15;
+  optional int64 cudnn_benchmark_limit = 16;
+  optional bool conv_benchmark_empty_cache = 17;
+  bool reset_cublas_workspace = 18;    // back to the worker's default size, before cublas_workspace_bytes
+  bool reset_cublaslt_workspace = 19;
+}
+
+message TunableOpValidator {
+  string key = 1;
+  string value = 2;
+}
+
+// One TunableOp result, as a line of its results file.
+message TunableOpResult {
+  string op_signature = 1;
+  string params_signature = 2;
+  string solution = 3;
+  double time_ms = 4;
+  bytes mac = 5;            // OP_GET_TUNABLEOP_RESULTS: the worker's HMAC of the record (ADR-168)
 }
 
 message SessionRuntimeReply {
@@ -427,6 +482,12 @@ message SessionRuntimeReply {
   double elapsed_ms = 3;    // OP_EVENT_ELAPSED
   uint64 free_bytes = 4;    // OP_MEM_GET_INFO: whole device, as cudaMemGetInfo
   uint64 total_bytes = 5;
+  TuningSettings tuning = 6;                              // OP_GET_TUNING
+  repeated TunableOpValidator tunableop_validators = 7;   // OP_GET_TUNING, OP_GET_TUNABLEOP_RESULTS
+  repeated TunableOpResult tunableop_results = 8;         // OP_GET_TUNABLEOP_RESULTS
+  repeated string tunableop_untuned = 9;                  // OP_GET_TUNABLEOP_RESULTS: GEMMs recorded untuned
+  bool tunableop_read = 10;                               // OP_READ_TUNABLEOP_RESULTS: what read_file returns
+  uint32 tunableop_refused = 11;                          // records dropped for want of a mac
 }
 
 // Guarded capture (reflop.gcapture, ADR-124). When a reflop.guard fails, the

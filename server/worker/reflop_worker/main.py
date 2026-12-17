@@ -20,6 +20,10 @@ import sys
 import warnings
 
 FD_CONTROL, FD_PASS = 3, 4
+# A file in the worker's scratch directory (its working directory), for
+# the TunableOp results it loads (ADR-168). Same name as reflopd's
+# supervisor.TuningLoadFile.
+FD_TUNING, TUNING_LOAD_FILE = 6, "tunableop-load.csv"
 
 
 def _log(msg: str) -> None:
@@ -104,6 +108,7 @@ def main() -> None:
     from . import sandbox
     from .core import Session, sandboxed_device
     from .errors import FatalError, ReflopError
+    from .tuning import LoadFile
 
     def fatal(msg: str, code: int = cpb.ERROR_INTERNAL) -> None:
         try:
@@ -116,7 +121,12 @@ def main() -> None:
     try:
         device = sandboxed_device(init.device)
         warm_up(device)
-        session = Session(init, device)
+        try:
+            os.fstat(FD_TUNING)
+            load = LoadFile(FD_TUNING, os.path.join(os.getcwd(), TUNING_LOAD_FILE))
+        except OSError:
+            load = None
+        session = Session(init, device, tuning_load=load)
     except Exception as e:  # noqa: BLE001
         fatal(f"worker initialization failed: {e}")
         return

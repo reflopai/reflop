@@ -8473,3 +8473,105 @@ identity (`reflopd users delete`) deletes its allowances, so a later Guest
 paired under the same name starts with none. An older reflopd refuses a
 configuration with allowances saved: going back means taking them out
 first (Owner guide).
+
+## ADR-168: TunableOp under reflop run, with the Owner's tuning allowance and signed results files (GH#316 W7b)
+
+**Context.** GH#316's category 3 has 58 PyTorch calls that tune the
+worker's kernels: TunableOp (`torch.cuda.tunable`, its `torch._C`
+bindings and its results files), the cuBLAS and cuBLASLt workspace sizes,
+and the cuDNN benchmark limit. Under `reflop run` they raised
+`ReflopError`, or were missing on a Guest without CUDA. Measured on an RTX
+5070 (torch 2.15.0+cu132): TunableOp tunes on CUDA (a 512 x 512 matmul took
+59 ms the first time, 0.06 ms after); with the tuning limits at 10^6 one
+GEMM held the GPU for minutes; `read_file` accepts any solution name, and a
+made-up `Gemm_Cublaslt_id_99999_tile_9999_...` reached cuBLASLt's algorithm
+configuration (it did not crash, but nothing documents that cuBLASLt checks
+every field); a 256 MiB cuBLAS workspace raised one matmul's peak to 260 MiB
+while V5 charged a fixed 32 MiB; while tuning, each GEMM whose shape is new
+copies its operands into a rotating buffer of the size the Guest sets, up to
+about 2 GiB, outside V5. Tuning is skipped during a CUDA graph capture,
+deterministic mode does not stop it, and `PYTORCH_TUNABLEOP_*` variables
+take precedence over the API. The cuDNN benchmark mode itself is already a
+Guest numerics switch (`allowedNumerics`).
+
+**Decision.** The user's calls (2026-12-17, each option A):
+1. Only turning TunableOp on needs an allowance, `tuning` (ADR-167): tuning
+   holds the shared GPU for as long as the Guest's limits say. The values
+   are PyTorch's, with no cap, as for `sleep`; `execute_wall_ms`, pause and
+   kill still apply. Every other setting takes effect only while TunableOp
+   is on, or acts on the Guest's own worker, so it needs none.
+2. A results file stays the Guest's, in PyTorch's format, and the worker
+   loads only results it found for that identity. Each result the worker
+   reports carries an HMAC-SHA256 over the record and the worker's
+   validators. The key is reflopd's, derived per identity from its server
+   key (`WorkerInit.tuning_key`). The client writes the MACs to
+   `<file>.reflop-sig` beside the file. `read_file` loads records whose MAC
+   matches and records with the `Default` solution, which names no
+   algorithm, and refuses the file naming the first other record. When
+   TunableOp is first turned on, the file it would read (PyTorch reads it
+   at first use) is loaded the same way, but other records are skipped
+   with a warning.
+3. The workspace sizes need no allowance: V5 charges each cuBLAS call the
+   larger of the two sizes the session uses, plus, while TunableOp tunes,
+   the rotating buffer's size (`get_rotating_buffer_size()`, what PyTorch
+   uses after its own checks). A program registered before a change is
+   analyzed again, and checked against the device and the quota, before
+   its next execute or registration; a program that fails that check is
+   checked again every time.
+
+How it works. The settings live in the Guest process, as PyTorch keeps
+them per process, and go to the session's worker with `SessionRuntime`
+`OP_SET_TUNING` (only the fields set, in the session's order, without a
+round trip); recover and resume send them again. `PYTORCH_TUNABLEOP_*` in
+the Guest's environment pin the settings PyTorch's C++ reads before its
+API (`ENABLED=1`, `TUNING=0`, `RECORD_UNTUNED=1`, `WILDCARD_FALLBACK=1`,
+the numeric limits, `NUMERICAL_CHECK=1`) and name the files. Getters
+answer from the process; values the worker computes (the defaults, the
+rotating buffer in bytes, the validators) are asked once per change. The
+process writes the results file at exit, with all the worker's results,
+when TunableOp found any it had not read; GEMMs recorded untuned are
+appended to `tunableop_untuned0.csv` (or `PYTORCH_TUNABLEOP_UNTUNED_FILENAME`).
+`torch.backends.cudnn.benchmark_limit` is installed on the module, which
+otherwise holds the bindings it found at import. `tune_gemm_in_file` is
+PyTorch's own Python over these calls; `mgpu_tune_gemm_in_file` stays
+unsupported (several devices). The worker records its CUDA graphs again
+when TunableOp goes on or off, a workspace size changes or results are
+loaded or cleared, not when only the tuning limits or the dynamic dims mask
+change: those affect only shapes not tuned yet, which are tuned in the eager
+runs before a graph is recorded. The mask stack is the Guest process's,
+not each thread's. TunableOp reads results only from a path, and a worker's
+Python writes only through descriptors reflopd passes (R6): reflopd passes a
+fresh file in the worker's own scratch directory as fd 6
+(`supervisor.TuningLoadFile`), which the sandbox helper now keeps open with
+fds 3 and 4. The worker checks that the descriptor is still the file at
+that path before each load. The worker's own TunableOp files (results at
+exit, untuned records) are in its scratch directory, its working directory,
+which is per session.
+
+**Alternatives.** Rated by the user (correctness, security, performance,
+recommendation). Gating: an allowance plus worker caps on the tuning
+duration and iterations, 4/5/5, 3 (getters would report values the worker
+does not use); no allowance, 5/2/5, 1 (any Guest could hold the shared GPU,
+against the `sleep` precedent). Results files: accept any record as PyTorch
+does, 5/2/5, 2 (Guest-chosen algorithm configurations into cuBLASLt, the
+#155 class if it misses a check); leave `read_file` unsupported and move it
+to GH#327, 2/5/5, 2. Workspaces: behind the `tuning` allowance, 5/5/5, 3
+(harmless calls would fail on a default Owner, against ADR-167's decision
+4); only sizes up to the defaults with V5 unchanged, 3/5/5, 2. Not asked:
+charging the rotating buffer in V5 follows from decision 3; a per-request
+file descriptor over the fd channel, instead of one at spawn, would need
+reflopd to read each tuning request.
+
+**Consequences.** 58 more category 3 calls are supported (46 left:
+allocator snapshots, memory pools, green contexts; W7c, W7d). A results
+file edited by hand, or written by native PyTorch on the same kind of GPU,
+loads only its `Default` records; a file loses its signatures when the
+Owner's server key changes, and TunableOp then tunes again. Results tuned
+before a recover or resume are found again only from a file. While
+TunableOp tunes, V5 counts the rotating buffer for every cuBLAS call,
+including calls whose shape is already tuned, so a Guest near its quota
+fits less. The caching allocator rounds the buffer's many small copies up
+(about 80 MiB more for a 512 MiB buffer of 576 KiB operands, measured),
+which V5 does not count for any tensor. A Guest's results in
+`get_results()` carry the Owner's PyTorch and cuBLASLt versions and GPU
+name, which `torch.cuda.get_device_name()` already shows.

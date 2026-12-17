@@ -316,7 +316,7 @@ func (s *Session) dispatch(c *clientConn, env *pb.Envelope) error {
 	case *pb.Envelope_NativeBaseline:
 		return s.nativeBaseline(c, env, b.NativeBaseline)
 	case *pb.Envelope_SessionRuntime:
-		if a := runtimeAllowance(b.SessionRuntime.Op); a != "" && !s.allow(c, env.RequestId, a) {
+		if a := runtimeAllowance(b.SessionRuntime); a != "" && !s.allow(c, env.RequestId, a) {
 			return nil
 		}
 	}

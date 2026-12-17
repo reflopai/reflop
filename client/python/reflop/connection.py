@@ -498,6 +498,32 @@ NO_CHECKPOINT_TO_RECOVER = ("the Owner holds no checkpoint of this session to go
                             "was dropped to free host RAM); the session keeps running")
 
 
+_tuning_key: bytes | None = None
+
+
+def _local_tuning_key() -> bytes:
+    global _tuning_key
+    env = os.environ.get("REFLOP_LOCAL_TUNING_KEY")
+    if env:
+        return bytes.fromhex(env)
+    if _tuning_key is None:
+        _tuning_key = os.urandom(32)
+    return _tuning_key
+
+
+def _local_tuning_file():
+    """What reflopd passes a worker to load TunableOp results from: a file
+    of its own (ADR-168). Removed when the process exits."""
+    import atexit
+    import tempfile
+
+    from reflop_worker.tuning import LoadFile
+
+    fd, path = tempfile.mkstemp(prefix="reflop-tunableop-", suffix=".csv")
+    atexit.register(os.unlink, path)
+    return LoadFile(fd, path)
+
+
 class LocalConnection(Connection):
     """Runs the reflop worker's request handling in-process.
 
@@ -532,6 +558,10 @@ class LocalConnection(Connection):
         # default, as on reflopd.
         allow = os.environ.get("REFLOP_LOCAL_ALLOW", "")
         init.owner_allowed.extend(a for a in allow.split(",") if a)
+        # The key reflopd derives per identity to sign TunableOp results
+        # (ADR-168): one per process here, or REFLOP_LOCAL_TUNING_KEY (hex)
+        # for tests that read a results file in another process.
+        init.tuning_key = _local_tuning_key()
         self._init = init
         self.effective_seed = seed
         self._Session = Session
@@ -584,7 +614,10 @@ class LocalConnection(Connection):
         _s._seeding.active = True
         caller = _numerics.snapshot()
         try:
-            worker = self._Session(self._init)
+            from reflop_worker._pb import graph_pb2 as wgpb
+
+            cuda = self._init.device.kind == wgpb.DEVICE_CUDA
+            worker = self._Session(self._init, tuning_load=_local_tuning_file() if cuda else None)
             # The worker applied its numerics to the whole process (#18):
             # keep them for its requests and give the caller's back.
             self._worker_numerics = _numerics.snapshot()

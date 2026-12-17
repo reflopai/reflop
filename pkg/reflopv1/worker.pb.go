@@ -58,7 +58,11 @@ type WorkerInit struct {
 	// What the Owner allowed this identity when the session started
 	// (`reflopd allow`, ADR-167), such as "gpu-info". reflopd checks the
 	// current allowance on every request too; this is the worker's own check.
-	OwnerAllowed  []string `protobuf:"bytes,14,rep,name=owner_allowed,json=ownerAllowed,proto3" json:"owner_allowed,omitempty"`
+	OwnerAllowed []string `protobuf:"bytes,14,rep,name=owner_allowed,json=ownerAllowed,proto3" json:"owner_allowed,omitempty"`
+	// The key the worker signs and checks TunableOp results with (ADR-168):
+	// reflopd derives it from its server key and the identity, so a results
+	// file written for this identity loads in its later sessions.
+	TuningKey     []byte `protobuf:"bytes,15,opt,name=tuning_key,json=tuningKey,proto3" json:"tuning_key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -187,6 +191,13 @@ func (x *WorkerInit) GetCapabilityMetas() bool {
 func (x *WorkerInit) GetOwnerAllowed() []string {
 	if x != nil {
 		return x.OwnerAllowed
+	}
+	return nil
+}
+
+func (x *WorkerInit) GetTuningKey() []byte {
+	if x != nil {
+		return x.TuningKey
 	}
 	return nil
 }
@@ -1321,7 +1332,7 @@ var File_reflop_v1_worker_proto protoreflect.FileDescriptor
 
 const file_reflop_v1_worker_proto_rawDesc = "" +
 	"\n" +
-	"\x16reflop/v1/worker.proto\x12\treflop.v1\x1a\x15reflop/v1/graph.proto\x1a\x1creflop/v1/capabilities.proto\x1a\x17reflop/v1/compute.proto\"\xd1\x04\n" +
+	"\x16reflop/v1/worker.proto\x12\treflop.v1\x1a\x15reflop/v1/graph.proto\x1a\x1creflop/v1/capabilities.proto\x1a\x17reflop/v1/compute.proto\"\xf0\x04\n" +
 	"\n" +
 	"WorkerInit\x12\x1d\n" +
 	"\n" +
@@ -1340,7 +1351,9 @@ const file_reflop_v1_worker_proto_rawDesc = "" +
 	"\vcuda_graphs\x18\f \x01(\bR\n" +
 	"cudaGraphs\x12)\n" +
 	"\x10capability_metas\x18\r \x01(\bR\x0fcapabilityMetas\x12#\n" +
-	"\rowner_allowed\x18\x0e \x03(\tR\fownerAllowed\"\xc3\x01\n" +
+	"\rowner_allowed\x18\x0e \x03(\tR\fownerAllowed\x12\x1d\n" +
+	"\n" +
+	"tuning_key\x18\x0f \x01(\fR\ttuningKey\"\xc3\x01\n" +
 	"\rSandboxReport\x12 \n" +
 	"\fno_new_privs\x18\x01 \x01(\bR\n" +
 	"noNewPrivs\x12\x18\n" +

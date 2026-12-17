@@ -529,6 +529,7 @@ func (s *Server) workerInit(sess *Session, requireSeccomp bool) *pb.WorkerInit {
 		init.EnabledOpIds = s.filterOps(slot)
 	}
 	init.CudaGraphs = s.cudaGraphs(slot)
+	init.TuningKey = s.tuningKey(sess.Identity.ID)
 	if sess.Identity.Name != "" {
 		init.OwnerAllowed = s.allowances(sess.Identity.Name)
 		q := s.quota(sess.Identity.Name)

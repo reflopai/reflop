@@ -191,6 +191,7 @@ type Allowance struct {
 var Allowances = []Allowance{
 	{"gpu-info", "whole-GPU free memory and NVML telemetry (utilization, temperature, power, clock): shows the Owner's and other Guests' use of the GPU"},
 	{"sleep", "torch.cuda._sleep: a kernel that keeps the GPU busy for as many cycles as the Guest asks"},
+	{"tuning", "TunableOp (torch.cuda.tunable): tunes the Guest's GEMMs on the GPU, as long as the Guest's tuning limits allow"},
 }
 
 // KnownAllowance reports whether name is an allowance.

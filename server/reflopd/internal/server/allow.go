@@ -3,6 +3,8 @@
 package server
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
 	"fmt"
 	"strconv"
 	"sync"
@@ -20,15 +22,36 @@ import (
 // applies at once; the worker checks the allowances its session started
 // with as well. The first use of each allowance in a session is audited.
 
-// runtimeAllowance names the allowance a SessionRuntime op needs, if any.
-func runtimeAllowance(op pb.SessionRuntime_Op) string {
-	switch op {
+// runtimeAllowance names the allowance a SessionRuntime request needs, if
+// any. Of the tuning settings, only turning TunableOp on needs one: the
+// others take effect only while it is on, or act on the Guest's own worker
+// (ADR-168).
+func runtimeAllowance(m *pb.SessionRuntime) string {
+	switch m.GetOp() {
 	case pb.SessionRuntime_OP_MEM_GET_INFO:
 		return "gpu-info"
 	case pb.SessionRuntime_OP_SLEEP:
 		return "sleep"
+	case pb.SessionRuntime_OP_SET_TUNING:
+		if m.GetTuning().GetTunableopEnabled() {
+			return "tuning"
+		}
 	}
 	return ""
+}
+
+// tuningKey is the key the workers of identity id sign and check
+// TunableOp results with (ADR-168): derived from the server key, so a
+// results file written in one session loads in the identity's later
+// sessions, and in no other identity's.
+func (s *Server) tuningKey(id string) []byte {
+	if s.key == nil {
+		return nil
+	}
+	m := hmac.New(sha256.New, s.key.Private.Seed())
+	m.Write([]byte("reflop tunableop results v1\x00"))
+	m.Write([]byte(id))
+	return m.Sum(nil)
 }
 
 // notAllowed is the error text for a request the identity's allowances

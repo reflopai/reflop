@@ -19,6 +19,10 @@ const (
 	FDControl = 3 // SOCK_STREAM socketpair: framed WorkerEnvelope messages
 	FDPass    = 4 // SOCK_SEQPACKET socketpair: dataset/snapshot fds
 	FDConfig  = 5 // pipe: ExecConfig JSON, read and closed by the helper
+	// FDTuning is a regular file in the worker's own scratch directory,
+	// opened by reflopd: the worker writes the TunableOp results it loads
+	// there, since its Python opens no file for writing (ADR-168).
+	FDTuning = 6
 )
 
 // HelperArg is the hidden reflopd subcommand that applies pre-exec layers.
@@ -79,9 +83,11 @@ func RunHelper() {
 	if len(cfg.Argv) == 0 {
 		fail(errors.New("empty argv"))
 	}
-	// Close every inherited descriptor except stdio, control and fd-pass.
-	if err := unix.CloseRange(FDConfig, ^uint(0), 0); err != nil {
-		for fd := FDConfig; fd < 4096; fd++ {
+	// Close every inherited descriptor except stdio, control, fd-pass and
+	// the tuning file.
+	unix.Close(FDConfig)
+	if err := unix.CloseRange(FDTuning+1, ^uint(0), 0); err != nil {
+		for fd := FDTuning + 1; fd < 4096; fd++ {
 			unix.Close(fd)
 		}
 	}

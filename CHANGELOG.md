@@ -23,6 +23,19 @@
     delete` also removes the Guest's allowances. See "Allowing more to a
     Guest" in the Owner guide, which also says how to go back to an older
     reflopd.
+- Under `reflop run`, `torch.cuda.tunable` (TunableOp) works, with its
+  `torch._C` bindings, `tune_gemm_in_file()` and the `PYTORCH_TUNABLEOP_*`
+  variables (GH#316, ADR-168). Turning it on needs the Owner's new `tuning`
+  allowance (`reflopd allow <guest> tuning`), because tuning holds the GPU;
+  the other settings work for everyone. Results files stay on your machine:
+  reFLOP writes them when your program ends, as PyTorch does, with a
+  `<file>.reflop-sig` file beside them, and `read_file()` loads only results
+  the Owner's workers found for you (plus `Default` records), since a
+  solution name is an algorithm setting the Owner's cuBLASLt would run. The
+  cuBLAS and cuBLASLt workspace sizes (`torch._C._cuda_setCublasWorkspaceSize()`
+  and the rest) and `torch.backends.cudnn.benchmark_limit` work too and
+  count toward the Owner's memory quota, as does TunableOp's rotating
+  buffer while it tunes. `mgpu_tune_gemm_in_file()` stays unsupported.
 
   These need reflopd and the client from this release.
 

@@ -13,6 +13,7 @@ import torch
 from torch.overrides import TorchFunctionMode
 
 from . import _shim_runtime as _runtime
+from . import _shim_tuning as _tuning
 from . import session
 from ._pb import graph_pb2 as gpb
 from .device import BACKEND
@@ -65,6 +66,8 @@ def _target_session() -> session.Session:
         if _pending_seed is not None:
             sess.set_seed(_pending_seed)
             _pending_seed = None
+        # The tuning settings this process made before (ADR-168).
+        _tuning.ready(sess)
         _ready_session = weakref.ref(sess)
         return sess
 
@@ -504,5 +507,6 @@ def install() -> None:
                     _runtime._FORK_ERROR)
     install_graphs(_target_session, _open_session, _runtime.in_bad_fork, _runtime._FORK_ERROR)
     install_compile(_target_session, _CudaToReflop, _logical_device)
+    _tuning.install(_target_session, _open_session)
     _install_thread_mode()
     _installed = True

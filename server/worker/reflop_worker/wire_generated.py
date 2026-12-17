@@ -19,7 +19,7 @@ _E2 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 1
 _E3 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8, 9})  # reflop.v1.ValidationStage
 _E4 = frozenset({0, 1, 2, 3, 4})  # reflop.v1.OutputSpec.Kind
 _E5 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8, 9})  # reflop.v1.Event.Kind
-_E6 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14})  # reflop.v1.SessionRuntime.Op
+_E6 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19})  # reflop.v1.SessionRuntime.Op
 _E7 = frozenset({0, 1, 2})  # reflop.v1.DeviceKind
 _E8 = frozenset({0, 1, 2, 3, 4})  # reflop.v1.GraphInput.Kind
 _E9 = frozenset({0, 1, 2, 3, 4})  # reflop.v1.MemoryFormat
@@ -374,11 +374,38 @@ def _m_reflop_v1_SessionRuntime(m, u, e):
     if e:
         if m.op not in _E6:
             raise ProtocolError(f"unknown enum value {m.op} for reflop.v1.SessionRuntime.op")
+    if m.HasField("tuning"):
+        _m_reflop_v1_TuningSettings(m.tuning, u, e)
+    for x in m.tunableop_validators:
+        _m_reflop_v1_TunableOpValidator(x, u, e)
+    for x in m.tunableop_results:
+        _m_reflop_v1_TunableOpResult(x, u, e)
+
+
+def _m_reflop_v1_TuningSettings(m, u, e):
+    if u and len(_uf.UnknownFieldSet(m)):
+        raise ProtocolError("unknown fields in reflop.v1.TuningSettings")
+
+
+def _m_reflop_v1_TunableOpValidator(m, u, e):
+    if u and len(_uf.UnknownFieldSet(m)):
+        raise ProtocolError("unknown fields in reflop.v1.TunableOpValidator")
+
+
+def _m_reflop_v1_TunableOpResult(m, u, e):
+    if u and len(_uf.UnknownFieldSet(m)):
+        raise ProtocolError("unknown fields in reflop.v1.TunableOpResult")
 
 
 def _m_reflop_v1_SessionRuntimeReply(m, u, e):
     if u and len(_uf.UnknownFieldSet(m)):
         raise ProtocolError("unknown fields in reflop.v1.SessionRuntimeReply")
+    if m.HasField("tuning"):
+        _m_reflop_v1_TuningSettings(m.tuning, u, e)
+    for x in m.tunableop_validators:
+        _m_reflop_v1_TunableOpValidator(x, u, e)
+    for x in m.tunableop_results:
+        _m_reflop_v1_TunableOpResult(x, u, e)
 
 
 def _m_reflop_v1_ClearGuardFence(m, u, e):
@@ -942,6 +969,9 @@ CHECKS = {
     compute_pb2.Reseed: _m_reflop_v1_Reseed,
     compute_pb2.Reseeded: _m_reflop_v1_Reseeded,
     compute_pb2.SessionRuntime: _m_reflop_v1_SessionRuntime,
+    compute_pb2.TuningSettings: _m_reflop_v1_TuningSettings,
+    compute_pb2.TunableOpValidator: _m_reflop_v1_TunableOpValidator,
+    compute_pb2.TunableOpResult: _m_reflop_v1_TunableOpResult,
     compute_pb2.SessionRuntimeReply: _m_reflop_v1_SessionRuntimeReply,
     compute_pb2.ClearGuardFence: _m_reflop_v1_ClearGuardFence,
     compute_pb2.GuardFenceCleared: _m_reflop_v1_GuardFenceCleared,

@@ -189,7 +189,7 @@ uses the session's generator on the Owner, and CUDA streams, timing events and C
 (`torch.cuda.graph`, `make_graphed_callables`) work. `torch.compile` works too, without
 a speedup: the compiled function runs on the Owner as the uncompiled code does. Use `reflop.capture` for repeated steps.
 Calls that show the whole GPU, such as `torch.cuda.mem_get_info()` and `torch.cuda.utilization()`,
-work when the Owner allows them for you (`reflopd allow`).
+and TunableOp (`torch.cuda.tunable`) work when the Owner allows them for you (`reflopd allow`).
 See the [PyTorch compatibility limits](docs/TORCH_COMPATIBILITY.md) for
 device queries and other CUDA APIs.
 

@@ -76,6 +76,7 @@ class Program:
     flops: int = 0
     peak_bytes: int = 0
     view_output_bytes: int = 0  # part of peak_bytes: copies of non-contiguous view outputs
+    gemm_workspace: int = 0  # the cuBLAS workspace peak_bytes counts (cost.gemm_workspace, ADR-168)
     rechecks: list = field(default_factory=list)  # nodes whose V4 checks read a scalar input's value
     rewrites: object = None  # rewrites.Rewrites, planned before V5 (ADR-122); None runs the graph as sent
     last_guard: int = -1  # index of the last reflop.guard node, or -1 (ADR-124)
