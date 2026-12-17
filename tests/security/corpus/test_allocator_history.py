@@ -136,7 +136,8 @@ def test_device_free_needs_gpu_info():
         sess = make_session("cuda", owner_allowed=allowed)
         _record(sess)
         torch.cuda.empty_cache()  # in-process: earlier tests' cached blocks would serve the allocation
-        _ok(sess, op=S.OP_SET_MEMORY_FRACTION, memory_fraction=0.001)
+        # A 16 MiB budget on any GPU, under the 64 MiB the clone needs.
+        _ok(sess, op=S.OP_SET_MEMORY_FRACTION, memory_fraction=(16 << 20) / torch.cuda.get_device_properties(0).total_memory)
         big = graph(sess, [(torch.float32, (1, 1))],
                     [("aten.expand.default", [tin(0), INTS(4096, 4096), B(False)]), ("aten.clone.default", [tnode(0), NONE])],
                     [(torch.float32, (4096, 4096))])
@@ -203,7 +204,7 @@ def test_pools_are_the_sessions_own_and_bounded(monkeypatch):
     assert _execute(sess, h, b"\x0c" * 16, pools=[0, 4]).WhichOneof("body") == "execute_result"
     ptr = sess.handles.t[b"\x0c" * 16].untyped_storage().data_ptr()
     p = sess.memory.pools[4]
-    segs = torch._C._cuda_memorySnapshot((p.id[0], p.id[1], False))["segments"]
+    segs = [s for s in memdebug._raw_snapshot(False)["segments"] if tuple(s["segment_pool_id"]) == tuple(p.id)]
     assert any(s["address"] <= ptr < s["address"] + s["total_size"] for s in segs)
     assert torch._C._cuda_getMemoryMetadata() == ""
     snap = _ok(sess, op=S.OP_MEMORY_SNAPSHOT, snapshot_pool=4).memory_snapshot
@@ -320,3 +321,23 @@ def test_snapshots_pass_the_allocator_only_immortal_ints(monkeypatch):
     _ok(sess, op=S.OP_MEMORY_SNAPSHOT, snapshot_traces=True)
     sess.memory.held_free_bytes()
     assert seen and all(a in ((0, 0, False), (0, 0, True)) for a in seen)
+
+
+@cuda
+def test_a_reused_segment_address_takes_the_new_segments_site(monkeypatch):
+    """A segment freed and allocated again at the same address shows the
+    second allocation's site (0 when untagged), not the first's."""
+    sess = make_session("cuda")
+    seg = {"address": 1 << 46, "total_size": 2 << 20, "allocated_size": 0, "active_size": 0, "requested_size": 0,
+           "stream": 0, "segment_type": "large", "segment_pool_id": (0, 0), "is_expandable": False, "frames": [],
+           "blocks": [{"address": 1 << 46, "size": 2 << 20, "requested_size": 0, "state": "inactive", "frames": []}]}
+    trace = [{"action": "segment_alloc", "addr": 1 << 46, "size": 2 << 20, "stream": 0, "time_us": 1,
+              "user_metadata": "7", "pool_id": (0, 0)},
+             {"action": "segment_free", "addr": 1 << 46, "size": 2 << 20, "stream": 0, "time_us": 2,
+              "user_metadata": "", "pool_id": (0, 0)},
+             {"action": "segment_alloc", "addr": 1 << 46, "size": 2 << 20, "stream": 0, "time_us": 3,
+              "user_metadata": "", "pool_id": (0, 0)}]
+    monkeypatch.setattr(memdebug, "_raw_snapshot", lambda traces: {"segments": [seg], "device_traces": [trace]})
+    snap = _ok(sess, op=S.OP_MEMORY_SNAPSHOT, snapshot_traces=True).memory_snapshot
+    assert [s.site for s in snap.segments] == [0]
+    assert [t.site for t in snap.traces] == [7, 0, 0]

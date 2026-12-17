@@ -299,12 +299,13 @@ class MemoryDebug:
             dev_traces = raw.get("device_traces") or []
             i = self.device.index or 0
             trace_list = dev_traces[i] if i < len(dev_traces) else []
-        seg_sites = {}
+        seg_sites = {}  # the segment at an address now: the site of its segment_alloc, 0 included
         for e in trace_list:
-            if e.get("action") == "segment_alloc":
-                site = _site(e.get("user_metadata"))
-                if site:
-                    seg_sites[e["addr"]] = site
+            act = e.get("action")
+            if act == "segment_alloc":
+                seg_sites[e["addr"]] = _site(e.get("user_metadata"))
+            elif act == "segment_free":
+                seg_sites.pop(e.get("addr"), None)
         block_sites = self._block_sites()
         for seg in raw.get("segments", []):
             sp = out.segments.add(
@@ -320,7 +321,8 @@ class MemoryDebug:
                 site = block_sites.get(b["address"], 0) if state != cpb.MemoryBlock.STATE_INACTIVE else 0
                 sp.blocks.add(address=self._addr(b["address"]), size=b["size"],
                               requested_size=b["requested_size"], state=state, site=site)
-            sp.site = seg_sites.get(seg["address"]) or block_sites.get(seg["address"], 0)
+            site = seg_sites.get(seg["address"])
+            sp.site = site if site is not None else block_sites.get(seg["address"], 0)
         for e in trace_list:
             action = ACTIONS.get(e.get("action"))
             if action is None:

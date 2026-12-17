@@ -233,7 +233,10 @@ def test_oom_observers_get_the_workers_oom(dev, info_dev, devname):
         B = _bind(sess)
         seen: list = []
         B["_cuda_attach_out_of_memory_observer"](_recorder(seen))
-        torch.cuda.set_per_process_memory_fraction(0.001)  # the in-process worker's allocator
+        total_memory = torch.cuda.get_device_properties(0).total_memory
+        fraction = (16 << 20) / total_memory  # 16 MiB on any GPU, under the 64 MiB below
+        torch.cuda.empty_cache()
+        torch.cuda.set_per_process_memory_fraction(fraction)  # the in-process worker's allocator
         try:
             with pytest.raises(torch.OutOfMemoryError):
                 torch.ones(1, device=d).expand(4096, 4096).contiguous().cpu()
@@ -242,7 +245,7 @@ def test_oom_observers_get_the_workers_oom(dev, info_dev, devname):
         assert len(seen) == 1
         device, size, total, free = seen[0]
         # With a memory fraction PyTorch passes the fraction's limit as the total.
-        assert device == 0 and size > 0 and abs(total - torch.cuda.get_device_properties(0).total_memory * 0.001) <= 1
+        assert device == 0 and size > 0 and abs(total - total_memory * fraction) <= 1
         assert (free > 0) == allowed
         M._observers.clear()
 
