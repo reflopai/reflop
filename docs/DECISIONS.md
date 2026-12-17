@@ -8376,3 +8376,86 @@ drops the early warning ci.yml keeps on purpose.
 **Consequences.** On PyTorch 2.16 an in-process session refuses those two
 calls where native PyTorch runs them, as an Owner does. CI passes on 2.16,
 and the next runtime bump finds the list to resolve.
+
+## ADR-167: Owner allowances, and the worker allocator's own settings, under reflop run (GH#316 W7a)
+
+**Context.** GH#316's category 3 holds 128 PyTorch calls that would show
+host-wide or other tenants' information, or let a Guest use the shared GPU
+beyond its session. Without a policy they could never be supported, and
+GH#316 could never close. The user's policy (2026-12-15): a call counts as
+supported when it works as native once the Owner turns it on; it stays off
+by default; the error says that the Owner has to turn it on and names the
+command, and differs from the "reflopd too old" and "not supported" errors;
+reflopd and the worker refuse it when it is off. This first part (W7a)
+covers 24 of them: whole-GPU memory (5), NVML telemetry (5), the
+per-process memory fraction (6), the caching allocator switch (6) and
+`torch.cuda._sleep` (2). reflopd already ran `nvidia-smi` (about 20 ms a
+run on an RTX 5070); native telemetry needs `nvidia-ml-py` on the Guest.
+
+**Decision.** The user's calls (2026-12-17, each option A):
+1. Allowances are per Guest (per pairing, as quotas): `reflopd allow
+   <name> <allowance>...` and `reflopd disallow`, stored in `settings.json`,
+   or an `[allow]` table in `reflopd.toml` that `settings.json` replaces per
+   name. Unknown names are refused in either file.
+2. A few allowances named by what they show or use, not one per PyTorch
+   group or one "trusted" switch: `gpu-info` (whole-GPU memory and
+   telemetry) and `sleep` here; later parts add theirs.
+3. Audit: `allowances_changed` when the Owner changes them (written by the
+   CLI), and `allowance_used` once per allowance per session.
+4. Calls that act only on the Guest's own worker and show nothing new need
+   no allowance, with the reason recorded here: the memory fraction (it can
+   only lower what the worker's allocator reserves; V5 and the quotas are
+   unchanged) and the caching switch (it slows only that worker; its
+   `cudaFree` synchronizes only the worker's own context). `_sleep` holds
+   the shared GPU, so it is an allowance.
+5. `mem_get_info` and `accelerator.get_memory_info` are an ordered worker
+   query per call (`SessionRuntime.OP_MEM_GET_INFO`): exact, after the
+   Guest's queued allocations, one round trip, like `.item()`. They are
+   typically called once to size a batch, unlike the allocator statistics
+   that stay unsupported (ADR-158).
+6. Telemetry: `GetGpuTelemetry` answers with an `nvidia-smi` sample, then
+   reflopd pushes one about every second as a `KIND_GPU_TELEMETRY` event
+   while the connection keeps a session on that GPU and the allowance
+   holds. The client answers from the latest sample, asking again when it
+   is over 3 s old (a reconnect). One sampler per GPU, at most one run per
+   second whatever the number of Guests; a request within a second of the
+   last run gets that sample.
+
+The handshake lists `owner_allow` (this reflopd knows allowances) and
+`allow:<name>` for each allowance of the identity, so the client tells
+"not allowed" from "too old" before sending anything; the worker capability
+`session_allocator` covers the new `SessionRuntime` ops. reflopd checks the
+allowance in force on each request (`ERROR_PERMISSION_DENIED`), so
+`disallow` applies at once; `WorkerInit.owner_allowed` gives the worker the
+allowances at session start for its own check. A new allowance reaches
+sessions opened after it. The fraction and caching settings are kept by the
+client and sent again to a worker that replaces the session's
+(`reflop.recover`, `reflop.resume`). The worker's own memory decisions (CUDA
+graph room, checkpoint staging, dataset copies) follow the fraction, it
+records no CUDA graph while caching is off, and its out-of-memory error
+names a fraction the Guest set.
+
+**Alternatives.** Rated by the user (correctness, security, performance,
+recommendation). Scope: daemon-wide like `[ops] capabilities`, 5/3/5, 2
+(one switch opens it to every Guest, also later ones); both, a daemon
+default with per-Guest overrides, 5/4/5, 3; no switch, everything on by
+default, 5/1–2/3, 1 (every Guest would see the Owner's and other Guests'
+GPU use, and tuning and an uncapped sleep would hold the shared GPU; it
+would also reverse the 2026-12-15 policy). Granularity: one per PyTorch
+group, 5/5/5, 3; one "trusted Guest" switch, 5/2/5, 1. Audit: every call,
+5/5/3, 2; Owner changes only, 5/3/5, 3. Self-only groups behind an
+allowance too, 3/5/5, 3. `mem_get_info` from the last pushed sample,
+2/4/5, 2 (misses the Guest's own allocations); kept unsupported with the
+statistics (GH#327), 2/5/5, 2. Telemetry with a round trip and a fresh
+`nvidia-smi` per call, 4/4/2, 2; with NVML loaded into reflopd through
+purego for unrounded values, 5/3/5, 3.
+
+**Consequences.** 24 category 3 calls are supported; 104 remain (tuning,
+allocator snapshots and memory pools, green contexts: W7b–W7d). Telemetry
+can be up to about a second old, memory comes in MiB and power in 10 mW
+steps (`nvidia-smi`'s resolution), and a value the GPU does not report
+raises `RuntimeError`. Under `reflop run`, a CUDA graph capture with
+caching off works where native CUDA fails, since the capture records
+reFLOP work and the worker then records no CUDA graph. reflopd now runs
+`nvidia-smi` in response to Guest requests, rate-limited per GPU, with a
+fixed query and no Guest-chosen argument.

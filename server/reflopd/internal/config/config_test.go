@@ -264,3 +264,32 @@ func TestUpdateSettingsKeepsConcurrentChanges(t *testing.T) {
 		t.Fatal("a refused change was written")
 	}
 }
+
+// ADR-167: settings.json's allowances replace reflopd.toml's for a name,
+// and an unknown one is refused.
+func TestAllowances(t *testing.T) {
+	dir := t.TempDir()
+	cf, sf := filepath.Join(dir, "reflopd.toml"), filepath.Join(dir, "settings.json")
+	if err := os.WriteFile(cf, []byte("[allow]\nalice = [\"gpu-info\", \"sleep\"]\nbob = [\"sleep\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateSettings(sf, func(s *Settings) error {
+		s.Allow = map[string][]string{"alice": {}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(cf, sf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Allowed("alice", "gpu-info") || !c.Allowed("bob", "sleep") || c.Allowed("bob", "gpu-info") {
+		t.Fatalf("%v", c.Allow)
+	}
+	if err := os.WriteFile(cf, []byte("[allow]\nalice = [\"root\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(cf, sf); err == nil || !strings.Contains(err.Error(), `unknown allowance "root"`) {
+		t.Fatalf("unknown allowance: %v", err)
+	}
+}

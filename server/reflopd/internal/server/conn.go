@@ -361,6 +361,8 @@ func (c *clientConn) route(env *pb.Envelope) error {
 		return c.unpair(rid)
 	case *pb.Envelope_GetUsage:
 		return c.send(&pb.Envelope{RequestId: rid, End: true, Body: &pb.Envelope_UsageReport{UsageReport: c.srv.guestUsage(c.identity.ID, c.identity.Name)}})
+	case *pb.Envelope_GetGpuTelemetry:
+		return c.gpuTelemetry(rid)
 	case *pb.Envelope_SubscribeEvents:
 		c.eventsRID.Store(rid)
 		c.srv.events.subscribe(c)

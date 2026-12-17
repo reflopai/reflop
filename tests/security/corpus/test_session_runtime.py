@@ -140,3 +140,72 @@ def test_timing_events_time_the_worker_stream():
     _ev(sess, S.OP_RECORD_EVENT, event=2)
     r = _ev(sess, S.OP_EVENT_ELAPSED, event=1, end_event=2)
     assert r.session_runtime_reply.elapsed_ms > 0
+
+
+# ADR-167: mem_get_info and sleep need the Owner's allowance, which reflopd
+# passes to the worker; the memory fraction is checked before use. These
+# change the process's own CUDA allocator, so each test restores it.
+
+def _rt_fields(sess, op, **fields):
+    out = call(sess, cpb.Envelope(request_id=1, session_runtime=S(op=op, **fields)))
+    assert len(out) == 1
+    return out[0]
+
+
+@pytest.fixture
+def cuda_allocator():
+    if not torch.cuda.is_available():
+        pytest.skip("needs CUDA")
+    yield
+    torch.cuda.set_per_process_memory_fraction(1.0)
+    torch.cuda.memory.caching_allocator_enable(True)
+
+
+def test_owner_allowances_are_checked_by_the_worker(cuda_allocator):
+    sess = make_session("cuda")
+    for op in (S.OP_MEM_GET_INFO, S.OP_SLEEP):
+        r = _rt_fields(sess, op, sleep_cycles=1)
+        assert r.WhichOneof("body") == "error" and r.error.code == cpb.ERROR_PERMISSION_DENIED
+    allowed = make_session("cuda", owner_allowed=["gpu-info", "sleep"])
+    r = _rt_fields(allowed, S.OP_MEM_GET_INFO).session_runtime_reply
+    free, total = torch.cuda.mem_get_info()
+    assert r.total_bytes == total and 0 < r.free_bytes <= total
+    assert _rt_fields(allowed, S.OP_SLEEP, sleep_cycles=1000).WhichOneof("body") == "session_runtime_reply"
+    torch.cuda.synchronize()
+
+
+def test_allocator_settings_need_a_cuda_device():
+    sess = make_session("cpu", owner_allowed=["gpu-info", "sleep"])
+    for op in (S.OP_MEM_GET_INFO, S.OP_SET_MEMORY_FRACTION, S.OP_SET_CACHING_ALLOCATOR, S.OP_SLEEP):
+        r = _rt_fields(sess, op)
+        assert r.WhichOneof("body") == "error" and r.error.code == cpb.ERROR_BINDING
+
+
+@pytest.mark.parametrize("fraction", [float("nan"), -0.1, 1.5, float("inf")])
+def test_a_bad_memory_fraction_is_refused(cuda_allocator, fraction):
+    sess = make_session("cuda")
+    r = _rt_fields(sess, S.OP_SET_MEMORY_FRACTION, memory_fraction=fraction)
+    assert r.WhichOneof("body") == "error" and r.error.code == cpb.ERROR_BINDING
+    assert torch.cuda.get_per_process_memory_fraction() == 1.0
+
+
+def test_memory_fraction_and_caching_reach_the_allocator(cuda_allocator):
+    from reflop_worker import allocator
+
+    sess = make_session("cuda")
+    r = _rt_fields(sess, S.OP_SET_MEMORY_FRACTION, memory_fraction=0.25)
+    assert r.WhichOneof("body") == "session_runtime_reply"
+    assert torch.cuda.get_per_process_memory_fraction() == 0.25
+    # The worker's own memory decisions (graphs, checkpoints) see the limit.
+    _free, total = torch.cuda.mem_get_info()
+    assert allocator.free_bytes(torch.device("cuda")) <= int(total * 0.25)
+    with pytest.raises(torch.OutOfMemoryError) as oom:
+        torch.empty(int(total * 0.3), dtype=torch.uint8, device="cuda")
+    from reflop_worker.execute import oom_message
+
+    assert "limited its allocator to 0.25" in oom_message(oom.value)
+    assert _rt_fields(sess, S.OP_SET_CACHING_ALLOCATOR, caching_enabled=False).WhichOneof("body") \
+        == "session_runtime_reply"
+    assert not allocator.caching_enabled()
+    _rt_fields(sess, S.OP_SET_CACHING_ALLOCATOR, caching_enabled=True)
+    assert allocator.caching_enabled()

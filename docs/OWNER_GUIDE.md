@@ -338,6 +338,44 @@ the quota under that name anyway, so `reflopd quota set alice` without
 such a quota with "limits nobody"; remove it with `reflopd quota clear alice`
 and set it again.
 
+### Allowing more to a Guest
+
+A Guest's PyTorch program under `reflop run` sees only its own session.
+A few PyTorch calls show the whole GPU or keep it busy beyond the Guest's
+own work, so a Guest gets them only when you allow them for that Guest.
+Nothing is allowed by default; the Guest's error says which allowance to
+ask you for.
+
+| Allowance | The Guest can | What it shows or uses |
+|---|---|---|
+| `gpu-info` | read whole-GPU free memory (`torch.cuda.mem_get_info()`) and the NVML telemetry: utilization, memory activity, temperature, power, SM clock, device memory used | your own and other Guests' use of the GPU: when it is busy, how much memory every process holds |
+| `sleep` | run `torch.cuda._sleep()`, a kernel that spins for as many GPU cycles as it asks | GPU time, as any kernel does, but one call can keep the GPU busy for minutes; `reflopd kill` still ends it |
+
+```sh
+reflopd allow alice gpu-info        # turn one on
+reflopd allow alice                 # show what alice is allowed
+reflopd disallow alice gpu-info     # take one back
+reflopd disallow alice --all
+```
+
+Turn `gpu-info` on for a Guest you trust with what it shows, or on a GPU
+nobody else uses (then it shows only your own use). For telemetry, reflopd
+runs `nvidia-smi` for that GPU about once a second while an allowed Guest
+follows it, whatever the number of Guests, and never more often. Allowances
+belong to one pairing and `--gpu` picks it, as for quotas. They are kept in
+`settings.json`; an `[allow]` entry in `reflopd.toml`
+(`alice = ["gpu-info"]`) works too, and `settings.json` replaces it for that
+name. A Guest gets an allowance in the sessions it opens after you turn it
+on; `disallow` takes it away at once, also in running sessions. `reflopd
+audit` shows each change (`allowances_changed`) and the first use of an
+allowance in each session (`allowance_used`).
+
+Two related calls need no allowance, because they act only on the Guest's
+own worker: `torch.cuda.set_per_process_memory_fraction()` (it can only
+lower what that worker's allocator may reserve; quotas still apply) and
+`torch.cuda.caching_allocator_enable()` (a worker with caching off is
+slower and records no [CUDA graphs](#cuda-graphs)).
+
 ## Controls while Guests train
 
 ```sh
@@ -599,6 +637,9 @@ suspend = false   # `yield --auto --suspend`
 
 [sandbox]
 accept_weak_isolation = false
+
+[allow]           # also set by `reflopd allow`; see "Allowing more to a Guest"
+alice = ["gpu-info"]
 ```
 
 ### CUDA graphs

@@ -34,6 +34,7 @@ import time
 
 import torch
 
+from . import _session_state
 from .errors import ReflopError, ReflopRemoteError, sanitize
 
 MANIFEST = "reflop-resume.json"
@@ -501,6 +502,7 @@ def _take_over(sess, path, man, server, objs, rng):
                     os.remove(os.path.join(path, n))
             if hasattr(sess.conn, "gdevice"):
                 sess.gdevice = sess.conn.gdevice
+            _session_state.reapply(sess)  # the allocator settings this process set (ADR-167)
             cut_path = os.path.join(path, _cut_name(rec.generation))
             if not os.path.exists(cut_path):
                 raise ReflopError(

@@ -261,7 +261,12 @@ def oom_message(e: BaseException) -> str:
     import re
 
     m = re.search(r"Tried to allocate [0-9.]+ [KMGT]?i?B", str(e))
-    return (m.group(0) if m else "allocation failed") + "; the device is shared with other sessions"
+    msg = (m.group(0) if m else "allocation failed") + "; the device is shared with other sessions"
+    if torch.cuda.is_initialized():
+        f = torch.cuda.get_per_process_memory_fraction(0)
+        if f < 1.0:  # the Guest's own limit (ADR-167)
+            msg += f"; this session limited its allocator to {f:g} of the GPU's memory (set_per_process_memory_fraction)"
+    return msg
 
 
 def _ctc_log_alpha(node, pos, kw, flat) -> None:

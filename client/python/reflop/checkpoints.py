@@ -32,6 +32,7 @@ from datetime import timedelta
 
 import torch
 
+from . import _session_state
 from ._pb import compute_pb2 as cpb
 from .errors import ReflopError, ReflopRemoteError, SessionLostError, sanitize
 
@@ -459,6 +460,8 @@ def recover(sess):
         if hasattr(conn, "gdevice"):
             sess.gdevice = conn.gdevice
         _adopt(sess, rec)
+        # A new worker: the allocator settings this process set (ADR-167).
+        _session_state.reapply(sess)
     if sess.checkpoints is not None:
         if sess.checkpoints.store is not None:
             # The server moved the checkpoint to this session (ADR-075).

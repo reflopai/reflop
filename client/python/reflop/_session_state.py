@@ -50,8 +50,8 @@ def check_events(sess, api: str) -> None:
         raise ReflopError(f"{api} needs reflopd 0.8.8 or newer on the Owner")
 
 
-def _request(sess, op: int, *, rng_state: bytes = b"", flush: bool = True, wait: bool = True, **events):
-    env = cpb.Envelope(session_runtime=S(op=op, rng_state=rng_state, **events))
+def _request(sess, op: int, *, rng_state: bytes = b"", flush: bool = True, wait: bool = True, **fields):
+    env = cpb.Envelope(session_runtime=S(op=op, rng_state=rng_state, **fields))
     # Sending runs the guard hook: confirm first (see _confirm_guards). A
     # caller that holds the lock already confirmed, so this returns at once.
     _confirm_guards(sess)
@@ -207,3 +207,115 @@ def elapsed(sess, start: int, end: int) -> float:
         r = _request(sess, S.OP_EVENT_ELAPSED, event=start, end_event=end, flush=False,
                      free_events=_events(sess).take_frees())
     return r.elapsed_ms
+
+
+# ---------------------------------------------------------------- ADR-167
+# The worker allocator's memory fraction and caching switch, which only the
+# Guest's own worker sees, work for every Guest. Whole-GPU memory and
+# telemetry ("gpu-info") and torch.cuda._sleep ("sleep") need the Owner's
+# allowance for the identity (`reflopd allow`).
+
+ALLOCATOR = "session_allocator"
+OWNER_ALLOW = "owner_allow"
+ALLOW = "allow:"
+OWNER_ALLOW_VERSION = "0.8.10"  # the first reflopd with `reflopd allow` and these ops
+SAMPLE_STALE_S = 3.0  # a pushed telemetry sample older than this: ask again (the Owner sends one a second)
+
+
+def _need_allocator(sess, api: str) -> None:
+    if ALLOCATOR not in sess.caps.capabilities:
+        raise ReflopError(f"{api} needs reflopd {OWNER_ALLOW_VERSION} or newer on the Owner")
+
+
+def _need_cuda(sess, api: str) -> None:
+    if sess.gdevice.kind != gpb.DEVICE_CUDA:
+        raise ReflopError(f"{api} needs a CUDA device: the reFLOP session's device has none")
+
+
+def check_allowed(sess, api: str, allowance: str, what: str) -> None:
+    """The Owner allowed `allowance` for this identity; otherwise the error
+    says who can turn it on and how (W7 policy: never mixed up with a
+    reflopd that is too old)."""
+    caps = sess.caps.capabilities
+    if ALLOW + allowance in caps:
+        return
+    if OWNER_ALLOW not in caps:
+        raise ReflopError(f"{api} needs reflopd {OWNER_ALLOW_VERSION} or newer on the Owner")
+    name = _guest_name(sess)
+    raise ReflopError(f"{api} {what}, which the reFLOP Owner has not allowed for you. Ask the Owner to turn on "
+                      f"{allowance} for you: `reflopd allow {name} {allowance}`")
+
+
+def _guest_name(sess) -> str:
+    from .errors import sanitize
+
+    auth = getattr(sess.conn, "auth", None)
+    name = sanitize(getattr(auth, "identity_name", "") or "", 64).split("@", 1)[0]
+    return name or "<your name>"
+
+
+def mem_get_info(sess, api: str) -> tuple[int, int]:
+    """Free and total memory of the session's whole GPU, as cudaMemGetInfo
+    reports them to the worker after the ops queued so far."""
+    check_allowed(sess, api, "gpu-info", "reports the free memory of the whole GPU")
+    _need_cuda(sess, api)
+    r = _request(sess, S.OP_MEM_GET_INFO)
+    return r.free_bytes, r.total_bytes
+
+
+def set_memory_fraction(sess, api: str, fraction: float) -> None:
+    """Limit the worker allocator to fraction of the GPU's memory, for the
+    allocations after the ops queued so far. It can only lower what the
+    Owner's quotas allow."""
+    _need_allocator(sess, api)
+    _need_cuda(sess, api)
+    _confirm_guards(sess)
+    with sess.lock:
+        _request(sess, S.OP_SET_MEMORY_FRACTION, memory_fraction=fraction, wait=False)
+        sess.memory_fraction = fraction
+
+
+def set_caching(sess, api: str, enabled: bool) -> None:
+    """Turn the worker's CUDA caching allocator on or off, for the
+    allocations after the ops queued so far."""
+    _need_allocator(sess, api)
+    _need_cuda(sess, api)
+    _confirm_guards(sess)
+    with sess.lock:
+        _request(sess, S.OP_SET_CACHING_ALLOCATOR, caching_enabled=bool(enabled), wait=False)
+        sess.caching_enabled = bool(enabled)
+
+
+def reapply(sess) -> None:
+    """After a new worker took over the session (reflop.recover,
+    reflop.resume): give it the allocator settings this process set."""
+    if ALLOCATOR not in sess.caps.capabilities or sess.gdevice.kind != gpb.DEVICE_CUDA:
+        return
+    if sess.memory_fraction != 1.0:
+        _request(sess, S.OP_SET_MEMORY_FRACTION, memory_fraction=sess.memory_fraction, flush=False, wait=False)
+    if not sess.caching_enabled:
+        _request(sess, S.OP_SET_CACHING_ALLOCATOR, caching_enabled=False, flush=False, wait=False)
+
+
+def sleep(sess, api: str, cycles: int) -> None:
+    """Queue a kernel that spins for `cycles` GPU clock cycles after the ops
+    queued so far, without waiting for it."""
+    check_allowed(sess, api, "sleep", "keeps the Owner's GPU busy")
+    _need_cuda(sess, api)
+    _request(sess, S.OP_SLEEP, sleep_cycles=cycles, wait=False)
+
+
+def gpu_sample(sess, api: str) -> cpb.GpuSample:
+    """The latest whole-GPU telemetry sample. The Owner sends one about
+    every second once this connection asked; the first call, or one after
+    the samples stopped (a reconnect), asks with a round trip."""
+    import time
+
+    check_allowed(sess, api, "gpu-info", "reports the whole GPU")
+    _need_cuda(sess, api)
+    conn = sess.conn
+    sample = conn.gpu_sample
+    if sample is None or time.monotonic() - conn.gpu_sample_at > SAMPLE_STALE_S:
+        sample = conn.call(cpb.Envelope(get_gpu_telemetry=cpb.GetGpuTelemetry())).gpu_sample
+        conn.gpu_sample, conn.gpu_sample_at = sample, time.monotonic()
+    return sample

@@ -14,6 +14,7 @@ import itertools
 import os
 import sys
 import threading
+import time
 import weakref
 from concurrent.futures import Future
 from typing import TYPE_CHECKING
@@ -238,6 +239,11 @@ class Connection:
         # once a session is open.
         self.numerics = None
         self.effective_seed: int | None = None
+        # The latest whole-GPU telemetry sample the Owner sent, and when it
+        # arrived (time.monotonic), for torch.cuda.utilization and the other
+        # NVML calls (ADR-167).
+        self.gpu_sample: cpb.GpuSample | None = None
+        self.gpu_sample_at = 0.0
         # Called before a request that must not run behind an unconfirmed
         # guarded execute (Session.confirm_guards, ADR-124).
         self.guard_hook = None
@@ -286,6 +292,9 @@ class Connection:
     def _deliver(self, env: cpb.Envelope) -> None:
         """Called by the transport for every incoming envelope."""
         if env.WhichOneof("body") == "event":
+            if env.event.kind == cpb.Event.KIND_GPU_TELEMETRY:  # data for the client, not a message
+                self.gpu_sample, self.gpu_sample_at = env.event.gpu_sample, time.monotonic()
+                return
             try:
                 self.on_event(env.event)
             except Exception:  # noqa: BLE001 - events must never break the client
@@ -519,6 +528,10 @@ class LocalConnection(Connection):
         init.cuda_graphs = os.environ.get("REFLOP_LOCAL_CUDA_GRAPHS") == "1"
         for k, v in (numerics or {}).items():
             setattr(init.numerics, k, v)
+        # What `reflopd allow` would give the identity (ADR-167): nothing by
+        # default, as on reflopd.
+        allow = os.environ.get("REFLOP_LOCAL_ALLOW", "")
+        init.owner_allowed.extend(a for a in allow.split(",") if a)
         self._init = init
         self.effective_seed = seed
         self._Session = Session
@@ -545,7 +558,9 @@ class LocalConnection(Connection):
 
         c = kpb.ServerCapabilities(protocol_versions=[1], opset_versions=[1],
                                    enabled_op_ids=self.ready.enabled_op_ids, capabilities=self.ready.capabilities)
-        c.capabilities.extend(["snapshots", "checkpoints", "native_baseline", "keep_checkpoint", "require_checkpoint"])
+        c.capabilities.extend(["snapshots", "checkpoints", "native_baseline", "keep_checkpoint", "require_checkpoint",
+                               "owner_allow"])
+        c.capabilities.extend("allow:" + a for a in self._init.owner_allowed)
         c.checkpoint_interval_s = self.checkpoint_interval_s
         c.devices.extend(self.ready.devices)
         c.limits.CopyFrom(self.worker.limits)
@@ -671,6 +686,9 @@ class LocalConnection(Connection):
                 raise SessionLostError(cpb.ERROR_SESSION_LOST, "connection is closed")
             if which in ("list_snapshots", "delete_snapshot", "describe_snapshot"):
                 return self._admin(env, which)
+            if which == "get_gpu_telemetry":  # reflopd runs nvidia-smi for it (ADR-167)
+                return self._error(env, cpb.ERROR_PROTOCOL, "GPU telemetry comes from a reflopd Owner; an in-process "
+                                   "session has none")
             if self._dead:
                 return self._error(env, cpb.ERROR_SESSION_LOST, "session lost: the worker died")
             if which in ("snapshot", "checkpoint"):

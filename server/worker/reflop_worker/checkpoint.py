@@ -38,6 +38,7 @@ from contextlib import ExitStack
 
 import torch
 
+from . import allocator
 from ._pb import compute_pb2 as cpb
 from ._pb import worker_pb2 as wpb
 from .errors import ReflopError
@@ -62,8 +63,7 @@ class Skip(Exception):
 def free_device_bytes(device: torch.device) -> int:
     """Memory a new allocation can use: free on the device plus what the
     caching allocator holds but does not use."""
-    free, _total = torch.cuda.mem_get_info(device)
-    return free + torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+    return allocator.free_bytes(device) + torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
 
 
 class Ring:

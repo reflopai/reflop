@@ -72,15 +72,16 @@ def _accelerator_guard(original, reject):
 def _install_memory(cuda, accelerator):
     feature = "The CUDA allocator state belongs to the Owner."
     # Resets, the cache and the allocator backend work (_shim_session,
-    # ADR-158). Statistics stay: each read would be a round trip.
+    # ADR-158). Statistics stay: each read would be a round trip. The memory
+    # fraction, the caching switch, mem_get_info (with the Owner's gpu-info
+    # allowance) and the NVML telemetry calls work too (ADR-167).
     _reject_calls(
         (cuda, cuda.memory),
         """
-        mem_get_info get_per_process_memory_fraction set_per_process_memory_fraction
         memory_allocated memory_reserved max_memory_allocated max_memory_reserved
         memory_cached max_memory_cached memory_stats memory_stats_as_nested_dict memory_summary
         memory_snapshot host_memory_stats host_memory_stats_as_nested_dict
-        caching_allocator_enable caching_allocator_disabled _dump_snapshot _record_memory_history _snapshot
+        _dump_snapshot _record_memory_history _snapshot
         """,
         feature, _MEMORY,
     )
@@ -90,14 +91,9 @@ def _install_memory(cuda, accelerator):
     _reject_calls(
         (accelerator, getattr(accelerator, "memory", None)),
         """
-        get_memory_info memory_allocated memory_reserved max_memory_allocated max_memory_reserved memory_stats
+        memory_allocated memory_reserved max_memory_allocated max_memory_reserved memory_stats
         """,
         feature, _MEMORY, accelerator_only=True,
-    )
-    _reject_calls(
-        (cuda,),
-        "clock_rate temperature power_draw utilization memory_usage device_memory_used",
-        "Physical GPU telemetry belongs to the Owner.", _MEMORY,
     )
     _reject_calls(
         (cuda, cuda.memory),
@@ -126,7 +122,7 @@ def _install_streams(cuda):
 def _install_cuda_runtime_calls(cuda, accelerator):
     _reject_calls(
         (cuda,),
-        "ipc_collect current_blas_handle current_solver_handle cudart _sleep",
+        "ipc_collect current_blas_handle current_solver_handle cudart",
         "This operation requires a process-local CUDA runtime.",
     )
     _reject_calls(

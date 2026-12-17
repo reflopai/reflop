@@ -81,6 +81,9 @@ type Session struct {
 	// frozen, a CPU worker is frozen (ADR-061). Either way it runs nothing.
 	suspended bool
 	frozen    bool
+	// allowUsed: the allowances this session has used (ADR-167), each
+	// audited once.
+	allowUsed map[string]bool
 }
 
 func (s *Server) openSession(c *clientConn, req *pb.OpenSession) (*Session, error) {
@@ -312,6 +315,10 @@ func (s *Session) dispatch(c *clientConn, env *pb.Envelope) error {
 		return s.recoverSession(c, env, b.RecoverSession)
 	case *pb.Envelope_NativeBaseline:
 		return s.nativeBaseline(c, env, b.NativeBaseline)
+	case *pb.Envelope_SessionRuntime:
+		if a := runtimeAllowance(b.SessionRuntime.Op); a != "" && !s.allow(c, env.RequestId, a) {
+			return nil
+		}
 	}
 	s.mu.Lock()
 	if s.conn != c {

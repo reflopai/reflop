@@ -6,6 +6,8 @@ allocator is torch.cuda's own here."""
 
 from __future__ import annotations
 
+import os
+
 import pytest
 import reflop
 import torch
@@ -115,3 +117,100 @@ def test_accelerator_rng_state_for_the_reflop_device(dev, sess):
         torch.accelerator.random.get_rng_state(120)
     with pytest.raises(ValueError, match="doesn't match the current accelerator"):
         torch.accelerator.random.get_rng_state(torch.device("cpu"))  # PyTorch's own answer
+
+
+# ADR-167: whole-GPU memory, telemetry and sleep need the Owner's allowance;
+# the memory fraction and the caching switch need only a CUDA session.
+
+def _without(sess, cap):
+    caps = list(sess.caps.capabilities)
+    del sess.caps.capabilities[:]
+    sess.caps.capabilities.extend(c for c in caps if c != cap)
+    return caps
+
+
+def _restore(sess, caps):
+    del sess.caps.capabilities[:]
+    sess.caps.capabilities.extend(caps)
+
+
+def test_owner_calls_say_who_can_allow_them(dev, sess):
+    assert state.OWNER_ALLOW in sess.caps.capabilities  # the in-process Owner knows `reflopd allow`
+    for call, allowance in ((lambda: state.mem_get_info(sess, API), "gpu-info"),
+                            (lambda: state.gpu_sample(sess, API), "gpu-info"),
+                            (lambda: state.sleep(sess, API, 10), "sleep")):
+        with pytest.raises(ReflopError, match=f"has not allowed for you.*`reflopd allow .* {allowance}`"):
+            call()
+    caps = _without(sess, state.OWNER_ALLOW)
+    try:  # an Owner too old to have `reflopd allow` says so instead
+        with pytest.raises(ReflopError, match=f"reflopd {state.OWNER_ALLOW_VERSION} or newer"):
+            state.mem_get_info(sess, API)
+    finally:
+        _restore(sess, caps)
+
+
+def test_allocator_settings_need_a_new_enough_owner_and_cuda(dev, devname, sess):
+    caps = _without(sess, state.ALLOCATOR)
+    try:
+        with pytest.raises(ReflopError, match=f"reflopd {state.OWNER_ALLOW_VERSION} or newer"):
+            state.set_memory_fraction(sess, API, 0.5)
+    finally:
+        _restore(sess, caps)
+    if devname == "cpu":
+        with pytest.raises(ReflopError, match="needs a CUDA device"):
+            state.set_caching(sess, API, False)
+        assert sess.memory_fraction == 1.0 and sess.caching_enabled
+
+
+@pytest.fixture(scope="module")
+def allowed_dev(devname):
+    """A session whose in-process Owner allowed gpu-info and sleep."""
+    os.environ["REFLOP_LOCAL_ALLOW"] = "gpu-info,sleep"
+    try:
+        return reflop.device(index=122, local=devname)
+    finally:
+        del os.environ["REFLOP_LOCAL_ALLOW"]
+
+
+@pytest.fixture
+def allowed(allowed_dev):
+    return session.of_device(allowed_dev)
+
+
+def test_allowed_owner_calls(devname, allowed_dev, allowed):
+    if devname != "cuda":
+        with pytest.raises(ReflopError, match="needs a CUDA device"):
+            state.mem_get_info(allowed, API)
+        return
+    big = torch.ones(1 << 24, device=allowed_dev)
+    free, total = state.mem_get_info(allowed, API)  # after the queued allocation
+    native_free, native_total = torch.cuda.mem_get_info()
+    assert total == native_total and free <= native_free + (1 << 20)
+    del big
+    state.sleep(allowed, API, 1000)
+    reflop.synchronize()
+    # In-process sessions have no reflopd to run nvidia-smi.
+    with pytest.raises(ReflopError, match="in-process"):
+        state.gpu_sample(allowed, API)
+
+
+def test_fraction_and_caching_reach_the_worker_allocator(devname, allowed):
+    if devname != "cuda":
+        pytest.skip("needs CUDA")
+    try:
+        state.set_memory_fraction(allowed, API, 0.5)
+        state.set_caching(allowed, API, False)
+        reflop.synchronize()
+        assert torch.cuda.get_per_process_memory_fraction() == 0.5  # the in-process worker's allocator
+        assert not torch._C._cuda_cudaCachingAllocator_is_enabled()
+        assert allowed.memory_fraction == 0.5 and not allowed.caching_enabled
+        torch.cuda.set_per_process_memory_fraction(1.0)
+        torch.cuda.memory.caching_allocator_enable(True)
+        state.reapply(allowed)  # what a recovered worker gets
+        reflop.synchronize()
+        assert torch.cuda.get_per_process_memory_fraction() == 0.5
+        assert not torch._C._cuda_cudaCachingAllocator_is_enabled()
+    finally:
+        state.set_memory_fraction(allowed, API, 1.0)
+        state.set_caching(allowed, API, True)
+        reflop.synchronize()

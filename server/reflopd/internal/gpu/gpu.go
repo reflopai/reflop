@@ -4,7 +4,9 @@
 // reflopd (reflopd never touches the GPU, PLAN.md §9.1). It reads
 // /proc/driver/nvidia and, when present, asks nvidia-smi. Detection runs
 // only at Owner-triggered times (startup, doctor, runtime install), never
-// in response to a Guest request.
+// in response to a Guest request. The one exception is Telemetry, for
+// Guests the Owner allowed gpu-info (ADR-167): the server runs it at most
+// once a second per GPU, whatever the number of Guests.
 package gpu
 
 import (
@@ -207,6 +209,73 @@ func MemoryUse(g GPU) (usedMiB, totalMiB uint64, ok bool) {
 		return 0, 0, false
 	}
 	return parseMemoryUse(string(out))
+}
+
+// Sample is one nvidia-smi reading of a GPU's whole-device telemetry, in
+// NVML's units. A nil field is one the GPU does not report.
+type Sample struct {
+	MemoryUsedBytes   *uint64
+	MemoryUtilization *uint32 // percent
+	Utilization       *uint32 // percent
+	TemperatureC      *uint32
+	SMClockMHz        *uint32
+	PowerMW           *uint64
+}
+
+// telemetryQuery is the nvidia-smi --query-gpu list Telemetry reads, in
+// the order of parseTelemetry.
+const telemetryQuery = "memory.used,utilization.memory,utilization.gpu,temperature.gpu,clocks.sm,power.draw"
+
+// Telemetry asks nvidia-smi for g's telemetry (ADR-167).
+func Telemetry(g GPU) (Sample, bool) {
+	smi := findSMI(false)
+	if smi == "" {
+		return Sample{}, false
+	}
+	id := g.UUID
+	if id == "" {
+		id = strconv.Itoa(g.Index)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, smi, "--id="+id, "--query-gpu="+telemetryQuery,
+		"--format=csv,noheader,nounits").Output()
+	if err != nil {
+		return Sample{}, false
+	}
+	return parseTelemetry(string(out))
+}
+
+// parseTelemetry reads one line of telemetryQuery's values. "[N/A]" and
+// other text leave a field nil; power.draw is watts with two decimals.
+func parseTelemetry(s string) (Sample, bool) {
+	f := strings.Split(firstLine(strings.TrimSpace(s)), ",")
+	if len(f) != 6 {
+		return Sample{}, false
+	}
+	for i := range f {
+		f[i] = strings.TrimSpace(f[i])
+	}
+	u32 := func(v string) *uint32 {
+		n, err := strconv.ParseUint(v, 10, 32)
+		if err != nil {
+			return nil
+		}
+		x := uint32(n)
+		return &x
+	}
+	var out Sample
+	if mib, err := strconv.ParseUint(f[0], 10, 64); err == nil && mib < 1<<40 {
+		b := mib << 20
+		out.MemoryUsedBytes = &b
+	}
+	out.MemoryUtilization, out.Utilization = u32(f[1]), u32(f[2])
+	out.TemperatureC, out.SMClockMHz = u32(f[3]), u32(f[4])
+	if w, err := strconv.ParseFloat(f[5], 64); err == nil && w >= 0 && w < 1e9 {
+		mw := uint64(w*1000 + 0.5)
+		out.PowerMW = &mw
+	}
+	return out, true
 }
 
 // ProcessMemory returns the GPU memory, in bytes, that each compute process

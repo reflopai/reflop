@@ -539,8 +539,8 @@ def rejects(api, *args, **kwargs):
         raise AssertionError(f"{api} should raise a reFLOP error")
 
 for api in (
-    "cuda.memory_allocated", "cuda.memory.memory_allocated", "cuda.mem_get_info", "cuda.memory_summary",
-    "cuda.memory._snapshot", "cuda.MemPool", "cuda.memory.MemPool", "cuda.temperature",
+    "cuda.memory_allocated", "cuda.memory.memory_allocated", "cuda.memory_summary",
+    "cuda.memory._snapshot", "cuda.MemPool", "cuda.memory.MemPool",
     "cuda.host_memory_stats", "accelerator.memory_allocated",
     "cuda.current_blas_handle", "cuda.ipc_collect", "cuda.profiler.start", "cuda.nccl.unique_id",
     "cuda.tunable.read_file",
@@ -608,6 +608,55 @@ for call in (cpu.pin_memory, remote.data_ptr, remote.__dlpack__, remote.__dlpack
         raise AssertionError(f"{call} should raise a reFLOP error")
 """)
     assert "Exception ignored" not in p.stderr
+
+
+def test_run_owner_allowed_and_allocator_calls(tmp_path):
+    """W7a (ADR-167): whole-GPU memory, telemetry and sleep name the Owner's
+    setting when it is off; the memory fraction and the caching switch are
+    the session's own. The in-process session here is on the CPU."""
+    _run_script(tmp_path, """
+import torch
+from reflop import ReflopError
+
+def says(call, *parts):
+    try:
+        call()
+    except ReflopError as exc:
+        for part in parts:
+            assert part in str(exc), str(exc)
+    else:
+        raise AssertionError("should raise a reFLOP error")
+
+says(torch.cuda.mem_get_info, "torch.cuda.mem_get_info", "reflopd allow", "gpu-info")
+says(torch.cuda.memory.mem_get_info, "has not allowed for you")
+if hasattr(torch.accelerator, "get_memory_info"):
+    says(torch.accelerator.get_memory_info, "torch.accelerator.get_memory_info", "gpu-info")
+for name in ("utilization", "temperature", "power_draw", "clock_rate", "memory_usage", "device_memory_used"):
+    if hasattr(torch.cuda, name):
+        says(getattr(torch.cuda, name), f"torch.cuda.{name}", "gpu-info")
+says(lambda: torch.cuda._sleep(10), "torch.cuda._sleep", "reflopd allow", "sleep")
+for bad, err in ((1.5, RuntimeError), (1 << 70, ValueError)):
+    try:
+        torch.cuda._sleep(bad)
+    except err:
+        pass
+    else:
+        raise AssertionError(bad)
+
+assert torch.cuda.get_per_process_memory_fraction() == 1.0
+assert torch.cuda.memory.get_per_process_memory_fraction(0) == 1.0
+assert torch._C._cuda_cudaCachingAllocator_is_enabled()
+try:
+    torch.cuda.set_per_process_memory_fraction(1.5)  # PyTorch's own check
+except ValueError:
+    pass
+else:
+    raise AssertionError("fraction 1.5")
+says(lambda: torch.cuda.set_per_process_memory_fraction(0.5), "needs a CUDA device")
+says(lambda: torch.cuda.caching_allocator_enable(False), "needs a CUDA device")
+assert torch.cuda.get_per_process_memory_fraction() == 1.0
+assert torch._C._cuda_cudaCachingAllocator_is_enabled()
+""")
 
 
 def test_run_device_setup_and_ordinal_rejection(tmp_path):

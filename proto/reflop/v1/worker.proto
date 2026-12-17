@@ -41,6 +41,10 @@ message WorkerInit {
   // OpenSession.capability_metas of the session's client. Unset, the worker
   // refuses nodes whose output layout depends on the GPU (GH#237).
   bool capability_metas = 13;
+  // What the Owner allowed this identity when the session started
+  // (`reflopd allow`, ADR-167), such as "gpu-info". reflopd checks the
+  // current allowance on every request too; this is the worker's own check.
+  repeated string owner_allowed = 14;
 }
 
 message SandboxReport {

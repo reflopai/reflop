@@ -373,6 +373,10 @@ class Session:
     keep_checkpoint_on_close = False  # reflop.resume took over a checkpoint and has not finished (ADR-075)
     forked = False  # this process is a child forked after the session opened (GH#325)
     timing_events = None  # _session_state.TimingEvents, from the first timed torch.cuda.Event (ADR-160)
+    # The worker allocator's settings this process set (ADR-167): read back
+    # without a round trip, and set again on a worker that replaces it.
+    memory_fraction = 1.0
+    caching_enabled = True
     graph_capture = None  # _shim_graphs.Capture while a torch.cuda.CUDAGraph captures (ADR-162)
 
     def __init__(self, conn, device_index: int | None, gdevice: gpb.Device, caps, *,

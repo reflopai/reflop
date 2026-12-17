@@ -55,8 +55,12 @@ type WorkerInit struct {
 	// OpenSession.capability_metas of the session's client. Unset, the worker
 	// refuses nodes whose output layout depends on the GPU (GH#237).
 	CapabilityMetas bool `protobuf:"varint,13,opt,name=capability_metas,json=capabilityMetas,proto3" json:"capability_metas,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// What the Owner allowed this identity when the session started
+	// (`reflopd allow`, ADR-167), such as "gpu-info". reflopd checks the
+	// current allowance on every request too; this is the worker's own check.
+	OwnerAllowed  []string `protobuf:"bytes,14,rep,name=owner_allowed,json=ownerAllowed,proto3" json:"owner_allowed,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *WorkerInit) Reset() {
@@ -178,6 +182,13 @@ func (x *WorkerInit) GetCapabilityMetas() bool {
 		return x.CapabilityMetas
 	}
 	return false
+}
+
+func (x *WorkerInit) GetOwnerAllowed() []string {
+	if x != nil {
+		return x.OwnerAllowed
+	}
+	return nil
 }
 
 type SandboxReport struct {
@@ -1310,7 +1321,7 @@ var File_reflop_v1_worker_proto protoreflect.FileDescriptor
 
 const file_reflop_v1_worker_proto_rawDesc = "" +
 	"\n" +
-	"\x16reflop/v1/worker.proto\x12\treflop.v1\x1a\x15reflop/v1/graph.proto\x1a\x1creflop/v1/capabilities.proto\x1a\x17reflop/v1/compute.proto\"\xac\x04\n" +
+	"\x16reflop/v1/worker.proto\x12\treflop.v1\x1a\x15reflop/v1/graph.proto\x1a\x1creflop/v1/capabilities.proto\x1a\x17reflop/v1/compute.proto\"\xd1\x04\n" +
 	"\n" +
 	"WorkerInit\x12\x1d\n" +
 	"\n" +
@@ -1328,7 +1339,8 @@ const file_reflop_v1_worker_proto_rawDesc = "" +
 	"\x13execute_flops_quota\x18\v \x01(\x04R\x11executeFlopsQuota\x12\x1f\n" +
 	"\vcuda_graphs\x18\f \x01(\bR\n" +
 	"cudaGraphs\x12)\n" +
-	"\x10capability_metas\x18\r \x01(\bR\x0fcapabilityMetas\"\xc3\x01\n" +
+	"\x10capability_metas\x18\r \x01(\bR\x0fcapabilityMetas\x12#\n" +
+	"\rowner_allowed\x18\x0e \x03(\tR\fownerAllowed\"\xc3\x01\n" +
 	"\rSandboxReport\x12 \n" +
 	"\fno_new_privs\x18\x01 \x01(\bR\n" +
 	"noNewPrivs\x12\x18\n" +
