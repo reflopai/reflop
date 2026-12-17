@@ -8682,11 +8682,19 @@ observer's total is the fraction's limit.
 How it works. SessionRuntime ops 20–27 (capability `session_memory`):
 record history, snapshot, create and release pools, annotate, and three
 tag ops. An execute's sites and pools travel in `OP_TAG_NEXT_EXECUTE`
-right before it with a nonce the Execute carries (`tag_nonce`); the worker
-stands an instance attribute in for `execute` once, and an execute without
-that nonce (reflopd refused the tagged one) runs untagged and drops the
-tags. An upload's go in `OP_TAG_NEXT_UPLOAD`, naming its handle, and the
-worker wraps that one stream. Frees with sites go as `OP_FREE_TAGGED`.
+right before it with a nonce the Execute carries (`tag_nonce`); an
+upload's go in `OP_TAG_NEXT_UPLOAD`, naming its handle. reflopd never holds
+or refuses these two, nor `OP_CREATE_MEM_POOL`, while the Owner has paused
+(uploads go on while paused, a held execute must find its tags later, a
+tag must not overtake the create of its pool, and a create allocates
+nothing), and only when they release no pool. The worker keeps tags keyed
+by nonce or handle: as many as reflopd can hold requests (4,096 per kind)
+and at most 4M sites and pools in all, the oldest dropped.
+While any wait, an instance attribute stands in for `execute` or `upload`;
+a request without tags runs untagged and leaves the others waiting. Frees
+with sites go as `OP_FREE_TAGGED`. A pool create the worker refuses (its
+limit) is forgotten by the Guest, and releases go in batches of at most
+1,024; a release that cannot be sent waits for the next frees.
 A trace entry shows frames by the context it was recorded with, as PyTorch
 keeps them. On
 the Guest, the hooks (`record_values`, `_upload`, `release`, `_execute`,

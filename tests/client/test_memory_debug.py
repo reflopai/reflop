@@ -414,3 +414,102 @@ def test_an_observer_error_under_warnings_as_errors_leaves_the_oom():
         warnings.simplefilter("error")
         M.observe(err)
     assert seen == [(0, 8, 16, 0)]
+
+
+def test_a_refused_pool_create_is_forgotten_and_releases_are_batched(dev, devname, monkeypatch):
+    _cuda(devname)
+    from reflop_worker import memdebug
+
+    sess = session.of_device(dev)
+    B = _bind(sess)
+    sess.conn.worker.memory.release_pools(list(sess.conn.worker.memory.pools))  # earlier tests' pools
+    monkeypatch.setattr(memdebug, "POOLS_MAX", 2)
+    pools = [B["MemPool"]() for _ in range(3)]  # the worker refuses the third
+    with pytest.raises(ReflopError, match="at most 2 memory pools"):
+        torch.ones(1).to(dev).cpu()
+    assert pools[2].id[1] not in sess.memdebug.pools
+    sent = []
+    real = sess.conn.request
+
+    def spy(env, *a, **k):
+        if env.WhichOneof("body") == "session_runtime" and env.session_runtime.op == cpb.SessionRuntime.OP_RELEASE_MEM_POOLS:
+            sent.append(list(env.session_runtime.released_pools))
+        return real(env, *a, **k)
+
+    monkeypatch.setattr(sess.conn, "request", spy)
+    monkeypatch.setattr(M, "RELEASE_MAX", 1)
+    ids = [p.id[1] for p in pools[:2]]
+    del pools
+    gc.collect()
+    torch.ones(1).to(dev).cpu()
+    assert sorted(i for batch in sent for i in batch) == sorted(ids) and all(len(b) == 1 for b in sent)
+    assert not sess.memdebug.pools
+
+
+def test_a_release_that_cannot_be_sent_is_kept(dev, devname, monkeypatch):
+    _cuda(devname)
+    sess = session.of_device(dev)
+    B = _bind(sess)
+    P = B["MemPool"]()
+    n = P.id[1]
+    real = sess.conn.request
+
+    def down(env, *a, **k):
+        if env.WhichOneof("body") == "session_runtime" and env.session_runtime.op == cpb.SessionRuntime.OP_RELEASE_MEM_POOLS:
+            raise ReflopError("the connection is down")
+        return real(env, *a, **k)
+
+    monkeypatch.setattr(sess.conn, "request", down)
+    del P
+    gc.collect()
+    with pytest.raises(ReflopError, match="connection is down"):
+        torch.ones(1).to(dev).cpu()
+    assert n in sess.memdebug.dropped and not sess.memdebug.releasing
+    monkeypatch.setattr(sess.conn, "request", real)
+    torch.ones(1).to(dev).cpu()
+    assert n not in sess.memdebug.pools
+
+
+def test_sites_from_many_threads_stay_distinct():
+    import threading
+
+    m = M.Memory()
+    m.enabled, m.context = "all", None
+    out: dict = {}
+
+    def work(k):
+        for i in range(2000):
+            out[(k, i)] = M._intern(m, f"{k}-{i}", ())
+
+    ts = [threading.Thread(target=work, args=(k,)) for k in range(8)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert len(set(out.values())) == len(out)
+    assert all(m.sites[s][0] == f"{k}-{i}" for (k, i), s in out.items())
+
+
+def test_a_failed_batch_keeps_the_batches_after_it(dev, devname, monkeypatch):
+    _cuda(devname)
+    sess = session.of_device(dev)
+    B = _bind(sess)
+    pools = [B["MemPool"]() for _ in range(3)]
+    ids = [p.id[1] for p in pools]
+    real = sess.conn.request
+
+    def down(env, *a, **k):
+        if env.WhichOneof("body") == "session_runtime" and env.session_runtime.op == cpb.SessionRuntime.OP_RELEASE_MEM_POOLS:
+            raise ReflopError("the connection is down")
+        return real(env, *a, **k)
+
+    monkeypatch.setattr(M, "RELEASE_MAX", 1)
+    monkeypatch.setattr(sess.conn, "request", down)
+    del pools
+    gc.collect()
+    with pytest.raises(ReflopError):
+        torch.ones(1).to(dev).cpu()
+    assert sorted(sess.memdebug.dropped) == sorted(ids)
+    monkeypatch.setattr(sess.conn, "request", real)
+    torch.ones(1).to(dev).cpu()
+    assert not set(ids) & sess.memdebug.pools

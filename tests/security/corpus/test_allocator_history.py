@@ -89,15 +89,22 @@ def test_tags_are_checked_before_anything_runs():
         assert b"\x03" * 16 not in sess.handles.t
     r = _rt(sess, op=S.OP_FREE_TAGGED, free_handles=[b"\x04" * 16], tags=cpb.Tags(sites=[1, 2]))
     assert r.WhichOneof("body") == "error" and r.error.code == cpb.ERROR_BINDING
-    # Tags name their execute: another one (reflopd refused the tagged one)
-    # runs untagged, and the tags do not outlive the next execute.
+    # Tags name their execute by nonce: another execute (reflopd still holds
+    # the tagged one, or refused it) runs untagged and leaves them waiting.
     _ok(sess, op=S.OP_CREATE_MEM_POOL, mem_pool=cpb.MemPoolSpec(id=8))
     e = _execute(sess, h, b"\x13" * 16, pools=[8, 8], nonce=0)
     assert e.WhichOneof("body") == "execute_result"
     assert sess.memory.held_free_bytes() == 0  # nothing went to pool 8
-    assert "execute" not in vars(sess)
-    e = _execute(sess, h, b"\x14" * 16)
-    assert e.WhichOneof("body") == "execute_result"
+    assert list(sess._exec_tags) == [77]
+    ex = cpb.Execute(graph_hash=h, tag_nonce=77)
+    ex.bindings.append(tensor_binding(torch.ones(256, 256)))
+    ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_STORE, handle=b"\x14" * 16))
+    assert call(sess, cpb.Envelope(request_id=2, execute=ex))[0].WhichOneof("body") == "execute_result"
+    assert not sess._exec_tags and "execute" not in vars(sess)  # used, and the plain path is back
+    ptr = sess.handles.t[b"\x14" * 16].untyped_storage().data_ptr()
+    p8 = tuple(sess.memory.pools[8].id)
+    assert any(s["address"] <= ptr < s["address"] + s["total_size"] for s in memdebug._raw_snapshot(False)["segments"]
+               if tuple(s["segment_pool_id"]) == p8)
 
 
 @cuda
@@ -344,16 +351,24 @@ def test_a_reused_segment_address_takes_the_new_segments_site(monkeypatch):
 
 
 @cuda
-def test_an_upload_tag_for_another_handle_is_dropped():
+def test_upload_tags_wait_for_their_handle(monkeypatch):
+    from reflop_worker import core
+
     sess = make_session("cuda")
     _ok(sess, op=S.OP_CREATE_MEM_POOL, mem_pool=cpb.MemPoolSpec(id=5))
-    _ok(sess, op=S.OP_TAG_NEXT_UPLOAD, tags=cpb.Tags(pools=[5], handle=b"\x17" * 16))  # its upload was refused
+    _ok(sess, op=S.OP_TAG_NEXT_UPLOAD, tags=cpb.Tags(pools=[5], handle=b"\x17" * 16))  # its upload comes later
     u = cpb.UploadTensor(handle=b"\x18" * 16, offset=0, data=torch.ones(1 << 18).numpy().tobytes(), final=True)
     u.meta.CopyFrom(meta(torch.float32, (1 << 18,)))
     assert call(sess, cpb.Envelope(request_id=7, upload_tensor=u))[0].WhichOneof("body") == "uploaded"
-    assert "upload" not in vars(sess)
     assert not [s for s in memdebug._raw_snapshot(False)["segments"]
-                if tuple(s["segment_pool_id"]) == tuple(sess.memory.pools[5].id)]
+                if tuple(s["segment_pool_id"]) == tuple(sess.memory.pools[5].id)]  # another handle: untagged
+    assert list(sess._upload_tags) == [b"\x17" * 16]
+    monkeypatch.setattr(core, "TAGS_PENDING", 2)
+    for i in range(3):
+        _ok(sess, op=S.OP_TAG_NEXT_UPLOAD, tags=cpb.Tags(pools=[5], handle=bytes([0x20 + i]) * 16))
+    assert len(sess._upload_tags) == 2 and b"\x17" * 16 not in sess._upload_tags  # bounded, oldest out
+    r = _rt(sess, op=S.OP_TAG_NEXT_EXECUTE, tags=cpb.Tags(pools=[5]))
+    assert r.WhichOneof("body") == "error"  # execute tags need their nonce
 
 
 @cuda
@@ -401,3 +416,14 @@ def test_a_use_on_oom_pools_cache_is_not_held():
     _execute(sess, h, b"\x1b" * 16, pools=[1, 1])
     call(sess, cpb.Envelope(request_id=3, free=cpb.Free(handles=[b"\x1b" * 16])))
     assert sess.memory.held_free_bytes() == 0
+
+
+@cuda
+def test_waiting_execute_tags_are_bounded_by_entries(monkeypatch):
+    from reflop_worker import core
+
+    sess = make_session("cuda")
+    monkeypatch.setattr(core, "TAG_ENTRIES_PENDING", 10)
+    for n in range(1, 5):
+        _ok(sess, op=S.OP_TAG_NEXT_EXECUTE, tags=cpb.Tags(sites=[1, 2, 3, 4], nonce=n))
+    assert list(sess._exec_tags) == [3, 4] and sess._tag_entries == 8  # the oldest went first

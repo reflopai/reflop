@@ -121,3 +121,40 @@ func TestNewRequestsQueueBehindRelease(t *testing.T) {
 		t.Fatalf("held %d requests, want the new one queued", len(sess.held))
 	}
 }
+
+// ADR-169: the memory tags of an execute or upload, and pool creates, are
+// never held or refused while paused, even with the queue full; the worker
+// keys tags to the request they name.
+func TestTagOpsAreNeverHeld(t *testing.T) {
+	srv, sess, c, out := snapFixture(t)
+	srv.paused.Store(true)
+	for i := 0; i < maxHeldRequests; i++ {
+		if err := sess.forward(c, heldExecute(uint64(i+1), 8)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, op := range []pb.SessionRuntime_Op{pb.SessionRuntime_OP_TAG_NEXT_EXECUTE, pb.SessionRuntime_OP_TAG_NEXT_UPLOAD,
+		pb.SessionRuntime_OP_CREATE_MEM_POOL} {
+		held := len(sess.held)
+		func() {
+			defer func() { _ = recover() }() // the fixture has no worker: reaching dispatch is enough
+			_ = sess.forward(c, runtimeEnv(op))
+		}()
+		if len(sess.held) != held {
+			t.Fatalf("%v was held", op)
+		}
+	}
+	if n := errorsByCode(t, out)[pb.ErrorCode_ERROR_PAUSED]; n != 0 {
+		t.Fatalf("%d ERROR_PAUSED answers, want 0", n)
+	}
+	if bypassesHold(runtimeEnv(pb.SessionRuntime_OP_MEMORY_SNAPSHOT)) {
+		t.Fatal("another runtime op bypasses the queue")
+	}
+	// One that also releases pools is held as any request: a release must
+	// not overtake held work that uses the pools.
+	held := len(sess.held)
+	_ = sess.forward(c, runtimeMsg(&pb.SessionRuntime{Op: pb.SessionRuntime_OP_TAG_NEXT_EXECUTE, ReleasedPools: []uint64{3}}))
+	if len(sess.held) == held && errorsByCode(t, out)[pb.ErrorCode_ERROR_PAUSED] == 0 {
+		t.Fatal("a tag op that releases pools bypassed the queue")
+	}
+}
