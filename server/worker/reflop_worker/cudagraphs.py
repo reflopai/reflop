@@ -484,7 +484,7 @@ class GraphCache:
         need = sum(_nbytes(env[i]) for i in changing) + prog.peak_bytes + out_bytes
         if self.stream is None:
             need += STREAM_POOL
-        free = allocator.free_bytes(dev)
+        free = allocator.free_bytes(dev, reclaim=True)  # the cache is emptied below, before the capture
         quota = x.device_memory_quota
         if need > free // 2 or (quota and torch.cuda.memory_allocated(dev) + need > quota):
             e.tries = MAX_TRIES

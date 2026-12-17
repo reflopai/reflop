@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -140,13 +141,14 @@ func changeAllowances(cmd *cobra.Command, guest string, names []string, gpuSel s
 		return nil
 	})
 	if err == errNoChange {
+		// Nothing to save, but the daemon may have missed an earlier
+		// reload: ask again, so running the command again applies it.
 		printAllowances(out, name, after)
-		return nil
+		return applyAllowances()
 	}
 	if err != nil {
 		return err
 	}
-	notifyReload()
 	var added, removed []string
 	for _, a := range after {
 		if !slices.Contains(before, a) {
@@ -158,19 +160,36 @@ func changeAllowances(cmd *cobra.Command, guest string, names []string, gpuSel s
 			removed = append(removed, a)
 		}
 	}
-	if lg, err := audit.Open(l.Audit(), 0); err == nil {
-		fields := map[string]any{"by": "owner"}
-		if len(added) > 0 {
-			fields["added"] = added
-		}
-		if len(removed) > 0 {
-			fields["removed"] = removed
-		}
-		lg.Write(audit.Record{Identity: name, Event: "allowances_changed", Fields: fields})
+	fields := map[string]any{"by": "owner"}
+	if len(added) > 0 {
+		fields["added"] = added
+	}
+	if len(removed) > 0 {
+		fields["removed"] = removed
+	}
+	lg, err := audit.Open(l.Audit(), 0)
+	if err == nil {
+		err = lg.Write(audit.Record{Identity: name, Event: "allowances_changed", Fields: fields})
 		lg.Close()
 	}
+	if err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: the change is saved, but not in the audit log: %v\n", err)
+	}
 	printAllowances(out, name, after)
-	return nil
+	return applyAllowances()
+}
+
+// applyAllowances has a running daemon apply the saved allowances. With no
+// daemon running there is nothing to do: the next start reads them. A
+// daemon that refuses the reload keeps the allowances it had, so say so.
+func applyAllowances() error {
+	err := control("reload", nil, nil)
+	var ee *exitError
+	if err == nil || (errors.As(err, &ee) && ee.code == ExitNotRun) {
+		return nil
+	}
+	return fmt.Errorf("the change is saved, but the running reflopd did not apply it and keeps the allowances it had: %w; "+
+		"fix that, then run this command again", err)
 }
 
 func printAllowances(out io.Writer, name string, list []string) {

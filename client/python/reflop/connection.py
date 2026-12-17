@@ -687,6 +687,8 @@ class LocalConnection(Connection):
             if which in ("list_snapshots", "delete_snapshot", "describe_snapshot"):
                 return self._admin(env, which)
             if which == "get_gpu_telemetry":  # reflopd runs nvidia-smi for it (ADR-167)
+                if "gpu-info" not in self._init.owner_allowed:  # reflopd's order of checks
+                    return self._error(env, cpb.ERROR_PERMISSION_DENIED, "the Owner has not allowed gpu-info")
                 return self._error(env, cpb.ERROR_PROTOCOL, "GPU telemetry comes from a reflopd Owner; an in-process "
                                    "session has none")
             if self._dead:

@@ -232,18 +232,40 @@ def _need_cuda(sess, api: str) -> None:
         raise ReflopError(f"{api} needs a CUDA device: the reFLOP session's device has none")
 
 
-def check_allowed(sess, api: str, allowance: str, what: str) -> None:
-    """The Owner allowed `allowance` for this identity; otherwise the error
-    says who can turn it on and how (W7 policy: never mixed up with a
-    reflopd that is too old)."""
+def check_allowed(sess, api: str, allowance: str) -> bool:
+    """Whether the handshake listed `allowance` for this identity. A reflopd
+    too old to have allowances gets a version error instead (W7 policy:
+    never mixed up with a refusal). False does not settle it: the Owner
+    may have allowed it since, so the caller asks reFLOP (`_refusal`)."""
     caps = sess.caps.capabilities
     if ALLOW + allowance in caps:
-        return
+        return True
     if OWNER_ALLOW not in caps:
         raise ReflopError(f"{api} needs reflopd {OWNER_ALLOW_VERSION} or newer on the Owner")
+    return False
+
+
+def _refusal(sess, api: str, allowance: str, what: str, e: ReflopError) -> ReflopError:
+    """The Guest-facing error for a request reflopd or the worker refused
+    for want of `allowance`; other errors pass through."""
+    if getattr(e, "code", None) != cpb.ERROR_PERMISSION_DENIED:
+        return e
+    return _not_allowed(sess, api, allowance, what)
+
+
+def _not_allowed(sess, api: str, allowance: str, what: str) -> ReflopError:
     name = _guest_name(sess)
-    raise ReflopError(f"{api} {what}, which the reFLOP Owner has not allowed for you. Ask the Owner to turn on "
-                      f"{allowance} for you: `reflopd allow {name} {allowance}`")
+    return ReflopError(f"{api} {what}, which the reFLOP Owner has not allowed for you. Ask the Owner to turn on "
+                       f"{allowance} for you: `reflopd allow {name} {allowance}`; sessions started after that "
+                       "have it")
+
+
+def _need_cuda_allowed(sess, api: str, allowance: str, what: str, listed: bool) -> None:
+    """The CUDA check, after check_allowed. Off a CUDA device nothing can be
+    asked, so a missing allowance is the error to give."""
+    if sess.gdevice.kind != gpb.DEVICE_CUDA and not listed:
+        raise _not_allowed(sess, api, allowance, what)
+    _need_cuda(sess, api)
 
 
 def _guest_name(sess) -> str:
@@ -257,9 +279,12 @@ def _guest_name(sess) -> str:
 def mem_get_info(sess, api: str) -> tuple[int, int]:
     """Free and total memory of the session's whole GPU, as cudaMemGetInfo
     reports them to the worker after the ops queued so far."""
-    check_allowed(sess, api, "gpu-info", "reports the free memory of the whole GPU")
-    _need_cuda(sess, api)
-    r = _request(sess, S.OP_MEM_GET_INFO)
+    what = "reports the free memory of the whole GPU"
+    _need_cuda_allowed(sess, api, "gpu-info", what, check_allowed(sess, api, "gpu-info"))
+    try:
+        r = _request(sess, S.OP_MEM_GET_INFO)
+    except ReflopError as e:
+        raise _refusal(sess, api, "gpu-info", what, e) from None
     return r.free_bytes, r.total_bytes
 
 
@@ -269,6 +294,10 @@ def set_memory_fraction(sess, api: str, fraction: float) -> None:
     Owner's quotas allow."""
     _need_allocator(sess, api)
     _need_cuda(sess, api)
+    # Native PyTorch's check: a value the worker would refuse must not
+    # become the setting that recover and resume send again.
+    if not 0 <= fraction <= 1:
+        raise RuntimeError(f"invalid fraction:{fraction}. Please set within [0, 1].")
     _confirm_guards(sess)
     with sess.lock:
         _request(sess, S.OP_SET_MEMORY_FRACTION, memory_fraction=fraction, wait=False)
@@ -300,9 +329,15 @@ def reapply(sess) -> None:
 def sleep(sess, api: str, cycles: int) -> None:
     """Queue a kernel that spins for `cycles` GPU clock cycles after the ops
     queued so far, without waiting for it."""
-    check_allowed(sess, api, "sleep", "keeps the Owner's GPU busy")
-    _need_cuda(sess, api)
-    _request(sess, S.OP_SLEEP, sleep_cycles=cycles, wait=False)
+    what = "keeps the Owner's GPU busy"
+    listed = check_allowed(sess, api, "sleep")
+    _need_cuda_allowed(sess, api, "sleep", what, listed)
+    # Not listed at the handshake: wait for the answer, so a refusal is
+    # raised here and a grant made since then works.
+    try:
+        _request(sess, S.OP_SLEEP, sleep_cycles=cycles, wait=not listed)
+    except ReflopError as e:
+        raise _refusal(sess, api, "sleep", what, e) from None
 
 
 def gpu_sample(sess, api: str) -> cpb.GpuSample:
@@ -311,11 +346,14 @@ def gpu_sample(sess, api: str) -> cpb.GpuSample:
     the samples stopped (a reconnect), asks with a round trip."""
     import time
 
-    check_allowed(sess, api, "gpu-info", "reports the whole GPU")
-    _need_cuda(sess, api)
+    what = "reports the whole GPU"
+    _need_cuda_allowed(sess, api, "gpu-info", what, check_allowed(sess, api, "gpu-info"))
     conn = sess.conn
     sample = conn.gpu_sample
     if sample is None or time.monotonic() - conn.gpu_sample_at > SAMPLE_STALE_S:
-        sample = conn.call(cpb.Envelope(get_gpu_telemetry=cpb.GetGpuTelemetry())).gpu_sample
+        try:
+            sample = conn.call(cpb.Envelope(get_gpu_telemetry=cpb.GetGpuTelemetry())).gpu_sample
+        except ReflopError as e:
+            raise _refusal(sess, api, "gpu-info", what, e) from None
         conn.gpu_sample, conn.gpu_sample_at = sample, time.monotonic()
     return sample

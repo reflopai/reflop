@@ -1003,8 +1003,14 @@ wait for the Owner. The fraction only limits your own worker; the Owner's
 quotas still apply. A worker with caching off records no
 [CUDA graphs on the server](#cuda-graphs-on-the-server) meanwhile, and a
 `torch.cuda.graph()` capture there still works, where native CUDA fails.
-After `reflop.recover()` or `reflop.resume()`, the new worker gets your
-settings again. They need a CUDA device and an Owner running reFLOP 0.8.10
+After `reflop.recover()` or `reflop.resume()`, the new worker gets the
+settings this process made again, without waiting; like the calls
+themselves, a refusal shows up at your next synchronizing call. A new
+process that resumes an earlier run starts from the defaults, so set them
+again, before or after `reflop.resume()`, as your program's setup code
+does anyway.
+A fraction outside [0, 1] raises `RuntimeError` at once, as natively. They
+need a CUDA device and an Owner running reFLOP 0.8.10
 or newer.
 
 Some calls show the whole GPU or keep it busy beyond your own work, so
@@ -1026,9 +1032,11 @@ as `reflopd allow alice gpu-info`:
 - `sleep`: `torch.cuda._sleep()` queues a kernel that spins for the given
   number of GPU cycles, without waiting.
 
-The Owner can take an allowance away at any time; your next such call then
-raises `ReflopError`. An allowance given later reaches the sessions you
-open after it.
+The Owner can take an allowance away at any time. The Owner then stops
+sending samples, and the next call that asks the Owner raises
+`ReflopError`; an NVML call can still return the last sample it has for up
+to 3 seconds. An allowance given later reaches the sessions you open after
+it.
 
 CUDA streams and events work: `torch.cuda.Stream()`, `torch.cuda.stream()`,
 `current_stream()`, `set_stream()`, `wait_stream()`, `wait_event()`,

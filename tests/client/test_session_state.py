@@ -122,10 +122,10 @@ def test_accelerator_rng_state_for_the_reflop_device(dev, sess):
 # ADR-167: whole-GPU memory, telemetry and sleep need the Owner's allowance;
 # the memory fraction and the caching switch need only a CUDA session.
 
-def _without(sess, cap):
+def _without(sess, *gone):
     caps = list(sess.caps.capabilities)
     del sess.caps.capabilities[:]
-    sess.caps.capabilities.extend(c for c in caps if c != cap)
+    sess.caps.capabilities.extend(c for c in caps if c not in gone)
     return caps
 
 
@@ -214,3 +214,28 @@ def test_fraction_and_caching_reach_the_worker_allocator(devname, allowed):
         state.set_memory_fraction(allowed, API, 1.0)
         state.set_caching(allowed, API, True)
         reflop.synchronize()
+
+
+def test_a_fraction_out_of_range_changes_nothing(devname, allowed):
+    """Refused on the Guest, as natively, so recover/resume never send it."""
+    if devname != "cuda":
+        pytest.skip("needs CUDA")
+    for bad in (float("nan"), -0.1, 1.5, float("inf")):
+        with pytest.raises(RuntimeError, match="invalid fraction"):
+            state.set_memory_fraction(allowed, API, bad)
+    assert allowed.memory_fraction == 1.0
+
+
+def test_an_allowance_the_handshake_missed_is_asked_for(devname, allowed):
+    """The handshake's list is a snapshot: an allowance given since (here:
+    missing from the list, given to the worker) still works, because the
+    client asks instead of refusing."""
+    if devname != "cuda":
+        pytest.skip("needs CUDA")
+    caps = _without(allowed, state.ALLOW + "gpu-info", state.ALLOW + "sleep")
+    try:
+        free, total = state.mem_get_info(allowed, API)
+        assert 0 < free <= total
+        state.sleep(allowed, API, 1000)  # waits for the answer when not listed
+    finally:
+        _restore(allowed, caps)

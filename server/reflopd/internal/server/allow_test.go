@@ -81,13 +81,12 @@ func TestRuntimeOpsNeedTheAllowance(t *testing.T) {
 // Guests; samples go to allowed connections as events and stop when the
 // Owner takes gpu-info away.
 func TestGPUTelemetry(t *testing.T) {
-	old := telemetryInterval
-	telemetryInterval = 30 * time.Millisecond
-	t.Cleanup(func() { telemetryInterval = old })
 	srv, sess, _, _ := snapFixture(t)
 	var runs atomic.Int32
 	util := uint32(42)
 	srv.telemetry = newTelemetryHub()
+	srv.telemetry.interval = 30 * time.Millisecond
+	interval := srv.telemetry.interval
 	srv.telemetry.sample = func(g gpu.GPU) (gpu.Sample, bool) {
 		if g.UUID != "GPU-a" {
 			t.Errorf("sampled %q", g.UUID)
@@ -149,13 +148,13 @@ func TestGPUTelemetry(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	time.Sleep(10 * telemetryInterval)
+	time.Sleep(10 * interval)
 	if g1.reply.Load() != 1 || g2.reply.Load() != 1 || g1.events.Load() < 3 || g2.events.Load() < 3 {
 		t.Fatalf("replies %d %d, events %d %d", g1.reply.Load(), g2.reply.Load(), g1.events.Load(), g2.events.Load())
 	}
 	// One per tick for both Guests, plus the first reply (measured against
 	// the time that really passed: a loaded machine oversleeps).
-	ticks := int32(time.Since(start)/telemetryInterval) + 2
+	ticks := int32(time.Since(start)/interval) + 2
 	if n := runs.Load(); n > ticks {
 		t.Fatalf("%d nvidia-smi runs in %d intervals for two Guests", n, ticks-2)
 	}
@@ -163,9 +162,9 @@ func TestGPUTelemetry(t *testing.T) {
 	srv.cfgMu.Lock()
 	srv.config.Allow = nil
 	srv.cfgMu.Unlock()
-	time.Sleep(3 * telemetryInterval)
+	time.Sleep(3 * interval)
 	before := g1.events.Load() + g2.events.Load()
-	time.Sleep(5 * telemetryInterval)
+	time.Sleep(5 * interval)
 	if after := g1.events.Load() + g2.events.Load(); after != before {
 		t.Fatalf("samples went on after disallow: %d → %d", before, after)
 	}
@@ -185,5 +184,80 @@ func TestGPUTelemetry(t *testing.T) {
 	}
 	if e := <-g1.errs; e.Code != pb.ErrorCode_ERROR_PROTOCOL {
 		t.Fatalf("CPU session: %v", e)
+	}
+}
+
+// telemetryConn opens a connection on sess and collects what it receives.
+func telemetryConn(t *testing.T, srv *Server, sess *Session) (*clientConn, chan *pb.Envelope) {
+	c, guest := pipeConn(t, srv)
+	c.session = sess
+	got := make(chan *pb.Envelope, 64)
+	go func() {
+		r := wire.NewReader(guest, 1<<20)
+		for {
+			env := &pb.Envelope{}
+			if r.Read(env) != nil {
+				return
+			}
+			got <- env
+		}
+	}()
+	return c, got
+}
+
+// A failing nvidia-smi is rate-limited too: requests within an interval
+// get the failure without another run.
+func TestTelemetryCountsFailedRuns(t *testing.T) {
+	srv, sess, _, _ := snapFixture(t)
+	var runs atomic.Int32
+	srv.telemetry = newTelemetryHub()
+	srv.telemetry.interval = time.Hour
+	srv.telemetry.sample = func(gpu.GPU) (gpu.Sample, bool) { runs.Add(1); return gpu.Sample{}, false }
+	sess.Device = &DeviceSlot{Name: "cuda:0", GPU: &gpu.GPU{UUID: "GPU-a"}}
+	srv.cfgMu.Lock()
+	srv.config.Allow = map[string][]string{"alice": {"gpu-info"}}
+	srv.cfgMu.Unlock()
+	c, got := telemetryConn(t, srv, sess)
+	for i := range 5 {
+		if err := c.gpuTelemetry(uint64(i + 1)); err != nil {
+			t.Fatal(err)
+		}
+		if e := (<-got).GetError(); e.GetCode() != pb.ErrorCode_ERROR_INTERNAL {
+			t.Fatalf("request %d: %v", i, e)
+		}
+	}
+	if n := runs.Load(); n != 1 {
+		t.Fatalf("%d nvidia-smi runs in one interval", n)
+	}
+}
+
+// The allowance taken away while nvidia-smi runs: the sample is not sent.
+func TestTelemetryChecksTheAllowanceAfterSampling(t *testing.T) {
+	srv, sess, _, _ := snapFixture(t)
+	srv.telemetry = newTelemetryHub()
+	srv.telemetry.sample = func(gpu.GPU) (gpu.Sample, bool) {
+		srv.cfgMu.Lock()
+		srv.config.Allow = nil // `reflopd disallow` and its reload, meanwhile
+		srv.cfgMu.Unlock()
+		return gpu.Sample{}, true
+	}
+	sess.Device = &DeviceSlot{Name: "cuda:0", GPU: &gpu.GPU{UUID: "GPU-a"}}
+	srv.cfgMu.Lock()
+	srv.config.Allow = map[string][]string{"alice": {"gpu-info"}}
+	srv.cfgMu.Unlock()
+	c, got := telemetryConn(t, srv, sess)
+	if err := c.gpuTelemetry(1); err != nil {
+		t.Fatal(err)
+	}
+	env := <-got
+	if env.GetError().GetCode() != pb.ErrorCode_ERROR_PERMISSION_DENIED {
+		t.Fatalf("got %v", env)
+	}
+	srv.telemetry.mu.Lock()
+	defer srv.telemetry.mu.Unlock()
+	for _, sm := range srv.telemetry.byGPU {
+		if sm.subs[c] {
+			t.Fatal("still subscribed")
+		}
 	}
 }

@@ -18,8 +18,11 @@
     `[allow]` table in `reflopd.toml`. `gpu-info` shows that Guest when the
     GPU is busy and how much memory every process holds; turn it on for a
     Guest you trust with that, or on a GPU nobody else uses. Changes and
-    each session's first use are in `reflopd audit`. See "Allowing more to
-    a Guest" in the Owner guide.
+    each session's first use are in `reflopd audit`. If the running
+    reflopd cannot apply a change, the command says so. `reflopd users
+    delete` also removes the Guest's allowances. See "Allowing more to a
+    Guest" in the Owner guide, which also says how to go back to an older
+    reflopd.
 
   These need reflopd and the client from this release.
 

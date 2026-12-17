@@ -209,3 +209,20 @@ def test_memory_fraction_and_caching_reach_the_allocator(cuda_allocator):
     assert not allocator.caching_enabled()
     _rt_fields(sess, S.OP_SET_CACHING_ALLOCATOR, caching_enabled=True)
     assert allocator.caching_enabled()
+
+
+def test_capture_room_counts_the_cache_it_empties(cuda_allocator):
+    """A fraction filled by unused cache leaves no room unless the caller
+    empties the cache first (the CUDA graph capture does)."""
+    from reflop_worker import allocator
+
+    dev = torch.device("cuda")
+    _free, total = torch.cuda.mem_get_info()
+    torch.cuda.empty_cache()
+    torch.cuda.set_per_process_memory_fraction(0.25)
+    x = torch.empty(int(total * 0.2), dtype=torch.uint8, device="cuda")
+    del x  # stays reserved in the cache
+    assert torch.cuda.memory_reserved(dev) - torch.cuda.memory_allocated(dev) >= int(total * 0.2)
+    plain, reclaim = allocator.free_bytes(dev), allocator.free_bytes(dev, reclaim=True)
+    assert plain < int(total * 0.06) and reclaim >= int(total * 0.2)
+    torch.cuda.empty_cache()

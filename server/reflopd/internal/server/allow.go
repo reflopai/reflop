@@ -56,22 +56,29 @@ func (sess *Session) allow(c *clientConn, rid uint64, a string) bool {
 	}
 	sess.mu.Unlock()
 	if first {
-		sess.srv.audit.Write(audit.Record{Identity: sess.Identity.Name, ID: sess.Identity.ID, Session: sess.hex(),
+		err := sess.srv.audit.Write(audit.Record{Identity: sess.Identity.Name, ID: sess.Identity.ID, Session: sess.hex(),
 			Event: "allowance_used", Fields: map[string]any{"allowance": a}})
+		if err != nil { // the next use tries the record again
+			sess.mu.Lock()
+			delete(sess.allowUsed, a)
+			sess.mu.Unlock()
+		}
 	}
 	return true
 }
 
 // telemetryInterval is how often a GPU's telemetry is sampled while
 // connections follow it, and how old a sample may be when one asks.
-var telemetryInterval = time.Second
+const telemetryInterval = time.Second
 
 // telemetryHub runs nvidia-smi for Guests that follow a GPU's telemetry:
-// one sampler per GPU, at most one run per telemetryInterval.
+// one sampler per GPU, at most one run (failed or not) per
+// interval, whoever asks.
 type telemetryHub struct {
-	mu     sync.Mutex
-	byGPU  map[string]*gpuSampler
-	sample func(gpu.GPU) (gpu.Sample, bool) // gpu.Telemetry; tests replace it
+	mu       sync.Mutex
+	byGPU    map[string]*gpuSampler
+	sample   func(gpu.GPU) (gpu.Sample, bool) // gpu.Telemetry; tests replace it
+	interval time.Duration                    // telemetryInterval; tests shorten it
 }
 
 type gpuSampler struct {
@@ -80,13 +87,13 @@ type gpuSampler struct {
 	subs    map[*clientConn]bool // guarded by telemetryHub.mu
 	running bool                 // guarded by telemetryHub.mu
 
-	smu    sync.Mutex // serializes nvidia-smi runs
-	last   *pb.GpuSample
-	lastAt time.Time
+	smu   sync.Mutex // serializes nvidia-smi runs
+	last  *pb.GpuSample
+	tried time.Time // the last run, failed or not
 }
 
 func newTelemetryHub() *telemetryHub {
-	return &telemetryHub{byGPU: map[string]*gpuSampler{}, sample: gpu.Telemetry}
+	return &telemetryHub{byGPU: map[string]*gpuSampler{}, sample: gpu.Telemetry, interval: telemetryInterval}
 }
 
 func gpuKey(g *gpu.GPU) string {
@@ -96,24 +103,32 @@ func gpuKey(g *gpu.GPU) string {
 	return "#" + strconv.Itoa(g.Index)
 }
 
-// current returns a sample at most telemetryInterval old, taking one if
-// needed.
-func (h *telemetryHub) current(sm *gpuSampler, fresh bool) *pb.GpuSample {
+// current returns the newest sample, running nvidia-smi first when the last
+// run is telemetryInterval old. Nil means no run has worked lately.
+func (h *telemetryHub) current(sm *gpuSampler) *pb.GpuSample {
 	sm.smu.Lock()
 	defer sm.smu.Unlock()
-	if !fresh && sm.last != nil && time.Since(sm.lastAt) < telemetryInterval {
+	if !sm.tried.IsZero() && time.Since(sm.tried) < h.interval {
 		return sm.last
 	}
+	sm.tried = time.Now()
 	smp, ok := h.sample(sm.g)
 	if !ok {
+		sm.last = nil // a stale sample is not passed off as the GPU's state
 		return nil
 	}
 	now := time.Now()
 	sm.last = &pb.GpuSample{MemoryUsedBytes: smp.MemoryUsedBytes, MemoryUtilization: smp.MemoryUtilization,
 		Utilization: smp.Utilization, TemperatureC: smp.TemperatureC, SmClockMhz: smp.SMClockMHz,
 		PowerMw: smp.PowerMW, TimeUnixMs: now.UnixMilli()}
-	sm.lastAt = now
 	return sm.last
+}
+
+// nextRun is when current may run nvidia-smi for sm again.
+func (h *telemetryHub) nextRun(sm *gpuSampler) time.Time {
+	sm.smu.Lock()
+	defer sm.smu.Unlock()
+	return sm.tried.Add(h.interval)
 }
 
 // gpuTelemetry answers GetGpuTelemetry: a sample now, then one about every
@@ -137,6 +152,8 @@ func (c *clientConn) gpuTelemetry(rid uint64) error {
 		c.sendErr(rid, pb.ErrorCode_ERROR_INTERNAL, "this reflopd samples no GPU telemetry")
 		return nil
 	}
+	// Subscribe before sampling: a sampler with a subscriber stays in
+	// byGPU, so run cannot retire it while this request waits for nvidia-smi.
 	key := gpuKey(sess.Device.GPU)
 	h.mu.Lock()
 	sm := h.byGPU[key]
@@ -144,22 +161,29 @@ func (c *clientConn) gpuTelemetry(rid uint64) error {
 		sm = &gpuSampler{key: key, g: *sess.Device.GPU, subs: map[*clientConn]bool{}}
 		h.byGPU[key] = sm
 	}
-	h.mu.Unlock()
-	t := h.current(sm, false)
-	if t == nil {
-		c.sendErr(rid, pb.ErrorCode_ERROR_INTERNAL, "the Owner's nvidia-smi did not report this GPU's telemetry")
-		return nil
-	}
-	if err := c.send(&pb.Envelope{RequestId: rid, End: true, Body: &pb.Envelope_GpuSample{GpuSample: t}}); err != nil {
-		return err
-	}
-	h.mu.Lock()
 	sm.subs[c] = true
 	start := !sm.running
 	sm.running = true
 	h.mu.Unlock()
 	if start {
 		go h.run(c.srv, sm)
+	}
+	t := h.current(sm)
+	// The allowance is checked again after sampling, right before the
+	// reply: the Owner may have taken it away meanwhile.
+	switch {
+	case t == nil:
+		h.unsubscribe(sm, c)
+		c.sendErr(rid, pb.ErrorCode_ERROR_INTERNAL, "the Owner's nvidia-smi did not report this GPU's telemetry")
+		return nil
+	case !c.srv.following(c, sm):
+		h.unsubscribe(sm, c)
+		c.sendErr(rid, pb.ErrorCode_ERROR_PERMISSION_DENIED, c.srv.notAllowed(sess.Identity.Name, "gpu-info"))
+		return nil
+	}
+	if err := c.send(&pb.Envelope{RequestId: rid, End: true, Body: &pb.Envelope_GpuSample{GpuSample: t}}); err != nil {
+		h.unsubscribe(sm, c)
+		return err
 	}
 	return nil
 }
@@ -175,10 +199,16 @@ func (s *Server) following(c *clientConn, sm *gpuSampler) bool {
 		s.cfg().Allowed(sess.Identity.Name, "gpu-info")
 }
 
+// run samples sm's GPU about once per telemetryInterval and sends each new
+// sample to the connections that still follow it. It retires sm when none
+// is left.
 func (h *telemetryHub) run(s *Server, sm *gpuSampler) {
-	tick := time.NewTicker(telemetryInterval)
-	defer tick.Stop()
-	for range tick.C {
+	var sent *pb.GpuSample
+	for {
+		time.Sleep(time.Until(h.nextRun(sm)))
+		t := h.current(sm) // nil: the run failed; try again next interval
+		// Who follows is decided after sampling, just before sending, so a
+		// Guest whose allowance went while nvidia-smi ran gets nothing.
 		h.mu.Lock()
 		subs := make([]*clientConn, 0, len(sm.subs))
 		for c := range sm.subs {
@@ -190,7 +220,7 @@ func (h *telemetryHub) run(s *Server, sm *gpuSampler) {
 			if s.following(c, sm) {
 				keep = append(keep, c)
 			} else {
-				h.drop(c)
+				h.unsubscribe(sm, c)
 			}
 		}
 		if len(keep) == 0 {
@@ -204,15 +234,21 @@ func (h *telemetryHub) run(s *Server, sm *gpuSampler) {
 			h.mu.Unlock()
 			continue
 		}
-		t := h.current(sm, true)
-		if t == nil {
+		if t == nil || t == sent { // a request's run took this interval's sample, already sent
 			continue
 		}
+		sent = t
 		ev := &pb.Event{Kind: pb.Event_KIND_GPU_TELEMETRY, TimeUnixMs: t.TimeUnixMs, GpuSample: t}
 		for _, c := range keep {
 			c.sendEvent(ev)
 		}
 	}
+}
+
+func (h *telemetryHub) unsubscribe(sm *gpuSampler, c *clientConn) {
+	h.mu.Lock()
+	delete(sm.subs, c)
+	h.mu.Unlock()
 }
 
 // drop stops sending samples to c (its connection ended).

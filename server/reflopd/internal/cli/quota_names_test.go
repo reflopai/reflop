@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,6 +32,13 @@ const (
 //	bob    paired with GPUs 0 and 2
 //	dave   paired before 0.2.10, and with GPU 2 since
 //	erin   paired with GPUs 0 (revoked since) and 2
+//
+// What quotaOwner's daemon answers to "reload": an error when set.
+var (
+	fakeReloadErr atomic.Pointer[string]
+	fakeReloads   atomic.Int32
+)
+
 func quotaOwner(t *testing.T) (paths.Layout, func(want int, args ...string) string) {
 	t.Helper()
 	t.Setenv("REFLOP_HOME", t.TempDir())
@@ -64,8 +72,14 @@ func quotaOwner(t *testing.T) (paths.Layout, func(want int, args ...string) stri
 			var req server.ControlRequest
 			if json.NewDecoder(conn).Decode(&req) == nil {
 				resp := server.ControlResponse{OK: true}
-				if req.Cmd == "status" {
+				switch req.Cmd {
+				case "status":
 					resp.Data = status
+				case "reload":
+					fakeReloads.Add(1)
+					if e := fakeReloadErr.Load(); e != nil {
+						resp = server.ControlResponse{Error: *e}
+					}
 				}
 				json.NewEncoder(conn).Encode(resp)
 			}

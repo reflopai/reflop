@@ -58,3 +58,42 @@ func TestAllowAndDisallow(t *testing.T) {
 		t.Fatalf("records for %q and %q", recs[0].Identity, recs[3].Identity)
 	}
 }
+
+// A running daemon that refuses the reload keeps the allowances it had:
+// the command says so (the change stays saved), and running it again
+// retries the reload even though the file has nothing new.
+func TestAllowSaysWhenTheDaemonDidNotApplyIt(t *testing.T) {
+	l, run := quotaOwner(t)
+	msg := "checkpoints.interval must be at least 5m0s"
+	fakeReloadErr.Store(&msg)
+	t.Cleanup(func() { fakeReloadErr.Store(nil) })
+	mustContain(t, run(ExitError, "allow", "alice", "gpu-info"), "did not apply", msg)
+	cfg, err := config.Load(l.ConfigFile(), settingsPath(l))
+	if err != nil || !slices.Equal(cfg.Allow[auth.ScopedName("alice", gpuA)], []string{"gpu-info"}) {
+		t.Fatalf("saved: %v %v", cfg.Allow, err)
+	}
+	run(ExitError, "allow", "alice", "gpu-info")
+	fakeReloadErr.Store(nil)
+	before := fakeReloads.Load()
+	run(ExitOK, "allow", "alice", "gpu-info")
+	if fakeReloads.Load() != before+1 {
+		t.Fatal("an unchanged allowance asked for no reload")
+	}
+}
+
+// Deleting an identity deletes its allowances: a Guest paired later under
+// the same name does not inherit them.
+func TestDeletingAGuestDeletesItsAllowances(t *testing.T) {
+	l, run := quotaOwner(t)
+	alice := auth.ScopedName("alice", gpuA)
+	run(ExitOK, "allow", "alice", "gpu-info")
+	run(ExitOK, "revoke", "alice")
+	mustContain(t, run(ExitOK, "users", "delete", "alice"), "its allowances")
+	cfg, err := config.Load(l.ConfigFile(), settingsPath(l))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, still := cfg.Allow[alice]; still {
+		t.Fatalf("allowances after delete: %v", cfg.Allow)
+	}
+}

@@ -8418,12 +8418,18 @@ run on an RTX 5070); native telemetry needs `nvidia-ml-py` on the Guest.
    while the connection keeps a session on that GPU and the allowance
    holds. The client answers from the latest sample, asking again when it
    is over 3 s old (a reconnect). One sampler per GPU, at most one run per
-   second whatever the number of Guests; a request within a second of the
-   last run gets that sample.
+   second whatever the number of Guests, counting failed runs; a request
+   within a second of the last run gets that sample. The allowance is
+   checked again after each run, right before a sample is sent, so a
+   revocation applied during a run sends nothing more.
 
 The handshake lists `owner_allow` (this reflopd knows allowances) and
 `allow:<name>` for each allowance of the identity, so the client tells
-"not allowed" from "too old" before sending anything; the worker capability
+"not allowed" from "too old" before sending anything. The list is a
+snapshot of the connection's start: the client still asks reflopd when an
+allowance is missing from it (`_sleep` then waits for the answer), since
+the Owner may have allowed it since and a recovered session's worker has
+it; reflopd's and the worker's checks decide. The worker capability
 `session_allocator` covers the new `SessionRuntime` ops. reflopd checks the
 allowance in force on each request (`ERROR_PERMISSION_DENIED`), so
 `disallow` applies at once; `WorkerInit.owner_allowed` gives the worker the
@@ -8459,3 +8465,11 @@ caching off works where native CUDA fails, since the capture records
 reFLOP work and the worker then records no CUDA graph. reflopd now runs
 `nvidia-smi` in response to Guest requests, rate-limited per GPU, with a
 fixed query and no Guest-chosen argument.
+
+`disallow` applies at once only once the running reflopd has reloaded:
+`reflopd allow` and `disallow` report a reload the daemon refused (the
+change stays saved, and running the command again retries it). Deleting an
+identity (`reflopd users delete`) deletes its allowances, so a later Guest
+paired under the same name starts with none. An older reflopd refuses a
+configuration with allowances saved: going back means taking them out
+first (Owner guide).

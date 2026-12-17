@@ -19,11 +19,14 @@ def caching_enabled() -> bool:
     return bool(torch._C._cuda_cudaCachingAllocator_is_enabled())
 
 
-def free_bytes(device: torch.device) -> int:
+def free_bytes(device: torch.device, *, reclaim: bool = False) -> int:
     """Device memory a new reservation can get: free on the device, but no
-    more than the memory fraction leaves above what the allocator reserves."""
+    more than the memory fraction leaves above what the allocator reserves.
+    With reclaim, for a caller that empties the cache before allocating, the
+    fraction counts only what is allocated: the unused cache goes first."""
     free, total = torch.cuda.mem_get_info(device)
     fraction = torch.cuda.get_per_process_memory_fraction(device.index or 0)
     if fraction < 1.0:
-        free = min(free, max(0, int(total * fraction) - torch.cuda.memory_reserved(device)))
+        held = torch.cuda.memory_allocated(device) if reclaim else torch.cuda.memory_reserved(device)
+        free = min(free, max(0, int(total * fraction) - held))
     return free

@@ -138,6 +138,13 @@ func Detect() Info {
 
 func firstLine(s string) string { l, _, _ := strings.Cut(s, "\n"); return l }
 
+// smiPath finds nvidia-smi as Detect does, including WSL's
+// /usr/lib/wsl/lib, which a daemon's PATH often lacks.
+func smiPath() string {
+	_, err := os.Stat("/dev/dxg")
+	return findSMI(err == nil)
+}
+
 func findSMI(wsl bool) string {
 	cands := []string{"/usr/bin/nvidia-smi", "/usr/local/bin/nvidia-smi", "/bin/nvidia-smi"}
 	if wsl {
@@ -193,7 +200,7 @@ func querySMI(smi, driver string, notes *[]string) ([]GPU, string) {
 // MemoryUse asks nvidia-smi how much of g's memory is in use, in MiB. Like
 // Detect, it runs only at Owner-triggered times (the self-test).
 func MemoryUse(g GPU) (usedMiB, totalMiB uint64, ok bool) {
-	smi := findSMI(false)
+	smi := smiPath()
 	if smi == "" {
 		return 0, 0, false
 	}
@@ -228,7 +235,7 @@ const telemetryQuery = "memory.used,utilization.memory,utilization.gpu,temperatu
 
 // Telemetry asks nvidia-smi for g's telemetry (ADR-167).
 func Telemetry(g GPU) (Sample, bool) {
-	smi := findSMI(false)
+	smi := smiPath()
 	if smi == "" {
 		return Sample{}, false
 	}
@@ -281,7 +288,7 @@ func parseTelemetry(s string) (Sample, bool) {
 // ProcessMemory returns the GPU memory, in bytes, that each compute process
 // uses on any GPU (nvidia-smi --query-compute-apps), or ok=false.
 func ProcessMemory() (map[int]uint64, bool) {
-	smi := findSMI(false)
+	smi := smiPath()
 	if smi == "" {
 		return nil, false
 	}
