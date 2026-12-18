@@ -10,6 +10,18 @@
   wraps them instead of a second one. Both costs came in with 0.8.3
   (GH#254, GH#267); `benchmark/client-ab` found the slowdown.
 
+- reflopd tells a Guest whose client is too old for it to update, instead
+  of letting it fail (#356, ADR-174). Clients older than 0.8.6 could not
+  connect to reflopd 0.8.6 or newer: they refused the GPU properties that
+  0.8.6 added to the handshake, with "server message has unknown fields".
+  reflopd now answers such a client's first message with
+  "[UNSUPPORTED_VERSION]: this reflop client (0.8.2) is too old for this
+  server, which needs 0.8.6 or newer. Update it with `reflop update` or
+  `pip install -U reflop`, then try again.", which clients already
+  released show, and logs the version it refused. libreflop older than
+  0.8.6 gets the same. The client's own unknown-fields error now also says
+  to update.
+  
 - New benchmark study `benchmark/client-ab`: eager training steps with
   two releases of the Guest client side by side, each against its own
   release's reflopd, in shuffled rounds with a same-release control.

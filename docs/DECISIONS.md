@@ -9129,3 +9129,56 @@ overhead while it records; nothing when no profile records CUDA. Kernel
 times are approximate across machines. Memory, shapes and stacks of the
 worker's activity are not recorded.
 
+
+## ADR-174: reflopd tells a client too old for it to update (GH#356)
+
+**Context.** Clients decode every server message strictly and refuse a field
+they do not know (I11 on the client side; libreflop through `pkg/wire`).
+0.8.6 added optional `DeviceInfo` fields 7–22 to `AuthResult` (ADR-156).
+ADR-156 covered a new client against an old Owner (the fields read as
+absent), but not an old client against a new Owner: every client older than
+0.8.6 fails against reflopd 0.8.6 or newer with "server message has unknown
+fields", which does not say what to do. Checked on the RTX 5070 against
+reflopd 0.9.0: clients 0.8.2–0.8.5 fail at authentication; 0.8.6–0.9.0
+train eager and captured and run `reflop run`'s session-runtime calls.
+Releases since 0.8.6 differ in speed and compatibility only, so an old
+client has no reason to stay old (the user, 2026-12-18).
+
+**Decision.**
+- reflopd keeps `MinClientVersion` (0.8.6) and checks `Hello.client_kind`
+  and `Hello.client_version`, which every client already sends. A `python`
+  or `c` client whose release (the leading `X.Y.Z`, so `0.8.6rc1` counts as
+  0.8.6) is older gets `ERROR_UNSUPPORTED_VERSION` in reply to `Hello`, with
+  a message that names its version and the minimum and says how to update
+  (`reflop update` or `pip install -U reflop`; a newer libreflop). Every
+  released client shows the text of an error that answers `Hello`, so this
+  reaches clients that are already installed. The refusal comes before
+  pairing and authentication, so an old client is also told before it
+  pairs. reflopd logs the refused kind and version (quoted, length-capped).
+- Another kind, or a version that does not parse, is served as before: the
+  version is unauthenticated and informational, and the check is a better
+  message, not access control.
+- A change that sends older clients a field they do not know raises
+  `MinClientVersion` in the same change; the review checklist and the
+  compatibility guide say so.
+- The client's own "server message has unknown fields" error now says that
+  the Owner's reflopd is probably newer and how to update, for a mismatch
+  the server's check misses. It still refuses the message.
+
+**Alternatives.**
+- Send the new fields only to clients that read them (a client capability
+  or version gate on each field): old clients keep working, but every new
+  field needs its gate, and the reply differs by client version.
+  Releases differ only in speed and compatibility, so the user chose
+  updating.
+- Let clients skip unknown fields in some messages: weakens fail-closed
+  decoding, and does nothing for clients already released.
+- Only document "update the client": old clients still get the unclear
+  error.
+
+**Consequences.** Guests on 0.8.5 or older are told to update instead of
+getting an unknown-fields error; their Owners' logs name them. Clients from
+0.8.6 on are unaffected. A future server field that older clients cannot
+decode costs a `MinClientVersion` bump and a CHANGELOG line, not a silent
+break. Owners on reflopd 0.8.6–0.9.0 still send the old error until they
+update reflopd.
