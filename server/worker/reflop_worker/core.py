@@ -28,6 +28,7 @@ from .hostwait import HostWait
 from .memdebug import MemoryDebug
 from .meta import infer
 from .ops_generated import OPS
+from .profiling import Profiling
 from .safetensors import MAX_HEADER, RESERVED, SafetensorsError, flat, parse_header, resolved
 from .tuning import LoadFile, Tuning
 from .uploads import DeviceStream, Hasher, streams_to_device
@@ -81,9 +82,10 @@ def detect_capabilities(device: torch.device, allowed: set[str] | None) -> list[
     # contexts of an execute's nodes (ADR-170); GreenInfo says what the
     # driver supports.
     # session_generators: explicit generators (graph Arg.generator, OP_GENERATOR, ADR-171).
+    # session_profiler: the worker's kernels for the Guest's profiler (ADR-173).
     caps = {"linalg", "complex", "ctc", "cdist_backward", "timed_execute", "rnn_sequence", "guarded_capture",
             "session_runtime", "session_events", "session_allocator", "session_tuning", "session_memory",
-            "session_green_contexts", "session_generators"}
+            "session_green_contexts", "session_generators", "session_profiler"}
     if device.type == "cuda":
         caps.add("rnn_fused")  # the _thnn_fused_* cells have CUDA kernels only
         major, minor = torch.cuda.get_device_capability(device)
@@ -303,6 +305,8 @@ class Session:
         self.green = GreenContexts(self.device) if self.device.type == "cuda" else None
         # Explicit generators, on either device (ADR-171).
         self.generators = Generators(self.device)
+        # The Guest's profiler (ADR-173).
+        self.profiling = Profiling(self.device, self.limits.max_frame_bytes or (64 << 20))
         self.executor.generators = self.generators
         if self.memory is not None:
             self.memory.green = self.green
@@ -921,6 +925,12 @@ class Session:
                     self.green.release(m.released_green_contexts)
         if m.free_events or op in (S.OP_RECORD_EVENT, S.OP_EVENT_ELAPSED, S.OP_FREE_EVENTS):
             self._events(m, r)
+            return r
+        if op == S.OP_PROFILE_START:
+            self.profiling.start(r)
+            return r
+        if op == S.OP_PROFILE_STOP:
+            self.profiling.stop(r)
             return r
         if op == S.OP_GENERATOR:
             if m.HasField("generator"):  # absent: a release only

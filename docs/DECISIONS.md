@@ -9053,3 +9053,79 @@ An Owner that does not report its probe answers `False`. `is_neg()` stays
 `False`, also for the negated view that `.imag` of a conjugate view gives
 natively.
 
+## ADR-173: CUDA profiling under reflop run (GH#316 W8c)
+
+**Context.** The last category 2 group of GH#316 was CUDA profiling (5 rows):
+`torch.profiler.profile(activities=[CPU, CUDA])`,
+`torch.autograd.profiler.profile(use_device="cuda")` and
+`torch.cuda.profiler.profile`, `start` and `stop`. Under `reflop run` they
+raised `ReflopError`. The Guest has no CUDA, so its profiler sees only its
+CPU; the kernels run in the session's worker. Checked on the RTX 5070: the
+worker can run PyTorch's profiler with CUDA activity inside its sandbox
+(CUPTI activity records), and returns kernel names, times and streams.
+
+**Decision.** The user's call (2026-12-18, W8 decision 3, option A;
+correctness 4, security 4, performance 4; recommendation 4): the worker
+records its own kernels only while the Guest profiles.
+- `OP_PROFILE_START` and `OP_PROFILE_STOP` (capability `session_profiler`):
+  the worker runs `torch.profiler.profile(activities=[CUDA])` between them,
+  synchronizes so the work sent before each is inside, and returns
+  `KernelRecord`s (name up to 1,024 bytes of UTF-8, start since the start,
+  duration, streams numbered in order of appearance), at most 200,000 a
+  cycle and one frame's worth (`max_frame_bytes` less 64 KiB), the rest
+  counted and reported to the Guest as a warning. The start reply says how
+  long the worker waited for earlier GPU work before it started. A CPU
+  worker records nothing.
+- The Guest strips CUDA from its own profiler's activities (keeping CPU,
+  or CPU alone when only CUDA was asked and then dropping those events),
+  starts the worker after its own trace starts and stops it before its own
+  trace stops, for each cycle of a schedule. The kernels become
+  `FunctionEvent`s with `device_type=CUDA` in the cycle's events (merged
+  whenever PyTorch builds them, `_ensure_function_events`), so
+  `key_averages()` shows CUDA time; `export_chrome_trace()` adds them on a
+  "reFLOP GPU 0" track (aligned on a CPU op found both in the trace and in
+  the events; with CUDA activity alone, the Guest's CPU entries are left
+  out of both). Their times are placed on the Guest's clock at the start
+  request's midpoint after the worker's wait (half a round trip of error):
+  the Guest synchronizes the session before it times the start, so the
+  worker does not reach the start late behind work already sent (one more
+  round trip per cycle). Durations are exact. The names are sanitized. A
+  failed start or stop turns the Guest's profiler off too, and an error
+  inside the block is the one raised; an earlier error raised at the stop
+  still stops the worker's profiler. The dict form of an activity
+  (`{ProfilerActivity.CUDA: [...]}`) counts as naming CUDA; an empty type
+  list (or a `ProfilerActivityConfig` with an empty one) does not, and
+  alone it leaves the Guest's CPU recorded (PyTorch needs one activity);
+  `torch.autograd.profiler.profile(use_device="cuda", use_cpu=False)`
+  records the Guest's CPU internally and drops it, as `profile()` does; a
+  failed stop under a failing block is reported as a warning that never
+  raises (stderr where warnings are errors); `toggle_collection_dynamic`
+  for CUDA activity is refused (the worker records each whole cycle); the
+  legacy profile keeps its own `use_device` (only its events say CUDA), so
+  its exit never synchronizes the device; any other type list records all of the worker's CUDA
+  activity (its records carry no category to filter on). The Chrome trace
+  places the kernels at the trace's own start event, not by matching ops,
+  which with `acc_events` hold earlier cycles too; a CUDA-only trace drops
+  the Guest's CPU entries also in a cycle with no kernels. With default
+  activities the worker's kernels are recorded only when the session is
+  already open on an Owner that can, so a default `profile()` never fails
+  where it worked before; naming CUDA activity needs it.
+- `torch.autograd.profiler.profile(use_device="cuda")` does the same,
+  including its `export_chrome_trace()` (the hook is on the legacy export,
+  which the Kineto export calls).
+- `torch.cuda.profiler.start`, `stop` and `profile` do nothing: they
+  control an external profiler attached to the process, and none can attach
+  to the Owner's GPU from the Guest (with none attached they do nothing
+  natively too). `cudart` stays refused.
+
+**Alternatives.** Rated by the user. One device event per execute from the
+execute's device time, 3/5/4, 3 (no kernels). CUDA profiling to #327 with
+`start`/`stop` as no-ops, 2/5/5, 2.
+
+**Consequences.** The 5 calls are supported, and every category 2–4 group
+of GH#316 is supported or in #327 (the last PR closes it). Profiling costs
+a round trip at each cycle's start and stop and the worker's profiler
+overhead while it records; nothing when no profile records CUDA. Kernel
+times are approximate across machines. Memory, shapes and stacks of the
+worker's activity are not recorded.
+

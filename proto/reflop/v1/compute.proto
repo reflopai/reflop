@@ -465,6 +465,9 @@ message SessionRuntime {
     OP_RELEASE_GREEN_CONTEXTS = 31;         // only released_green_contexts
     // ADR-171. This needs the "session_generators" capability.
     OP_GENERATOR = 32;                      // generator; reply: generator_state, generator_seed, generator_offset
+    // ADR-173. These need the "session_profiler" capability.
+    OP_PROFILE_START = 33;                  // record the worker's own kernels from now on (CUDA devices)
+    OP_PROFILE_STOP = 34;                   // after the work sent before it; reply: kernels, kernels_dropped
   }
   Op op = 1;
   bytes rng_state = 2;
@@ -738,6 +741,17 @@ message SessionRuntimeReply {
   uint64 generator_seed = 18;
   uint64 generator_offset = 19;
   repeated uint64 live_seeds = 23;                        // OP_GENERATOR ACTION_SYNC: in the request's live order
+  repeated KernelRecord kernels = 20;                     // OP_PROFILE_STOP
+  uint64 kernels_dropped = 21;                            // beyond the worker's limits (count, frame size)
+  uint64 profile_wait_ns = 22;                            // OP_PROFILE_START: waiting for earlier GPU work first
+}
+
+// A kernel of the session's worker, as PyTorch's profiler records it (ADR-173).
+message KernelRecord {
+  string name = 1;          // at most 1,024 bytes
+  uint64 start_ns = 2;      // since OP_PROFILE_START
+  uint64 duration_ns = 3;
+  uint32 stream = 4;        // the worker's streams, numbered in the order they appear
 }
 
 // Guarded capture (reflop.gcapture, ADR-124). When a reflop.guard fails, the

@@ -541,7 +541,7 @@ def rejects(api, *args, **kwargs):
 for api in (
     "cuda.memory_allocated", "cuda.memory.memory_allocated", "cuda.memory_summary",
     "cuda.host_memory_stats", "accelerator.memory_allocated",
-    "cuda.current_blas_handle", "cuda.ipc_collect", "cuda.profiler.start", "cuda.nccl.unique_id",
+    "cuda.current_blas_handle", "cuda.ipc_collect", "cuda.profiler.cudart", "cuda.nccl.unique_id",
     "cuda.tunable.mgpu_tune_gemm_in_file",
 ):
     rejects(api)
@@ -555,8 +555,6 @@ assert not Path("must-not-be-created").exists()
 rejects("cuda.jiterator._create_jit_fn", "")
 rejects("cuda.FloatStorage", 1)
 rejects("distributed.init_process_group", "cpu:gloo,cuda:nccl")
-rejects("profiler.profile", activities=[torch.profiler.ProfilerActivity.CUDA])
-rejects("autograd.profiler.profile", use_device="cuda")
 rejects("empty", 1, pin_memory=True)
 rejects("empty", 1, pin_memory=True, device="cuda")
 rejects("sparse_coo_tensor", [[0]], [1.0], (1,), device="cuda")
@@ -2193,5 +2191,321 @@ assert type(q).__name__ == "RemoteTensor"
 assert not can_use_flash_attention(p) and not can_use_efficient_attention(p) and not can_use_cudnn_attention(p)
 cpu = torch.zeros(1, 2, 8, 64)
 assert can_use_flash_attention(SDPAParams(cpu, cpu, cpu, None, 0.0, False, False)) is False
+print("ok")
+""")
+
+
+def test_run_cuda_profiling_works_without_owner_kernels_on_a_cpu_worker(tmp_path):
+    """W8c (ADR-173): torch.profiler with CUDA activity, the legacy
+    profiler with use_device="cuda" and torch.cuda.profiler run under
+    reflop run. A CPU worker records no kernels, so only CPU events come
+    back, and the tables and traces still build."""
+    _run_script(tmp_path, """
+import json, torch
+from torch.profiler import ProfilerActivity, profile
+
+a = torch.randn(32, 32, device="cuda")
+with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as p:
+    (a @ a).sum().item()
+assert p.key_averages().table(row_limit=3)
+assert not [e for e in p.events() if e.device_type == torch.autograd.DeviceType.CUDA]
+p.export_chrome_trace("t.json")
+json.load(open("t.json"))
+with profile(activities=[ProfilerActivity.CUDA]) as p2:
+    (a @ a).sum().item()
+assert not [e for e in p2.events() if e.device_type == torch.autograd.DeviceType.CPU]  # CPU was not asked for
+with torch.autograd.profiler.profile(use_device="cuda") as lp:
+    (a @ a).sum().item()
+assert lp.key_averages() is not None
+torch.cuda.profiler.start()
+torch.cuda.profiler.stop()
+with torch.cuda.profiler.profile():
+    pass
+print("ok")
+""")
+
+
+def test_run_profiler_merges_and_places_the_workers_kernels(tmp_path):
+    """W8c (ADR-173), the Guest's side with kernels injected (a CPU worker
+    records none): they join each cycle's events (acc_events across
+    cycles), key_averages shows their CUDA time, Chrome traces (also .gz,
+    also the legacy profiler's) place them within the cycle after a
+    leading record_function, and a CUDA-only profile keeps no Guest CPU
+    events in either."""
+    _run_script(tmp_path, """
+import gzip, json, os, time, torch
+from reflop import _shim_profiler as P
+from torch.profiler import ProfilerActivity, profile, record_function, schedule, tensorboard_trace_handler
+
+real_stop = P._Remote.stop
+def stop(self):
+    was = self.on
+    real_stop(self)
+    if was:
+        self.kernels = [("kernelA", 10_000, 5_000, 0), ("kernelB", 20_000, 2_000, 1)]
+P._Remote.stop = stop
+CUDA = torch.autograd.DeviceType.CUDA
+a = torch.randn(16, 16, device="cuda")
+
+with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as p:
+    with record_function("data"):
+        time.sleep(0.05)
+    (a @ a).sum().item()
+k = [e for e in p.events() if e.device_type == CUDA]
+assert [e.name for e in k] == ["kernelA", "kernelB"], k
+assert "Self CUDA" in p.key_averages().table(row_limit=5)
+p.export_chrome_trace("t.json")
+tr = json.load(open("t.json"))["traceEvents"]
+gpu = [e for e in tr if e.get("pid") == "reFLOP GPU 0"]
+cpu = [e for e in tr if e.get("cat") == "cpu_op"]
+start = min(e["ts"] for e in cpu)
+assert len(gpu) == 2 and all(start - 60_000 < e["ts"] < start + 60_000 for e in gpu), (gpu, start)
+data = [e for e in tr if e.get("name") == "data"][0]
+assert gpu[0]["ts"] < data["ts"] + data["dur"] + 60_000
+
+seen = []
+with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA], schedule=schedule(wait=0, warmup=0, active=1, repeat=2),
+             acc_events=True, on_trace_ready=lambda pr: seen.append(sum(1 for e in pr.events() if e.device_type == CUDA))) as p2:
+    for _ in range(2):
+        (a @ a).sum().item()
+        p2.step()
+assert seen == [2, 4], seen
+
+os.makedirs("tb", exist_ok=True)
+with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA], schedule=schedule(wait=0, warmup=0, active=1, repeat=1),
+             on_trace_ready=tensorboard_trace_handler("tb", use_gzip=True)) as p3:
+    (a @ a).sum().item()
+    p3.step()
+gz = [f for f in os.listdir("tb") if f.endswith(".gz")]
+assert gz and sum(1 for e in json.load(gzip.open(os.path.join("tb", gz[0]), "rt"))["traceEvents"]
+                  if e.get("pid") == "reFLOP GPU 0") == 2
+
+with profile(activities=[ProfilerActivity.CUDA]) as p4:
+    (a @ a).sum().item()
+assert all(e.device_type == CUDA for e in p4.events())
+p4.export_chrome_trace("c.json")
+assert not [e for e in json.load(open("c.json"))["traceEvents"] if e.get("cat") == "cpu_op"]
+
+with torch.autograd.profiler.profile(use_device="cuda") as lp:
+    (a @ a).sum().item()
+lp.export_chrome_trace("l.json")
+assert sum(1 for e in json.load(open("l.json"))["traceEvents"] if e.get("pid") == "reFLOP GPU 0") == 2
+print("ok")
+""")
+
+
+def test_run_profiler_failures_leave_no_profiler_on(tmp_path):
+    """A failed start or stop of the worker's profiler turns the Guest's
+    off too and keeps the block's own error; a default profile() records
+    only the Guest's CPU when the Owner cannot record its kernels."""
+    _run_script(tmp_path, """
+import sys
+import torch
+from reflop import ReflopError, _session_state, _shim_profiler as P
+from reflop._pb import compute_pb2 as cpb
+from torch.profiler import ProfilerActivity, profile
+
+a = torch.randn(4, 4, device="cuda")
+(a + 1).sum().item()
+real = _session_state._request
+def fail(op):
+    def request(sess, o, *args, **kwargs):
+        if o == op:
+            raise ReflopError("injected")
+        return real(sess, o, *args, **kwargs)
+    return request
+enabled = torch._C._autograd._profiler_enabled
+S = cpb.SessionRuntime
+_session_state._request = fail(S.OP_PROFILE_START)
+try:
+    with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]):
+        pass
+except ReflopError:
+    pass
+else:
+    raise AssertionError("a failed start raises")
+assert not enabled()
+_session_state._request = fail(S.OP_PROFILE_STOP)
+try:
+    with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]):
+        raise ValueError("the block's own")
+except ValueError:
+    pass
+assert not enabled()
+_session_state._request = fail(S.OP_PROFILE_STOP)
+try:
+    with torch.autograd.profiler.profile(use_device="cuda"):
+        raise ValueError("the block's own")
+except ValueError:
+    pass
+assert not enabled()
+_session_state._request = real
+
+# Where warnings are errors, the block's own error is still the one raised.
+import warnings as W
+_session_state._request = fail(S.OP_PROFILE_STOP)
+with W.catch_warnings():
+    W.simplefilter("error", RuntimeWarning)
+    for make in (lambda: profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]),
+                 lambda: torch.autograd.profiler.profile(use_device="cuda")):
+        try:
+            with make():
+                raise ValueError("the block's own")
+        except ValueError:
+            pass
+        assert not enabled()
+    class Broken:
+        def write(self, s):
+            raise OSError("stderr is closed")
+    err, sys.stderr = sys.stderr, Broken()  # and stderr cannot be written either
+    try:
+        try:
+            with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]):
+                raise ValueError("the block's own")
+        except ValueError:
+            pass
+    finally:
+        sys.stderr = err
+_session_state._request = real
+
+# Toggling CUDA collection inside a cycle is refused: the worker records it all.
+if hasattr(torch.profiler.profiler._KinetoProfile, "toggle_collection_dynamic"):
+    with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as tp:
+        try:
+            tp.toggle_collection_dynamic(False, [ProfilerActivity.CUDA])
+        except ReflopError as e:
+            assert "toggle_collection_dynamic" in str(e)
+        else:
+            raise AssertionError("a CUDA toggle")
+        seen = []  # what the native toggle receives: the Guest's own activities, as natively
+        inner = tp.profiler.toggle_collection_dynamic
+        tp.profiler.toggle_collection_dynamic = lambda e, acts: (seen.append(list(acts)), inner(e, acts))[1]
+        tp.toggle_collection_dynamic(False, (x for x in [ProfilerActivity.CPU]))  # an iterator, used once
+        tp.toggle_collection_dynamic(True, [ProfilerActivity.CPU])
+        assert seen == [[ProfilerActivity.CPU], [ProfilerActivity.CPU]], seen
+    assert not enabled()
+if hasattr(torch.autograd.profiler.profile, "toggle_collection_dynamic"):
+    with torch.autograd.profiler.profile(use_device="cuda", use_kineto=True) as lt:
+        try:
+            lt.toggle_collection_dynamic(False, [ProfilerActivity.CUDA])
+        except ReflopError:
+            pass
+        else:
+            raise AssertionError("a CUDA toggle on the legacy profiler")
+    assert not enabled()
+
+# The legacy profiler with CUDA only (use_cpu=False) records, keeping no CPU events.
+with torch.autograd.profiler.profile(use_device="cuda", use_cpu=False, use_kineto=True) as lc:
+    (a + 1).sum().item()
+assert not [e for e in lc.function_events if e.device_type == torch.autograd.DeviceType.CPU]
+
+# An error of earlier work that raises at the stop still stops the worker's
+# profiler (found in W8c's review: the STOP was never sent).
+sess = __import__("reflop").session.of_device(a.device)
+sent = []  # the SessionRuntime ops that reach the connection
+def wire(name):
+    real_call = getattr(sess.conn, name)
+    def call(env, *args, **kwargs):
+        if env.WhichOneof("body") == "session_runtime":
+            sent.append(env.session_runtime.op)
+        return real_call(env, *args, **kwargs)
+    setattr(sess.conn, name, call)
+wire("request"); wire("call")
+try:
+    with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]):
+        (a + 1).sum()
+        sess.unread_error = ReflopError("injected async")
+except ReflopError as e:
+    assert "injected async" in str(e)
+else:
+    raise AssertionError("the earlier error raises")
+assert sent.count(S.OP_PROFILE_STOP) == 1 and not enabled(), sent
+del sess.conn.request, sess.conn.call
+
+# The dict form of an activity ({CUDA: [...]}, PyTorch 2.12 and newer).
+if hasattr(torch.profiler.profiler, "_parse_activities"):
+    for acts in ([{ProfilerActivity.CUDA: ["kernel"]}], [ProfilerActivity.CPU, {ProfilerActivity.CUDA: ["kernel"]}]):
+        with profile(activities=acts) as pd:
+            (a @ a).sum().item()
+        assert pd._reflop_cuda == "explicit" and pd.events() is not None, acts
+        assert not enabled()
+P.CAPABILITY = "no-such-capability"  # an older Owner
+with profile() as p:
+    (a + 1).sum().item()
+assert p.events() is not None and not enabled()
+try:
+    with profile(activities=[ProfilerActivity.CUDA]):
+        pass
+except ReflopError as e:
+    assert "or newer" in str(e)
+else:
+    raise AssertionError("named CUDA activity needs the Owner")
+assert not enabled()
+print("ok")
+""")
+
+
+def test_run_profiler_places_kernels_per_cycle_and_honors_an_empty_cuda_list(tmp_path):
+    """W8c review: with acc_events a later cycle's kernels are placed at its
+    own trace start, not against an earlier cycle's op; a CUDA-only trace
+    drops the Guest's CPU entries also with no kernels; {CUDA: []} records
+    no CUDA activity."""
+    _run_script(tmp_path, """
+import json, time, torch
+from reflop import _shim_profiler as P
+from torch.profiler import ProfilerActivity, profile, schedule
+
+real_stop = P._Remote.stop
+inject = [True]
+def stop(self):
+    was = self.on
+    real_stop(self)
+    if was and inject[0]:
+        self.kernels = [("kernelA", 0, 1_000, 0)]
+P._Remote.stop = stop
+a = torch.randn(16, 16, device="cuda")
+
+placed = []
+def ready(pr):
+    pr.events()
+    pr.export_chrome_trace("c.json")
+    tr = json.load(open("c.json"))["traceEvents"]
+    start = [e["ts"] for e in tr if e.get("cat") == "Trace"][0]
+    placed.append([e["ts"] - start for e in tr if e.get("pid") == "reFLOP GPU 0"][0])
+with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA], acc_events=True,
+             schedule=schedule(wait=0, warmup=0, active=1, repeat=2), on_trace_ready=ready) as p:
+    for i in range(2):
+        if i:
+            time.sleep(0.3)
+        (a @ a).sum().item()
+        p.step()
+assert len(placed) == 2 and all(abs(x) < 100_000 for x in placed), placed  # within 0.1 s of each trace's start
+
+inject[0] = False
+with profile(activities=[ProfilerActivity.CUDA]) as q:
+    (a @ a).sum().item()
+q.export_chrome_trace("n.json")
+assert not [e for e in json.load(open("n.json"))["traceEvents"] if e.get("cat") == "cpu_op"]
+
+if hasattr(torch.profiler.profiler, "_parse_activities"):
+    sent = []
+    real_init = P._Remote.__init__
+    def init(self, *args, **kwargs):
+        sent.append(1)
+        real_init(self, *args, **kwargs)
+    P._Remote.__init__ = init
+    with profile(activities=[ProfilerActivity.CPU, {ProfilerActivity.CUDA: []}]) as e:
+        (a @ a).sum().item()
+    config = getattr(torch.profiler.profiler, "ProfilerActivityConfig", None)
+    if config is not None:
+        try:
+            empty = config(activity_types=[])
+        except TypeError:
+            empty = None
+        if empty is not None:
+            with profile(activities=[ProfilerActivity.CPU, {ProfilerActivity.CUDA: empty}]):
+                (a @ a).sum().item()
+    assert not sent, "an empty CUDA type list started the worker's profiler"
+    P._Remote.__init__ = real_init
 print("ok")
 """)

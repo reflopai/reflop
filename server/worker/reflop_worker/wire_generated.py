@@ -19,7 +19,7 @@ _E2 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 1
 _E3 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8, 9})  # reflop.v1.ValidationStage
 _E4 = frozenset({0, 1, 2, 3, 4})  # reflop.v1.OutputSpec.Kind
 _E5 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8, 9})  # reflop.v1.Event.Kind
-_E6 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32})  # reflop.v1.SessionRuntime.Op
+_E6 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34})  # reflop.v1.SessionRuntime.Op
 _E7 = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11})  # reflop.v1.GeneratorRequest.Action
 _E8 = frozenset({0, 1, 2})  # reflop.v1.GreenContextSpec.Workqueue
 _E9 = frozenset({0, 1, 2, 3})  # reflop.v1.SmStep.Kind
@@ -535,6 +535,13 @@ def _m_reflop_v1_SessionRuntimeReply(m, u, e):
         _m_reflop_v1_GreenInfo(m.green_info, u, e)
     for x in m.sm_partitions:
         _m_reflop_v1_SmPartitionInfo(x, u, e)
+    for x in m.kernels:
+        _m_reflop_v1_KernelRecord(x, u, e)
+
+
+def _m_reflop_v1_KernelRecord(m, u, e):
+    if u and len(_uf.UnknownFieldSet(m)):
+        raise ProtocolError("unknown fields in reflop.v1.KernelRecord")
 
 
 def _m_reflop_v1_ClearGuardFence(m, u, e):
@@ -1123,6 +1130,7 @@ CHECKS = {
     compute_pb2.TunableOpValidator: _m_reflop_v1_TunableOpValidator,
     compute_pb2.TunableOpResult: _m_reflop_v1_TunableOpResult,
     compute_pb2.SessionRuntimeReply: _m_reflop_v1_SessionRuntimeReply,
+    compute_pb2.KernelRecord: _m_reflop_v1_KernelRecord,
     compute_pb2.ClearGuardFence: _m_reflop_v1_ClearGuardFence,
     compute_pb2.GuardFenceCleared: _m_reflop_v1_GuardFenceCleared,
     compute_pb2.GuardsPassed: _m_reflop_v1_GuardsPassed,

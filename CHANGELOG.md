@@ -98,6 +98,12 @@
   causal mask (`causal_upper_left`, `causal_lower_right`) on reFLOP tensors
   gave wrong values: the mask's uninitialized buffer was sent. It now runs
   as `is_causal=True` or with the materialized mask.
+- Under `reflop run`, `torch.profiler.profile` with CUDA activity and
+  `torch.autograd.profiler.profile(use_device="cuda")` record the Owner
+  worker's kernels while they profile (GH#316, ADR-173): they join the
+  profile as CUDA events, in `key_averages()` and in
+  `export_chrome_trace()`. `torch.cuda.profiler.start()`, `stop()` and
+  `profile()` do nothing. They used to raise `ReflopError`.
 - Sparse, nested and quantized tensors on the reFLOP device stay
   unsupported, now by policy (#327), and the error links the issue.
 - `x.random_(low, None)` and `random_()` on a reFLOP tensor drew from the

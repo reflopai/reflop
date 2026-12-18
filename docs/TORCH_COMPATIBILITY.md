@@ -3,7 +3,7 @@
 `reflop run` maps CUDA tensor math to an Owner's device. Each remote tensor is a
 client-side wrapper for data in a separate process or on a different machine.
 The [Guest guide](GUEST_GUIDE.md#unmodified-cuda-scripts) describes the supported
-shim APIs. This reference covers the 134 entries from the compatibility review
+shim APIs. This reference covers the 129 entries from the compatibility review
 for [issue #316](https://github.com/reflopai/reflop/issues/316) that are
 still limited, including namespace aliases and PyTorch private bindings.
 Calls supported since that review are in the Guest guide: CUDA checkpoint
@@ -19,7 +19,7 @@ workspace sizes, the cuDNN benchmark limit, TunableOp's settings, results
 files and offline tuning, the allocator history and snapshots with their
 metadata and OOM observers, memory pools of the default allocator, green
 contexts and SM partitions, explicit CUDA generators, attention kernel
-eligibility, conjugate views, and,
+eligibility, conjugate views, CUDA profiling with the worker's kernels, and,
 once the Owner allows them for the Guest
 (`reflopd allow`), whole-GPU free memory, the NVML telemetry calls,
 `torch.cuda._sleep()` and turning TunableOp on.
@@ -40,24 +40,12 @@ Guest pointers and code stay outside the
 
 | Scope | Calls |
 |---|---:|
-| Correctness limits | 10 |
+| Correctness limits | 5 |
 | Features that would require new Owner controls | 6 |
 | Features that would add execution or transport cost | 34 |
 | Native CUDA behavior that reFLOP cannot reproduce | 84 |
 
 ## Correctness limits
-
-### CUDA profiling and kernel annotations
-
-Correlate a Guest trace with opt-in, session-scoped worker GPU timings. Guest-only traces miss GPU activity and Owner-only traces miss Guest Python stacks. Supporting the native combined timeline and schedule behavior requires clock correlation, provenance and an explicit trace schema. Returning raw worker stacks or driver diagnostics is a separate security decision.
-
-| PyTorch call |
-|---|
-| `torch.profiler.profile(..., activities=[CPU, CUDA])` |
-| `torch.autograd.profiler.profile(use_device='cuda')` |
-| `torch.cuda.profiler.profile` |
-| `torch.cuda.profiler.start` |
-| `torch.cuda.profiler.stop` |
 
 ### Sparse, nested and quantized layouts
 
