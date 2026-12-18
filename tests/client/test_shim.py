@@ -2177,3 +2177,21 @@ graph3 = torch.cuda.CUDAGraph()
 graph3.register_generator_state(torch.Generator(device=torch.zeros(1, device="cuda").device))
 print("ok")
 """)
+
+
+def test_run_sdpa_eligibility_answers_for_the_worker(tmp_path):
+    """W8b (ADR-172): can_use_*_attention on CUDA tensors under reflop run
+    answers for the worker's reflop.sdpa. A CPU worker runs no fused
+    kernel; CPU tensors keep PyTorch's own answer."""
+    _run_script(tmp_path, """
+import torch
+from torch.backends.cuda import SDPAParams, can_use_cudnn_attention, can_use_efficient_attention, can_use_flash_attention
+
+q = torch.zeros(1, 2, 8, 64, dtype=torch.float16, device="cuda")
+p = SDPAParams(q, q, q, None, 0.0, False, False)
+assert type(q).__name__ == "RemoteTensor"
+assert not can_use_flash_attention(p) and not can_use_efficient_attention(p) and not can_use_cudnn_attention(p)
+cpu = torch.zeros(1, 2, 8, 64)
+assert can_use_flash_attention(SDPAParams(cpu, cpu, cpu, None, 0.0, False, False)) is False
+print("ok")
+""")

@@ -238,10 +238,14 @@ class RemoteTensor(torch.Tensor):
                 return args[0].to(device=other.device, dtype=other.dtype, non_blocking=nb, copy=copy,
                                   memory_format=kw.get("memory_format", torch.preserve_format))
         kwargs = kwargs or {}
-        if func in _BACKWARD_CALLS:
-            root = next(x for x in _leaves((args, kwargs)) if isinstance(x, RemoteTensor))
-            root._rf_storage.session.confirm_guards()  # here, not on the autograd thread
-            return _backward.run(func, types, args, kwargs, root._rf_storage.session)
+        if func in _SPECIAL_CALLS:  # one test, as the backward calls had alone
+            if func in _BACKWARD_CALLS:
+                root = next(x for x in _leaves((args, kwargs)) if isinstance(x, RemoteTensor))
+                root._rf_storage.session.confirm_guards()  # here, not on the autograd thread
+                return _backward.run(func, types, args, kwargs, root._rf_storage.session)
+            r = _conj_call(func, args, kwargs)
+            if r is not NotImplemented:
+                return r
         if func in _HOOK_REGISTRATIONS and len(args) == 2 and isinstance(args[0], RemoteTensor):
             args = (args[0], _safe_hook(args[1], args[0], func is torch.Tensor.register_post_accumulate_grad_hook))
         # C++ composites (scaled_dot_product_attention's causal mask, ...)
@@ -458,6 +462,11 @@ _NO_CALL_SESSION = {torch.Tensor.to, torch.Tensor.cuda, torch.Tensor.type}
 # They run on PyTorch's autograd thread: _backward.run carries the caller's
 # placement mode and session there and raises an error an op kept there.
 _BACKWARD_CALLS = {torch.Tensor.backward, torch.autograd.backward, torch.autograd.grad}
+# Calls RemoteTensor.__torch_function__ answers itself, in one lookup with
+# _BACKWARD_CALLS: the conjugate bit of a conj() view (_conj_call, ADR-172).
+_CONJ_CALLS = {torch.Tensor.is_conj, torch.is_conj, torch.Tensor.resolve_conj, torch.resolve_conj,
+               torch.view_as_real}
+_SPECIAL_CALLS = _BACKWARD_CALLS | _CONJ_CALLS
 # Their hooks run on the autograd thread too (module backward hooks register
 # through register_hook): _safe_hook keeps an error as _failed_in_backward does.
 _HOOK_REGISTRATIONS = {torch.Tensor.register_hook, torch.Tensor.register_post_accumulate_grad_hook}
@@ -1226,24 +1235,111 @@ def _dispatch(sess, func, args, kwargs, local: bool | None = None):
     return _functional(sess, func, args, kwargs)
 
 
+def _conj_bit(t) -> bool:
+    """Whether t would have PyTorch's conjugate bit: a complex view whose
+    chain conjugates an odd number of times (views keep the bit; clone,
+    arithmetic and copies drop it, as here)."""
+    return t.dtype.is_complex and sum(f is aten.conj_physical.default for f, _, _ in t._rf_chain) % 2 == 1
+
+
+def _conj_call(func, args, kwargs):
+    """is_conj, resolve_conj and view_as_real on a reflop tensor, as PyTorch
+    answers them for a conj() view (ADR-172). Its values are conjugated
+    already; only the bit is reported."""
+    t = args[0] if args else kwargs.get("input", kwargs.get("self"))
+    if not isinstance(t, RemoteTensor):
+        return NotImplemented
+    # The chain may still change: a guarded replay in flight whose guard
+    # fails reruns its step (reflop.gcapture), and a tensor it cannot give
+    # the rerun's result to raises on use, as on any other use.
+    st = t._rf_storage
+    st.session.confirm_guards()
+    if st.poison is not None:
+        raise st.poison
+    if func in (torch.Tensor.is_conj, torch.is_conj):
+        return _conj_bit(t)
+    if func in (torch.Tensor.resolve_conj, torch.resolve_conj):
+        # Natively a copy with the values conjugated, or self.
+        return torch.Tensor.clone(t) if _conj_bit(t) else t
+    if _conj_bit(t):  # view_as_real
+        raise RuntimeError("view_as_real doesn't work on unresolved conjugated tensors.  To resolve the conjugate "
+                           "tensor so you can view it as real, use self.resolve_conj(); however, be warned that the "
+                           "resulting tensor will NOT alias the original.")
+    return NotImplemented
+
+
 # conj() returns a view with PyTorch's conjugate bit set, and the kernel that
 # reads it does the conjugation. That bit cannot live on a reflop tensor: the
 # wrapper and its meta would disagree about it, and so would the client and
 # the server. A conj() view therefore joins the view chain as a materialized
 # step, conj_physical: reads see conjugated values, and a write through the
-# view is inverted by conjugating again (_inverse). Tensors on the reflop
-# device never report is_conj().
+# view is inverted by conjugating again (_inverse). is_conj() reports the
+# bit PyTorch would set, from the chain (_conj_bit, ADR-172).
 def _view_step(func, src: RemoteTensor):
     """The op recorded in src's view chain for the view op func."""
     if func is aten._conj.default:
         return aten.conj_physical.default
-    if func in (aten.as_strided.default, aten.as_strided_.default) and any(
-            f is aten.conj_physical.default for f, _, _ in src._rf_chain):
-        # as_strided addresses the base's storage, but the conjugated step
-        # has a storage of its own.
-        raise UnsupportedOperatorError("as_strided on a conj() view is not supported on the reflop device; "
-                                       "call .conj_physical() or .clone() first")
+    if func is aten.as_strided_.default and any(f is aten.conj_physical.default for f, _, _ in src._rf_chain):
+        raise UnsupportedOperatorError("as_strided_ on a conj() view is not supported on the reflop device; "
+                                       "use as_strided, or call .clone() first")
     return func
+
+
+def _check_conj_layout(src: RemoteTensor) -> None:
+    """as_strided on a conj() view gives PyTorch's values only if the view
+    reports its source's layout: a conj() step reports a new tensor's
+    contiguous layout with offset 0, so what every one conjugates must have
+    that layout in its storage (a view, reshape or unsqueeze of the whole
+    tensor, or of an as_strided of it; not a slice, step or transpose)."""
+    chain = src._rf_chain
+    st = src._rf_storage
+    known = chain_metas(src)
+    # A view that changes the dtype (.real, .imag, view_as_real) after a
+    # conj() reads other values once the conj() is moved past it. One
+    # before the first conj() changes nothing.
+    first = next(i for i, s in enumerate(chain) if s[0] is aten.conj_physical.default)
+    dtype = st.meta.dtype if first == 0 else (known[first - 1][0].dtype if known and known[first - 1] else None)
+    after = [m[0].dtype for m in (known or ())[first:] if m]
+    if dtype is None or src._rf_meta.dtype != dtype or any(d != dtype for d in after):
+        raise UnsupportedOperatorError("as_strided on a view of a conj() that changes the dtype (.real, .imag, "
+                                       "view_as_real) is not supported on the reflop device: call .clone() first")
+    for i, step in enumerate(chain):
+        if step[0] is not aten.conj_physical.default:
+            continue
+        if i == 0:
+            m = st.meta
+        else:
+            m = known[i - 1][0] if known is not None and known[i - 1] else None
+        if m is None or not (m.is_contiguous() and m.storage_offset() == 0):
+            _refuse_conj_layout()
+
+
+def _refuse_conj_layout():
+    raise UnsupportedOperatorError("as_strided on the conj() of a view that is not the whole contiguous tensor "
+                                   "(a slice, step or transpose) is not supported on the reflop device: take the "
+                                   "conj() of the whole tensor, or call .clone() first")
+
+
+def _as_strided_of_conj(sess, func, args, kwargs, vals, src):
+    """as_strided over a conj() view (ADR-172): as_strided addresses the
+    storage, so it applies to the chain without its conjugating steps, and
+    the result is conjugated once more if they were odd in number, as the
+    conjugate bit PyTorch keeps on it would make it."""
+    plain = tuple(s for s in src._rf_chain if s[0] is not aten.conj_physical.default)
+    flips = len(src._rf_chain) - len(plain)
+    # The other steps' metas are those of the chain with the conj() steps:
+    # each of those reports its input's layout (_check_conj_layout). Kept,
+    # so a later as_strided on the result can check its layout too.
+    known = chain_metas(src)
+    vmeta = None
+    if known is not None:
+        metas = tuple(m for s, m in zip(src._rf_chain, known, strict=True) if s[0] is not aten.conj_physical.default)
+        vmeta = (plain, src._rf_storage.meta, metas)
+    base = RemoteTensor(src._rf_meta, src._rf_storage, plain, vmeta=vmeta)
+    v = _view_of(sess, func, (base, *args[1:]), kwargs, [base, *vals[1:]], base)
+    if flips % 2:
+        v = _view_of(sess, aten._conj.default, (v,), {}, [v], v)
+    return v
 
 
 def _check_math_bits(func, out_meta) -> None:
@@ -1269,6 +1365,10 @@ def _view(sess, func, args, kwargs):
 
 
 def _view_of(sess, func, args, kwargs, vals, src):
+    if func is aten.as_strided.default and src._rf_chain and any(
+            f is aten.conj_physical.default for f, _, _ in src._rf_chain):
+        _check_conj_layout(src)
+        return _as_strided_of_conj(sess, func, args, kwargs, vals, src)
     func = _view_step(func, src)
     out_meta = run_meta(func, args, kwargs)
     _check_math_bits(func, out_meta)
@@ -1367,6 +1467,7 @@ def _inplace_view(sess, func, args, kwargs):
     ffunc = found[0] if found else None
     if ffunc is None or not isinstance(t, RemoteTensor):
         raise UnsupportedOperatorError(f"{func}: unsupported in-place view operator")
+    _view_step(func, t)  # refuses as_strided_ on a conj() view (ADR-172)
     _view_step(ffunc, t)
     rest = tuple(_freeze(v) for v in vals[1:])
     fa, fk = _rebind(ffunc, [t._rf_meta, *vals[1:]])

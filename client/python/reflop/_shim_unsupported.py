@@ -207,7 +207,8 @@ def _install_legacy_storages(cuda):
 
 def _install_layout_calls():
     def guard(original, api, layout):
-        reject = _unavailable(api, f"reFLOP does not support {layout} tensors.", "Use CPU tensors for this operation.")
+        reject = _unavailable(api, f"reFLOP does not support {layout} tensors (not supported by policy: "
+                                   "https://github.com/reflopai/reflop/issues/327).", "Use CPU tensors for this operation.")
 
         @wraps(original)
         def make_tensor(*args, **kwargs):
@@ -242,7 +243,8 @@ def _install_layout_calls():
 
     original = torch.nested.as_nested_tensor
     reject_nested = _unavailable(
-        "torch.nested.as_nested_tensor", "reFLOP does not support nested tensors.",
+        "torch.nested.as_nested_tensor", "reFLOP does not support nested tensors (not supported by policy: "
+        "https://github.com/reflopai/reflop/issues/327).",
         "Use CPU tensors for this operation.",
     )
 

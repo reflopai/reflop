@@ -135,16 +135,22 @@ def _unversioned(args) -> bool:
 
 def _sig(args):
     """What a plan was recorded for: the arguments' structure, shapes, dtypes,
-    requires_grad and session, and the grad, inference and autocast modes it
-    ran under (GH#265). Module train()/eval() is not part of it."""
-    from .tensor import RemoteTensor
+    requires_grad and session, a complex tensor's conjugate bit (a step can
+    branch on is_conj(), ADR-172), and the grad, inference and autocast modes
+    it ran under (GH#265). Module train()/eval() is not part of it."""
+    from .tensor import RemoteTensor, _conj_bit
+
+    def conj(a):
+        if not a.dtype.is_complex:
+            return False
+        return _conj_bit(a) if isinstance(a, RemoteTensor) else a.is_conj()
 
     leaves, spec = tree_flatten(args)
     return (str(spec), torch.is_grad_enabled(), torch.is_inference_mode_enabled(),
             torch.is_autocast_enabled("reflop"), torch.get_autocast_dtype("reflop"),
             *((tuple(a.shape), a.dtype, type(a).__name__, a.requires_grad,
-               id(a._rf_storage.session) if isinstance(a, RemoteTensor) else None) if isinstance(a, torch.Tensor)
-              else ("py", repr(a)) for a in leaves))
+               id(a._rf_storage.session) if isinstance(a, RemoteTensor) else None, conj(a))
+              if isinstance(a, torch.Tensor) else ("py", repr(a)) for a in leaves))
 
 
 def _bits(t: torch.Tensor) -> torch.Tensor:
@@ -1017,7 +1023,10 @@ def _patch(handed, new) -> bool:
     """Give the tensors a call returned the values of its rerun. One that
     cannot take them (another shape, or no longer a tensor) raises on use.
     Whether all could."""
-    from .tensor import RemoteTensor
+    from .tensor import RemoteTensor, _conj_bit
+
+    def conj(t):  # the bit, without the public call: it raises a poison set in this loop
+        return _conj_bit(t) if isinstance(t, RemoteTensor) else t.is_conj()
 
     a, sa = tree_flatten(handed)
     b, sb = tree_flatten(new)
@@ -1028,7 +1037,11 @@ def _patch(handed, new) -> bool:
         y = b[i] if same else None
         if y is x:
             continue
-        if isinstance(y, torch.Tensor) and y.shape == x.shape and y.dtype == x.dtype:
+        if x._rf_storage.poison is not None:
+            ok = False  # poisoned by an earlier output that shares its storage: stays so
+            continue
+        if (isinstance(y, torch.Tensor) and y.shape == x.shape and y.dtype == x.dtype
+                and conj(y) == conj(x)):  # a conj() view stays one (W8b review)
             with torch.no_grad():
                 x.detach().copy_(y)
         else:

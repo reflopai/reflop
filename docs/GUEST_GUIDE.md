@@ -1711,7 +1711,18 @@ and bfloat16 and memory-efficient attention for float32, as native PyTorch
 does, when the head dims (of query and value) are multiples of 8 and at most
 256; otherwise PyTorch's math. A GPU older than sm_80 (a T4, for example) has
 no fused kernel for bfloat16, so bfloat16 runs on math there. On a server CPU
-session it uses PyTorch's CPU flash attention kernel. The Owner can turn the GPU kernels off
+session it uses PyTorch's CPU flash attention kernel. Under `reflop run`,
+`torch.backends.cuda.can_use_flash_attention(params)`,
+`can_use_efficient_attention(params)` and `can_use_cudnn_attention(params)`
+on reFLOP tensors say whether the Owner's worker runs that kernel for those
+params: flash for float16 and bfloat16 where the GPU has it, efficient
+otherwise, never cuDNN, and none for a call with a mask or dropout, which
+reFLOP computes with separate ops (a causal `torch.nn.attention.bias` mask
+counts as `is_causal` where `sdpa()` runs it so), none on a server CPU
+session, and none when your identity may use several GPUs that run
+different kernels. They answer on your machine, without a
+round trip; `debug=True` gives the reason as a warning. Where both kernels
+would be allowed natively, only the one reFLOP runs answers `True`. The Owner can turn the GPU kernels off
 (`fused_attention`).
 
 Eager calls always use the one operation. Inside `reflop.capture`, reFLOP
@@ -1802,6 +1813,17 @@ operations and views, `out=` arguments, integer and boolean tensors, float16 and
 bfloat16, AdamW, Adam, SGD with momentum, autograd, `torch.no_grad()` and
 `torch.inference_mode()`, and Hugging Face `generate()` with its KV cache.
 
+A `conj()` view of a complex reFLOP tensor holds conjugated values, and
+`is_conj()`, `torch.is_conj()`, `resolve_conj()` and `view_as_real()`
+behave as PyTorch's conjugate bit makes them: views of it report the bit,
+copies and arithmetic do not, and `as_strided` on the `conj()` of a whole
+tensor (or of a reshape of it) gives PyTorch's values. `as_strided` on the
+`conj()` of a slice, stepped or transposed view (also under a second
+`conj()`), on a view that changes the dtype (`.real`, `.imag`,
+`view_as_real`), and `as_strided_` on any `conj()` view, raise
+`UnsupportedOperatorError`: call `clone()` first (`resolve_conj()` keeps
+the view when the `conj()` steps are even in number).
+
 Does not work:
 
 - `torch.compile` on reFLOP tensors outside `reflop run` (use `reflop.capture`)
@@ -1809,7 +1831,8 @@ Does not work:
 - operations whose output shape depends on data, beyond `nonzero`, boolean
   masks and `torch.unique` (`torch.unique` on fewer than 16384 elements or
   with `dim=` runs on your CPU in `"auto"` placement)
-- sparse, nested or quantized tensors
+- sparse, nested or quantized tensors (not supported by policy:
+  [issue #327](https://github.com/reflopai/reflop/issues/327))
 - multi-GPU training, `torch.distributed`
 - a generator of the device (`torch.Generator(device=dev)`) with the ops
   reFLOP runs on your CPU: `torch.randperm`, `cauchy_`, `log_normal_`,
@@ -1824,9 +1847,6 @@ Does not work:
   `reflop.synchronize()`, so accelerate and `Trainer` start as usual.
   `torch.accelerator.random.get_rng_state(dev)` returns the state of the
   session's generator on the Owner
-- `as_strided` on a `conj()` view (call `.conj_physical()` or `.clone()`
-  first). A `conj()` view of a reFLOP tensor is already conjugated, so
-  `is_conj()` returns `False`.
 - a local CUDA backward in a process that uses reFLOP. Once reFLOP's device is
   registered, PyTorch treats it as the accelerator, and backward on a local CUDA
   tensor fails with `opt_ready_stream && opt_parent_stream INTERNAL ASSERT

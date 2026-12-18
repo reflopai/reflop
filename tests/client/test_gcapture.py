@@ -315,3 +315,33 @@ def test_session_runtime_requests_confirm_guards_before_the_lock(dev, sess):
         t.join(60)
         assert not t.is_alive(), "the request deadlocked with the rerun's backward"
         assert not sess.guarded
+
+
+@pytest.mark.parametrize("query", ["is_conj", "view_as_real", "resolve_conj"])
+def test_a_failed_guard_poisons_a_conj_view_for_conjugate_queries(dev, sess, query):
+    """A replay handed out a conj() view; its guard fails and the eager
+    rerun returns a plain tensor, which the view cannot take. The conjugate
+    queries are its first use: they confirm the guard and raise, as any
+    other use does, instead of answering from the stale view (W8b review)."""
+    import reflop
+
+    state = torch.zeros(2, device=dev)
+
+    def step(x, flag):
+        full = bool(flag.all())
+        state.add_(1)
+        y = x * 2
+        return y.conj() if full else y.clone()
+
+    s = reflop.gcapture(step)
+    x = torch.tensor([1 + 1j, 2 - 1j]).to(dev)
+    on, off = torch.ones(1).to(dev), torch.zeros(1).to(dev)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for _ in range(3):
+            r = s(x, on)
+        assert r.is_conj()
+        r = s(x, off)
+    use = {"is_conj": r.is_conj, "view_as_real": lambda: torch.view_as_real(r), "resolve_conj": r.resolve_conj}[query]
+    with pytest.raises(reflop.CaptureError):
+        use()

@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -703,6 +704,7 @@ func (s *Server) capabilitiesFor(id *auth.Identity) *pb.ServerCapabilities {
 			}
 		}
 	}
+	c.Capabilities = s.sdpaOnEveryGPU(id, c.Capabilities)
 	c.Capabilities = append(c.Capabilities, "usage", "snapshots", "checkpoints", "native_baseline", "keep_checkpoint", "require_checkpoint")
 	// owner_allow: this reflopd knows `reflopd allow`, so a call the
 	// identity lacks an "allow:" entry for is one the Owner has not allowed,
@@ -1007,3 +1009,39 @@ func ServeStdio(layout paths.Layout, identityID string, stdin io.Reader, stdout 
 }
 
 func firstLine(s string) string { l, _, _ := strings.Cut(s, "\n"); return l }
+
+// sdpaOnEveryGPU keeps the "sdpa_" capabilities (the attention kernels a
+// worker's reflop.sdpa runs, ADR-172) only if every CUDA GPU the identity
+// may use reports the same set: they are facts about one GPU. Shared ones
+// alone could predict a fallback kernel where the session's GPU runs flash
+// (a wrong yes from can_use_*_attention); with none the answer is no.
+func (s *Server) sdpaOnEveryGPU(id *auth.Identity, caps []string) []string {
+	var first []string
+	same, seen := true, false
+	for _, slot := range s.devices() {
+		if !slot.allowed(id.GPUUUID) || slot.PB == nil || slot.PB.Kind != pb.DeviceKind_DEVICE_CUDA {
+			continue
+		}
+		var set []string
+		for _, k := range slot.Caps {
+			if strings.HasPrefix(k, "sdpa_") {
+				set = append(set, k)
+			}
+		}
+		slices.Sort(set)
+		if seen && !slices.Equal(set, first) {
+			same = false
+		}
+		first, seen = set, true
+	}
+	if same {
+		return caps
+	}
+	out := caps[:0]
+	for _, k := range caps {
+		if !strings.HasPrefix(k, "sdpa_") {
+			out = append(out, k)
+		}
+	}
+	return out
+}

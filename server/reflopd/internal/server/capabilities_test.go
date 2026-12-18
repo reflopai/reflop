@@ -4,6 +4,7 @@ package server
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/reflopai/reflop/pkg/opset"
@@ -130,5 +131,40 @@ func TestCapabilityMetasReachTheWorker(t *testing.T) {
 		if got := s.workerInit(&Session{Device: slot, capabilityMetas: on}, true).CapabilityMetas; got != on {
 			t.Fatalf("capability_metas %v reached the worker as %v", on, got)
 		}
+	}
+}
+
+// ADR-172: the attention kernels a worker's reflop.sdpa runs are facts about
+// one GPU. An identity that may use several gets them only if all of them
+// report the same set (else none: a wrong no, not a wrong yes).
+func TestSdpaCapabilitiesAreThoseOfEveryGPU(t *testing.T) {
+	s := testServer(8)
+	t4 := &DeviceSlot{PB: &pb.Device{Kind: pb.DeviceKind_DEVICE_CUDA, Index: 0},
+		Caps: []string{"linalg", "sdpa_efficient_float32"}}
+	a100 := &DeviceSlot{PB: &pb.Device{Kind: pb.DeviceKind_DEVICE_CUDA, Index: 1},
+		Caps: []string{"linalg", "sdpa_flash", "sdpa_efficient_float32", "sdpa_efficient_bfloat16"}}
+	cpu := &DeviceSlot{PB: &pb.Device{Kind: pb.DeviceKind_DEVICE_CPU}, Caps: []string{"linalg"}}
+	ready := []*DeviceSlot{t4, a100, cpu}
+	s.slots.Store(&ready)
+	c := s.capabilitiesFor(&auth.Identity{Name: "alice"}).Capabilities
+	for _, k := range c {
+		if strings.HasPrefix(k, "sdpa_") {
+			t.Fatalf("GPUs that differ: %v", c)
+		}
+	}
+	if !slices.Contains(c, "linalg") {
+		t.Fatalf("capabilities %v", c)
+	}
+	same := &DeviceSlot{PB: &pb.Device{Kind: pb.DeviceKind_DEVICE_CUDA, Index: 2},
+		Caps: []string{"sdpa_efficient_bfloat16", "sdpa_efficient_float32", "sdpa_flash"}}
+	two := []*DeviceSlot{a100, same, cpu}
+	s.slots.Store(&two)
+	if c := s.capabilitiesFor(&auth.Identity{Name: "alice"}).Capabilities; !slices.Contains(c, "sdpa_flash") {
+		t.Fatalf("GPUs that agree: %v", c)
+	}
+	one := []*DeviceSlot{a100, cpu}
+	s.slots.Store(&one)
+	if c := s.capabilitiesFor(&auth.Identity{Name: "alice"}).Capabilities; !slices.Contains(c, "sdpa_flash") {
+		t.Fatalf("one GPU: %v", c)
 	}
 }

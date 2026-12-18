@@ -236,6 +236,28 @@ def _install_build_probes(target_session, device_info) -> None:
     cudnn.version = answer(cudnn.version, lambda b: b.cudnn_version if b.HasField("cudnn_version") else None)
     backends_cuda.is_flash_attention_available = answer(
         backends_cuda.is_flash_attention_available, lambda b: b.flash_attention)
+
+    # Per-tensor attention eligibility: what the worker's reflop.sdpa runs
+    # for reflop tensors (ADR-172); other tensors get PyTorch's answer.
+    def can_use(original, which):
+        @wraps(original)
+        def check(params, debug=False):
+            from . import attention
+            from .tensor import RemoteTensor
+
+            if not isinstance(params.query, RemoteTensor):
+                return original(params, debug)
+            sess = params.query._rf_storage.session  # its own session's worker answers
+            n = sess.conn.numerics
+            r = attention.can_use(params, which, bool(debug), sess, bool(n is not None and n.deterministic))
+            return original(params, debug) if r is NotImplemented else r
+        return check
+
+    for which in ("flash", "efficient", "cudnn"):
+        name = f"can_use_{which}_attention"
+        original = backends_cuda.__dict__.get(name)
+        if original is not None:
+            setattr(backends_cuda, name, can_use(original, which))
     # get_gencode_flags() reads torch.cuda.get_arch_list at call time.
     arch_list = cuda.get_arch_list
     has_arch_flags = hasattr(torch._C, "_cuda_getArchFlags")

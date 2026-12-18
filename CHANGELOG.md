@@ -83,6 +83,23 @@
   used to raise `ReflopError`.
 
   These need reflopd and the client from this release.
+- `is_conj()`, `torch.is_conj()`, `resolve_conj()` and `view_as_real()` on
+  a `conj()` view of a reFLOP tensor behave as PyTorch's conjugate bit makes
+  them, and `as_strided` on the `conj()` of a whole tensor gives PyTorch's
+  values instead of raising (GH#316, ADR-172). Before, `is_conj()` was
+  always `False`.
+- Under `reflop run`, `torch.backends.cuda.can_use_flash_attention()`,
+  `can_use_efficient_attention()` and `can_use_cudnn_attention()` on CUDA
+  tensors say whether the Owner's worker runs that attention kernel for the
+  params (GH#316, ADR-172). The Owner reports which fused kernels its GPU
+  runs (with several GPUs, only if all run the same ones); an older
+  reflopd's answer is `False`, and so is a server CPU session's.
+- `F.scaled_dot_product_attention` with a `torch.nn.attention.bias`
+  causal mask (`causal_upper_left`, `causal_lower_right`) on reFLOP tensors
+  gave wrong values: the mask's uninitialized buffer was sent. It now runs
+  as `is_causal=True` or with the materialized mask.
+- Sparse, nested and quantized tensors on the reFLOP device stay
+  unsupported, now by policy (#327), and the error links the issue.
 - `x.random_(low, None)` and `random_()` on a reFLOP tensor drew from the
   wrong range or failed: floating-point tensors drew up to 2**24 or were
   refused, `random_()` on a float raised `AttributeError`, and int64 and
