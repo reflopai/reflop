@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.1 (2026-12-19)
 
 - The flush at the end of an optimizer step (GH#329) finds the optimizer's
   sessions again when a parameter is replaced inside a parameter group's list
