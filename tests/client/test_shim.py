@@ -2509,3 +2509,133 @@ if hasattr(torch.profiler.profiler, "_parse_activities"):
     P._Remote.__init__ = real_init
 print("ok")
 """)
+def test_run_private_bindings_of_limited_calls_raise_reflop_errors(tmp_path):
+    """GH#330's benchmark found the private bindings behind limited calls
+    running on the Guest's own CUDA runtime (values of this machine, CUDA
+    errors, a crash in raw_alloc) and the sanitizer checking nothing. They
+    raise ReflopError, as the public calls do."""
+    _run_script(tmp_path, """
+import torch
+from reflop import ReflopError
+
+C = torch._C
+calls = {
+    "_cuda_memoryStats": lambda: C._cuda_memoryStats(0),
+    "_cuda_hostMemoryStats": lambda: C._cuda_hostMemoryStats(),
+    "_cuda_getCurrentRawStream": lambda: C._cuda_getCurrentRawStream(0),
+    "_cuda_getStreamFromExternal": lambda: C._cuda_getStreamFromExternal(1, 0),
+    "_cuda_getCurrentBlasHandle": lambda: C._cuda_getCurrentBlasHandle(),
+    "_cuda_getCurrentSolverHandle": lambda: C._cuda_getCurrentSolverHandle(),
+    "_cuda_ipc_collect": lambda: C._cuda_ipc_collect(),
+    "_cuda_changeCurrentAllocator": lambda: C._cuda_changeCurrentAllocator(None),
+    "_cuda_cudaCachingAllocator_raw_alloc": lambda: C._cuda_cudaCachingAllocator_raw_alloc(16, 0),
+    "_cuda_cudaCachingAllocator_raw_delete": lambda: C._cuda_cudaCachingAllocator_raw_delete(0),
+    "_cuda_cudaHostAllocator": lambda: C._cuda_cudaHostAllocator(),
+    "_cuda_customAllocator": lambda: C._cuda_customAllocator(0, 0),
+    "_cuda_init": lambda: C._cuda_init(),
+    "_cuda_jiterator_compile_and_launch_kernel": lambda: C._cuda_jiterator_compile_and_launch_kernel(),
+}
+for name, call in calls.items():
+    if not hasattr(C, name):
+        continue  # absent from this PyTorch
+    try:
+        call()
+    except ReflopError as e:
+        assert f"torch._C.{name}" in str(e), str(e)
+    else:
+        raise AssertionError(name)
+torch.cuda.init()  # the public call still opens the session
+# Native PyTorch defines it in the CUDA init the shim replaces (found by GH#330).
+assert torch.cuda._get_device_properties is torch.cuda.get_device_properties
+import torch.cuda._sanitizer
+try:
+    torch.cuda._sanitizer.enable_cuda_sanitizer()
+except ReflopError as e:
+    assert "enable_cuda_sanitizer" in str(e)
+else:
+    raise AssertionError("enable_cuda_sanitizer")
+try:
+    torch.quantize_per_tensor(torch.ones(2, device="cuda"), 0.1, 0, torch.qint8)
+except ReflopError as e:
+    assert "issues/327" in str(e), str(e)
+else:
+    raise AssertionError("quantize_per_tensor")
+torch.quantize_per_tensor(torch.ones(2), 0.1, 0, torch.qint8)  # a CPU tensor still quantizes
+for call in (lambda: torch.quantize_per_channel(torch.ones(2, 2, device="cuda"), torch.ones(2), torch.zeros(2, dtype=torch.long),
+                                                0, torch.qint8),
+             lambda: torch.quantize_per_tensor_dynamic(torch.ones(2, device="cuda"), torch.qint8, False),
+             lambda: torch.cuda._sanitizer.cuda_sanitizer.enable()):
+    try:
+        call()
+    except ReflopError:
+        pass
+    else:
+        raise AssertionError("a guarded call ran")
+
+if hasattr(torch.jit, "script"):  # PyTorch 2.16 removed TorchScript
+    def quantized(x: torch.Tensor) -> torch.Tensor:  # TorchScript still knows the call (review of #354)
+        return torch.quantize_per_tensor(x, 0.1, 0, torch.qint8).int_repr()
+    assert torch.jit.script(quantized)(torch.ones(2)).tolist() == [10, 10]
+    torch.jit.script(torch.ao.nn.quantized.Quantize(0.1, 0, torch.qint8))
+for default in ("cpu", "cuda"):  # a default device changes factories only (review of #354)
+    torch.set_default_device(default)
+    try:
+        torch.quantize_per_tensor(torch.ones(2, device="cpu"), 0.1, 0, torch.qint8)
+        torch.quantize_per_channel(torch.ones(2, 2, device="cpu"), torch.ones(2, device="cpu"),
+                                   torch.zeros(2, dtype=torch.long, device="cpu"), 0, torch.qint8)
+        torch.quantize_per_tensor_dynamic(torch.ones(2, device="cpu"), torch.qint8, False)
+    finally:
+        torch.set_default_device(None)
+for call in (lambda: torch.quantize_per_tensor(input=torch.ones(2, device="cuda"), scale=0.1, zero_point=0,
+                                               dtype=torch.qint8),
+             lambda: torch.quantize_per_tensor([torch.ones(2, device="cuda")], torch.tensor([0.1]),
+                                               torch.tensor([0]), torch.qint8)):
+    try:
+        call()
+    except ReflopError as e:
+        assert "issues/327" in str(e), str(e)
+    else:
+        raise AssertionError("quantize of a reflop tensor")
+print("ok")
+""")
+
+
+def test_run_ignores_torch_cuda_sanitizer(tmp_path):
+    """TORCH_CUDA_SANITIZER enables the sanitizer when torch is imported,
+    before the shim: under reflop run it would check nothing and fail on the
+    first op. It is turned off with a warning (review of #354)."""
+    script_path = tmp_path / "probe.py"
+    script_path.write_text("""
+import torch
+import torch.cuda._sanitizer as csan
+assert not csan.cuda_sanitizer.enabled
+assert (torch.ones(2, device="cuda") + 1).cpu().tolist() == [2.0, 2.0]
+print("ok")
+""")
+    paths = [str(tmp_path), str(ROOT / "client/python"), str(ROOT / "server/worker")]
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths), REFLOP_NO_KEYCHAIN="1", REFLOP_LOCAL="cpu",
+               CUDA_VISIBLE_DEVICES="", TORCH_CUDA_SANITIZER="1")
+    p = subprocess.run([sys.executable, "-m", "reflop", "run", sys.executable, str(script_path)], env=env,
+                       capture_output=True, text=True, timeout=120, cwd=tmp_path)
+    assert p.returncode == 0 and "ok" in p.stdout, p.stdout + p.stderr
+    assert "TORCH_CUDA_SANITIZER is ignored" in p.stderr
+
+
+def test_the_private_bindings_of_limited_calls_are_replaced(monkeypatch):
+    """In process, so it checks something on CPU builds too, which have no
+    torch._C._cuda_* bindings for the reflop run test to find."""
+    import pytest
+    import torch
+    from reflop import ReflopError
+    from reflop import _shim_unsupported as U
+
+    names = ("_cuda_memoryStats _cuda_hostMemoryStats _cuda_getCurrentRawStream _cuda_getStreamFromExternal "
+             "_cuda_getCurrentBlasHandle _cuda_getCurrentSolverHandle _cuda_ipc_collect _cuda_changeCurrentAllocator "
+             "_cuda_cudaCachingAllocator_raw_alloc _cuda_cudaCachingAllocator_raw_delete _cuda_cudaHostAllocator "
+             "_cuda_customAllocator _cuda_init _cuda_jiterator_compile_and_launch_kernel").split()
+    for n in names:
+        monkeypatch.setattr(torch._C, n, lambda *a, **k: "native", raising=False)
+    U._install_private_bindings()
+    for n in names:
+        with pytest.raises(ReflopError, match=f"torch._C.{n}"):
+            getattr(torch._C, n)()
