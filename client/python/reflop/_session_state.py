@@ -219,7 +219,7 @@ def elapsed(sess, start: int, end: int) -> float:
 ALLOCATOR = "session_allocator"
 OWNER_ALLOW = "owner_allow"
 ALLOW = "allow:"
-OWNER_ALLOW_VERSION = "0.8.10"  # the first reflopd with `reflopd allow` and these ops
+OWNER_ALLOW_VERSION = "0.9.0"  # the first reflopd with `reflopd allow` and these ops
 SAMPLE_STALE_S = 3.0  # a pushed telemetry sample older than this: ask again (the Owner sends one a second)
 
 

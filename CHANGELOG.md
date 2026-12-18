@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 (2026-12-18)
 
 - Under `reflop run`, more PyTorch CUDA calls work (GH#316, ADR-167):
   - `torch.cuda.set_per_process_memory_fraction()`,

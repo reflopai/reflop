@@ -28,7 +28,7 @@ else runs.
 | Setup | Client under test | C API suite (a10) builds libreflop from |
 |---|---|---|
 | `./benchmark/setup.sh` | this checkout, editable: test changes before a release | this checkout |
-| `./benchmark/setup.sh --release 0.8.9` | `reflop==0.8.9` from PyPI: test what users install | tag `v0.8.9`, extracted to `benchmark/cache/src-v0.8.9` |
+| `./benchmark/setup.sh --release 0.9.0` | `reflop==0.9.0` from PyPI: test what users install | tag `v0.9.0`, extracted to `benchmark/cache/src-v0.9.0` |
 
 `run_full.sh` works out which one is installed. The daemon under test is whatever the client is paired with.
 

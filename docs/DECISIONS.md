@@ -8956,7 +8956,7 @@ in its logical order, and now draws in its memory order, as PyTorch's
 TensorIterator does. Not done: outside `reflop run` no torch-function mode sees a CPU op, so a
 generator of the reflop device given to one draws from its CPU stand-in
 (a mode for every call would cost every program); an Owner downgraded to a reflopd older than
-0.8.10 restores a checkpoint's tensors but not its generators (executes
+0.9.0 restores a checkpoint's tensors but not its generators (executes
 that name them are refused, and its next checkpoint no longer holds their
 states); and `session_generators` in `[ops] capabilities` hides the
 capability from Guests without refusing it on the worker, as for every

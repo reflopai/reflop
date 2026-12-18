@@ -34,7 +34,7 @@ sys.path.insert(0, str(HERE))
 
 from budget import GPU_RATES, SAFETY, BudgetExceeded, Ledger, Resources, image_build_bound  # noqa: E402
 
-DEFAULT_VERSION = "0.8.9"
+DEFAULT_VERSION = "0.9.0"
 RESULTS = HERE / "results"
 STAGES = ["info", "selftest", "reference", "daemon", "pytest", "guest", "lifecycle", "diag", "loop", "multigpu", "bench", "fuzzcase"]
 PYTEST_SETS = {

@@ -186,7 +186,7 @@ on the reflop device); and the generator's
 identity is part of each graph that uses it, so code that makes a new
 generator for every call (as diffusers pipelines do) registers new graphs
 on the Owner for each call, which costs a few milliseconds more on that
-call's first step. These need an Owner running reFLOP 0.8.10 or newer.
+call's first step. These need an Owner running reFLOP 0.9.0 or newer.
 
 ## When work is sent
 
@@ -969,7 +969,7 @@ request, so they are off by up to half a round trip; their durations are
 exact. A cycle returns at most 200,000 kernels and one message's worth (a
 warning says how many are missing). A profile with default activities
 records the Owner's kernels when the session is already open on an Owner
-that supports it (reFLOP 0.8.10 or newer). `toggle_collection_dynamic()`
+that supports it (reFLOP 0.9.0 or newer). `toggle_collection_dynamic()`
 for CUDA activity raises `ReflopError`: the worker records each whole
 cycle (use a schedule instead). Only the
 session's own kernels are recorded, and nothing of the Owner's process but
@@ -980,7 +980,7 @@ other type list records all of the worker's CUDA activity. `torch.cuda.profiler.
 `stop()` and `profile()` do nothing: they control an external profiler
 attached to the process, and none can attach to the Owner's GPU from your
 machine. Naming CUDA activity (or `use_device="cuda"`) needs an Owner
-running reFLOP 0.8.10 or newer.
+running reFLOP 0.9.0 or newer.
 
 `torch.cuda.nvtx` markers return what NVTX returns with no profiler
 attached. A Guest cannot attach one to the Owner's GPU. The private
@@ -1072,7 +1072,7 @@ process that resumes an earlier run starts from the defaults, so set them
 again, before or after `reflop.resume()`, as your program's setup code
 does anyway.
 A fraction outside [0, 1] raises `RuntimeError` at once, as natively. They
-need a CUDA device and an Owner running reFLOP 0.8.10
+need a CUDA device and an Owner running reFLOP 0.9.0
 or newer.
 
 Some calls show the whole GPU or keep it busy beyond your own work, so
@@ -1145,7 +1145,7 @@ close to your quota may need less.
 `reset` and `get` calls, and `torch.backends.cudnn.benchmark_limit` act on
 your worker as in a CUDA process of your own, for the work sent after the
 call. The workspace size counts toward the Owner's memory quota. These and
-TunableOp need a CUDA device and an Owner running reFLOP 0.8.10 or newer.
+TunableOp need a CUDA device and an Owner running reFLOP 0.9.0 or newer.
 
 PyTorch's memory history and snapshots show your own worker's CUDA
 allocator, with no allowance: `torch.cuda.memory._record_memory_history()`,
@@ -1215,7 +1215,7 @@ recorded on a context's stream. After `reflop.recover()` or
 `reflop.resume()`, the new worker gets your live contexts again; one it
 cannot make (a GPU with fewer SMs, an older driver) gives a
 `RuntimeWarning`, and its streams' ops run on all SMs. These calls
-need a CUDA device and an Owner running reFLOP 0.8.10 or newer.
+need a CUDA device and an Owner running reFLOP 0.9.0 or newer.
 
 The calls that take a native CUDA pointer or the allocator's internal pool
 state (`torch._C._cuda_annotateMemory`, `_cuda_allocationTraceback`,
@@ -1223,7 +1223,7 @@ state (`torch._C._cuda_annotateMemory`, `_cuda_allocationTraceback`,
 `_cuda_checkPoolLiveAllocations`) raise `ReflopError`: reFLOP tensors have
 no native pointers. Use `torch.cuda.memory._annotate_tensor()` instead of
 the first. These calls need a CUDA device and an Owner running reFLOP
-0.8.10 or newer.
+0.9.0 or newer.
 
 CUDA streams and events work: `torch.cuda.Stream()`, `torch.cuda.stream()`,
 `current_stream()`, `set_stream()`, `wait_stream()`, `wait_event()`,

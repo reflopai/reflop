@@ -286,7 +286,7 @@ def kernel(qs, ks, vs, dtype, causal: bool, caps, deterministic: bool) -> tuple[
         return "efficient", "flash needs float16 or bfloat16, equal head dims, a GPU that has it, and for "\
             "is_causal equal sequence lengths"
     if "fused_attention" in caps and not any(c == "sdpa_flash" or c.startswith("sdpa_efficient_") for c in caps):
-        return "math", "the Owner's reflopd does not report its attention kernels (needs reflopd 0.8.10 or newer)"
+        return "math", "the Owner's reflopd does not report its attention kernels (needs reflopd 0.9.0 or newer)"
     if not any(c == "sdpa_flash" or c.startswith("sdpa_efficient_") for c in caps):
         return "math", "the Owner's device runs no fused attention kernel"
     return "math", "the Owner's GPU has no fused kernel for this dtype"

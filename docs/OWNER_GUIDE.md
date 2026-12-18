@@ -377,7 +377,7 @@ the command again. `reflopd users delete` removes the Guest's allowances with
 its quotas. `reflopd audit` shows each change (`allowances_changed`) and the
 first use of an allowance in each session (`allowance_used`).
 
-Going back to a reflopd older than 0.8.10: it does not know allowances and
+Going back to a reflopd older than 0.9.0: it does not know allowances and
 refuses to start with them saved. Run `reflopd disallow <name> --all` for
 each Guest, then delete the `"allow"` entry from `settings.json` and any
 `[allow]` table from `reflopd.toml`.
