@@ -9219,3 +9219,48 @@ change is in the PR and in `PERFORMANCE.md`. Captured steps do not rerun
 Python, so they are unchanged. A call added to the list later must create
 no tensor and must not be special-cased in `__torch_function__`; the test
 enforces the second.
+
+## ADR-176: a tensor copied for one input cannot also be bound to an as_strided-only input (GH#345)
+
+**Context.** E1 binds a non-contiguous tensor that a node reads directly as a
+contiguous copy (ADR-126). An input read only through `as_strided` is bound to
+the tensor as it is, because the view addresses the tensor's own storage in
+its own layout. When one tensor was bound to both kinds of input, a kernel
+that wrote the copy (a copy of the copy, ADR-058) was adopted only by the
+slots that held the copy: the `as_strided` input kept the tensor as bound,
+and a later read through it in the same graph returned the values from
+before the write. The commit was right; only the rest of the graph saw stale
+values. Reproduced on CPU and CUDA with `atan2.out` into a `(2, 3)` handle
+with strides `(1, 2)`, then `as_strided` over the same handle bound again.
+Only a protocol-level request reaches it: the Python client binds a handle
+once per graph. libreflop passes the caller's handles as given. One input
+read both ways was already refused (ADR-126).
+
+**Decision.** The user's call (2026-12-18, option A; correctness 4, security
+5, performance 5; recommendation 5): E1 refuses with `ERROR_BINDING` an
+execute in which an input read only through `as_strided` is bound to a
+tensor another input reads as a contiguous copy, whether or not the graph
+writes it, before any kernel runs. It is the same tensor whether it comes
+through one handle twice or through two handles that hold the same tensor
+(a graph output bound to an input is stored as it is). The check runs only
+when the execute made a contiguous copy. A view with new-tensor strides
+(ADR-165) shares the tensor's storage, so `as_strided` inputs keep moving to
+it as before.
+
+Two handles over one storage that are different tensors (views of each
+other) are not affected: each handle is its own value, a write points only
+the written handle at its copy (ADR-058), and the other handle reads its own
+values in the graph and after the commit.
+
+**Alternatives.** Rated by the user.
+- Refuse only when a node writes the copy (in `writes.adopt`, E3): 4/5/5, 3.
+  Refuses only the graphs that would read stale values, but fails after
+  earlier nodes ran.
+- Support it: keep a copy of the tensor's storage for the `as_strided`
+  inputs and copy each write into it: 5/3/4, 1. Same values as native, but
+  an allocation V5's counted peak does not include and more code on the
+  write path, for a request no reFLOP client sends.
+
+**Consequences.** Such a request fails at E1 with a message that names the
+input, where it used to return stale values. Executes without a contiguous
+copy run no new code. Test: `test_noncontiguous_binding.py`.

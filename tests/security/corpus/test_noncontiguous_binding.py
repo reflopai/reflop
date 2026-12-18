@@ -10,7 +10,8 @@ with an E3 INTERNAL error. The nightly sequence fuzzer found it
 for a gapped handle (tests/e2e/test_remote_strides.py). Now an input that a
 node reads directly gets a contiguous copy, the layout V4 validated; an
 input read only through as_strided, which addresses the handle's own
-storage, is bound as it is.
+storage, is bound as it is. A tensor copied for one input and also bound
+to an input read only through as_strided is refused (GH#345, ADR-176).
 """
 
 from __future__ import annotations
@@ -107,6 +108,62 @@ def test_a_handle_read_through_as_strided_and_directly_is_refused(sess):
     res = _execute(sess, graph(sess, [(F32, (2, 7))], nodes, [(F32, (2, 7))]), [H1])
     expect(res, cpb.ERROR_BINDING, cpb.STAGE_E1_BINDINGS)
     ok_after(sess)
+
+
+# GH#345: one tensor bound to an input a node reads directly (a contiguous
+# copy) and to an input read only through as_strided (the tensor as bound).
+# A node that wrote the copy was not seen by the as_strided read later in
+# the same graph: it returned the values from before the write. Refused at
+# E1 (ADR-176), like one input read both ways.
+A_IN, B_IN = b"\x05" * 16, b"\x06" * 16
+
+
+def _write_then_view(sess):
+    nodes = [("aten.atan2.out", [tin(0), tin(1), tin(2)]),
+             ("aten.as_strided.default", [tin(3), INTS(2, 3), INTS(1, 2), I(0)]),
+             ("aten.clone.default", [tnode(1), NONE])]
+    return graph(sess, [(F32, (2, 3))] * 4, nodes, [(F32, (2, 3))])
+
+
+def _operands(sess):
+    g = torch.Generator().manual_seed(0)
+    sess.handles.put_new(A_IN, torch.randn(2, 3, generator=g).to(sess.device))
+    sess.handles.put_new(B_IN, torch.randn(2, 3, generator=g).to(sess.device))
+
+
+@pytest.mark.parametrize("second", ["same handle", "another handle of the tensor"])
+def test_a_copied_tensor_also_bound_to_an_as_strided_input_is_refused(sess, second):
+    _operands(sess)
+    held = torch.zeros(3, 2, device=sess.device).t()
+    sess.handles.put_new(H1, held)
+    other = H1
+    if second != "same handle":
+        # A graph output bound to an input is stored as it is, so a second
+        # handle can hold the same tensor.
+        g = gpb.Graph(opset_version=1, device=sess.gdevice)
+        g.inputs.append(gpb.GraphInput(kind=gpb.GraphInput.KIND_TENSOR, meta=meta(F32, (2, 3))))
+        g.outputs.append(gpb.ValueRef(graph_input=0))
+        g.output_meta.append(g.inputs[0].meta)
+        assert isinstance(_execute(sess, g, [H1], (STORE,)), cpb.ExecuteResult)
+        other = b"\x20" * 16
+        assert sess.handles.get(other) is held
+    res = _execute(sess, _write_then_view(sess), [A_IN, B_IN, H1, other])
+    expect(res, cpb.ERROR_BINDING, cpb.STAGE_E1_BINDINGS)
+    assert sess.handles.get(H1) is held and torch.equal(held.cpu(), torch.zeros(2, 3))
+    ok_after(sess)
+
+
+def test_the_write_and_the_view_run_on_one_input_or_contiguous_handles(sess):
+    # Not refused: the as_strided read on a handle another input does not
+    # copy. Bound once as a contiguous (2, 3) tensor, as_strided addresses
+    # the storage the write went to.
+    _operands(sess)
+    sess.handles.put_new(H1, torch.zeros(2, 3, device=sess.device))
+    res = _execute(sess, _write_then_view(sess), [A_IN, B_IN, H1, H1])
+    assert isinstance(res, cpb.ExecuteResult), res
+    want = torch.atan2(sess.handles.get(A_IN), sess.handles.get(B_IN))
+    assert torch.equal(_value(res), want.cpu().as_strided((2, 3), (1, 2)))
+    assert torch.equal(sess.handles.get(H1), want)
 
 
 def test_a_handle_bound_to_two_inputs_gets_one_copy(sess):

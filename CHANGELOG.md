@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The worker refuses at binding an execute that binds one non-contiguous
+  tensor to an input a node reads directly and to another input read only
+  through `as_strided` (#345, ADR-176). A node that wrote the first input
+  was not seen by the `as_strided` read later in the same graph, which
+  returned the old values. Only a hand-built request could send it: the
+  Python client binds a handle once per graph.
+
 - Eager steps spend less time in reFLOP's `__torch_function__`: attribute
   reads and writes that create no tensor (`p.grad`, `.shape`, `.dtype`,
   `dim()`, ...), most of its calls in a training step, skip its session
