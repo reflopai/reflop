@@ -1,19 +1,19 @@
 {
- "started": "2026-12-13T03:52:09+0900",
+ "started": "2026-12-18T16:37:45+0900",
  "machine": {
   "cpus": 32,
   "gpu": "NVIDIA GeForce RTX 5070",
   "driver": "595.71.05",
   "gpu_memory": "12227 MiB",
   "cpu": "AMD Ryzen 9 9950X 16-Core Processor",
-  "commit": "a7e4379",
+  "commit": "a9d7690",
   "dirty": false,
-  "reflopd": "v0.8.2-1-ga7e4379",
+  "reflopd": "v0.9.0",
   "runtime": "cu132-x86_64-81d54f9ee8f3",
   "loadavg": [
-   0.85986328125,
-   0.99365234375,
-   1.04150390625
+   0.66015625,
+   0.54931640625,
+   0.58740234375
   ]
  },
  "settings": {
@@ -27,5 +27,5 @@
   "steps": 20,
   "repeats": 5
  },
- "finished": "2026-12-13T04:12:04+0900"
+ "finished": "2026-12-18T16:58:09+0900"
 }

@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- The benchmarks were run again on 0.9.0 (RTX 5070): the README charts
+  (training by model, Qwen2.5 LoRA, the projection for larger models),
+  `benchmark/per-latency`, `benchmark/llm-lora`,
+  `benchmark/overhead-breakdown` and `benchmark/upload-overlap`, with the
+  figures in GUEST_GUIDE and OWNER_GUIDE. The per-latency and LoRA studies
+  ran at 1 Gbit/s (the README charts) and again at 10 Gbit/s, which gave
+  the same results. The LoRA study now runs every model at batch 2.
+  Qwen2.5 LoRA with `reflop.gcapture` keeps 74–85% of native speed at a
+  100 ms round trip for 1.5B and 3B (3B: 85%, was 76% under 0.8.2), mostly
+  from grouped-query attention running on the server's attention op since
+  0.8.3. "Other GPUs" (Modal) was not rerun.
+
+- The live suite ran on 0.9.0 with Guest and Owner on one machine, and is
+  published as `benchmark/report/2026-12-18-0.9.0-local` (1093 pass, 137
+  documented failures, 3 skips, no failures), including all 499 calls of
+  the `reflop run` review (a16).
+
 ## 0.9.0 (2026-12-18)
 
 - Under `reflop run`, more PyTorch CUDA calls work (GH#316, ADR-167):
