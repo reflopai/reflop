@@ -138,7 +138,9 @@ practice": the main agent must stop and ask the user.
       output's memory format from them (convolutions, pooling, norms), so a
       layout check or rule that ignores them must say why it may.
       `outmeta.py` rules for kernels that allocate in a memory format give
-      that format's exact strides.
+      that format's exact strides. Every slot bound to one tensor must see
+      a write to it: a tensor copied for a direct input is not also bound
+      to an `as_strided`-only input (ADR-176).
 - [ ] **Handles.** A handle is stored (`KIND_STORE`, must not exist) or
       rebound (`KIND_REBIND`, must exist, same dtype and shape). A client
       path that records a handle before the worker confirmed it must cope

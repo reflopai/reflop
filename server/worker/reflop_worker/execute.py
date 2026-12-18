@@ -870,6 +870,17 @@ class Executor:
                 v = canon.get(id(env[k]))
                 if v is not None:
                     env[k] = v
+        if copies:
+            # An input read only through as_strided, bound to a tensor
+            # another input reads as a contiguous copy, would keep reading
+            # the tensor as bound after a node writes the copy (GH#345,
+            # ADR-176). The copy has another layout, so the view cannot
+            # move to it.
+            for k in prog._viewed:
+                got = copies.get(id(env[k]))
+                if got is not None and got[0] is env[k]:
+                    raise binding_error(f"input {k}: a tensor that is not contiguous is read through as_strided "
+                                        "here and directly by another input")
         seen = set()
         rebound = set()
         returned = 0
@@ -928,7 +939,8 @@ class Executor:
         execute's counted peak. A tensor bound to several inputs gets one
         copy, which keeps the aliasing the kernels would have seen. An
         input also read through as_strided, which addresses t's own
-        storage, cannot be both."""
+        storage, cannot be both, and t cannot also be bound to another
+        input read only through as_strided (bind, GH#345)."""
         if i in prog._viewed:
             raise binding_error(f"input {i}: a tensor that is not contiguous is read both through as_strided "
                                 "and directly")
