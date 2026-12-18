@@ -17,7 +17,7 @@ older one's server.
 | Change | Requirement |
 |---|---|
 | New request kind or field the client sends | Gated by a capability string in the handshake (`caps.capabilities`); without it the client raises a `ReflopError` that names the reflopd version needed ("needs reflopd X.Y.Z or newer"), never a protocol error or a hang |
-| New field the server sends | Old clients ignore it only if it is optional and the server does not rely on it being read; the client's strict decode rejects unknown fields, so check which direction the field travels |
+| New field the server sends | Raise reflopd's `MinClientVersion` (`server/reflopd/internal/server/clientversion.go`, ADR-174) to the first client release that decodes it, in the same PR: older clients are then told to update when they connect, instead of failing on the field. Old clients ignore it only if it is optional and the server does not rely on it being read; the client's strict decode rejects unknown fields, so check which direction the field travels |
 | New error code | Old clients get a generic error: the message must still make sense |
 | New op in `opset.yaml` | New id (ids are permanent), enabled per device in the handshake; the client checks `op_enabled` and falls back or raises |
 | Changed op semantics | Not allowed under the same id: a new op |

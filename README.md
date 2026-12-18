@@ -117,6 +117,8 @@ checking the release signature.
   activation), else with pip.
 - `pip install -U reflop` and `uv lock --upgrade-package reflop && uv sync` also work.
   The files on PyPI are the files of the signed GitHub release.
+- An Owner's reflopd refuses a client too old for it (since 0.9.1: older than 0.8.6), with a message that says
+  to run `reflop update`.
 
 > [!WARNING]
 > On 0.2.0 or earlier, plain `update` can fail because the repository moved.

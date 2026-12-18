@@ -228,6 +228,12 @@ func (c *clientConn) handshake() error {
 			fmt.Sprintf("this server speaks protocol %d and opset 1", ProtocolVersion))
 		return errors.New("unsupported client version")
 	}
+	// Before pairing or authentication: an old client would refuse what this
+	// server sends it later, with a message that does not say to update.
+	if msg := clientUpdateMessage(h.ClientKind, h.ClientVersion); msg != "" {
+		c.sendErr(env.RequestId, pb.ErrorCode_ERROR_UNSUPPORTED_VERSION, msg)
+		return fmt.Errorf("refused client %.20q %.40q: older than %s", h.ClientKind, h.ClientVersion, MinClientVersion)
+	}
 	c.nonce = make([]byte, 32)
 	if _, err := rand.Read(c.nonce); err != nil {
 		return err

@@ -1985,6 +1985,12 @@ which prints its traceback before reFLOP exits.
 `REFLOP_TRACE_SYNCS=1`. At exit it lists each place that waited for the
 server and how to avoid the wait (see [Round trips](#round-trips)).
 
+**`this reflop client (…) is too old for this server`, or `server message has unknown fields`.** The Owner's
+reflopd is newer than your client and needs a newer one. Run `reflop update` (or `pip install -U reflop`) and try
+again. reflopd 0.9.1 and newer refuse clients older than 0.8.6 with the first message; a client older than 0.8.6
+against reflopd 0.8.6 to 0.9.0 gets the second
+([#356](https://github.com/reflopai/reflop/issues/356)).
+
 **The connection fails.** Errors in SSH pipe mode end with what ssh said, for
 example `(ssh: me@gpu: Permission denied (publickey).)`. That text comes
 from ssh and from the server, so reFLOP strips control sequences from it and

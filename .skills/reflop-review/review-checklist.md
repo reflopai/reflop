@@ -202,6 +202,14 @@ See [compatibility.md](compatibility.md): client and reflopd versions,
 capabilities, the wire, op ids, CLI and settings files, install and update
 paths.
 
+- [ ] **Old clients and new server fields.** A new field (or message, or
+      enum value) the server sends that existing clients do not know raises
+      `MinClientVersion` (`server/reflopd/internal/server/clientversion.go`)
+      to the first client release that decodes it, in the same PR, with a
+      CHANGELOG line (ADR-174, GH#356). Clients decode strictly, so without
+      the bump older clients fail with "server message has unknown fields"
+      instead of being told to update.
+
 ## 6. Tests
 
 - [ ] **Every bug fix adds a regression test**, and it fails on the old

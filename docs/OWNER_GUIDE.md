@@ -725,6 +725,10 @@ reflopd stop && reflopd up
 reflopd runtime prune             # remove old runtimes and the download cache
 ```
 
+A Guest whose client is older than the oldest one your reflopd can serve (0.8.6 since reflopd 0.9.1) is refused
+when it connects and told to run `reflop update`; nothing else on your side changes. `reflopd`'s log names the
+client version it refused.
+
 `runtime prune` keeps every runtime a running reflopd uses, and the ones it
 would pick at the next start (`REFLOP_RUNTIME_VARIANT`, `[devices] cuda`, and
 the installed service's `--variant` and `--gpu`). It removes every runtime only
