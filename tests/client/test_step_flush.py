@@ -72,6 +72,30 @@ def test_a_loop_that_reads_is_not_flushed_again(dev, sess):
     assert d["flushes"] == 50 and d["registers"] == 0, d
 
 
+@pytest.mark.parametrize("every", [20, 50])
+def test_a_loop_that_reads_every_few_steps_replays_its_graphs(dev, sess, every):
+    """A period longer than STEP_FLUSH_NODES (the step records ~30 nodes)
+    is sent as several step-aligned graphs, the same ones every period.
+    Kept on purpose: on the RTX 5070 the GPU runs each while the client
+    records the next, and one graph a period was 9-19 % slower at 20-50
+    steps (PERFORMANCE.md, GH#329 follow-ups)."""
+    m, step = _loop(dev)
+    i = 0
+
+    def periodic():
+        nonlocal i
+        i += 1
+        loss = step()
+        if i % every == 0:
+            loss.item()
+
+    _delta(sess, periodic, 3 * every)
+    d = _delta(sess, periodic, 4 * every)
+    # A period (600 or 1,500 nodes) is under FLUSH_NODES: without the step
+    # flush, its read would be its only flush.
+    assert d["registers"] == 0 and d["flushes"] >= 4 * 2, d
+
+
 def test_a_step_longer_than_flush_nodes_is_cut_at_the_same_points(dev, sess, monkeypatch):
     from reflop import session
 
@@ -82,13 +106,34 @@ def test_a_step_longer_than_flush_nodes_is_cut_at_the_same_points(dev, sess, mon
     assert d["registers"] == 0 and d["flushes"] >= 60, d
 
 
-def test_a_captured_step_is_not_split(dev, sess, monkeypatch):
+def _two_optimizer_step(dev):
+    """A step with two optimizers: the first one's step ends while the
+    second's work is still to be recorded, so a flush there would split a
+    step being captured. (With one optimizer the step end is the end of the
+    recorded step, which a capture flushes anyway.)"""
+    torch.manual_seed(0)
+    a, b = nn.Linear(16, 16).to(dev), nn.Linear(16, 4).to(dev)
+    oa, ob = torch.optim.SGD(a.parameters(), lr=1e-2), torch.optim.SGD(b.parameters(), lr=1e-2)
+    x = torch.randn(8, 16).to(dev)
+    y = torch.randint(0, 4, (8,)).to(dev)
+
+    def step():
+        oa.zero_grad()
+        ob.zero_grad()
+        nn.functional.cross_entropy(b(a(x).relu()), y).backward()
+        oa.step()
+        ob.step()
+
+    return step
+
+
+@pytest.mark.parametrize("wrap", ["capture", "gcapture"])
+def test_a_captured_step_is_not_split(dev, sess, monkeypatch, wrap):
     import reflop
     from reflop import session
 
     monkeypatch.setattr(session, "STEP_FLUSH_NODES", 1)
-    m, step = _loop(dev)
-    captured = reflop.capture(step)
+    captured = getattr(reflop, wrap)(_two_optimizer_step(dev))
     for _ in range(5):
         captured()
     assert captured.replays >= 3
@@ -147,3 +192,64 @@ def test_replaced_parameters_are_found_again(dev, sess):
     epoch = sess.epoch
     opt.step()
     assert sess.epoch == epoch  # the CPU parameters' step leaves the session alone
+
+
+def test_a_step_captured_by_a_cuda_graph_is_not_split(tmp_path):
+    """Under reflop run, a step in torch.cuda.graph() (ADR-162) is one
+    graph: a flush at its first optimizer's step would split it."""
+    from test_shim import _run_script
+
+    p = _run_script(tmp_path, """
+import os
+import torch
+import torch.nn as nn
+from reflop import session
+
+session.STEP_FLUSH_NODES = 1
+torch.manual_seed(0)
+a, b = nn.Linear(16, 16).cuda(), nn.Linear(16, 4).cuda()
+oa, ob = torch.optim.SGD(a.parameters(), lr=1e-2), torch.optim.SGD(b.parameters(), lr=1e-2)
+x, y = torch.randn(8, 16).cuda(), torch.randint(0, 4, (8,)).cuda()
+
+def step():
+    loss = nn.functional.cross_entropy(b(a(x).relu()), y)
+    loss.backward()
+    oa.step()
+    ob.step()
+    return loss
+
+for _ in range(3):
+    oa.zero_grad(set_to_none=False)
+    ob.zero_grad(set_to_none=False)
+    step()
+g = torch.cuda.CUDAGraph()
+oa.zero_grad(set_to_none=False)
+ob.zero_grad(set_to_none=False)
+with torch.cuda.graph(g):
+    loss = step()
+w = a.weight.detach().cpu().clone()
+g.replay()
+g.replay()
+assert not torch.equal(a.weight.detach().cpu(), w)
+print("ok", loss.item())
+""")
+    assert "ok" in p.stdout
+
+
+def test_a_parameter_replaced_inside_the_list_is_found_again(dev, sess):
+    from reflop import session
+
+    params = [nn.Parameter(torch.zeros(2)), nn.Parameter(torch.zeros(2).to(dev)), nn.Parameter(torch.zeros(2))]
+    opt = torch.optim.SGD(params, lr=0.1)
+    for p in params:
+        p.grad = torch.ones(2, device=p.device)
+    opt.step()
+    q = nn.Parameter(torch.zeros(2))
+    q.grad = torch.ones(2)
+    opt.param_groups[0]["params"][1] = q  # same list, same length and ends
+    x = torch.ones(10, device=dev)
+    for _ in range(session.STEP_FLUSH_NODES + 10):
+        x = x + 1
+    epoch = sess.epoch
+    opt.step()
+    assert sess.epoch == epoch  # only CPU parameters left: the session is left alone

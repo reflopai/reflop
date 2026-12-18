@@ -9264,3 +9264,55 @@ values in the graph and after the commit.
 **Consequences.** Such a request fails at E1 with a message that names the
 input, where it used to return stale values. Executes without a contiguous
 copy run no new code. Test: `test_noncontiguous_binding.py`.
+
+## ADR-177: the step-end flush keeps splitting read-every-N loops, and finds an optimizer's parameters by identity (GH#329 follow-ups)
+
+**Context.** ADR-163 (GH#329, PR #335) flushes a session at the end of an
+optimizer step when nothing was read during the step and at least
+`STEP_FLUSH_NODES` (300) nodes are pending. A review found four follow-ups.
+(1) A loop that reads every N steps, with N steps over 300 nodes, is sent as
+several graphs a period instead of one; an in-process CPU A/B measured it 3–4.5 %
+slower. (2) The test that a captured step is not split passed with the capture
+guard removed. (3) The optimizer's sessions are cached by each group's list id,
+size and end parameters, which misses a parameter replaced inside a list. (4)
+The Guest guide left out the flush after a step cut at 20,000 nodes.
+
+**Decision.**
+- (1) No change. On the RTX 5070 through a loopback reflopd (MLP 256-512-512-10,
+  batch 64, 7 shuffled rounds of 1,000 steps, same-code control within 1 %),
+  turning the step flush off made reads every 20 and 50 steps 9.5–19.1 %
+  slower (SGD) and 11.9–14.9 % (Adam), and every 5 and 10 steps 0–3 %: the GPU
+  runs each step-aligned graph while the client records the next steps, and one
+  graph a period runs only after the read asks for it. The in-process CPU worker
+  is synchronous, so it cannot show that overlap. Every period sends the same
+  graphs, so nothing is registered again. A test keeps it.
+- (2) The tests capture a step with two optimizers, under `reflop.capture`,
+  `reflop.gcapture` and `torch.cuda.graph()` (under `reflop run`): the first
+  optimizer's step ends inside the step. Each fails without its guard. The
+  `gcap_rec` check was dropped: gcapture records with `upload_log` set, so it
+  never decided anything.
+- (3) The user's call (2026-12-19, option A; correctness 5, security 5,
+  performance 4; recommendation 4): the cache keeps the parameters themselves and
+  compares them with `operator.is_` at each step, never `==` (a tensor's `==`
+  records an op and reads it back). Measured on the hook: 0.5 → 1.3 µs per step
+  with 150 parameters, 0.5 → 6.6 µs with 1,000. The cache holds the
+  parameters strongly: a parameter replaced in a stateless optimizer stays alive
+  until its next step (an optimizer with per-parameter state, Adam or momentum
+  SGD, already keeps it in `optimizer.state`). Weak references were measured at
+  3.2 µs per step with 150 parameters and 19 µs with 1,000, more than the option
+  the user rated lower.
+- (4) The guide's table row and text name the cut-step flush and the read-every-N
+  overlap.
+
+**Alternatives.** For (1): flush at a step end only when the next step would
+cross `FLUSH_NODES`, or learn the read period and leave the period to the read:
+one graph a period, which is the slower case above. A prototype of the second
+also stopped step flushes for hundreds of steps after a single read. For (3),
+rated by the user: a tuple of every parameter id (5/5/3, 2: 2.8 µs at 150
+parameters, 15.6 µs at 1,000); keep the old key and document the limit (4/5/5,
+3: a CPU optimizer could still flush a session it no longer uses, and raise that
+session's error at its step).
+
+**Consequences.** Step-end flushes behave as in 0.8.9; an optimizer whose
+parameters are swapped in place finds its sessions again at its next step.
+Tests: `tests/client/test_step_flush.py`.
