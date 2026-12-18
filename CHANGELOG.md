@@ -13,6 +13,13 @@
   released show, and logs the version it refused. libreflop older than
   0.8.6 gets the same. The client's own unknown-fields error now also says
   to update.
+  
+- New benchmark study `benchmark/client-ab`: eager training steps with
+  two releases of the Guest client side by side, each against its own
+  release's reflopd, in shuffled rounds with a same-release control.
+  Between 0.8.2 and 0.9.0 the eager step time rose by about 1-6 % on
+  short steps (CNN, recurrent models, LoRA MLP, attention; +1.9 % over
+  all workloads) and by about the noise on GPT, U-Net and ResNet-18.
 
 - The benchmarks were run again on 0.9.0 (RTX 5070): the README charts
   (training by model, Qwen2.5 LoRA, the projection for larger models),

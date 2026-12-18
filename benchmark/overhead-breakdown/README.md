@@ -249,8 +249,8 @@ this run (GPT 5.54 → 5.22 ms, GRU 0.57 → 0.46; the autoencoder 6 % slower), 
   no hooks) is 0-6 % slower on every eager workload but U-Net (median +3 %; GPT 12.82 → 12.95 ms, MLP 1.62 → 1.72,
   GRU 1.98 → 2.10), though native ran faster. The hooked Guest's own CPU moved by −24 to +10 % depending on the
   workload (attention recording 3.95 → 4.83 ms, U-Net 6.12 → 5.56). These moves are close to the noise between
-  runs; a shuffled A/B of the two clients on one machine would settle whether 0.9.0's client adds a cost per
-  operation.
+  runs. A shuffled A/B of the two clients (`../client-ab`) settles it: 0.9.0's eager client is about 1-6 %
+  slower on short steps (+1.9 % over all workloads), with the cost in the Guest.
 - **Captured: the network, and the GPU kernels where they are slower.** With capture the Guest's share falls to
   a few percent. What is left is one round trip per read (0.25-0.28 ms per step, the largest part of the loss for
   every workload but the RNNs and U-Net) and the worker's GPU work when its kernels are slower than native
