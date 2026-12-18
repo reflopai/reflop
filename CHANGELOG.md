@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Eager steps are about 1-4 % faster on short steps than in 0.9.0 (LSTM
+  -3.9 %, CNN -2.2 %, LoRA MLP -2.0 %, ResNet-18 -1.4 %; RTX 5070, shuffled
+  A/B against the previous client). The client builds the signature of
+  `Tensor.backward` once instead of on every backward, and clears a stray
+  conjugate or negative bit from an op's outputs in the same pass that
+  wraps them instead of a second one. Both costs came in with 0.8.3
+  (GH#254, GH#267); `benchmark/client-ab` found the slowdown.
+
 - reflopd tells a Guest whose client is too old for it to update, instead
   of letting it fail (#356, ADR-174). Clients older than 0.8.6 could not
   connect to reflopd 0.8.6 or newer: they refused the GPU properties that
