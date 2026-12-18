@@ -9182,3 +9182,40 @@ getting an unknown-fields error; their Owners' logs name them. Clients from
 decode costs a `MinClientVersion` bump and a CHANGELOG line, not a silent
 break. Owners on reflopd 0.8.6–0.9.0 still send the old error until they
 update reflopd.
+
+## ADR-175: attribute reads skip RemoteTensor.__torch_function__'s session work
+
+**Context.** Every call on a reFLOP tensor passes `RemoteTensor.__torch_function__`,
+which finds the call's session, confirms a guarded session's guards
+(ADR-124), and sets the thread's active session around the call so that
+C++ composites put the tensors they create in that session. Counted per
+eager step on the RTX 5070: 97 (CNN) to 484 (GPT) calls, most of them
+attribute access that creates no tensor: the optimizer's `p.grad` reads and
+writes and `grad.is_sparse` (60–310 a step), `.dtype`, `.shape`,
+`.requires_grad`, `dim()`, `size()`. They paid for all of it. A prototype
+that skipped it made eager steps 1.4–4.2 % faster (8 shuffled rounds).
+
+**Decision.** The user's call (2026-12-18, option A; correctness 5, security
+5, performance 5; recommendation 5): `__torch_function__` starts with a fast
+path for a fixed list of calls that create no tensor (`grad` get and set,
+`requires_grad` get and set, `dtype`, `shape`, `is_sparse`, `is_leaf`,
+`ndim`, `layout`, `dim()`, `size()`, `numel()`). When no reFLOP tensor in
+the call belongs to a guarded session, it calls the C++ implementation
+directly; otherwise the call takes the full path and confirms the guards
+as before. A test checks that no call on the list is handled anywhere else
+in `__torch_function__`, and that `RemoteTensor` overrides none of them
+(`device` and `data` are overridden and never reach the hook as such).
+
+**Alternatives.** Rated by the user.
+- Build backward's gradient seed (`ones_like`, `numel`) outside the hook:
+  4/5/2, 2. About 0.3 % (estimated), and it must follow PyTorch's
+  `_make_grads`.
+- Keep the hook as it is after #359: 5/5/2, 2.
+- Run backward without the hook, as before GH#254: 2/5/3, 1. Brings back
+  GH#254's recompute mismatch and VRAM growth.
+
+**Consequences.** Eager steps spend less time in the hook; the measured
+change is in the PR and in `PERFORMANCE.md`. Captured steps do not rerun
+Python, so they are unchanged. A call added to the list later must create
+no tensor and must not be special-cased in `__torch_function__`; the test
+enforces the second.

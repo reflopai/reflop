@@ -227,6 +227,12 @@ class RemoteTensor(torch.Tensor):
 
     @classmethod
     def __torch_function__(cls, func, types, args=(), kwargs=None):
+        if _plain_call(func):
+            for x in args:
+                if isinstance(x, RemoteTensor) and x._rf_storage.session.guarded:
+                    break
+            else:
+                return torch._C._disabled_torch_function_impl(func, types, args, kwargs or {})
         # cpu_tensor.to(remote): C++ would read the reference's device as
         # reflop:0; use its session instead.
         if func is torch.Tensor.to and args and not isinstance(args[0], RemoteTensor):
@@ -470,6 +476,24 @@ _SPECIAL_CALLS = _BACKWARD_CALLS | _CONJ_CALLS
 # Their hooks run on the autograd thread too (module backward hooks register
 # through register_hook): _safe_hook keeps an error as _failed_in_backward does.
 _HOOK_REGISTRATIONS = {torch.Tensor.register_hook, torch.Tensor.register_post_accumulate_grad_hook}
+# Attribute reads and writes, and shape queries, that create no tensor: they need no session lookup and no _active
+# (no factory runs under them), only a guarded session's guard confirmation (ADR-124), so they take the full path
+# only there. They are most of the hook's calls in an eager step: the optimizer's p.grad and grad.is_sparse alone
+# are 60-310 a step. A property RemoteTensor overrides (device, data) never reaches the hook as such a call.
+# None of them may be handled anywhere else in __torch_function__ (tests/client/test_torch_function_fast_path.py).
+_GETSET = type(torch.Tensor.grad)
+_PLAIN_ATTRIBUTES = frozenset({("grad", "__get__"), ("grad", "__set__"), ("requires_grad", "__get__"),
+                               ("requires_grad", "__set__"), ("dtype", "__get__"), ("shape", "__get__"),
+                               ("is_sparse", "__get__"), ("is_leaf", "__get__"), ("ndim", "__get__"),
+                               ("layout", "__get__")})
+_PLAIN_METHODS = frozenset({torch._C.TensorBase.dim, torch._C.TensorBase.size, torch._C.TensorBase.numel})
+
+
+def _plain_call(func) -> bool:
+    if func in _PLAIN_METHODS:
+        return True
+    d = getattr(func, "__self__", None)  # a getset descriptor's __get__ or __set__
+    return type(d) is _GETSET and (d.__name__, func.__name__) in _PLAIN_ATTRIBUTES
 
 
 def _call_session(func, args, kwargs):
