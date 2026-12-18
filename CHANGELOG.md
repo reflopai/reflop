@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Eager steps spend less time in reFLOP's `__torch_function__`: attribute
+  reads and writes that create no tensor (`p.grad`, `.shape`, `.dtype`,
+  `dim()`, ...), most of its calls in a training step, skip its session
+  work unless the session is guarded (ADR-175).
+  Against 0.9.0's client (RTX 5070, shuffled A/B): BiLSTM -4.7 %, GRU
+  -2.5 %, LSTM -1.9 %, ResNet-18 -1.8 %, U-Net -1.7 %; -1.4 % over 11
+  workloads, none slower.
+
 - Eager steps are about 1-4 % faster on short steps than in 0.9.0 (LSTM
   -3.9 %, CNN -2.2 %, LoRA MLP -2.0 %, ResNet-18 -1.4 %; RTX 5070, shuffled
   A/B against the previous client). The client builds the signature of
