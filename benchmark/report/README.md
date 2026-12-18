@@ -6,6 +6,7 @@ which stand alone. `data/` holds the runs' JSON with private details removed (`p
 
 | Report | reFLOP | Compared with | Setup |
 |---|---|---|---|
+| [2026-12-18-0.9.0-local](2026-12-18-0.9.0-local/README.md) | 0.9.0; **one-machine run** | none | Guest and Owner on one machine (RTX 5070, Linux): a throwaway reflopd over loopback, 0.33 ms round trip to the GPU. A check of 0.9.0's behavior, not comparable with the LAN runs |
 | [2026-12-13-0.8.2-local](2026-12-13-0.8.2-local/README.md) | 0.8.2; **one-machine run** | none | Guest and Owner on one machine (RTX 5070, Linux): a throwaway reflopd over loopback, 0.17 ms round trip to the GPU. A check of 0.8.2's behavior, not comparable with the LAN runs |
 | [2026-12-11-0.8.0-local](2026-12-11-0.8.0-local/README.md) | 0.8.0; **one-machine run** | none | Guest and Owner on one machine (RTX 5070, Linux): a throwaway reflopd over loopback, 0.19 ms round trip to the GPU. A check of 0.8.0's behavior, not comparable with the LAN runs |
 | [2026-12-06-0.7.0-high-latency](2026-12-06-0.7.0-high-latency/README.md) | 0.7.0; **higher-latency run** | 0.6.0 (2026-12-02) | Owner RTX 5070 (Linux); Guest a MacBook (macOS, arm64) over Tailscale TLS, direct path from another network, 15.5 ms round trip (the others: about 4 ms over a LAN) |
@@ -16,7 +17,7 @@ which stand alone. `data/` holds the runs' JSON with private details removed (`p
 | [2026-11-28](2026-11-28/README.md) | 0.4.1 | 0.2.2 (2026-11-21) | Owner RTX 5070 (Linux); Guest a MacBook (macOS, arm64) over Tailscale TLS, direct LAN path |
 
 The README's charts come from the [per-latency study](../per-latency/README.md) and the
-[LLM fine-tuning study](../llm-lora/README.md) (0.8.2, 13 December 2026), and its projection is extrapolated from
+[LLM fine-tuning study](../llm-lora/README.md) (0.9.0, 18 December 2026), and its projection is extrapolated from
 the latter; the README links here for everything else. The fused-attention report covers b01 and b02 only.
 
 The README never takes its numbers from the one-machine runs either, since there is no network in them.

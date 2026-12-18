@@ -95,52 +95,51 @@ at an RTT point.
 
 ## Results
 
-Run 2026-12-13 on the Owner workstation: RTX 5070 (driver 595.71.05), Ryzen 9 9950X, client 0.8.2 from PyPI and
-reflopd 0.8.2 built from `a7e4379` (0.8.2 plus this study's `--mbit`), runtime `cu132` (PyTorch 2.15.0). Every
-point, loopback included, went through the delay proxy with the link capped at 1 Gbit/s (`--mbit 1000
---bdp-window`), then again at 10 Gbit/s (`--mbit 10000`, [below](#at-10-gbits)). 11 workloads × 2 modes × 3 read
-patterns × 12 round trips = 792 cases per run, no errors and no other process on the GPU. The measured round trips
-were 0.05, 5.25, 10.27, 20.31, … 100.36 ms. Load average below 1.7 throughout. The tables are in
-[`data/2026-12-13/1gbit/summary.md`](data/2026-12-13/1gbit/summary.md) (every pattern) and `summary.csv` (with
+Run 2026-12-18 on the Owner workstation: RTX 5070 (driver 595.71.05), Ryzen 9 9950X, client 0.9.0 from PyPI and
+reflopd 0.9.0 built from `a9d7690` (the release commit), runtime `cu132` (PyTorch 2.15.0). Every point, loopback
+included, went through the delay proxy with the link capped at 1 Gbit/s (`--mbit 1000 --bdp-window`), then again
+at 10 Gbit/s (`--mbit 10000`, [below](#at-10-gbits)). 11 workloads × 2 modes × 3 read patterns × 12 round trips =
+792 cases per run, no errors and no other process on the GPU. The measured round trips were 0.05, 5.24, 10.39,
+20.57, … 100.91 ms. Load average below 0.7 throughout. The tables are in
+[`data/2026-12-18/1gbit/summary.md`](data/2026-12-18/1gbit/summary.md) (every pattern) and `summary.csv` (with
 ms/step, the measured RTT and the CPU per step of each process), the 10 Gbit/s run in
-[`data/2026-12-13/10gbit/`](data/2026-12-13/10gbit/); graphs in [`graphs/`](graphs/), drawn by `plot.py` from the
-1 Gbit/s run. The earlier runs stay in their directories: 0.8.0 of 2026-12-11 in
-[`data/2026-12-11/`](data/2026-12-11/) (uncapped loopback, no proxy at 0 ms), 0.7.3 in
-[`data/2026-12-09/`](data/2026-12-09/) and 0.7.1 in [`data/2026-12-07/`](data/2026-12-07/);
-[Against 0.8.0](#against-080) compares the newest two.
-The tables below are the 1 Gbit/s run.
+[`data/2026-12-18/10gbit/`](data/2026-12-18/10gbit/); graphs in [`graphs/`](graphs/), drawn by `plot.py` from the
+1 Gbit/s run. The earlier runs stay in their directories: 0.8.2 of 2026-12-13 in
+[`data/2026-12-13/`](data/2026-12-13/), 0.8.0 in [`data/2026-12-11/`](data/2026-12-11/) (uncapped loopback, no
+proxy at 0 ms), 0.7.3 in [`data/2026-12-09/`](data/2026-12-09/) and 0.7.1 in [`data/2026-12-07/`](data/2026-12-07/);
+[Against 0.8.2](#against-082) compares the newest two. The tables below are the 1 Gbit/s run.
 
 ### reflop.capture, loss read every 20 steps (the live suite's method)
 
 | Workload | native ms/step | 0 ms | 5 ms | 10 ms | 20 ms | 30 ms | 40 ms | 50 ms | 60 ms | 70 ms | 80 ms | 90 ms | 100 ms |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| MLP | 0.22 | 182% | 58% | 34% | 19% | 13% | 10% | 8% | 7% | 6% | 5% | 5% | 4% |
-| CNN | 0.49 | 96% | 64% | 48% | 32% | 24% | 20% | 16% | 14% | 12% | 11% | 10% | 9% |
-| ResNet-18 | 3.94 | 104% | 98% | 91% | 82% | 74% | 68% | 61% | 58% | 54% | 50% | 48% | 42% |
-| U-Net | 4.70 | 99% | 95% | 91% | 82% | 76% | 70% | 65% | 61% | 57% | 54% | 51% | 45% |
-| LSTM | 0.71 | 47% | 41% | 35% | 29% | 23% | 20% | 18% | 16% | 14% | 13% | 12% | 11% |
-| GRU | 0.58 | 40% | 34% | 29% | 23% | 19% | 16% | 14% | 13% | 12% | 11% | 10% | 9% |
-| BiLSTM | 1.43 | 57% | 51% | 48% | 41% | 36% | 32% | 28% | 26% | 24% | 22% | 20% | 18% |
-| Attention | 1.01 | 102% | 81% | 67% | 50% | 40% | 34% | 28% | 25% | 22% | 20% | 18% | 17% |
-| GPT | 5.99 | 106% | 99% | 96% | 88% | 83% | 78% | 73% | 70% | 66% | 62% | 55% | 52% |
-| LoRA MLP | 0.49 | 192% | 95% | 64% | 39% | 28% | 22% | 18% | 14% | 13% | 12% | 10% | 9% |
-| Autoencoder | 0.35 | 133% | 56% | 45% | 27% | 19% | 15% | 13% | 11% | 9% | 8% | 7% | 7% |
+| MLP | 0.20 | 156% | 51% | 31% | 17% | 12% | 9% | 7% | 6% | 5% | 5% | 4% | 4% |
+| CNN | 0.46 | 96% | 60% | 46% | 30% | 23% | 18% | 15% | 13% | 11% | 10% | 9% | 8% |
+| ResNet-18 | 3.42 | 96% | 89% | 84% | 74% | 66% | 61% | 56% | 52% | 48% | 45% | 42% | 39% |
+| U-Net | 4.10 | 92% | 87% | 83% | 75% | 69% | 64% | 59% | 55% | 51% | 48% | 46% | 43% |
+| LSTM | 0.62 | 44% | 38% | 33% | 26% | 21% | 18% | 16% | 14% | 13% | 11% | 10% | 10% |
+| GRU | 0.51 | 37% | 31% | 26% | 21% | 18% | 15% | 13% | 11% | 10% | 9% | 9% | 8% |
+| BiLSTM | 1.24 | 52% | 47% | 42% | 36% | 32% | 28% | 25% | 23% | 21% | 19% | 18% | 17% |
+| Attention | 0.93 | 99% | 78% | 64% | 47% | 38% | 31% | 27% | 23% | 21% | 19% | 17% | 15% |
+| GPT | 5.22 | 97% | 93% | 89% | 83% | 77% | 71% | 67% | 63% | 59% | 56% | 53% | 50% |
+| LoRA MLP | 0.46 | 192% | 92% | 61% | 36% | 26% | 20% | 17% | 14% | 12% | 11% | 10% | 9% |
+| Autoencoder | 0.30 | 122% | 58% | 36% | 24% | 17% | 13% | 11% | 9% | 8% | 7% | 6% | 6% |
 
 ### eager, loss read every 20 steps
 
 | Workload | native ms/step | 0 ms | 5 ms | 10 ms | 20 ms | 30 ms | 40 ms | 50 ms | 60 ms | 70 ms | 80 ms | 90 ms | 100 ms |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| MLP | 0.22 | 12% | 12% | 10% | 8% | 7% | 6% | 5% | 5% | 4% | 4% | 4% | 3% |
-| CNN | 0.49 | 17% | 15% | 14% | 12% | 11% | 10% | 9% | 8% | 8% | 7% | 7% | 6% |
-| ResNet-18 | 3.94 | 32% | 31% | 30% | 28% | 28% | 26% | 26% | 26% | 26% | 24% | 24% | 23% |
-| U-Net | 4.70 | 48% | 47% | 46% | 45% | 42% | 40% | 39% | 39% | 36% | 35% | 34% | 32% |
-| LSTM | 0.71 | 33% | 27% | 26% | 21% | 19% | 16% | 15% | 14% | 13% | 12% | 10% | 10% |
-| GRU | 0.58 | 28% | 23% | 22% | 19% | 16% | 14% | 13% | 11% | 10% | 10% | 9% | 8% |
-| BiLSTM | 1.43 | 42% | 41% | 37% | 34% | 28% | 27% | 25% | 23% | 21% | 20% | 19% | 17% |
-| Attention | 1.01 | 13% | 13% | 12% | 11% | 11% | 11% | 10% | 10% | 9% | 9% | 8% | 8% |
-| GPT | 5.99 | 46% | 45% | 43% | 41% | 41% | 38% | 39% | 38% | 37% | 35% | 34% | 33% |
-| LoRA MLP | 0.49 | 17% | 15% | 14% | 12% | 11% | 10% | 9% | 8% | 8% | 7% | 6% | 6% |
-| Autoencoder | 0.35 | 20% | 17% | 16% | 12% | 11% | 9% | 8% | 8% | 7% | 6% | 6% | 5% |
+| MLP | 0.20 | 12% | 10% | 9% | 7% | 6% | 5% | 5% | 4% | 4% | 3% | 3% | 3% |
+| CNN | 0.46 | 15% | 14% | 13% | 11% | 9% | 9% | 8% | 8% | 7% | 6% | 6% | 6% |
+| ResNet-18 | 3.42 | 28% | 27% | 27% | 26% | 26% | 24% | 23% | 22% | 22% | 21% | 21% | 20% |
+| U-Net | 4.10 | 43% | 39% | 41% | 39% | 38% | 36% | 34% | 32% | 32% | 30% | 29% | 28% |
+| LSTM | 0.62 | 29% | 26% | 22% | 19% | 16% | 14% | 13% | 12% | 11% | 10% | 9% | 9% |
+| GRU | 0.51 | 24% | 21% | 19% | 16% | 14% | 12% | 11% | 10% | 9% | 8% | 8% | 7% |
+| BiLSTM | 1.24 | 39% | 35% | 33% | 29% | 26% | 23% | 21% | 20% | 18% | 17% | 16% | 15% |
+| Attention | 0.93 | 12% | 12% | 11% | 11% | 10% | 10% | 9% | 9% | 8% | 8% | 8% | 7% |
+| GPT | 5.22 | 39% | 39% | 39% | 37% | 35% | 35% | 32% | 32% | 32% | 30% | 30% | 28% |
+| LoRA MLP | 0.46 | 15% | 14% | 13% | 11% | 10% | 9% | 8% | 8% | 7% | 6% | 6% | 6% |
+| Autoencoder | 0.30 | 17% | 16% | 13% | 11% | 9% | 8% | 7% | 6% | 6% | 5% | 5% | 4% |
 
 ### Loss read after every step
 
@@ -148,117 +147,109 @@ reflop.capture:
 
 | Workload | native ms/step | 0 ms | 5 ms | 10 ms | 20 ms | 30 ms | 40 ms | 50 ms | 60 ms | 70 ms | 80 ms | 90 ms | 100 ms |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| MLP | 0.25 | 51% | 4% | 2% | 1% | 1% | 1% | 0% | 0% | 0% | 0% | 0% | 0% |
-| CNN | 0.62 | 59% | 10% | 5% | 3% | 2% | 1% | 1% | 1% | 1% | 1% | 1% | 1% |
-| ResNet-18 | 4.04 | 72% | 37% | 25% | 15% | 11% | 9% | 7% | 6% | 5% | 5% | 4% | 4% |
-| U-Net | 4.69 | 83% | 44% | 30% | 18% | 13% | 10% | 8% | 7% | 6% | 5% | 5% | 4% |
-| LSTM | 0.78 | 44% | 11% | 6% | 3% | 2% | 2% | 2% | 1% | 1% | 1% | 1% | 1% |
-| GRU | 0.64 | 35% | 9% | 5% | 3% | 2% | 2% | 1% | 1% | 1% | 1% | 1% | 1% |
-| BiLSTM | 1.45 | 49% | 18% | 11% | 6% | 4% | 3% | 3% | 2% | 2% | 2% | 2% | 1% |
-| Attention | 1.08 | 68% | 16% | 9% | 5% | 3% | 3% | 2% | 2% | 1% | 1% | 1% | 1% |
-| GPT | 5.99 | 92% | 51% | 35% | 22% | 16% | 13% | 10% | 9% | 8% | 7% | 6% | 6% |
-| LoRA MLP | 0.56 | 100% | 9% | 5% | 3% | 2% | 1% | 1% | 1% | 1% | 1% | 1% | 1% |
-| Autoencoder | 0.40 | 77% | 7% | 4% | 2% | 1% | 1% | 1% | 1% | 1% | 0% | 0% | 0% |
+| MLP | 0.21 | 56% | 4% | 2% | 1% | 1% | 1% | 0% | 0% | 0% | 0% | 0% | 0% |
+| CNN | 0.55 | 57% | 9% | 5% | 3% | 2% | 1% | 1% | 1% | 1% | 1% | 1% | 1% |
+| ResNet-18 | 3.61 | 68% | 34% | 23% | 14% | 10% | 8% | 6% | 5% | 5% | 4% | 4% | 3% |
+| U-Net | 4.14 | 77% | 39% | 26% | 16% | 11% | 9% | 7% | 6% | 5% | 5% | 4% | 4% |
+| LSTM | 0.69 | 38% | 10% | 6% | 3% | 2% | 2% | 1% | 1% | 1% | 1% | 1% | 1% |
+| GRU | 0.53 | 30% | 8% | 4% | 2% | 2% | 1% | 1% | 1% | 1% | 1% | 1% | 1% |
+| BiLSTM | 1.31 | 45% | 16% | 10% | 6% | 4% | 3% | 2% | 2% | 2% | 2% | 1% | 1% |
+| Attention | 0.99 | 64% | 14% | 8% | 4% | 3% | 2% | 2% | 2% | 1% | 1% | 1% | 1% |
+| GPT | 5.32 | 83% | 46% | 32% | 19% | 14% | 11% | 9% | 8% | 7% | 6% | 5% | 5% |
+| LoRA MLP | 0.49 | 92% | 8% | 4% | 2% | 2% | 1% | 1% | 1% | 1% | 1% | 1% | 0% |
+| Autoencoder | 0.32 | 68% | 6% | 3% | 2% | 1% | 1% | 1% | 1% | 0% | 0% | 0% | 0% |
 
 eager:
 
 | Workload | native ms/step | 0 ms | 5 ms | 10 ms | 20 ms | 30 ms | 40 ms | 50 ms | 60 ms | 70 ms | 80 ms | 90 ms | 100 ms |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| MLP | 0.25 | 12% | 3% | 2% | 1% | 1% | 1% | 0% | 0% | 0% | 0% | 0% | 0% |
-| CNN | 0.62 | 16% | 6% | 4% | 2% | 2% | 1% | 1% | 1% | 1% | 1% | 1% | 1% |
-| ResNet-18 | 4.04 | 24% | 18% | 14% | 11% | 8% | 7% | 6% | 5% | 5% | 4% | 4% | 3% |
-| U-Net | 4.69 | 29% | 24% | 18% | 13% | 10% | 8% | 7% | 6% | 5% | 5% | 4% | 4% |
-| LSTM | 0.78 | 21% | 8% | 5% | 3% | 2% | 2% | 1% | 1% | 1% | 1% | 1% | 1% |
-| GRU | 0.64 | 17% | 7% | 4% | 3% | 2% | 1% | 1% | 1% | 1% | 1% | 1% | 1% |
-| BiLSTM | 1.45 | 23% | 12% | 9% | 5% | 4% | 3% | 3% | 2% | 2% | 2% | 1% | 1% |
-| Attention | 1.08 | 12% | 8% | 6% | 4% | 3% | 2% | 2% | 2% | 1% | 1% | 1% | 1% |
-| GPT | 5.99 | 31% | 24% | 20% | 15% | 12% | 10% | 8% | 7% | 7% | 6% | 5% | 5% |
-| LoRA MLP | 0.56 | 16% | 6% | 4% | 2% | 2% | 1% | 1% | 1% | 1% | 1% | 1% | 1% |
-| Autoencoder | 0.40 | 19% | 5% | 3% | 2% | 1% | 1% | 1% | 1% | 1% | 0% | 0% | 0% |
+| MLP | 0.21 | 11% | 3% | 2% | 1% | 1% | 0% | 0% | 0% | 0% | 0% | 0% | 0% |
+| CNN | 0.55 | 14% | 6% | 4% | 2% | 2% | 1% | 1% | 1% | 1% | 1% | 1% | 1% |
+| ResNet-18 | 3.61 | 21% | 17% | 13% | 9% | 7% | 6% | 5% | 5% | 4% | 4% | 3% | 3% |
+| U-Net | 4.14 | 29% | 21% | 16% | 11% | 9% | 7% | 6% | 5% | 5% | 4% | 4% | 4% |
+| LSTM | 0.69 | 18% | 8% | 5% | 3% | 2% | 2% | 1% | 1% | 1% | 1% | 1% | 1% |
+| GRU | 0.53 | 14% | 6% | 4% | 2% | 1% | 1% | 1% | 1% | 1% | 1% | 1% | 0% |
+| BiLSTM | 1.31 | 22% | 12% | 8% | 5% | 4% | 3% | 2% | 2% | 2% | 1% | 1% | 1% |
+| Attention | 0.99 | 11% | 7% | 5% | 3% | 2% | 2% | 2% | 1% | 1% | 1% | 1% | 1% |
+| GPT | 5.32 | 28% | 21% | 19% | 13% | 10% | 9% | 8% | 7% | 6% | 5% | 5% | 4% |
+| LoRA MLP | 0.49 | 14% | 5% | 3% | 2% | 1% | 1% | 1% | 1% | 1% | 1% | 1% | 0% |
+| Autoencoder | 0.32 | 15% | 4% | 3% | 1% | 1% | 1% | 1% | 0% | 0% | 0% | 0% | 0% |
 
-The loss-read-every-100-steps tables are in `data/2026-12-13/1gbit/summary.md`.
+The loss-read-every-100-steps tables are in `data/2026-12-18/1gbit/summary.md`.
 
 ### What the numbers say
 
 - **Each read of a value costs exactly one round trip, and nothing else does.** For every workload, mode and
   read pattern, the step time fits loopback step time + RTT/N, where N is the steps per read: a straight line
-  through the measured round trips has a slope times N of 1.00-1.02 for N = 1 and 0.99-1.09 for N = 20
-  (captured; eager 0.86-1.00). With N = 100 a round trip adds at most 1 ms per step, about the size of the
-  noise, and the slope ranges 0.58-1.27. Steps between reads are fully pipelined: the Guest never waits for the
-  server on its own.
+  through the measured round trips has a slope times N of 1.00-1.01 for N = 1 and 1.00-1.03 for N = 20
+  (captured; eager 1.01-1.02 and 0.96-1.01). With N = 100 a round trip adds at most 1 ms per step, about the
+  size of the noise, and the slope ranges 0.36-1.10. Steps between reads are fully pipelined: the Guest never
+  waits for the server on its own.
 - So a Guest keeps half of its loopback speed at RTT = N × (loopback ms/step). With a read every 20 steps
-  (captured): MLP 2, CNN 10, ResNet-18 76, U-Net 95, LSTM 30, GRU 29, BiLSTM 50, Attention 20, GPT 113,
+  (captured): MLP 3, CNN 10, ResNet-18 71, U-Net 89, LSTM 28, GRU 28, BiLSTM 48, Attention 19, GPT 107,
   LoRA MLP 5, Autoencoder 5 ms.
-- **Reading the loss every step makes any real network the bottleneck.** At 5 ms, captured steps keep 4-51 %;
+- **Reading the loss every step makes any real network the bottleneck.** At 5 ms, captured steps keep 4-46 %;
   the step becomes roughly one RTT. Reading every 20 or 100 steps, or reading a few steps late with
   `reflop.fetch_async`, avoids most of that cost.
-- **Large-compute models hold up best.** Captured GPT, ResNet-18 and U-Net keep 82-88 % at 20 ms and 42-52 % at
-  100 ms when the loss is read every 20 steps (75-80 % at 100 ms when read every 100 steps). Small models (MLP,
+- **Large-compute models hold up best.** Captured GPT, ResNet-18 and U-Net keep 74-83 % at 20 ms and 39-50 % at
+  100 ms when the loss is read every 20 steps (76-83 % at 100 ms when read every 100 steps). Small models (MLP,
   autoencoder, CNN, LoRA) take well under 1 ms per step natively, so even 5 ms per 20 steps halves them.
-- **Eager mode is bounded by the Guest, not the link.** Eager steps keep 12-48 % even on loopback, and the curve
+- **Eager mode is bounded by the Guest, not the link.** Eager steps keep 12-43 % even on loopback, and the curve
   is flat: the client's per-operation recording dominates (see `../overhead-breakdown`). Extra latency
   barely shows until the RTT/N term grows to the size of that cost.
-- **On loopback, captured steps of several models beat native** (read every 20 steps: MLP 182 %, LoRA MLP 192 %,
-  autoencoder 133 %, GPT 106 %, ResNet-18 104 %, attention 102 %): the worker replays the captured step as a CUDA
-  graph, which launches a step of small kernels faster than native eager PyTorch. GPT and ResNet-18 crossed 100 %
-  because their native baselines were 10 % slower than in the 0.8.0 run, not because their reFLOP steps got faster
-  ([Against 0.8.0](#against-080)); in the 10 Gbit/s run, with faster native baselines, they kept 98 % and 94 %.
-- With a read every step, a line fitted against the measured round trip starts -0.14-0.20 ms (captured) and
-  -0.73-1.23 ms (eager) away from the loopback point: the proxy's own cost per round trip is inside the measured
+- **On loopback, captured steps of the small models beat native** (read every 20 steps: MLP 156 %, LoRA MLP
+  192 %, autoencoder 122 %): the worker replays the captured step as a CUDA graph, which launches a step of small
+  kernels faster than native eager PyTorch. GPT, ResNet-18, attention and the CNN keep 96-99 %. In the 0.8.2 run
+  GPT and ResNet-18 were above 100 %, against a slower native baseline ([Against 0.8.2](#against-082)).
+- With a read every step, a line fitted against the measured round trip starts -0.17-0.31 ms (captured) and
+  -0.13-0.58 ms (eager) away from the loopback point: the proxy's own cost per round trip is inside the measured
   RTT, and little else is left.
 
 ### At 10 Gbit/s
 
 The same sweep with the link capped at 10 Gbit/s (`--mbit 10000`), in
-[`data/2026-12-13/10gbit/`](data/2026-12-13/10gbit/): 792 cases, no errors, measured round trips 0.05, 5.25,
-10.30, 20.54, … 100.67 ms. reFLOP's step times are the same as at 1 Gbit/s. Across the 792 cases the median
-difference is +0.2 %; 606 cases are within 2 % and 741 within 5 %. The data stays on the GPU, so little crosses the
-link per step, and a faster link changes nothing.
+[`data/2026-12-18/10gbit/`](data/2026-12-18/10gbit/): 792 cases, no errors, measured round trips 0.05, 5.24,
+10.65, 20.78, … 100.67 ms. reFLOP's step times are the same as at 1 Gbit/s. Across the 792 cases the median
+difference is 0.0 %; 653 cases are within 2 % and 766 within 5 %. The data stays on the GPU, so little crosses the
+link per step, and a faster link changes nothing. The largest differences are short captured steps at 10 ms read
+every 20 or 100 steps (MLP 0.21 → 0.32 ms, autoencoder 0.43 → 0.34 ms), where a few hundredths of a millisecond
+are a large share.
 
-Retained % still differs for the GPU-heavy models, because the native baselines differed between the two runs.
-Native ResNet-18, U-Net, LSTM, GRU, BiLSTM and GPT ran 7-9 % faster in the 10 Gbit/s run, about as fast as in the
-0.8.0 run; at the same reFLOP step time their retained % is up to 10 points lower (captured GPT at 20 ms: 83 %
-against 88 %). One case stands out: on loopback the captured MLP took 0.23-0.24 ms per step when read every 20 or
-100 steps, against 0.11-0.12 ms at 1 Gbit/s (89 % against 182 % read every 20 steps). From 5 ms up every MLP case
-is within 9 % of 1 Gbit/s. The MLP's loopback step also varied between runs at the same rate (0.12-0.17 ms in the
-check below), so this is the MLP's own variance, not the link.
-
-A first 10 Gbit/s sweep, run right after the 1 Gbit/s one, was 15-20 % slower than 1 Gbit/s at 0-20 ms for the
-first models it ran. Every workload was then run captured four more times at 0, 5 and 20 ms, alternating 10 and
-1 Gbit/s. The two rates gave the same times (at 0 ms, read every 20 steps: ResNet-18 3.78-3.81 ms, GPT
-5.66-5.73 ms), so the first sweep was discarded as disturbed and replaced by this one.
+Unlike in the 0.8.2 runs, the native baselines barely moved between the two sweeps: 8 of 11 within 1 %, the CNN,
+LoRA MLP and autoencoder 12 %, 7 % and 3 % slower at 10 Gbit/s. Retained % therefore agrees between the two runs too (captured GPT at
+20 ms: 83 % and 82 %).
 
 #### reflop.capture, loss read every 20 steps
 
 | Workload | native ms/step | 0 ms | 5 ms | 10 ms | 20 ms | 30 ms | 40 ms | 50 ms | 60 ms | 70 ms | 80 ms | 90 ms | 100 ms |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| MLP | 0.21 | 89% | 55% | 32% | 18% | 13% | 10% | 8% | 7% | 6% | 5% | 5% | 4% |
-| CNN | 0.52 | 103% | 67% | 52% | 33% | 26% | 20% | 17% | 14% | 13% | 11% | 10% | 9% |
-| ResNet-18 | 3.62 | 94% | 90% | 84% | 75% | 68% | 62% | 57% | 53% | 49% | 46% | 43% | 41% |
-| U-Net | 4.36 | 92% | 88% | 84% | 76% | 70% | 65% | 60% | 57% | 53% | 50% | 47% | 45% |
-| LSTM | 0.65 | 44% | 37% | 33% | 26% | 22% | 19% | 16% | 14% | 13% | 12% | 11% | 10% |
-| GRU | 0.53 | 35% | 31% | 26% | 21% | 18% | 15% | 13% | 12% | 11% | 10% | 9% | 8% |
-| BiLSTM | 1.32 | 51% | 47% | 43% | 38% | 33% | 29% | 26% | 24% | 22% | 20% | 19% | 18% |
-| Attention | 0.98 | 99% | 77% | 65% | 49% | 36% | 33% | 28% | 24% | 22% | 19% | 18% | 16% |
-| GPT | 5.55 | 98% | 93% | 90% | 83% | 78% | 72% | 68% | 64% | 60% | 57% | 55% | 52% |
-| LoRA MLP | 0.50 | 207% | 99% | 66% | 40% | 29% | 22% | 18% | 15% | 13% | 12% | 10% | 9% |
-| Autoencoder | 0.35 | 138% | 67% | 46% | 28% | 20% | 16% | 13% | 11% | 9% | 8% | 7% | 7% |
+| MLP | 0.20 | 168% | 49% | 26% | 17% | 12% | 9% | 7% | 6% | 5% | 5% | 4% | 4% |
+| CNN | 0.51 | 100% | 70% | 52% | 34% | 26% | 20% | 17% | 14% | 13% | 11% | 10% | 9% |
+| ResNet-18 | 3.40 | 96% | 88% | 83% | 74% | 66% | 60% | 55% | 51% | 48% | 45% | 42% | 39% |
+| U-Net | 4.09 | 92% | 87% | 82% | 74% | 68% | 63% | 59% | 55% | 51% | 48% | 46% | 43% |
+| LSTM | 0.62 | 44% | 37% | 33% | 26% | 21% | 18% | 16% | 14% | 13% | 11% | 10% | 10% |
+| GRU | 0.51 | 35% | 31% | 27% | 21% | 17% | 15% | 13% | 11% | 10% | 9% | 8% | 8% |
+| BiLSTM | 1.24 | 51% | 46% | 42% | 36% | 32% | 28% | 25% | 23% | 21% | 19% | 18% | 17% |
+| Attention | 0.92 | 98% | 77% | 64% | 47% | 38% | 31% | 26% | 23% | 21% | 18% | 17% | 15% |
+| GPT | 5.21 | 97% | 93% | 89% | 82% | 76% | 71% | 66% | 62% | 59% | 56% | 53% | 50% |
+| LoRA MLP | 0.49 | 208% | 99% | 66% | 39% | 28% | 22% | 18% | 15% | 13% | 11% | 10% | 9% |
+| Autoencoder | 0.31 | 126% | 60% | 40% | 24% | 17% | 14% | 11% | 9% | 8% | 7% | 6% | 6% |
 
 #### eager, loss read every 20 steps
 
 | Workload | native ms/step | 0 ms | 5 ms | 10 ms | 20 ms | 30 ms | 40 ms | 50 ms | 60 ms | 70 ms | 80 ms | 90 ms | 100 ms |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| MLP | 0.21 | 13% | 11% | 10% | 8% | 7% | 6% | 5% | 4% | 4% | 4% | 3% | 3% |
-| CNN | 0.52 | 17% | 15% | 15% | 13% | 11% | 10% | 9% | 8% | 8% | 7% | 7% | 6% |
-| ResNet-18 | 3.62 | 30% | 30% | 29% | 27% | 27% | 26% | 25% | 24% | 23% | 23% | 22% | 21% |
-| U-Net | 4.36 | 46% | 44% | 45% | 43% | 41% | 38% | 36% | 36% | 33% | 33% | 31% | 29% |
-| LSTM | 0.65 | 30% | 27% | 25% | 21% | 18% | 15% | 14% | 13% | 11% | 11% | 10% | 9% |
-| GRU | 0.53 | 24% | 23% | 21% | 17% | 15% | 13% | 11% | 11% | 9% | 9% | 8% | 7% |
-| BiLSTM | 1.32 | 41% | 40% | 35% | 31% | 28% | 25% | 23% | 21% | 20% | 18% | 17% | 16% |
-| Attention | 0.98 | 13% | 13% | 12% | 11% | 11% | 10% | 10% | 9% | 9% | 8% | 8% | 8% |
-| GPT | 5.55 | 43% | 41% | 40% | 41% | 39% | 37% | 35% | 35% | 33% | 33% | 31% | 31% |
-| LoRA MLP | 0.50 | 17% | 16% | 14% | 13% | 11% | 10% | 9% | 8% | 8% | 7% | 7% | 6% |
-| Autoencoder | 0.35 | 21% | 19% | 16% | 13% | 11% | 10% | 8% | 8% | 7% | 6% | 6% | 5% |
+| MLP | 0.20 | 12% | 10% | 8% | 7% | 6% | 5% | 5% | 4% | 4% | 3% | 3% | 3% |
+| CNN | 0.51 | 16% | 16% | 14% | 13% | 11% | 10% | 9% | 8% | 8% | 7% | 7% | 6% |
+| ResNet-18 | 3.40 | 28% | 28% | 27% | 26% | 25% | 24% | 22% | 23% | 21% | 21% | 20% | 20% |
+| U-Net | 4.09 | 42% | 43% | 40% | 40% | 37% | 36% | 35% | 33% | 32% | 31% | 29% | 29% |
+| LSTM | 0.62 | 29% | 25% | 23% | 19% | 17% | 15% | 13% | 12% | 11% | 10% | 9% | 9% |
+| GRU | 0.51 | 22% | 21% | 19% | 16% | 14% | 12% | 11% | 10% | 9% | 8% | 8% | 7% |
+| BiLSTM | 1.24 | 38% | 35% | 33% | 29% | 26% | 24% | 21% | 20% | 19% | 17% | 16% | 15% |
+| Attention | 0.92 | 12% | 12% | 12% | 11% | 10% | 9% | 9% | 9% | 8% | 8% | 7% | 7% |
+| GPT | 5.21 | 39% | 38% | 39% | 36% | 36% | 34% | 33% | 33% | 31% | 30% | 30% | 29% |
+| LoRA MLP | 0.49 | 17% | 15% | 14% | 12% | 11% | 10% | 9% | 8% | 8% | 7% | 7% | 6% |
+| Autoencoder | 0.31 | 18% | 16% | 14% | 11% | 10% | 8% | 7% | 7% | 6% | 5% | 5% | 5% |
 
 #### Loss read after every step
 
@@ -266,57 +257,59 @@ reflop.capture:
 
 | Workload | native ms/step | 0 ms | 5 ms | 10 ms | 20 ms | 30 ms | 40 ms | 50 ms | 60 ms | 70 ms | 80 ms | 90 ms | 100 ms |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| MLP | 0.25 | 49% | 4% | 2% | 1% | 1% | 1% | 0% | 0% | 0% | 0% | 0% | 0% |
-| CNN | 0.57 | 60% | 9% | 5% | 3% | 2% | 1% | 1% | 1% | 1% | 1% | 1% | 1% |
-| ResNet-18 | 3.77 | 73% | 36% | 24% | 14% | 10% | 8% | 7% | 6% | 5% | 4% | 4% | 4% |
-| U-Net | 4.38 | 79% | 40% | 28% | 17% | 12% | 9% | 8% | 7% | 6% | 5% | 5% | 4% |
-| LSTM | 0.72 | 43% | 10% | 6% | 3% | 2% | 2% | 1% | 1% | 1% | 1% | 1% | 1% |
-| GRU | 0.57 | 31% | 8% | 5% | 3% | 2% | 1% | 1% | 1% | 1% | 1% | 1% | 1% |
-| BiLSTM | 1.35 | 46% | 17% | 10% | 6% | 4% | 3% | 3% | 2% | 2% | 2% | 1% | 1% |
-| Attention | 1.06 | 72% | 16% | 9% | 5% | 3% | 2% | 2% | 2% | 1% | 1% | 1% | 1% |
-| GPT | 5.57 | 85% | 48% | 33% | 21% | 15% | 12% | 10% | 8% | 7% | 6% | 6% | 5% |
-| LoRA MLP | 0.53 | 104% | 9% | 5% | 3% | 2% | 1% | 1% | 1% | 1% | 1% | 1% | 1% |
-| Autoencoder | 0.39 | 79% | 7% | 4% | 2% | 1% | 1% | 1% | 1% | 1% | 0% | 0% | 0% |
+| MLP | 0.22 | 66% | 4% | 2% | 1% | 1% | 1% | 0% | 0% | 0% | 0% | 0% | 0% |
+| CNN | 0.56 | 59% | 9% | 5% | 3% | 2% | 1% | 1% | 1% | 1% | 1% | 1% | 1% |
+| ResNet-18 | 3.61 | 70% | 34% | 23% | 14% | 10% | 8% | 6% | 5% | 5% | 4% | 4% | 3% |
+| U-Net | 4.13 | 76% | 39% | 26% | 16% | 11% | 9% | 7% | 6% | 5% | 5% | 4% | 4% |
+| LSTM | 0.69 | 39% | 10% | 6% | 3% | 2% | 2% | 1% | 1% | 1% | 1% | 1% | 1% |
+| GRU | 0.53 | 31% | 7% | 4% | 2% | 2% | 1% | 1% | 1% | 1% | 1% | 1% | 1% |
+| BiLSTM | 1.31 | 44% | 16% | 10% | 5% | 4% | 3% | 2% | 2% | 2% | 2% | 1% | 1% |
+| Attention | 1.00 | 68% | 15% | 8% | 4% | 3% | 2% | 2% | 2% | 1% | 1% | 1% | 1% |
+| GPT | 5.31 | 83% | 46% | 31% | 19% | 14% | 11% | 9% | 8% | 7% | 6% | 5% | 5% |
+| LoRA MLP | 0.51 | 101% | 9% | 5% | 2% | 2% | 1% | 1% | 1% | 1% | 1% | 1% | 0% |
+| Autoencoder | 0.37 | 82% | 6% | 3% | 2% | 1% | 1% | 1% | 1% | 1% | 0% | 0% | 0% |
 
 eager:
 
 | Workload | native ms/step | 0 ms | 5 ms | 10 ms | 20 ms | 30 ms | 40 ms | 50 ms | 60 ms | 70 ms | 80 ms | 90 ms | 100 ms |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| MLP | 0.25 | 13% | 3% | 2% | 1% | 1% | 1% | 0% | 0% | 0% | 0% | 0% | 0% |
-| CNN | 0.57 | 15% | 6% | 4% | 2% | 2% | 1% | 1% | 1% | 1% | 1% | 1% | 1% |
-| ResNet-18 | 3.77 | 23% | 17% | 14% | 10% | 8% | 6% | 5% | 5% | 4% | 4% | 3% | 3% |
-| U-Net | 4.38 | 30% | 22% | 17% | 12% | 9% | 8% | 7% | 6% | 5% | 5% | 4% | 4% |
-| LSTM | 0.72 | 18% | 8% | 5% | 3% | 2% | 2% | 1% | 1% | 1% | 1% | 1% | 1% |
-| GRU | 0.57 | 14% | 6% | 4% | 2% | 2% | 1% | 1% | 1% | 1% | 1% | 1% | 1% |
-| BiLSTM | 1.35 | 23% | 12% | 8% | 5% | 4% | 3% | 2% | 2% | 2% | 2% | 1% | 1% |
-| Attention | 1.06 | 12% | 7% | 5% | 4% | 3% | 2% | 2% | 1% | 1% | 1% | 1% | 1% |
-| GPT | 5.57 | 29% | 23% | 19% | 14% | 11% | 9% | 8% | 7% | 6% | 6% | 5% | 5% |
-| LoRA MLP | 0.53 | 16% | 6% | 4% | 2% | 2% | 1% | 1% | 1% | 1% | 1% | 1% | 0% |
-| Autoencoder | 0.39 | 18% | 5% | 3% | 2% | 1% | 1% | 1% | 1% | 1% | 0% | 0% | 0% |
+| MLP | 0.22 | 11% | 3% | 2% | 1% | 1% | 0% | 0% | 0% | 0% | 0% | 0% | 0% |
+| CNN | 0.56 | 14% | 6% | 4% | 2% | 2% | 1% | 1% | 1% | 1% | 1% | 1% | 1% |
+| ResNet-18 | 3.61 | 21% | 16% | 13% | 9% | 7% | 6% | 5% | 5% | 4% | 4% | 3% | 3% |
+| U-Net | 4.13 | 28% | 21% | 17% | 11% | 9% | 7% | 6% | 5% | 5% | 4% | 4% | 4% |
+| LSTM | 0.69 | 18% | 8% | 5% | 3% | 2% | 2% | 1% | 1% | 1% | 1% | 1% | 1% |
+| GRU | 0.53 | 14% | 6% | 4% | 2% | 1% | 1% | 1% | 1% | 1% | 1% | 1% | 0% |
+| BiLSTM | 1.31 | 22% | 12% | 8% | 5% | 3% | 3% | 2% | 2% | 2% | 1% | 1% | 1% |
+| Attention | 1.00 | 11% | 7% | 5% | 3% | 2% | 2% | 2% | 1% | 1% | 1% | 1% | 1% |
+| GPT | 5.31 | 28% | 22% | 18% | 13% | 11% | 9% | 7% | 7% | 6% | 5% | 5% | 4% |
+| LoRA MLP | 0.51 | 15% | 6% | 3% | 2% | 1% | 1% | 1% | 1% | 1% | 1% | 1% | 0% |
+| Autoencoder | 0.37 | 18% | 5% | 3% | 2% | 1% | 1% | 1% | 1% | 0% | 0% | 0% | 0% |
 
-The loss-read-every-100-steps tables are in `data/2026-12-13/10gbit/summary.md`.
+The loss-read-every-100-steps tables are in `data/2026-12-18/10gbit/summary.md`.
 
-### Against 0.8.0
+### Against 0.8.2
 
-Same machine, runtime, method and settings as the 2026-12-11 run of 0.8.0, except that every point of this run,
-loopback included, went through the proxy at 1 Gbit/s (0.05 ms measured at 0 ms, against 0.02 ms without the
-proxy). Compare milliseconds, not retained %, since the native baseline moved too.
+Same machine, runtime, method and settings as the 2026-12-13 run of 0.8.2, both at 1 Gbit/s through the proxy.
+Compare milliseconds, not retained %, since the native baseline moved too.
 
-- **Captured steps are within a few percent of 0.8.0** on loopback (read every 20 steps): MLP 0.130 → 0.121 ms,
-  autoencoder 0.325 → 0.262 (−20 %), GRU 1.48 → 1.46, BiLSTM 2.48 → 2.50, GPT 5.60 → 5.63, ResNet-18 3.73 → 3.80,
-  U-Net 4.65 → 4.73, attention 0.96 → 0.99, CNN 0.490 → 0.514, LoRA MLP 0.244 → 0.257, LSTM 1.41 → 1.49. At 20 ms
-  the time each captured step adds over native moved by −0.30 to +0.04 ms (GPT 1.11 → 0.81, ResNet-18 1.15 →
-  0.89, U-Net 1.30 → 1.03 ms).
-- **Eager steps are 1-10 % slower, GRU 5 % faster** (read every 20 steps, loopback): GPT 12.7 → 13.2 ms,
-  ResNet-18 12.1 → 12.3, U-Net 9.32 → 9.89, attention 7.42 → 7.92, BiLSTM 3.11 → 3.39, MLP 1.61 → 1.77, GRU
-  2.18 → 2.07. Part of this is the proxy, which every eager read now crosses even at 0 ms. The 10 Gbit/s
-  run's eager steps differ from these by up to 12 % in either direction (median 0 %), so these moves are at the
-  size of the noise between runs.
-- **The native baselines drifted again**: 6-11 % slower for ResNet-18, U-Net, LSTM, BiLSTM, attention, GPT,
-  LoRA MLP and the autoencoder (GPT 5.45 → 5.99 ms), 7 % faster for the CNN. The native side did not change
-  between the runs, and in the 10 Gbit/s run three hours later most of them were back near 0.8.0's (GPT 5.55 ms),
-  so this is drift, not reFLOP. It is why the GPU-heavy models' retained % rose by 5-9 points while their reFLOP
-  steps stayed the same.
+- **reFLOP's own steps are the same or a little faster.** Captured, on loopback, read every 20 steps: GPT
+  5.63 → 5.36 ms, ResNet-18 3.80 → 3.57, U-Net 4.73 → 4.46, BiLSTM 2.50 → 2.41, LSTM 1.49 → 1.40, GRU 1.46 → 1.40,
+  attention 0.99 → 0.94, CNN 0.514 → 0.478, LoRA MLP 0.257 → 0.239, autoencoder 0.262 → 0.247, MLP 0.121 → 0.127.
+  Eager, same pattern: within 7 % either way (GPT 13.2 → 13.3 ms, ResNet-18 12.3 → 12.2, U-Net 9.89 → 9.48,
+  BiLSTM 3.39 → 3.17; LoRA MLP 2.87 → 3.06 and the autoencoder 1.71 → 1.80 are the two that got more than 2 % slower). Across
+  all 792 cases the median change is −0.2 %; 453 are within 2 % and 685 within 5 %.
+- **Native PyTorch ran 7-14 % faster** on every workload (GPT 5.99 → 5.22 ms, ResNet-18 3.94 → 3.42, U-Net
+  4.70 → 4.10). The native side did not change: same runtime, driver and scripts. The cause is not known. The
+  0.8.2 sweep's baselines were already 6-11 % slower than 0.8.0's (its README called it drift), but native was
+  also slower in runs at about this run's load: the 0.8.2 10 Gbit/s sweep (load 0.6-1.3, GPT 5.55 ms) and the
+  0.8.0 run (GPT 5.45 ms), so load alone does not explain it. Whatever sped up native eager PyTorch, a captured
+  reFLOP step, which replays a CUDA graph, gained less from it.
+- **So the time reFLOP adds over native grew on paper for the GPU-heavy models**, though their reFLOP steps got
+  faster: captured at 20 ms, ResNet-18 0.89 → 1.19 ms, U-Net 1.02 → 1.34, GPT 0.81 → 1.11; the other workloads
+  moved by 0.10 ms or less. That follows the 0.8.2 sweep's slow native baseline, not reFLOP: the overhead
+  breakdown, which measures native in the same run at 5 ms, has the same loss for all three under 0.8.2 and 0.9.0
+  (GPT 0.36 → 0.37 ms, ResNet-18 0.41 → 0.41, U-Net 0.60 → 0.60). It is also why the README's chart shows GPT,
+  U-Net and ResNet-18 a few points lower than the 0.8.2 chart (GPT 88 → 83 % at 20 ms).
 
 ## Other GPUs
 
