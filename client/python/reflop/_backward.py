@@ -102,6 +102,16 @@ def claim() -> BaseException | None:
 # (GH#254).
 _skip_one_hop = getattr(torch._C, "_skip_one_hop_torch_function", None)
 TORCH_FUNCTION_IN_BACKWARD = _skip_one_hop is not None
+_backward_signature = None  # inspect.signature(torch.Tensor.backward), built once: 6 µs a step otherwise
+
+
+def _backward_arguments(args, kwargs) -> dict:
+    global _backward_signature
+    if _backward_signature is None:
+        _backward_signature = inspect.signature(torch.Tensor.backward)
+    a = _backward_signature.bind(*args, **kwargs)
+    a.apply_defaults()
+    return a.arguments
 
 
 def _call(func, types, args, kwargs):
@@ -112,9 +122,7 @@ def _call(func, types, args, kwargs):
     kwargs = kwargs or {}
     if func is torch.Tensor.backward:
         # Its body calls torch.autograd.backward, a second hop: call it here.
-        a = inspect.signature(torch.Tensor.backward).bind(*args, **kwargs)
-        a.apply_defaults()
-        v = a.arguments
+        v = _backward_arguments(args, kwargs)
         func = torch.autograd.backward
         args, kwargs = (v["self"], v["gradient"], v["retain_graph"], v["create_graph"]), {"inputs": v["inputs"]}
     return _skip_one_hop(func, types, tuple(args), kwargs)

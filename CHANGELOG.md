@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Eager steps are about 1-4 % faster on short steps than in 0.9.0 (LSTM
+  -3.9 %, CNN -2.2 %, LoRA MLP -2.0 %, ResNet-18 -1.4 %; RTX 5070, shuffled
+  A/B against the previous client). The client builds the signature of
+  `Tensor.backward` once instead of on every backward, and clears a stray
+  conjugate or negative bit from an op's outputs in the same pass that
+  wraps them instead of a second one. Both costs came in with 0.8.3
+  (GH#254, GH#267); `benchmark/client-ab` found the slowdown.
+
 - New benchmark study `benchmark/client-ab`: eager training steps with
   two releases of the Guest client side by side, each against its own
   release's reflopd, in shuffled rounds with a same-release control.

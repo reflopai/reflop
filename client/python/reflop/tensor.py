@@ -1499,13 +1499,20 @@ def _plain_meta(m):
 
 
 def _wrap_outputs(sess, out_meta, values: list[Value]):
-    out_meta = tree_map(_plain_meta, out_meta)
+    # One pass over the outputs: _plain_meta, then the wrapper (a second tree_map cost ~1 % of an eager step).
     if isinstance(out_meta, torch.Tensor):
         (v,) = values
+        out_meta = _plain_meta(out_meta)
         return RemoteTensor(out_meta, Storage(sess, out_meta, v))
     it = iter(values)
-    return tree_map(lambda m: RemoteTensor(m, Storage(sess, m, next(it))) if isinstance(m, torch.Tensor) else m,
-                    out_meta)
+
+    def wrap(m):
+        if isinstance(m, torch.Tensor):
+            m = _plain_meta(m)
+            return RemoteTensor(m, Storage(sess, m, next(it)))
+        return m
+
+    return tree_map(wrap, out_meta)
 
 
 def _functional(sess, func, args, kwargs):
