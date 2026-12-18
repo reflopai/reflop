@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The flush at the end of an optimizer step (GH#329) finds the optimizer's
+  sessions again when a parameter is replaced inside a parameter group's list
+  (`params[1] = q`); it used to notice only a new list or new ends, so it could
+  flush a session the optimizer no longer used (#329 follow-ups, ADR-177).
+  Loops that read every few steps keep their step-end flushes: measured on an
+  RTX 5070, sending each period as one graph was 9-19 % slower at reads every
+  20-50 steps. The Guest guide now says when a cut step is flushed.
+
 - The worker refuses at binding an execute that binds one non-contiguous
   tensor to an input a node reads directly and to another input read only
   through `as_strided` (#345, ADR-176). A node that wrote the first input

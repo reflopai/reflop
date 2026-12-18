@@ -201,7 +201,7 @@ as one graph when a value has to leave the server:
 | `reflop.fetch_async(t)` | runs the pending work, starts fetching `t`, returns at once |
 | `torch.nonzero`, boolean-mask indexing | counts on the server first, then continues (two round trips) |
 | `torch.bincount` on a non-empty tensor | finds the output length on the server first, then continues (two round trips) |
-| `optimizer.step()` (any `torch.optim` optimizer), when nothing was read during the step and at least 300 operations are pending | runs the pending work |
+| `optimizer.step()` (any `torch.optim` optimizer), when nothing was read during the step, and at least 300 operations are pending or the step was cut at 20,000 operations | runs the pending work |
 | every 20,000 recorded operations | runs the pending work |
 
 Execution is asynchronous: your loop keeps recording step N+1 while the server
@@ -218,8 +218,12 @@ force a new graph each step. A training loop that never reads a value (no
 pending, so every flush holds the same whole steps and replays a graph the
 server already has (`REFLOP_STEP_FLUSH_NODES` sets the 300). Before 0.8.9 such
 a loop was cut every 20,000 operations, at a different point of the step each
-time, and ran about three times slower than one that read every step. A loop
-that reads during the step is sent by the read and is not flushed again. For a
+time, and ran about three times slower than one that read every step. A step
+that reads nothing and is longer than 20,000 operations is cut inside, and its
+rest is sent at its end, so the next step is cut at the same points. A loop that reads every few steps is
+also sent at the step ends in between, so the server runs those steps while
+your loop records the next ones. A loop that reads during the step is sent by
+the read and is not flushed again. For a
 loop without a `torch.optim` optimizer, call `reflop.step_boundary()` at the
 end of each step to keep its graphs repeating.
 `reflop.stats()` shows flushes, graph registrations, executes and tensor bytes

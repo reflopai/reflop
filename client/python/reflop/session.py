@@ -9,6 +9,7 @@ from __future__ import annotations
 import atexit
 import collections
 import ctypes
+import operator
 import os
 import secrets
 import sys
@@ -193,7 +194,7 @@ def _register_atexit() -> None:
         register_optimizer_step_post_hook(_after_optimizer_step)
 
 
-# optimizer -> (its groups' layout, the sessions its parameters live in)
+# optimizer -> (its parameters by group, the sessions its parameters live in)
 _optimizer_sessions: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
@@ -201,22 +202,33 @@ def _after_optimizer_step(optimizer, args, kwargs) -> None:
     """Only the sessions that hold the optimizer's parameters: a CPU
     optimizer's step must not raise another session's error. They are found
     once per optimizer, not every step, and again when its groups change."""
-    # Each group's list, its size and its ends: a replaced or edited list finds them again.
-    shape = tuple((id(ps), len(ps), id(ps[0]) if ps else 0, id(ps[-1]) if ps else 0)
-                  for ps in (g["params"] for g in optimizer.param_groups))
+    # Every parameter, compared by identity: a replaced list, or a parameter
+    # replaced anywhere in one (params[1] = q), finds them again. `is`, not
+    # ==: a tensor's == records an op and reads it back.
+    groups = optimizer.param_groups
     hit = _optimizer_sessions.get(optimizer)
-    if hit is None or hit[0] != shape:
+    if hit is None or not _same_params(hit[0], groups):
         found = {}
         for g in optimizer.param_groups:
             for p in g["params"]:
                 st = getattr(p, "_rf_storage", None)
                 if st is not None:
                     found.setdefault(id(st.session), weakref.ref(st.session))
-        hit = _optimizer_sessions[optimizer] = (shape, tuple(found.values()))
+        hit = _optimizer_sessions[optimizer] = (tuple(tuple(g["params"]) for g in groups), tuple(found.values()))
     for ref in hit[1]:
         sess = ref()
         if sess is not None:
             sess.optimizer_step_done()
+
+
+def _same_params(seen: tuple, groups: list) -> bool:
+    if len(seen) != len(groups):
+        return False
+    for ps, g in zip(seen, groups):
+        now = g["params"]
+        if len(ps) != len(now) or not all(map(operator.is_, ps, now)):
+            return False
+    return True
 
 
 # How long the exit hook waits for requests that are still in flight.
@@ -948,8 +960,9 @@ class Session:
         here, every flush holds the same whole steps and replays a graph the
         worker already has. A loop that read a value during the step was
         flushed by that read and is left alone, as is a step being recorded
-        by reflop.capture or a CUDA graph capture."""
-        if self.upload_log is not None or self.gcap_rec is not None or self.graph_capture is not None:
+        by reflop.capture or reflop.gcapture (both set upload_log) or a CUDA
+        graph capture."""
+        if self.upload_log is not None or self.graph_capture is not None:
             return
         reads = self.epoch - self.size_flushes  # flushes other than for length
         quiet = reads == self.step_reads
