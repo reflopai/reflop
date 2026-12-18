@@ -1,0 +1,34 @@
+{
+ "started": "2026-12-18T18:55:48+0900",
+ "finished": "2026-12-18T19:10:37+0900",
+ "machine": {
+  "cpus": 32,
+  "gpu": "NVIDIA GeForce RTX 5070",
+  "driver": "595.71.05",
+  "gpu_memory": "12227 MiB",
+  "cpu": "AMD Ryzen 9 9950X 16-Core Processor",
+  "commit": "a9d7690",
+  "dirty": false,
+  "reflopd": "v0.9.0",
+  "runtime": "cu132-x86_64-81d54f9ee8f3"
+ },
+ "settings": {
+  "old": "0.8.2",
+  "new": "0.9.0",
+  "rounds": 12,
+  "workloads": "mlp,cnn,resnet18,unet,lstm,gru,bilstm,attn,gpt,lora,autoenc",
+  "batch": 32,
+  "sync_every": 20,
+  "seed": 20261218
+ },
+ "variants": {
+  "old": "0.8.2",
+  "new": "0.9.0",
+  "new-control": "0.9.0"
+ },
+ "note": "Run by the first draft of ab.py: same method and settings. `--seed 20261218` reproduces its round order.",
+ "reflopd": {
+  "0.8.2": "reflopd v0.8.2 (built from the tag)",
+  "0.9.0": "reflopd v0.9.0 (a9d769014e70) linux/amd64"
+ }
+}
