@@ -158,7 +158,11 @@ def _check_unknown(msg) -> None:
     from google.protobuf import unknown_fields
 
     if len(unknown_fields.UnknownFieldSet(msg)) > 0:
-        raise ReflopError("server message has unknown fields")
+        # Fail closed (I11). The usual cause is a server, or an invite from one, newer than this client: a reflopd
+        # from 0.9.1 on refuses clients it knows to be too old with its own message (GH#356, ADR-174).
+        raise ReflopError(f"server message has unknown fields: the Owner's reflopd is probably newer than this reflop "
+                          f"client ({_version()}). Update it with `reflop update` or `pip install -U reflop`, then "
+                          "try again.")
     for fd, v in msg.ListFields():
         if fd.message_type is None or (_repeated(fd) and fd.message_type.GetOptions().map_entry):
             continue
