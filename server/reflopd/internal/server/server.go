@@ -820,13 +820,22 @@ func (s *Server) quotaByID(idHex string) config.Quota {
 // Reload and Unpair revoke first and then end the identity's sessions under
 // s.mu, so a session added after that would escape them; this check, under
 // the same lock, refuses it instead.
-func (s *Server) addSession(sess *Session) bool {
+// addSession puts sess in the table. When *reserved, its max_sessions
+// reservation becomes the session under the same lock, and *reserved is
+// cleared.
+func (s *Server) addSession(sess *Session, reserved *bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ids != nil && !s.ids.IsActive(sess.Identity.ID) {
 		return false
 	}
 	s.sessions[sess.hex()] = sess
+	if reserved != nil && *reserved {
+		if s.opening[sess.Identity.ID]--; s.opening[sess.Identity.ID] <= 0 {
+			delete(s.opening, sess.Identity.ID)
+		}
+		*reserved = false
+	}
 	if sess.worker != nil {
 		delete(s.starting, sess.worker.PID()) // now ours as a session's
 	}

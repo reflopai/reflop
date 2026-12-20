@@ -3,6 +3,7 @@
 package server
 
 import (
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -170,5 +171,48 @@ func TestMaxSessionsCountsStartingSessions(t *testing.T) {
 	srv.unreserveSession("alice")
 	if !srv.reserveSession("alice", 2) || srv.reserveSession("bob", 0) {
 		t.Fatal("slots not given back, or a zero quota passed")
+	}
+}
+
+// A victim is claimed before the GPU is measured: a client resuming it
+// meanwhile is refused instead of losing the session it just resumed, and
+// a claim that ends nothing is released.
+func TestEvictionClaimsTheVictimFirst(t *testing.T) {
+	srv, a, b := evictionFixture()
+	resumed := make(chan error, 1)
+	old := deviceMemory
+	deviceMemory = func(gpu.GPU) (uint64, uint64, bool) {
+		_, err := srv.resume(&clientConn{identity: &b.Identity}, b.ID[:]) // the client comes back meanwhile
+		resumed <- err
+		return 1024, 24576, true // mostly free: nothing is ended
+	}
+	t.Cleanup(func() { deviceMemory = old })
+	if srv.evictDetached(b, a.Device, a.Identity.ID, 2<<20, "test") {
+		t.Fatal("ended a session on a GPU with memory to spare")
+	}
+	if err := <-resumed; err == nil || !strings.Contains(err.Error(), "being ended") {
+		t.Fatalf("resume during the measurement: %v", err)
+	}
+	if b.evicting {
+		t.Fatal("the claim was not released")
+	}
+	if _, err := srv.resume(&clientConn{identity: &b.Identity}, b.ID[:]); err != nil {
+		t.Fatalf("resume after the claim was released: %v", err)
+	}
+}
+
+// A successful open turns its max_sessions reservation into the session
+// under one lock: a concurrent open does not count it twice.
+func TestReservationBecomesTheSession(t *testing.T) {
+	srv := testServer(8)
+	if !srv.reserveSession("alice", 2) {
+		t.Fatal("first reservation")
+	}
+	reserved := true
+	if !srv.addSession(&Session{ID: [16]byte{7}, Identity: auth.Identity{ID: "alice"}}, &reserved) || reserved {
+		t.Fatal("the reservation was not turned into the session")
+	}
+	if !srv.reserveSession("alice", 2) {
+		t.Fatal("one session and no reservation left counted as two")
 	}
 }

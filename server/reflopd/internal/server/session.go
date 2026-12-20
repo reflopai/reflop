@@ -67,6 +67,7 @@ type Session struct {
 	statsWait      []chan *pb.WorkerStats
 	workerAllowed  []string   // the allowances the worker has (WorkerInit, then OwnerAllowed)
 	workerQuota    [2]uint64  // the device-memory and FLOP quotas the worker has, likewise
+	evicting       bool       // claimed by evictDetached: resume refuses it
 	allowMu        sync.Mutex // serializes OwnerAllowed sends
 	statsAsked     bool       // a StatsRequest is on its way to the worker or not yet answered
 	lastStats      *pb.WorkerStats
@@ -103,12 +104,20 @@ func (s *Server) openSession(c *clientConn, req *pb.OpenSession) (*Session, erro
 		return nil, statusf(pb.ErrorCode_ERROR_INVALID_GRAPH, "this server has no such device")
 	}
 	// The slot is reserved before the worker spawns, which takes seconds:
-	// opens that arrive meanwhile count it (ADR-183).
+	// opens that arrive meanwhile count it (ADR-183). addSession turns the
+	// reservation into the session under one lock; a failed open gives it
+	// back.
+	reserved := false
+	defer func() {
+		if reserved {
+			s.unreserveSession(c.identity.ID)
+		}
+	}()
 	if q := s.quota(c.identity.Name); q.MaxSessions > 0 {
 		if !s.reserveSession(c.identity.ID, int(q.MaxSessions)) {
 			return nil, statusf(pb.ErrorCode_ERROR_BUSY, "identity %q already has %d sessions (Owner quota)", c.identity.Name, q.MaxSessions)
 		}
-		defer s.unreserveSession(c.identity.ID)
+		reserved = true
 	}
 	if slot.GPU != nil && s.reclaimed.Load() {
 		return nil, statusf(pb.ErrorCode_ERROR_PAUSED, "the Owner has taken the GPU back (pause --now, or their own GPU work); open the session after GPU sharing resumes")
@@ -135,13 +144,12 @@ func (s *Server) openSession(c *clientConn, req *pb.OpenSession) (*Session, erro
 	// holds GPU memory until the session TTL. Reclaim those before refusing.
 	for err != nil && isOOM(err) && slot.GPU != nil {
 		victim := s.oldestDetached(slot)
-		if victim == nil || !s.mayEvict(slot, c.identity.ID, 0) {
+		if victim == nil || !s.evictDetached(victim, slot, c.identity.ID, 0, "ended while detached: the GPU was needed for a new session") {
 			break
 		}
-		s.logf("GPU full while starting a session for %q: ending detached session %s of %q", s.shown(c.identity.Name), victim.hex()[:8], s.shown(victim.Identity.Name))
+		s.logf("GPU full while starting a session for %q: ended detached session %s of %q", s.shown(c.identity.Name), victim.hex()[:8], s.shown(victim.Identity.Name))
 		s.audit.Write(audit.Record{Identity: victim.Identity.Name, ID: victim.Identity.ID, Session: victim.hex(), Event: "session_evicted",
 			Fields: map[string]any{"reason": "gpu_full", "for": c.identity.Name}})
-		victim.close("ended while detached: the GPU was needed for a new session")
 		w, err = s.spawnWorker(context.Background(), sess)
 	}
 	if err != nil {
@@ -153,7 +161,7 @@ func (s *Server) openSession(c *clientConn, req *pb.OpenSession) (*Session, erro
 	}
 	sess.worker = w
 	sess.conn = c
-	if !s.addSession(sess) {
+	if !s.addSession(sess, &reserved) {
 		sess.closeFinal("identity revoked")
 		return nil, statusf(pb.ErrorCode_ERROR_UNAUTHENTICATED, revokedMessage)
 	}
@@ -257,6 +265,29 @@ func (s *Server) mayEvict(slot *DeviceSlot, id string, need uint64) bool {
 	return true
 }
 
+// evictDetached ends victim, a detached session, for need bytes that a
+// session of identity id failed to get on slot, if mayEvict agrees. The
+// victim is claimed while still detached before the GPU is measured, so a
+// client cannot resume it meanwhile and lose it; the claim goes if nothing
+// is ended (ADR-183).
+func (s *Server) evictDetached(victim *Session, slot *DeviceSlot, id string, need uint64, why string) bool {
+	victim.mu.Lock()
+	ok := victim.conn == nil && !victim.closed && !victim.detached.IsZero() && !victim.evicting
+	victim.evicting = ok
+	victim.mu.Unlock()
+	if !ok {
+		return false
+	}
+	if !s.mayEvict(slot, id, need) {
+		victim.mu.Lock()
+		victim.evicting = false
+		victim.mu.Unlock()
+		return false
+	}
+	victim.close(why)
+	return true
+}
+
 func (s *Server) oldestDetached(slot *DeviceSlot) *Session {
 	var best *Session
 	var since time.Time
@@ -292,6 +323,9 @@ func (s *Server) resume(c *clientConn, id []byte) (*Session, error) {
 	}
 	if sess.conn != nil {
 		return nil, errors.New("session is attached to another connection")
+	}
+	if sess.evicting {
+		return nil, errors.New("session is being ended to free GPU memory for another session")
 	}
 	sess.conn = c
 	sess.detached = time.Time{}
@@ -546,11 +580,11 @@ func (s *Session) deliver(env *pb.Envelope) {
 		return
 	}
 	if e := env.GetError(); e != nil {
-		if victim := s.evictionVictim(e); victim != nil && s.srv.mayEvict(s.Device, s.Identity.ID, e.GetOom().GetSize()) {
-			s.srv.logf("GPU out of memory in session %s of %q: ending detached session %s of %q", s.hex()[:8], s.srv.shown(s.Identity.Name), victim.hex()[:8], s.srv.shown(victim.Identity.Name))
+		if victim := s.evictionVictim(e); victim != nil &&
+			s.srv.evictDetached(victim, s.Device, s.Identity.ID, e.GetOom().GetSize(), "ended while detached: the GPU was needed by another session") {
+			s.srv.logf("GPU out of memory in session %s of %q: ended detached session %s of %q", s.hex()[:8], s.srv.shown(s.Identity.Name), victim.hex()[:8], s.srv.shown(victim.Identity.Name))
 			s.srv.audit.Write(audit.Record{Identity: victim.Identity.Name, ID: victim.Identity.ID, Session: victim.hex(), Event: "session_evicted",
 				Fields: map[string]any{"reason": "gpu_full", "for": s.Identity.Name}})
-			victim.close("ended while detached: the GPU was needed by another session")
 			e.Message += " (a disconnected session was holding GPU memory and has been ended; retrying may succeed)"
 		}
 		s.srv.audit.Write(audit.Record{Identity: s.Identity.Name, ID: s.Identity.ID, Session: s.hex(), Event: "request_failed",

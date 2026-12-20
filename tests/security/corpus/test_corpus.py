@@ -1370,10 +1370,13 @@ def test_quota_change_reaches_a_running_session():
     s = make_session("cpu")
     g = graph(s, [], [("aten.full.default", [INTS(1024, 1024), F(1.0), NONE, NONE, gpb.Arg(device=s.gdevice), NONE])],
               [(torch.float32, (1024, 1024))])
-    assert register(s, g).HasField("graph_registered")
-    s.set_quotas(wpb.OwnerAllowed(device_memory_quota_bytes=1 << 20, execute_flops_quota=7))
-    # The graph registered under no quota is checked again before it runs.
-    expect(run(s, g, []), E.ERROR_QUOTA, E.STAGE_V5_SAFETY)
+    h = register(s, g).graph_registered.graph_hash
+    s.set_quotas(wpb.OwnerAllowed(device_memory_quota_bytes=1 << 20))
+    # The graph registered under no quota is checked again before it runs:
+    # an Execute straight away, not a new registration.
+    ex = cpb.Execute(graph_hash=h, outputs=[cpb.OutputSpec(kind=cpb.OutputSpec.KIND_RETURN)])
+    expect(call(s, cpb.Envelope(request_id=3, execute=ex))[0].error, E.ERROR_QUOTA, E.STAGE_V5_SAFETY)
+    s.set_quotas(wpb.OwnerAllowed(execute_flops_quota=7))
     assert s.executor.device_memory_quota == 1 << 20 and s.executor.flops_quota == 7
     g2 = graph(s, [], [("aten.full.default", [INTS(1024, 1025), F(1.0), NONE, NONE, gpb.Arg(device=s.gdevice), NONE])],
                [(torch.float32, (1024, 1025))])
