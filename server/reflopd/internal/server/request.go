@@ -136,8 +136,7 @@ func envRequest(env *pb.Envelope) *request {
 	if env.Body == nil {
 		return r
 	}
-	fd := env.ProtoReflect().WhichOneof(envDesc.Oneofs().ByName("body"))
-	if fd != nil && forwarded[fd.Number()] {
+	if fd := env.ProtoReflect().WhichOneof(envDesc.Oneofs().ByName("body")); forwarded[bodyNumber(env)] {
 		body, err := proto.MarshalOptions{Deterministic: true}.Marshal(env.ProtoReflect().Get(fd).Message().Interface())
 		if err != nil {
 			panic(err)
@@ -145,6 +144,14 @@ func envRequest(env *pb.Envelope) *request {
 		r.env, r.kind, r.body = nil, fd.Number(), body
 	}
 	return r
+}
+
+// bodyNumber is the field number of env's body, or 0.
+func bodyNumber(env *pb.Envelope) protowire.Number {
+	if fd := env.ProtoReflect().WhichOneof(envDesc.Oneofs().ByName("body")); fd != nil {
+		return fd.Number()
+	}
+	return 0
 }
 
 // hold makes a forwarded body independent of the read buffer, which the

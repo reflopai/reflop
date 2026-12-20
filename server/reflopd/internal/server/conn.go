@@ -420,8 +420,8 @@ func sessionKind(env *pb.Envelope) bool {
 
 func (c *clientConn) route(env *pb.Envelope) error {
 	rid := env.RequestId
-	if req := envRequest(env); req.env == nil || sessionKind(env) {
-		return c.routeRequest(req) // from a test or the self-test
+	if sessionKind(env) || forwarded[bodyNumber(env)] {
+		return c.routeRequest(envRequest(env)) // from a test or the self-test
 	}
 	switch b := env.Body.(type) {
 	case *pb.Envelope_Ping:
