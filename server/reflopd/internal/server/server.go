@@ -101,6 +101,10 @@ type Server struct {
 	handshaking  map[*admission]struct{} // unauthenticated admissions, to evict the oldest
 	admitted     uint64                  // admissions so far, for their order
 	evicting     int                     // evicted connections whose handlers have not exited
+	lastEviction map[string]time.Time    // identity ID -> its last eviction of a detached session
+	opening      map[string]int          // identity ID -> sessions starting (max_sessions reservations)
+	reclaimed    atomic.Bool             // pause --now or auto-yield suspended GPU work: until resume, no new GPU session, uploads held
+	starting     map[int]bool            // pids of workers still starting, ours for auto-yield
 	identConns   map[string]int          // authenticated connections per identity ID
 	fails        failLimiter
 	paused       atomic.Bool
@@ -551,6 +555,9 @@ func (s *Server) workerInit(sess *Session, requireSeccomp bool) *pb.WorkerInit {
 		q := s.quota(sess.Identity.Name)
 		init.DeviceMemoryQuotaBytes = uint64(q.DeviceMemoryBytes)
 		init.ExecuteFlopsQuota = q.ExecuteFLOPs
+		sess.mu.Lock()
+		sess.workerQuota = [2]uint64{init.DeviceMemoryQuotaBytes, init.ExecuteFlopsQuota}
+		sess.mu.Unlock()
 	}
 	return init
 }
@@ -596,7 +603,12 @@ func (s *Server) spawnWorker(ctx context.Context, sess *Session) (*supervisor.Wo
 		spec.FSize = 1 << 20
 	}
 	// The filter needs the worker's pid, so it is built right after fork.
+	// From then on the worker counts as ours for auto-yield, though it is in
+	// no session yet (ADR-183).
+	var started int
 	w, err := supervisor.SpawnWithFilter(ctx, spec, func(pid int) ([]byte, error) {
+		started = pid
+		s.startingWorker(pid, true)
 		if !sandbox.SeccompAvailable() {
 			return nil, nil
 		}
@@ -612,8 +624,20 @@ func (s *Server) spawnWorker(ctx context.Context, sess *Session) (*supervisor.Wo
 		return sandbox.Encode(f), nil
 	})
 	if err != nil {
+		if started != 0 {
+			s.startingWorker(started, false)
+		}
 		os.RemoveAll(scratch)
 		return nil, err
+	}
+	// The pid stays ours until addSession moves it into the session table,
+	// under the same lock, or the worker exits (a self-test or probe
+	// worker, or a session that never joined the table).
+	if started != 0 {
+		go func() {
+			<-w.Done()
+			s.startingWorker(started, false)
+		}()
 	}
 	return w, nil
 }
@@ -796,14 +820,43 @@ func (s *Server) quotaByID(idHex string) config.Quota {
 // Reload and Unpair revoke first and then end the identity's sessions under
 // s.mu, so a session added after that would escape them; this check, under
 // the same lock, refuses it instead.
-func (s *Server) addSession(sess *Session) bool {
+// addSession puts sess in the table. When *reserved, its max_sessions
+// reservation becomes the session under the same lock, and *reserved is
+// cleared.
+func (s *Server) addSession(sess *Session, reserved *bool) bool {
+	return s.publishSession(sess, reserved) == nil
+}
+
+var (
+	errRevoked   = errors.New("identity revoked")
+	errReclaimed = errors.New("the Owner took the GPU back")
+)
+
+// publishSession puts sess in the table, or says why not: the identity was
+// revoked, or the Owner took the GPU back while its worker started. The
+// reclaimed check is under s.mu, which suspendAll's snapshot of the table
+// takes after marking the GPU: a GPU session is either in that snapshot,
+// and suspended, or refused here (ADR-183).
+func (s *Server) publishSession(sess *Session, reserved *bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ids != nil && !s.ids.IsActive(sess.Identity.ID) {
-		return false
+		return errRevoked
+	}
+	if sess.Device != nil && sess.Device.GPU != nil && s.reclaimed.Load() {
+		return errReclaimed
 	}
 	s.sessions[sess.hex()] = sess
-	return true
+	if reserved != nil && *reserved {
+		if s.opening[sess.Identity.ID]--; s.opening[sess.Identity.ID] <= 0 {
+			delete(s.opening, sess.Identity.ID)
+		}
+		*reserved = false
+	}
+	if sess.worker != nil {
+		delete(s.starting, sess.worker.PID()) // now ours as a session's
+	}
+	return nil
 }
 
 func (s *Server) removeSession(sess *Session) {
@@ -812,16 +865,35 @@ func (s *Server) removeSession(sess *Session) {
 	s.mu.Unlock()
 }
 
-func (s *Server) countSessions(idHex string) int {
+// reserveSession takes one of identity id's max sessions for a session
+// still starting, or reports false when its sessions and those starting
+// already reach max. unreserveSession gives it back once the session is in
+// the table or failed to start.
+func (s *Server) reserveSession(id string, max int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n := 0
+	n := s.opening[id]
 	for _, sess := range s.sessions {
-		if sess.Identity.ID == idHex {
+		if sess.Identity.ID == id {
 			n++
 		}
 	}
-	return n
+	if n >= max {
+		return false
+	}
+	if s.opening == nil {
+		s.opening = map[string]int{}
+	}
+	s.opening[id]++
+	return true
+}
+
+func (s *Server) unreserveSession(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.opening[id]--; s.opening[id] <= 0 {
+		delete(s.opening, id)
+	}
 }
 
 func (s *Server) addConn(c *clientConn) {
@@ -1056,4 +1128,19 @@ func (s *Server) sdpaOnEveryGPU(id *auth.Identity, caps []string) []string {
 		}
 	}
 	return out
+}
+
+// startingWorker records (on) or forgets the pid of a worker that has
+// started but is in no session yet.
+func (s *Server) startingWorker(pid int, on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if on {
+		if s.starting == nil {
+			s.starting = map[int]bool{}
+		}
+		s.starting[pid] = true
+	} else {
+		delete(s.starting, pid)
+	}
 }

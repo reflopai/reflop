@@ -454,6 +454,8 @@ sessions, one per failed allocation; that is the trade the eviction was made
 for. The worker's error stage is now part of the eviction decision, and a
 corpus test pins the stage of the oversized-graph error.
 
+ADR-183: eviction also needs reflopd's own reading of a nearly full GPU, and one Guest's failures end at most one detached session per 30 s.
+
 ## ADR-023: A GPU that is full at startup is served once a probe succeeds
 
 **Context.** At startup reflopd probes every device with a sandboxed worker
@@ -793,6 +795,8 @@ is why it accepts only reflop workers. The driver API needs no ptrace, so
 reflopd's seccomp filter does not limit it. Guests see a "suspended" event and
 their requests wait. Tests: `TestHelperRefusesOtherProcesses`,
 `test_suspend_helper_refuses_non_workers`.
+
+ADR-183: until resume, new GPU sessions are refused and uploads to GPU sessions are held, so the GPU stays the Owner's.
 
 ## ADR-031: The isolation probes run in CI and fail closed
 
@@ -9684,3 +9688,68 @@ for them. Tests: `TestAdmission`, `TestAdmissionAcrossManyAddresses`,
 `TestLostSessionStartsTheIdleLimit`, `auth/smallorder_test.go`. A refused
 small-order pairing uses its invite up, like any failed attempt. On `main` one
 IPv6 /64 took all 256 slots without authenticating; now it takes 16.
+
+## ADR-183: eviction needs a full GPU, sessions are reserved, and the GPU stays reclaimed
+
+**Context.** Five gaps in how sessions share a GPU:
+
+- ADR-022 ends the oldest detached session on a GPU when a running request
+  fails for lack of memory. A session can set its own allocator fraction to
+  0 (ADR-167), and then every allocation fails on an empty GPU. Each failure
+  counted as "the GPU is full".
+- `max_sessions` was checked before the worker spawned, which takes
+  seconds, and not again. Opens sent at once all passed.
+- `pause --now` and auto-yield's suspend freed the GPU, but new GPU sessions
+  and uploads went on, and took the memory back.
+- Device-memory and FLOP quotas reached a worker only at its start.
+- Auto-yield took any GPU process that was not a session's worker for the
+  Owner's, so a Guest's worker still starting counted.
+
+**Decision.**
+
+- Before ending another Guest's detached session for a failed allocation of
+  `size` bytes, reflopd reads the GPU's memory with nvidia-smi itself, and
+  goes on only when the GPU has no more than `size` + 256 MiB free. It does
+  not trust the worker's report for this. One Guest's failures end at most
+  one detached session every 30 s, and the same check guards eviction when
+  a new session cannot start. A failed reading means no eviction. The
+  victim is claimed while still detached before the reading: a client that
+  resumes it meanwhile waits for the outcome (at most 20 s) and then
+  attaches, or is told it ended. After a running request's failure, the
+  reading and the eviction run on their own goroutine, never on the one
+  that reads the worker's responses.
+- `max_sessions` reserves the slot before the spawn (`reserveSession`); the
+  reservation turns into the session under the same lock that puts it in the
+  table, or is given back when the open fails.
+- `suspendAll` marks the GPU reclaimed until resume. Until then a new GPU
+  session is refused with `ERROR_PAUSED` and told to wait for resume. Uploads
+  to GPU sessions are held like executes, within the same held-queue limits;
+  CPU sessions' uploads go on. A GPU session whose worker was still starting
+  when the GPU was reclaimed is refused when it would join the table, under
+  the lock that `suspendAll`'s snapshot takes. A plain `pause` is unchanged.
+- `OwnerAllowed` carries the identity's device-memory and FLOP quotas. On
+  each reload reflopd sends it to every running worker whose allowances or
+  quotas changed, and the worker applies them to its next graph. An older
+  reflopd sends no quota fields, and the worker keeps what it has.
+- A worker's pid counts as reflopd's from the moment it forks (the seccomp
+  filter step), not only once its session is in the table.
+
+**Alternatives.** Chosen without asking under the user's rule for this run
+(2026-12-21); each chosen option rates at least 4 on correctness, security
+and performance. Ratings in the same order:
+- Trust the worker's `device_free`: a compromised worker could still claim a
+  full GPU (3/3/5).
+- No eviction for a session with a fraction below 1: misses quotas and
+  other self-limits (3/4/5).
+- Hold `OpenSession` until resume instead of refusing: a request would wait
+  for an unbounded time, with no worker (4/5/4).
+- Only document that quotas bind new sessions (5/3/5).
+
+**Consequences.** An eviction costs one nvidia-smi call, only when a
+detached session would be ended. A Guest opening a GPU session during
+`pause --now` gets an error instead of a session. Large uploads during a
+reclaim can fill the session's held queue and get `ERROR_PAUSED`, as
+executes do. Tests: `eviction_test.go` (`TestOOMOnAFreeGPUDoesNotEvict`,
+`TestEvictionsAreRateLimitedPerGuest`, `TestMaxSessionsCountsStartingSessions`),
+`reclaim_test.go`, `TestQuotaChangesReachRunningWorkers`,
+`test_corpus.py::test_quota_change_reaches_a_running_session`.

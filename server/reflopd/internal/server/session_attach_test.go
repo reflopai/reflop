@@ -80,14 +80,14 @@ func TestAddSessionRefusesRevokedIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	live := &Session{ID: [16]byte{0x73}, Identity: *id}
-	if !srv.addSession(live) {
+	if !srv.addSession(live, nil) {
 		t.Fatal("an active identity's session was refused")
 	}
 	if _, err := srv.ids.GuestUnpair(id.ID); err != nil {
 		t.Fatal(err)
 	}
 	late := &Session{ID: [16]byte{0x74}, Identity: *id}
-	if srv.addSession(late) {
+	if srv.addSession(late, nil) {
 		t.Fatal("a revoked identity's session was registered after the revocation")
 	}
 	if _, ok := srv.sessions[late.hex()]; ok {

@@ -163,6 +163,10 @@ message WorkerStats {
 // worker whose tuning allowance went turns TunableOp off.
 message OwnerAllowed {
   repeated string allowed = 1;
+  // The Owner's quotas for this identity now (ADR-183): a change made while
+  // a session runs reaches its worker. Absent from older reflopd versions.
+  optional uint64 device_memory_quota_bytes = 2;
+  optional uint64 execute_flops_quota = 3;
 }
 
 message WorkerEnvelope {

@@ -5,6 +5,7 @@ package server
 import (
 	"bytes"
 	"crypto/ed25519"
+	"github.com/reflopai/reflop/server/reflopd/internal/config"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -327,7 +328,7 @@ func TestAllowanceChangesReachRunningWorkers(t *testing.T) {
 		t.Fatalf("unchanged, yet %v", u)
 	}
 	srv.config.Allow = map[string][]string{}
-	if u := sess.allowedUpdate(); u == nil || len(u) != 0 {
+	if u := sess.allowedUpdate(); u == nil || len(u.Allowed) != 0 {
 		t.Fatalf("revoked: %v", u)
 	}
 	sess.pushAllowed() // no worker here: nothing is sent, nothing recorded
@@ -337,6 +338,22 @@ func TestAllowanceChangesReachRunningWorkers(t *testing.T) {
 	sess.closed = true
 	if u := sess.allowedUpdate(); u != nil {
 		t.Fatal("a closed session gets updates")
+	}
+}
+
+// A quota the Owner sets or changes while a session runs reaches its
+// worker with the allowances (ADR-183); it used to bind only sessions
+// opened afterwards.
+func TestQuotaChangesReachRunningWorkers(t *testing.T) {
+	srv, sess, _, _ := snapFixture(t)
+	srv.workerInit(sess, false)
+	if u := sess.allowedUpdate(); u != nil {
+		t.Fatalf("unchanged, yet %v", u)
+	}
+	srv.config.Quotas = map[string]config.Quota{"alice": {DeviceMemoryBytes: 1 << 30, ExecuteFLOPs: 1e12}}
+	u := sess.allowedUpdate()
+	if u == nil || u.GetDeviceMemoryQuotaBytes() != 1<<30 || u.GetExecuteFlopsQuota() != 1e12 {
+		t.Fatalf("quota change: %v", u)
 	}
 }
 

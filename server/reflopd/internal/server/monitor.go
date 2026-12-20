@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"maps"
 	"os/exec"
 	"sort"
 	"strconv"
@@ -218,18 +219,40 @@ func (s *Server) autoYield() {
 	}
 }
 
-func (s *Server) foreignGPUProcesses() bool {
+// computePIDs lists the pids of the GPU's compute processes (nvidia-smi; a
+// variable for tests).
+var computePIDs = func() ([]int, bool) {
 	out, err := exec.Command("nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader").Output()
 	if err != nil {
+		return nil, false
+	}
+	var pids []int
+	for _, f := range strings.Fields(string(out)) {
+		if pid, err := strconv.Atoi(strings.TrimSpace(f)); err == nil {
+			pids = append(pids, pid)
+		}
+	}
+	return pids, true
+}
+
+func (s *Server) foreignGPUProcesses() bool {
+	pids, ok := computePIDs()
+	if !ok {
 		return false
 	}
-	ours := map[int]bool{}
+	// Workers still starting are ours too: otherwise a Guest that opens
+	// sessions in a loop would look like the Owner using the GPU.
+	s.mu.Lock()
+	ours := maps.Clone(s.starting)
+	s.mu.Unlock()
+	if ours == nil {
+		ours = map[int]bool{}
+	}
 	for _, sess := range s.allSessions() {
 		ours[sess.worker.PID()] = true
 	}
-	for _, f := range strings.Fields(string(out)) {
-		pid, err := strconv.Atoi(strings.TrimSpace(f))
-		if err == nil && !ours[pid] {
+	for _, pid := range pids {
+		if !ours[pid] {
 			return true
 		}
 	}
