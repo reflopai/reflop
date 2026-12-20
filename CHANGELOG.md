@@ -24,6 +24,19 @@
   - the fused Adam, AdamW and Adagrad steps (`state_steps`) must be float32,
     as PyTorch's fused optimizers keep them.
 
+- The release check before signing compares each reflopd archive byte for
+  byte with the archive the tag builds, as it already did for the wheel and
+  the sdist (ADR-180). Before, it compared the files GNU tar extracted from
+  it. `reflopd update` reads an archive only in the layout the release
+  build writes. Files in the archives now belong to `root:root` and carry
+  the commit time. `pypi.yml` checks out the release's tag
+  (`refs/tags/`), and the release job restores no cache.
+
+- `reflopd update --force` no longer installs a "latest" release older than
+  the running reflopd; `--check` and `reflopd update` say when the latest
+  release is older. Downgrade with `reflopd update --version vX.Y.Z`
+  (ADR-180).
+
 ## 0.9.1 (2026-12-19)
 
 - The flush at the end of an optimizer step (GH#329) finds the optimizer's

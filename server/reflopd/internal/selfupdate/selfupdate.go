@@ -7,10 +7,7 @@
 package selfupdate
 
 import (
-	"archive/tar"
-	"bytes"
 	"cmp"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -176,27 +173,11 @@ func (u *Updater) Fetch(ctx context.Context, tag string) ([]byte, error) {
 	if got := hex.EncodeToString(sum[:]); got != want {
 		return nil, fmt.Errorf("checksum mismatch for %s: expected %s, got %s", name, want, got)
 	}
-	return extract(archive)
-}
-
-func extract(archive []byte) ([]byte, error) {
-	zr, err := gzip.NewReader(bytes.NewReader(archive))
+	files, err := ReadArchive(archive)
 	if err != nil {
-		return nil, fmt.Errorf("archive: %w", err)
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-	tr := tar.NewReader(zr)
-	for {
-		h, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			return nil, errors.New("archive does not contain the reflopd binary")
-		}
-		if err != nil {
-			return nil, fmt.Errorf("archive: %w", err)
-		}
-		if h.Typeflag == tar.TypeReg && filepath.Base(h.Name) == "reflopd" {
-			return io.ReadAll(io.LimitReader(tr, maxDownload))
-		}
-	}
+	return files["reflopd"], nil
 }
 
 // Executable returns the real path of the running binary.

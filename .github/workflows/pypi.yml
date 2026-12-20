@@ -41,9 +41,11 @@ jobs:
           # The same pattern as release.yml, install.sh and `reflop update` (ADR-148).
           printf '%s\n' "$TAG" | grep -Eqx 'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(a|b|rc)(0|[1-9][0-9]*))?' ||
             { echo "bad tag: $TAG"; exit 1; }
+      # refs/tags/: a bare name would check out a branch of the same name
+      # first, and this checkout supplies the release key (install.sh).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
+          ref: refs/tags/${{ env.TAG }}
           persist-credentials: false
       - name: Download and verify the release's Python files
         run: |

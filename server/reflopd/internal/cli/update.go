@@ -39,6 +39,10 @@ release's SHA-256 checksums, and atomically replace this binary. Then run
   reflopd update --check          only report whether an update is available
   reflopd update --version v0.2.6 install a specific release (also downgrades)
 
+Only --version installs a release older than this reflopd. --force reinstalls
+the latest release, but refuses one older than this binary: that would mean
+the release host named the wrong release.
+
 Every release is checked against an offline signature on its checksums.txt
 before anything from it runs. Releases before 0.1.6 are unsigned and are
 refused.
@@ -91,7 +95,19 @@ restarts the service.`,
 			if !ok {
 				return exitWith(ExitUsage, fmt.Errorf("invalid version %q (expected e.g. v0.2.6)", version))
 			}
+			// Which release is the latest comes from an unsigned redirect.
+			// Each release is signed, but nothing signs "latest", so an
+			// older one there is never installed without --version.
+			olderLatest := curOK && version == "" && want.Less(cur)
 			switch {
+			case olderLatest && force && !check:
+				return fmt.Errorf("not installing %s: %s names it the latest release, but it is older than this reflopd (%s), and --force only reinstalls; to downgrade on purpose: reflopd update --version %s",
+					tag, u.BaseURL, cur, tag)
+			case olderLatest:
+				fmt.Fprintf(out, "reflopd %s is up to date (latest release: %s)\n", cur, tag)
+				fmt.Fprintf(errw, "note: %s names %s the latest release, which is older than this reflopd", u.BaseURL, tag)
+				fmt.Fprintln(errw)
+				return nil
 			case !curOK:
 				fmt.Fprintf(errw, "this is a development build (%s); the latest release is %s", current, tag)
 				fmt.Fprintln(errw)
@@ -150,7 +166,7 @@ restarts the service.`,
 	}
 	cmd.Flags().BoolVar(&check, "check", false, "only check whether a newer release exists")
 	cmd.Flags().StringVar(&version, "version", "", "install this release tag instead of the latest (e.g. v0.2.6)")
-	cmd.Flags().BoolVar(&force, "force", false, "reinstall even if already up to date (or replace a development build)")
+	cmd.Flags().BoolVar(&force, "force", false, "reinstall the latest release even if already up to date (or replace a development build); never an older one")
 	return cmd
 }
 

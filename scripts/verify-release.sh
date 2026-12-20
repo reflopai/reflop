@@ -14,15 +14,18 @@
 #   - checksums.txt lists exactly the two reflopd archives and the rebuilt
 #     Python files, and every asset matches it;
 #   - the wheel and the sdist are the rebuilt files byte for byte;
-#   - each archive holds only the regular files reflopd, LICENSE, NOTICE,
-#     README.md and CHANGELOG.md, reflopd is the rebuilt binary, and the
-#     others are the tag's files.
+#   - each reflopd archive is, byte for byte, the archive .goreleaser.yaml
+#     makes of the rebuilt binary and the tag's LICENSE, NOTICE, README.md
+#     and CHANGELOG.md. The archives are read and written with the code
+#     `reflopd update` reads them with (selfupdate.ReadArchive and
+#     WriteArchive), built from this checkout (ADR-180).
 # scripts/sign-release.sh runs it before signing, so a release built by a
 # compromised CI or build tool is never signed.
 #
 # REBUILT_DIR skips the rebuild and compares against a directory laid out as
 # the rebuild leaves it: bin/reflopd_linux_{amd64,arm64}, python/ (the wheel
-# and the sdist) and tag/ (LICENSE, NOTICE, README.md, CHANGELOG.md).
+# and the sdist), tag/ (LICENSE, NOTICE, README.md, CHANGELOG.md) and date
+# (the tag commit's date, as GoReleaser's CommitDate).
 set -eu
 export LC_ALL=C
 
@@ -39,6 +42,16 @@ die() { printf 'verify-release: %s\n' "$*" >&2; exit 1; }
 tmp=$(mktemp -d)
 trap 'chmod -R u+w "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
 
+# Go reads its settings from the environment and from `go env -w`; ignore
+# both, as a fresh CI runner has neither. gorun DIR cmd... runs in the
+# module at DIR with its go.mod toolchain.
+gorun() {
+	tc=$(sed -n 's/^toolchain //p' "$1/go.mod")
+	[ -n "$tc" ] || tc=go$(sed -n 's/^go //p' "$1/go.mod")
+	(cd "$1" && shift && env -u GOFLAGS -u GOEXPERIMENT -u GOPROXY -u GOSUMDB -u GONOSUMDB -u GOPRIVATE \
+		-u GONOPROXY -u GOINSECURE -u GOAMD64 -u GOARM64 -u GOOS -u GOARCH GOENV=off GOTOOLCHAIN="$tc" "$@")
+}
+
 rebuild() {
 	out=$1
 	commit=$(git -C "$root" rev-parse --verify -q "$tag^{commit}") || die "no tag $tag in $root"
@@ -48,19 +61,10 @@ rebuild() {
 	mkdir -p "$out/bin" "$out/python" "$out/tag"
 	for f in $docs; do cp "$src/$f" "$out/tag/"; done
 
-	# Go reads its settings from the environment and from `go env -w`;
-	# ignore both, as a fresh CI runner has neither.
-	tc=$(sed -n 's/^toolchain //p' "$src/go.mod")
-	[ -n "$tc" ] || tc=go$(sed -n 's/^go //p' "$src/go.mod")
-	gorun() {
-		(cd "$src" && env -u GOFLAGS -u GOEXPERIMENT -u GOPROXY -u GOSUMDB -u GONOSUMDB -u GOPRIVATE \
-			-u GONOPROXY -u GOINSECURE -u GOAMD64 -u GOARM64 GOENV=off GOTOOLCHAIN="$tc" "$@")
-	}
-
 	# The hooks of .goreleaser.yaml, in order. They also leave dist-python/
 	# untracked in the checkout, which go build records as vcs.modified=true
 	# in CI too.
-	gorun go mod download
+	gorun "$src" go mod download
 	sed "s/^__version__ = .*/__version__ = \"$v\"/" "$src/client/python/reflop/__init__.py" > "$tmp/init.py"
 	cat "$tmp/init.py" > "$src/client/python/reflop/__init__.py"
 	reqs=$src/scripts/release-build-requirements.txt
@@ -74,9 +78,10 @@ rebuild() {
 	# The builds section of .goreleaser.yaml. GoReleaser's CommitDate is the
 	# committer date in UTC.
 	date=$(TZ=UTC git -C "$src" log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ "$commit")
+	echo "$date" > "$out/date"
 	pkg=github.com/reflopai/reflop/server/reflopd/internal/buildinfo
 	for a in $archs; do
-		gorun CGO_ENABLED=0 GOOS=linux GOARCH="$a" go build -trimpath \
+		gorun "$src" CGO_ENABLED=0 GOOS=linux GOARCH="$a" go build -trimpath \
 			-ldflags "-s -w -X $pkg.Version=$v -X $pkg.Commit=$commit -X $pkg.Date=$date" \
 			-o "$out/bin/reflopd_linux_$a" ./server/reflopd/cmd/reflopd
 	done
@@ -106,18 +111,20 @@ for p in "$rebuilt"/python/*; do
 	cmp -s "$p" "$assets/$n" || die "$n is not what $tag builds"
 done
 
+# The archives: first read as `reflopd update` reads them, for a precise
+# message, then compared byte for byte with the archive the tag builds.
+date=$(cat "$rebuilt/date") || die "the rebuild left no commit date"
+gorun "$root" go build -o "$tmp/releasearchive" ./server/reflopd/internal/selfupdate/releasearchive
 for a in $archs; do
 	t=reflopd_${v}_linux_$a.tar.gz
-	names=$(tar -tzf "$assets/$t" | sort)
-	[ "$names" = "$(printf '%s\n' CHANGELOG.md LICENSE NOTICE README.md reflopd)" ] || die "$t holds unexpected files:
-$names"
-	tar -tvzf "$assets/$t" | grep -qv '^-' && die "$t holds something other than regular files"
 	x=$tmp/x_$a
 	mkdir "$x"
-	tar -xzf "$assets/$t" -C "$x"
+	"$tmp/releasearchive" read "$assets/$t" "$x" || die "$t is not in the layout of a release archive"
 	cmp -s "$x/reflopd" "$rebuilt/bin/reflopd_linux_$a" || die "reflopd linux/$a in $t is not what $tag builds"
 	for f in $docs; do
 		cmp -s "$x/$f" "$rebuilt/tag/$f" || die "$f in $t is not the tag's $f"
 	done
+	"$tmp/releasearchive" write "$tmp/$t" "$date" "$rebuilt/bin/reflopd_linux_$a" "$rebuilt/tag"
+	cmp -s "$tmp/$t" "$assets/$t" || die "$t holds the files $tag builds but is not the archive it builds, byte for byte"
 done
 printf 'verify-release: every asset of %s is what the tag builds\n' "$tag"

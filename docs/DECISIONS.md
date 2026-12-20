@@ -3586,7 +3586,8 @@ produced; `pypi.yml` ran the upload action from a branch.
   binary and its other files with the tag's, archives holding nothing else,
   and `checksums.txt` listing exactly these assets. `sign-release.sh` runs
   it and refuses to sign on any difference. Every 0.6.1 asset rebuilt to
-  the same bytes on the maintainer's machine.
+  the same bytes on the maintainer's machine. ADR-180 compares the reflopd
+  archives byte for byte too; until then only their files were compared.
 - Every action in every workflow is pinned to a full commit SHA with its
   version as a comment; Dependabot opens a monthly PR to move them.
   GoReleaser is pinned to an exact version. The Python build tools are
@@ -9478,3 +9479,73 @@ inside a storage filled with two patterns: outputs that differ read outside
 the empty input; it found the `binary_cross_entropy` case),
 `test_worker_generators.py`, `test_snapshots.py`, and the parity test, which
 now compares CPU flash attention values when `dropout_p` is 0.
+
+## ADR-180: a reflopd archive is signed only if it is the archive the tag builds
+
+**Context.** ADR-083 compared the wheel and the sdist byte for byte, but each
+reflopd archive only by the files GNU tar listed and extracted from it; the
+rebuild made no archive. `reflopd update` reads the archive with Go's
+`archive/tar`, and tar readers do not agree on every header: extension
+headers, unusual type flags, number encodings and data after the end of the
+archive. So the bytes the offline key signed for the archives were never
+compared with anything the tag builds, and the check did not read them as
+`reflopd update` does. Three smaller gaps on the same path:
+
+- `reflopd update --force` without `--version` installed whatever release
+  the unsigned `/releases/latest` redirect named, including an older one.
+- `pypi.yml` checked out the tag by its bare name. `actions/checkout`
+  prefers a branch of that name, and that checkout supplies the release key.
+- `release.yml` restored the Go caches that CI runs on `main` saved.
+
+**Decision.**
+
+- `.goreleaser.yaml` fixes every archive file's owner and group (`root`),
+  mode (0644, and 0755 for `reflopd`) and mtime (the commit date). They
+  were the runner's user and the checkout time. GoReleaser writes the
+  archive with `archive/tar` and `compress/gzip` at best compression, so it
+  is now the same bytes on any machine.
+- `selfupdate.WriteArchive` writes that archive. `verify-release.sh` builds
+  `releasearchive` from its own checkout, writes the archive from the
+  rebuilt binary and the tag's files, and refuses to sign unless CI's
+  archive is identical. Checked against GoReleaser v2.20.3 on a scratch tag,
+  for both architectures: the same bytes.
+- `selfupdate.ReadArchive` accepts only that layout: one gzip member with
+  nothing after it; ustar headers with every number in `archive/tar`'s octal
+  form and a valid checksum; regular files only, exactly `CHANGELOG.md`,
+  `LICENSE`, `NOTICE`, `README.md` and `reflopd` in that order, with no link
+  name or name prefix; zeros after the last file. Such an archive uses none of the
+  headers tar readers disagree on. `reflopd update` reads archives with
+  it, and `verify-release.sh` reads each archive with it before comparing
+  bytes, for a precise message. Every archive of 0.1.6 to 0.9.1, on both
+  architectures, has this layout, so `--version` still installs any signed
+  release.
+- `reflopd update --force` with no `--version` refuses a latest release older
+  than the running one. `--check` and a plain `update` say that it is older.
+  Only `--version` downgrades.
+- `pypi.yml` checks out `refs/tags/$TAG`. `release.yml` sets up Go without a
+  cache.
+
+**Alternatives.** Rated by the user (correctness/security/performance,
+recommendation).
+
+- The strict reader alone, 5/4/5, 3. The archive's bytes would still not be
+  compared, and the docs' "the same bytes" would have to say "the same
+  files".
+- The byte comparison alone, 4/4/5, 3. `reflopd update` would still read
+  archives loosely.
+- `install.sh --server` also checks the listing (`tar -tvzf`, five regular
+  files), 4/5/5, 3. Not built: busybox tar and bsdtar print listings
+  differently. Every archive signed from now on has the bytes the tag
+  builds, and GNU tar reads that layout as Go does (checked on every signed
+  archive).
+
+**Consequences.** Files in the archives belong to `root:root` and carry the
+commit time. They belonged to the runner (uid 1001) and carried the checkout
+time. Extracting as root now gives root-owned files. Signing builds one more
+small Go program. A GoReleaser upgrade that writes archives differently makes
+signing fail until `WriteArchive` follows it, so it fails closed. Tests:
+`selfupdate/archive_test.go`; `TestUpdateForceDoesNotDowngradeToTheLatest`;
+`tests/security/static/test_release_pipeline.py`. That file's verify-release
+cases include two archives GNU tar reads as the honest files, and it checks the
+`pypi.yml` ref, the release jobs' caches and the `.goreleaser.yaml`
+`info` fields against `WriteArchive`.

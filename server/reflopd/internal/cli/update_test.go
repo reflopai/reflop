@@ -5,9 +5,12 @@ package cli
 import (
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/reflopai/reflop/server/reflopd/internal/buildinfo"
@@ -23,6 +26,48 @@ func TestUpdateCheckComparesTheVersion(t *testing.T) {
 		mustContain(t, run(ExitOK, "update", "--check", "--version", v), "is not older than")
 	}
 	mustContain(t, run(ExitOK, "update", "--check", "--version", "v0.4.0"), "update available: reflopd 0.3.0 → 0.4.0")
+}
+
+// "Latest" is an unsigned redirect. When it names a release older than the
+// running reflopd, --force does not install it (only --version downgrades),
+// and --check and a plain update say that it is older.
+func TestUpdateForceDoesNotDowngradeToTheLatest(t *testing.T) {
+	_, run := ownerHome(t)
+	old := buildinfo.Version
+	buildinfo.Version = "v0.9.1"
+	t.Cleanup(func() { buildinfo.Version = old })
+	var mu sync.Mutex
+	latest, downloads := "v0.8.0", 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodHead && r.URL.Path == "/r/latest" {
+			http.Redirect(w, r, "/r/tag/"+latest, http.StatusFound)
+			return
+		}
+		downloads++
+		http.NotFound(w, r)
+	}))
+	state := func() int { mu.Lock(); defer mu.Unlock(); return downloads }
+	t.Cleanup(srv.Close)
+	t.Setenv("REFLOP_UPDATE_URL", srv.URL+"/r")
+	t.Setenv("REFLOP_SYSTEM", "")
+
+	mustContain(t, run(ExitError, "update", "--force"), "not installing v0.8.0", "--force only reinstalls", "reflopd update --version v0.8.0")
+	for _, args := range [][]string{{"update", "--check"}, {"update"}, {"update", "--check", "--force"}} {
+		mustContain(t, run(ExitOK, args...), "reflopd 0.9.1 is up to date (latest release: v0.8.0)", "which is older than this reflopd")
+	}
+	if n := state(); n != 0 {
+		t.Fatalf("%d downloads for a latest release older than this one", n)
+	}
+	// The same release as this one: --force still reinstalls it.
+	mu.Lock()
+	latest = "v0.9.1"
+	mu.Unlock()
+	mustContain(t, run(ExitError, "update", "--force"), "downloading reflopd_0.9.1_")
+	if state() == 0 {
+		t.Fatal("--force did not reinstall the current release")
+	}
 }
 
 // At Level 1, update targets the root-owned service binary, so a non-root

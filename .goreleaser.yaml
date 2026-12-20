@@ -36,7 +36,20 @@ builds:
 archives:
   - formats: [tar.gz]
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
-    files: [LICENSE, NOTICE, README.md, CHANGELOG.md]
+    # Every file's owner, mode and time are fixed, so the archive is the same
+    # bytes wherever it is built: scripts/verify-release.sh writes it again
+    # from the tag (selfupdate.WriteArchive) and signs only if CI's archive
+    # is identical (ADR-180).
+    builds_info:
+      owner: root
+      group: root
+      mode: 0755
+      mtime: "{{ .CommitDate }}"
+    files:
+      - { src: LICENSE, info: &doc { owner: root, group: root, mode: 0644, mtime: "{{ .CommitDate }}" } }
+      - { src: NOTICE, info: *doc }
+      - { src: README.md, info: *doc }
+      - { src: CHANGELOG.md, info: *doc }
 
 release:
   github:
