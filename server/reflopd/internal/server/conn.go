@@ -48,6 +48,8 @@ type clientConn struct {
 	subscribed atomic.Bool
 	deadlineMu sync.Mutex // orders every read deadline change: read, frame start, stalls, sessionLost // SubscribeEvents received
 	identSlot  bool       // holds one of its identity's connection slots
+	adm        *admission // its slot; nil in tests and for the SSH bridge
+	paired     bool       // a Pair succeeded on this connection
 	events     eventQueue
 	account    atomic.Pointer[auth.Identity] // the authenticated identity, readable from other goroutines
 	lastFrame  int                           // bytes of the last frame read, with its length prefix
@@ -60,6 +62,7 @@ type clientConn struct {
 // caller; handleConn only gives back its pre-authentication slot.
 func (s *Server) handleConn(rw io.ReadWriteCloser, transport, remote, sshID string, adm *admission) {
 	c := s.newClientConn(rw, transport, remote, sshID)
+	c.adm = adm
 	max := uint32(s.cfg().Limits.MaxFrameBytes)
 	defer c.close()
 	if err := c.handshake(); err != nil {
@@ -67,9 +70,7 @@ func (s *Server) handleConn(rw io.ReadWriteCloser, transport, remote, sshID stri
 		return
 	}
 	c.r.SetMax(max)
-	if !adm.authenticated() {
-		return // evicted while it authenticated
-	}
+	adm.authenticated() // done in the handshake, before AuthResult
 	s.addConn(c)
 	defer s.removeConn(c)
 	c.loop()
@@ -359,6 +360,7 @@ func (c *clientConn) handshake() error {
 				c.sendErr(env.RequestId, pb.ErrorCode_ERROR_INVITE, msg)
 				return err
 			}
+			c.paired = true
 			c.srv.audit.Write(audit.Record{Identity: id.Name, ID: id.ID, Event: "paired", Fields: map[string]any{"remote": c.remote}})
 			c.srv.logf("paired a new key for %q from %s", c.srv.shown(id.Name), c.remote)
 			if err := c.send(&pb.Envelope{RequestId: env.RequestId, End: true, Body: &pb.Envelope_PairResult{
@@ -373,7 +375,10 @@ func (c *clientConn) handshake() error {
 				c.sendErr(env.RequestId, pb.ErrorCode_ERROR_UNAUTHENTICATED, "authentication failed")
 				return err
 			}
-			if !c.srv.claimIdentityConn(id.ID) {
+			// A connection that just paired authenticates even at the
+			// limit: its invite is used up and its key saved, and the
+			// client keeps the pairing only once it authenticates.
+			if !c.srv.claimIdentityConn(id.ID, c.paired) {
 				n := c.srv.cfg().Limits.MaxConnectionsPerIdentity
 				c.srv.logf("%q already has %d connections (limits.max_connections_per_identity); refused one more from %s",
 					c.srv.shown(id.Name), n, c.remote)
@@ -383,6 +388,11 @@ func (c *clientConn) handshake() error {
 			}
 			c.identSlot = true
 			c.identity = id
+			// Commit the admission before AuthResult: a handshake evicted
+			// meanwhile ends here, without a success the client would trust.
+			if !c.adm.authenticated() {
+				return errors.New("closed to make room for a newer handshake")
+			}
 			c.account.Store(id)
 			caps := c.srv.capabilitiesFor(id)
 			c.srv.audit.Write(audit.Record{Identity: id.Name, ID: id.ID, Event: "connect",

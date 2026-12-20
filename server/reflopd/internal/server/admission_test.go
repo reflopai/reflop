@@ -344,6 +344,11 @@ func TestPreAuthEvictsTheOldestHandshake(t *testing.T) {
 	if a == nil || !closed[0] || len(closed) != 1 {
 		t.Fatalf("admitted %v, closed %v: want the oldest closed for the new one", a != nil, closed)
 	}
+	// The newcomer took the victim's slot: the totals did not grow while
+	// the victim's handler is still on its way out.
+	if s.nconns != 4 || s.npreauth != 4 {
+		t.Fatalf("after eviction: %d conns, %d handshaking, want 4 and 4", s.nconns, s.npreauth)
+	}
 	if held[0].authenticated() {
 		t.Fatal("an evicted connection authenticated")
 	}
@@ -360,5 +365,44 @@ func TestPreAuthEvictsTheOldestHandshake(t *testing.T) {
 	}
 	if s.nconns != 0 || s.npreauth != 0 || len(s.handshaking) != 0 {
 		t.Fatalf("leaked: %d conns, %d preauth, %d handshaking", s.nconns, s.npreauth, len(s.handshaking))
+	}
+}
+
+// A Guest at its connection limit that pairs a new key (an invite for its
+// name) still authenticates on that connection, so the client keeps the
+// pairing; the invite is used up and the key saved by then.
+func TestPairingCompletesAtTheConnectionLimit(t *testing.T) {
+	s, _, _ := unpairServer(t)
+	cfg := s.cfg()
+	cfg.Limits.MaxConnectionsPerIdentity = 1
+	s.config = cfg
+	if env, _, _, _ := dialAs(t, s, "carol"); env.GetAuthResult() == nil {
+		t.Fatalf("first connection: %v", env)
+	}
+	inv, err := s.ids.CreateInvite("carol", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	w, r, nonce, _ := dialPipe(t, s)
+	fp := s.key.Fingerprint[:]
+	if err := w.Write(&pb.Envelope{RequestId: 2, Body: &pb.Envelope_Pair{Pair: pairMsg(t, inv, priv, nonce, fp)}}); err != nil {
+		t.Fatal(err)
+	}
+	var env pb.Envelope
+	if err := r.Read(&env); err != nil || env.GetPairResult() == nil {
+		t.Fatalf("pair: %v %v", err, &env)
+	}
+	if err := w.Write(&pb.Envelope{RequestId: 3, Body: &pb.Envelope_Authenticate{Authenticate: &pb.Authenticate{
+		PublicKey: pub, Signature: ed25519.Sign(priv, auth.AuthMessage(nonce, fp, pub))}}}); err != nil {
+		t.Fatal(err)
+	}
+	env.Reset()
+	if err := r.Read(&env); err != nil || env.GetAuthResult() == nil {
+		t.Fatalf("authenticate after pairing at the limit: %v %v", err, &env)
+	}
+	// A plain connection is still refused.
+	if env, _, _, _ := dialAs(t, s, "carol"); env.GetError().GetCode() != pb.ErrorCode_ERROR_BUSY {
+		t.Fatalf("a third connection: %v", env)
 	}
 }

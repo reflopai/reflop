@@ -4,6 +4,7 @@ package server
 
 import (
 	"net"
+	"strings"
 	"sync"
 	"time"
 )
@@ -43,6 +44,7 @@ func sourceKey(remote string) string {
 	if h, _, err := net.SplitHostPort(remote); err == nil {
 		host = h
 	}
+	host, _, _ = strings.Cut(host, "%") // a link-local zone: the /64 still groups it
 	ip := net.ParseIP(host)
 	switch {
 	case ip == nil:
@@ -62,7 +64,7 @@ type admission struct {
 	done    sync.Once
 	seq     uint64 // admission order, for evicting the oldest
 	closer  func() // closes the connection still handshaking; under s.mu
-	evicted bool   // closed to make room; it may not authenticate; under s.mu
+	evicted bool   // closed to make room: its counts and its slot went to the newcomer; under s.mu
 }
 
 // admit reserves a connection slot, or returns nil if the server is full or
@@ -98,8 +100,16 @@ func (s *Server) admit(remote string, perSource bool) *admission {
 		if oldest == nil {
 			return nil
 		}
+		// The newcomer takes over the victim's connection slot, and the
+		// victim's pre-authentication counts go now, not when its handler
+		// returns: the totals never grow with eviction.
 		evict, oldest.closer, oldest.evicted = oldest.closer, nil, true
 		delete(s.handshaking, oldest)
+		if s.preauth[oldest.host]--; s.preauth[oldest.host] <= 0 {
+			delete(s.preauth, oldest.host)
+		}
+		s.npreauth--
+		s.nconns--
 	} else if s.nconns >= limit {
 		return nil
 	}
@@ -141,14 +151,17 @@ func (a *admission) authenticated() bool {
 			return
 		}
 		a.s.mu.Lock()
-		ok = !a.evicted
+		defer a.s.mu.Unlock()
+		if a.evicted { // its counts already went with the eviction
+			ok = false
+			return
+		}
 		if a.s.preauth[a.host]--; a.s.preauth[a.host] <= 0 {
 			delete(a.s.preauth, a.host)
 		}
 		a.s.npreauth--
 		delete(a.s.handshaking, a)
 		a.closer = nil
-		a.s.mu.Unlock()
 	})
 	return ok
 }
@@ -161,7 +174,9 @@ func (a *admission) release() {
 	a.authenticated()
 	a.done.Do(func() {
 		a.s.mu.Lock()
-		a.s.nconns--
+		if !a.evicted { // an evicted one's slot went to the newcomer
+			a.s.nconns--
+		}
 		a.s.mu.Unlock()
 	})
 }
@@ -235,15 +250,16 @@ func (f *failLimiter) allow(remote string, now time.Time) (bool, uint64) {
 
 // claimIdentityConn takes one of identity id's authenticated connection
 // slots, or reports false when it already holds max_connections_per_identity
-// of them (ADR-182). releaseIdentityConn gives it back.
-func (s *Server) claimIdentityConn(id string) bool {
+// of them (ADR-182); force takes one anyway. releaseIdentityConn gives it
+// back.
+func (s *Server) claimIdentityConn(id string, force bool) bool {
 	limit := int(s.cfg().Limits.MaxConnectionsPerIdentity)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.identConns == nil {
 		s.identConns = map[string]int{}
 	}
-	if s.identConns[id] >= limit {
+	if s.identConns[id] >= limit && !force {
 		return false
 	}
 	s.identConns[id]++

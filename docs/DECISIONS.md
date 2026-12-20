@@ -9632,11 +9632,17 @@ a key.
 - `[limits] max_connections_per_identity` (default 32, range 1–65,536): an
   authenticated connection past it is refused with `ERROR_BUSY` before
   `AuthResult`, and the Owner's log names the Guest. SSH-pipe connections
-  count the same way.
+  count the same way. A connection that has just paired authenticates even
+  at the limit: its invite is used up and its key saved by then, and the
+  client keeps the pairing only once it authenticates.
 - Unauthenticated connections hold at most half of `max_connections`, so the
   rest stays with Guests that authenticated. When they hold their half, a new
   connection closes the one that has handshaken longest (its TCP connection,
-  so a TLS close cannot wait), instead of being refused: a real handshake
+  so a TLS close cannot wait), instead of being refused, and takes over its
+  slot and counts at once, so the totals never grow while the victim's
+  handler exits. Authentication commits the admission before `AuthResult`,
+  under the same lock as eviction, so a Guest never gets a success for a
+  connection that eviction has already closed: a real handshake
   takes milliseconds, so peers that never finish one must replace the whole
   half faster than that to keep a Guest out. The 16 per source count
   an IPv4 address (IPv4-mapped included) or an IPv6 /64 as one source

@@ -166,8 +166,9 @@ event and the current PR head before it applies the CodeRabbit review label.
   handshakes are rate-limited per source and in total, and the per-source
   table is bounded (ADR-182).
 - After authentication: one Guest holds at most
-  `max_connections_per_identity` (32) connections, so no Guest can take every
-  slot. A connection with no session and no event subscription is closed after
+  `max_connections_per_identity` (32) connections, so while that is below
+  `max_connections` (256) no Guest can take every slot. A connection that has
+  just paired may authenticate even at the limit, so its pairing completes. A connection with no session and no event subscription is closed after
   5 minutes without a request. Public keys of small order, which anyone can
   sign for, are refused at pairing, `reflopd invite --via ssh --key` and authentication
   (ADR-182).
