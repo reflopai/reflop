@@ -27,6 +27,7 @@ from helpers import (
 from reflop_worker import cost
 from reflop_worker._pb import compute_pb2 as cpb
 from reflop_worker._pb import graph_pb2 as gpb
+from reflop_worker._pb import worker_pb2 as wpb
 
 E = cpb  # error codes
 
@@ -1359,3 +1360,23 @@ def test_cat_takes_its_rank_from_inputs_that_are_not_legacy_empty(sess):
     # With only legacy empty inputs, the rank stays 1.
     expect(register(sess, _cat_graph(sess, [(0,), (0,)], 1, (0,))).error, E.ERROR_INVALID_GRAPH, E.STAGE_V3_SCHEMA)
     ok_after(sess)
+
+
+def test_quota_change_reaches_a_running_session():
+    """reflopd sends a running worker the Owner's quotas when they change
+    (OwnerAllowed, ADR-183): a device-memory quota set after the session
+    opened binds its next graph; a field reflopd did not send keeps the
+    quota the session has."""
+    s = make_session("cpu")
+    g = graph(s, [], [("aten.full.default", [INTS(1024, 1024), F(1.0), NONE, NONE, gpb.Arg(device=s.gdevice), NONE])],
+              [(torch.float32, (1024, 1024))])
+    assert register(s, g).HasField("graph_registered")
+    s.set_quotas(wpb.OwnerAllowed(device_memory_quota_bytes=1 << 20, execute_flops_quota=7))
+    assert s.executor.device_memory_quota == 1 << 20 and s.executor.flops_quota == 7
+    g2 = graph(s, [], [("aten.full.default", [INTS(1024, 1025), F(1.0), NONE, NONE, gpb.Arg(device=s.gdevice), NONE])],
+               [(torch.float32, (1024, 1025))])
+    expect(register(s, g2).error, E.ERROR_QUOTA, E.STAGE_V5_SAFETY)
+    s.set_quotas(wpb.OwnerAllowed())  # nothing sent: unchanged
+    assert s.init.device_memory_quota_bytes == 1 << 20 and s.executor.flops_quota == 7
+    s.set_quotas(wpb.OwnerAllowed(device_memory_quota_bytes=0, execute_flops_quota=0))  # lifted
+    assert register(s, g2).HasField("graph_registered")

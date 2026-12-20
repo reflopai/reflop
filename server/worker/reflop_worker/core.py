@@ -1065,6 +1065,17 @@ class Session:
         if self.tuning is not None:
             self.tuning.allowed("tuning" in self.owner_allowed)
 
+    def set_quotas(self, msg) -> None:
+        """reflopd: the Owner's quotas for this identity now (OwnerAllowed,
+        ADR-183). A field reflopd did not send (an older reflopd) keeps the
+        quota the session started with."""
+        if msg.HasField("device_memory_quota_bytes"):
+            self.init.device_memory_quota_bytes = msg.device_memory_quota_bytes
+            self.executor.device_memory_quota = msg.device_memory_quota_bytes
+        if msg.HasField("execute_flops_quota"):
+            self.init.execute_flops_quota = msg.execute_flops_quota
+            self.executor.flops_quota = msg.execute_flops_quota
+
     def _allowed(self, allowance: str) -> None:
         if allowance not in self.owner_allowed:
             raise ReflopError(cpb.ERROR_PERMISSION_DENIED, f"the reFLOP Owner has not allowed {allowance} for this "

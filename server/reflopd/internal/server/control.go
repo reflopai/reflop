@@ -547,6 +547,9 @@ func (s *Server) suspendAll(seq uint64, kill bool, why string) PauseResult {
 	if s.overtaken(seq, false) {
 		return res
 	}
+	// From now until resume, new GPU sessions are refused and uploads are
+	// held: the Owner took the GPU's memory back (ADR-183).
+	s.reclaimed.Store(true)
 	sessions := s.allSessions()
 	procMem, smiOK := gpu.ProcessMemory()
 	headroom := uint64(0)
@@ -736,6 +739,7 @@ func (s *Server) resumeSharing(seq uint64, by string) {
 		s.pauseMu.Lock()
 		if stale = s.lastPause > seq; !stale {
 			s.paused.Store(false)
+			s.reclaimed.Store(false)
 		}
 		s.pauseMu.Unlock()
 	}

@@ -28,6 +28,20 @@
   bounded table. Public keys of small order are refused at pairing, at
   `reflopd invite --via ssh --key` and at authentication.
 
+- A failed allocation ends another Guest's detached session only when
+  reflopd measures the GPU as nearly full, and at most once per 30 s for
+  one Guest's failures (ADR-183). An allocation refused by a session's own
+  memory fraction or quota no longer ends other sessions.
+- `max_sessions` counts sessions still starting, so opens sent at once
+  cannot pass it.
+- After `pause --now` or auto-yield's suspend, new GPU sessions are refused
+  with `ERROR_PAUSED` and uploads to GPU sessions are held until resume.
+  A plain `pause` holds executes only, as before.
+- Device-memory and FLOP quotas set while a session runs reach its worker
+  at the next reload; they used to bind only sessions opened later.
+- With auto-yield on, a Guest's worker that is still starting no longer
+  counts as the Owner using the GPU.
+
 ## 0.9.2 (2026-12-21)
 
 ### Security

@@ -320,8 +320,11 @@ client disconnected without closing are kept for `[session] ttl`, so a Guest
 whose connection dropped while idle reconnects to the same session, but the
 oldest of them on that GPU is ended (audit event `session_evicted`) when a new
 session cannot start or an allocation fails for lack of memory while running.
-A graph rejected because it needs more memory than the whole GPU never ends
-another session. If you need limits:
+reflopd first checks with nvidia-smi that the GPU really is nearly full. An
+allocation refused by a session's own memory fraction or quota, on a GPU with
+memory to spare, never ends another session. One Guest's failures end at most
+one detached session every 30 seconds. A graph rejected because it needs more
+memory than the whole GPU never ends another session either. If you need limits:
 
 ```sh
 reflopd quota set alice --device-memory 6GiB --max-sessions 1
@@ -331,6 +334,10 @@ reflopd quota set alice --storage unlimited          # remove one quota
 reflopd quota show
 reflopd quota clear alice                            # remove all of them
 ```
+
+Quotas reach running sessions too: a new device-memory or FLOP quota binds a
+session's next graph as soon as reflopd has reloaded. `--max-sessions` counts
+the sessions still starting, so several opens at once cannot pass it.
 
 `quota set` changes only the quotas you pass. What it stores in
 `settings.json` replaces the whole `reflopd.toml` entry for that Guest, so it
@@ -489,9 +496,15 @@ froze and killed, and why.
 `reflopd status` marks suspended sessions. A killed session's last checkpoint
 (see below) stays, so the Guest can recover from it.
 
+Until `reflopd resume`, after `pause --now` (or auto-yield's suspend), the GPU
+stays yours: a Guest that opens a new GPU session is told to wait for resume,
+and uploads to GPU sessions wait in reflopd's queue like executes. A plain
+`reflopd pause` holds executes only.
+
 Auto-yield pauses Guests but leaves their GPU memory allocated. With
 `yield --auto --suspend` it also suspends them, so your own programs get that
-memory. A worker that cannot be suspended then stays paused; it is not killed.
+memory. A Guest's worker that is still starting is reFLOP's, not yours: it
+never triggers auto-yield. A worker that cannot be suspended then stays paused; it is not killed.
 
 reFLOP has no minimum host RAM requirement. Only suspending needs free RAM,
 and only as much as the GPU memory it moves.

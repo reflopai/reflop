@@ -3,6 +3,7 @@
 package server
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -77,5 +78,97 @@ func TestOOMWhileRunningEvictsOldestDetached(t *testing.T) {
 	cpu := &Session{Device: &DeviceSlot{Name: "cpu"}, srv: srv}
 	if v := cpu.evictionVictim(oom(pb.ValidationStage_STAGE_E3_EXECUTE)); v != nil {
 		t.Fatalf("a CPU OOM picked %q", v.Identity.Name)
+	}
+}
+
+// fakeDeviceMemory makes mayEvict read usedMiB of totalMiB (ok false: the
+// read failed).
+func fakeDeviceMemory(t *testing.T, usedMiB, totalMiB uint64, ok bool) {
+	old := deviceMemory
+	deviceMemory = func(gpu.GPU) (uint64, uint64, bool) { return usedMiB, totalMiB, ok }
+	t.Cleanup(func() { deviceMemory = old })
+}
+
+// evicts reports whether a's failed 2 MiB allocation would end a detached
+// session, as deliver decides it: a victim, and mayEvict.
+func evicts(a *Session) *Session {
+	e := oom(pb.ValidationStage_STAGE_NONE)
+	e.Oom = &pb.OutOfMemory{Size: 2 << 20}
+	if v := a.evictionVictim(e); v != nil && a.srv.mayEvict(a.Device, a.Identity.ID, e.GetOom().GetSize()) {
+		return v
+	}
+	return nil
+}
+
+// A session whose own memory fraction (or quota) makes every allocation
+// fail sees OOMs on an empty GPU. reflopd measures the GPU itself and ends
+// another Guest's detached session only when it is really nearly full.
+func TestOOMOnAFreeGPUDoesNotEvict(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		used, total uint64
+		ok, want    bool
+	}{
+		{"mostly free", 1024, 24576, true, false},
+		{"nearly full", 24400, 24576, true, true},
+		{"unreadable", 0, 0, false, false},
+	} {
+		_, a, b := evictionFixture()
+		fakeDeviceMemory(t, c.used, c.total, c.ok)
+		if got := evicts(a); (got == b) != c.want || (got != nil && got != b) {
+			t.Errorf("%s: victim %v, want evicted %v", c.name, got, c.want)
+		}
+	}
+}
+
+// One Guest's failures end at most one detached session per evictEvery;
+// another Guest's failures are counted apart.
+func TestEvictionsAreRateLimitedPerGuest(t *testing.T) {
+	srv, a, b := evictionFixture()
+	fakeDeviceMemory(t, 24400, 24576, true)
+	if evicts(a) != b {
+		t.Fatal("the first eviction did not happen")
+	}
+	if v := evicts(a); v != nil {
+		t.Fatalf("a second eviction for alice within %v: %q", evictEvery, v.Identity.Name)
+	}
+	carol := &Session{ID: [16]byte{3}, Identity: auth.Identity{Name: "carol", ID: "c"}, Device: a.Device, srv: srv,
+		routes: map[uint64]*route{}, conn: &clientConn{}}
+	srv.sessions[carol.hex()] = carol
+	if evicts(carol) != b {
+		t.Fatal("carol's failure was limited by alice's eviction")
+	}
+}
+
+// max_sessions counts sessions still starting: opens that arrive while a
+// worker spawns (seconds) cannot all pass a check of the finished ones.
+func TestMaxSessionsCountsStartingSessions(t *testing.T) {
+	srv := testServer(8)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	won := 0
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if srv.reserveSession("alice", 2) {
+				mu.Lock()
+				won++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if won != 2 {
+		t.Fatalf("%d concurrent opens reserved a slot, want 2", won)
+	}
+	srv.sessions["s1"] = &Session{Identity: auth.Identity{ID: "alice"}}
+	srv.unreserveSession("alice") // that one is in the table now
+	if srv.reserveSession("alice", 2) {
+		t.Fatal("a third session while one runs and one starts")
+	}
+	srv.unreserveSession("alice")
+	if !srv.reserveSession("alice", 2) || srv.reserveSession("bob", 0) {
+		t.Fatal("slots not given back, or a zero quota passed")
 	}
 }

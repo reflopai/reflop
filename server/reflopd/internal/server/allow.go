@@ -43,21 +43,26 @@ func runtimeAllowance(m *pb.SessionRuntime) string {
 
 // allowedUpdate returns the allowances sess's identity has now when they
 // differ from what its worker has, or nil.
-func (sess *Session) allowedUpdate() []string {
+// allowedUpdate returns what sess's worker should now have, when the
+// allowances or the quotas in force differ from what it has (ADR-168,
+// ADR-183); nil when nothing changed.
+func (sess *Session) allowedUpdate() *pb.OwnerAllowed {
 	now := sess.srv.allowances(sess.Identity.Name)
+	q := sess.srv.quota(sess.Identity.Name)
+	mem, flops := uint64(q.DeviceMemoryBytes), q.ExecuteFLOPs
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	if sess.closed || slices.Equal(now, sess.workerAllowed) {
+	if sess.closed || (slices.Equal(now, sess.workerAllowed) && mem == sess.workerQuota[0] && flops == sess.workerQuota[1]) {
 		return nil
 	}
 	if now == nil {
 		now = []string{}
 	}
-	return now
+	return &pb.OwnerAllowed{Allowed: now, DeviceMemoryQuotaBytes: &mem, ExecuteFlopsQuota: &flops}
 }
 
-// pushAllowed sends sess's worker the allowances in force when they
-// changed. Each send reads the configuration again under allowMu, so of
+// pushAllowed sends sess's worker the allowances and quotas in force when
+// they changed. Each send reads the configuration again under allowMu, so of
 // two quick reloads the worker ends with the later one.
 func (sess *Session) pushAllowed() {
 	sess.allowMu.Lock()
@@ -66,12 +71,12 @@ func (sess *Session) pushAllowed() {
 	if now == nil || sess.worker == nil {
 		return
 	}
-	if err := sess.worker.Send(&pb.WorkerEnvelope{Body: &pb.WorkerEnvelope_OwnerAllowed{
-		OwnerAllowed: &pb.OwnerAllowed{Allowed: now}}}); err != nil {
+	if err := sess.worker.Send(&pb.WorkerEnvelope{Body: &pb.WorkerEnvelope_OwnerAllowed{OwnerAllowed: now}}); err != nil {
 		return // the worker is gone; its session ends
 	}
 	sess.mu.Lock()
-	sess.workerAllowed = now
+	sess.workerAllowed = now.Allowed
+	sess.workerQuota = [2]uint64{now.GetDeviceMemoryQuotaBytes(), now.GetExecuteFlopsQuota()}
 	sess.mu.Unlock()
 }
 

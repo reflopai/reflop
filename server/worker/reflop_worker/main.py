@@ -231,6 +231,7 @@ def main() -> None:
                 session.abort_uploads(env.upload_abort.request_ids)
             elif which == "owner_allowed":
                 session.set_owner_allowed(env.owner_allowed.allowed)
+                session.set_quotas(env.owner_allowed)
             else:
                 fatal(f"unexpected control message {which}", cpb.ERROR_PROTOCOL)
         except FatalError as e:
