@@ -49,7 +49,7 @@ gorun() {
 	tc=$(sed -n 's/^toolchain //p' "$1/go.mod")
 	[ -n "$tc" ] || tc=go$(sed -n 's/^go //p' "$1/go.mod")
 	(cd "$1" && shift && env -u GOFLAGS -u GOEXPERIMENT -u GOPROXY -u GOSUMDB -u GONOSUMDB -u GOPRIVATE \
-		-u GONOPROXY -u GOINSECURE -u GOAMD64 -u GOARM64 GOENV=off GOTOOLCHAIN="$tc" "$@")
+		-u GONOPROXY -u GOINSECURE -u GOAMD64 -u GOARM64 -u GOOS -u GOARCH GOENV=off GOTOOLCHAIN="$tc" "$@")
 }
 
 rebuild() {
