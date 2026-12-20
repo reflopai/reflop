@@ -339,6 +339,11 @@ Quotas reach running sessions too: a new device-memory or FLOP quota binds a
 session's next graph as soon as reflopd has reloaded. `--max-sessions` counts
 the sessions still starting, so several opens at once cannot pass it.
 
+`--execute-wall-ms` counts an execute's GPU work too. The worker answers an
+execute once its kernels are queued, so a CUDA session's worker times each
+execute's GPU work itself (from its first kernel to its last) and ends the
+session past the limit, as reflopd does for the time it sees.
+
 `quota set` changes only the quotas you pass. What it stores in
 `settings.json` replaces the whole `reflopd.toml` entry for that Guest, so it
 starts from that entry. `quota clear` removes what `quota set` stored; a quota

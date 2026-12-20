@@ -72,6 +72,8 @@ type Worker struct {
 
 	done    chan struct{}
 	mu      sync.Mutex
+	exited  bool         // the process has exited (not yet reaped, maybe): no more signals by number
+	pidMu   sync.RWMutex // held (read) by WithPID; the reaper takes it before marking exited
 	exitErr error
 	killed  string
 	// oomKilled is read from the cgroup before Done closes; the cgroup is
@@ -320,7 +322,25 @@ func SpawnWithFilter(ctx context.Context, spec Spec, filter func(pid int) ([]byt
 	w.w = wire.NewWriter(w.ctrl, spec.MaxFrame)
 	reportCh := make(chan sandbox.HelperReport, 1)
 	go w.readStderr(stderrR, reportCh)
-	go func() { w.reap(cmd.Wait(), cgw) }()
+	go func() {
+		// Wait for the exit without reaping, and mark it under w.mu: until
+		// then the worker's pid (and process group) cannot be reused, so a
+		// signal by number sent before the mark reaches this worker
+		// (ADR-184). Then reap.
+		var info unix.Siginfo
+		for {
+			err := unix.Waitid(unix.P_PID, cmd.Process.Pid, &info, unix.WEXITED|unix.WNOWAIT, nil)
+			if err != unix.EINTR {
+				break
+			}
+		}
+		w.pidMu.Lock() // a WithPID call in progress finishes first
+		w.mu.Lock()
+		w.exited = true
+		w.mu.Unlock()
+		w.pidMu.Unlock()
+		w.reap(cmd.Wait(), cgw)
+	}()
 
 	if err := w.Send(&pb.WorkerEnvelope{Body: &pb.WorkerEnvelope_Init{Init: spec.Init}}); err != nil {
 		w.Kill("init failed")
@@ -504,7 +524,13 @@ func (w *Worker) Kill(reason string) {
 		w.cg.Kill()
 	}
 	if w.cmd.Process != nil {
-		_ = syscall.Kill(-w.cmd.Process.Pid, syscall.SIGKILL)
+		// The process group by number only while the worker is unreaped;
+		// Process.Kill uses a pidfd.
+		w.mu.Lock()
+		if !w.exited {
+			_ = syscall.Kill(-w.cmd.Process.Pid, syscall.SIGKILL)
+		}
+		w.mu.Unlock()
 		_ = w.cmd.Process.Kill()
 	}
 }
@@ -556,6 +582,24 @@ func (w *Worker) ExitCode() int {
 // PID returns the worker pid.
 func (w *Worker) PID() int { return w.cmd.Process.Pid }
 
+// ErrExited is WithPID's error for a worker that has already exited.
+var ErrExited = errors.New("the worker has exited")
+
+// WithPID runs f with the worker's pid while the worker cannot be reaped,
+// so a helper that takes the pid by number (the suspend helper) never acts
+// on another process that reused it (ADR-184).
+func (w *Worker) WithPID(f func(pid int) error) error {
+	w.pidMu.RLock()
+	defer w.pidMu.RUnlock()
+	w.mu.Lock()
+	exited := w.exited
+	w.mu.Unlock()
+	if exited {
+		return ErrExited
+	}
+	return f(w.cmd.Process.Pid)
+}
+
 // Freeze stops (on) or resumes the worker. In its cgroup the kernel freezes
 // every thread at once; without one, SIGSTOP and SIGCONT do the same for the
 // worker process. A frozen worker keeps its memory and uses no CPU.
@@ -567,7 +611,7 @@ func (w *Worker) Freeze(on bool) error {
 	if on {
 		sig = unix.SIGSTOP
 	}
-	return unix.Kill(w.PID(), sig)
+	return w.cmd.Process.Signal(sig) // by pidfd: never another process
 }
 
 // SetMemoryMax sets the worker's own host memory limit (0: none). Without a

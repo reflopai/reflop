@@ -66,7 +66,7 @@ type Session struct {
 	flops          uint64
 	statsWait      []chan *pb.WorkerStats
 	workerAllowed  []string   // the allowances the worker has (WorkerInit, then OwnerAllowed)
-	workerQuota    [2]uint64  // the device-memory and FLOP quotas the worker has, likewise
+	workerQuota    [3]uint64  // the device-memory, FLOP and wall-clock quotas the worker has, likewise
 	evicting       bool       // claimed by evictDetached: resume refuses it
 	allowMu        sync.Mutex // serializes OwnerAllowed sends
 	statsAsked     bool       // a StatsRequest is on its way to the worker or not yet answered
@@ -564,11 +564,24 @@ func (s *Session) readWorker() {
 				ch <- b.Stats
 			}
 		case *pb.WorkerEnvelope_Fatal:
-			s.srv.logf("session %s worker fatal: %s", s.hex()[:8], b.Fatal.Message)
-			s.srv.audit.Write(audit.Record{Identity: s.Identity.Name, ID: s.Identity.ID, Session: s.hex(),
-				Event: "worker_fatal", Fields: map[string]any{"message": b.Fatal.Message, "bug": true}})
+			s.onFatal(b.Fatal)
 		}
 	}
+}
+
+// onFatal handles a worker's last message before it exits.
+func (s *Session) onFatal(e *pb.Error) {
+	if e.Code == pb.ErrorCode_ERROR_TIMEOUT {
+		// The worker's GPU watchdog: an execute ran on the GPU past the
+		// Owner's execute_wall_ms (ADR-184). As the watchdog does.
+		s.srv.audit.Write(audit.Record{Identity: s.Identity.Name, ID: s.Identity.ID, Session: s.hex(),
+			Event: "watchdog", Fields: map[string]any{"limit_ms": s.srv.quota(s.Identity.Name).ExecuteWallMS, "gpu": true}})
+		go s.close("execute exceeded the Owner's wall-clock quota on the GPU (CUDA kernels cannot be preempted)")
+		return
+	}
+	s.srv.logf("session %s worker fatal: %s", s.hex()[:8], e.Message)
+	s.srv.audit.Write(audit.Record{Identity: s.Identity.Name, ID: s.Identity.ID, Session: s.hex(),
+		Event: "worker_fatal", Fields: map[string]any{"message": e.Message, "bug": true}})
 }
 
 func (s *Session) deliver(env *pb.Envelope) {

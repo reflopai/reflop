@@ -49,16 +49,16 @@ func runtimeAllowance(m *pb.SessionRuntime) string {
 func (sess *Session) allowedUpdate() *pb.OwnerAllowed {
 	now := sess.srv.allowances(sess.Identity.Name)
 	q := sess.srv.quota(sess.Identity.Name)
-	mem, flops := uint64(q.DeviceMemoryBytes), q.ExecuteFLOPs
+	mem, flops, wall := uint64(q.DeviceMemoryBytes), q.ExecuteFLOPs, q.ExecuteWallMS
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	if sess.closed || (slices.Equal(now, sess.workerAllowed) && mem == sess.workerQuota[0] && flops == sess.workerQuota[1]) {
+	if sess.closed || (slices.Equal(now, sess.workerAllowed) && [3]uint64{mem, flops, wall} == sess.workerQuota) {
 		return nil
 	}
 	if now == nil {
 		now = []string{}
 	}
-	return &pb.OwnerAllowed{Allowed: now, DeviceMemoryQuotaBytes: &mem, ExecuteFlopsQuota: &flops}
+	return &pb.OwnerAllowed{Allowed: now, DeviceMemoryQuotaBytes: &mem, ExecuteFlopsQuota: &flops, ExecuteWallMs: &wall}
 }
 
 // pushAllowed sends sess's worker the allowances and quotas in force when
@@ -76,7 +76,7 @@ func (sess *Session) pushAllowed() {
 	}
 	sess.mu.Lock()
 	sess.workerAllowed = now.Allowed
-	sess.workerQuota = [2]uint64{now.GetDeviceMemoryQuotaBytes(), now.GetExecuteFlopsQuota()}
+	sess.workerQuota = [3]uint64{now.GetDeviceMemoryQuotaBytes(), now.GetExecuteFlopsQuota(), now.GetExecuteWallMs()}
 	sess.mu.Unlock()
 }
 

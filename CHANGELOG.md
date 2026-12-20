@@ -42,6 +42,21 @@
 - With auto-yield on, a Guest's worker that is still starting no longer
   counts as the Owner using the GPU.
 
+- `execute_wall_ms` counts the GPU work of an execute that is answered once
+  its kernels are queued: a CUDA worker times each execute's GPU work and
+  ends its session past the limit (ADR-184). It used to see only the time
+  until the reply.
+- A session ended with `reflopd kill`, revoke, unpair or CloseSession can no
+  longer be recovered while its checkpoint is being deleted.
+- `reflopd stop` ends every session at once and, after 10 s, closes every
+  connection, so a Guest reading a large reply slowly no longer holds up
+  the shutdown (or keeps other sessions' RAM checkpoints from the disk).
+- Workers are signalled through a pidfd, or by number only while they
+  cannot have been reaped, and the suspend helper gets a worker's pid only
+  while it cannot be reaped.
+- Fixed a data race between finishing a RAM checkpoint and a session
+  ending at the same time.
+
 ## 0.9.2 (2026-12-21)
 
 ### Security

@@ -105,6 +105,7 @@ type Server struct {
 	opening      map[string]int          // identity ID -> sessions starting (max_sessions reservations)
 	reclaimed    atomic.Bool             // pause --now or auto-yield suspended GPU work: until resume, no new GPU session, uploads held
 	starting     map[int]bool            // pids of workers still starting, ours for auto-yield
+	endingFinal  map[string]bool         // sessions closeFinal is ending: no RecoverSession until their checkpoint is gone
 	identConns   map[string]int          // authenticated connections per identity ID
 	fails        failLimiter
 	paused       atomic.Bool
@@ -555,8 +556,9 @@ func (s *Server) workerInit(sess *Session, requireSeccomp bool) *pb.WorkerInit {
 		q := s.quota(sess.Identity.Name)
 		init.DeviceMemoryQuotaBytes = uint64(q.DeviceMemoryBytes)
 		init.ExecuteFlopsQuota = q.ExecuteFLOPs
+		init.Limits.QuotaExecuteWallMs = q.ExecuteWallMS // the worker times GPU work against it (ADR-184)
 		sess.mu.Lock()
-		sess.workerQuota = [2]uint64{init.DeviceMemoryQuotaBytes, init.ExecuteFlopsQuota}
+		sess.workerQuota = [3]uint64{init.DeviceMemoryQuotaBytes, init.ExecuteFlopsQuota, q.ExecuteWallMS}
 		sess.mu.Unlock()
 	}
 	return init
@@ -1029,9 +1031,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	bridge.Close()
 	os.Remove(s.layout.ControlSocket())
 	os.Remove(s.bridgePath())
-	for _, sess := range s.allSessions() {
-		sess.close("reflopd stopped")
-	}
+	s.closeSessionsForShutdown(shutdownSessionWait)
 	// Ending the workers wrote their RAM checkpoints out (ADR-061).
 	if !s.waitAllPersists(persistWait) {
 		s.logf("stopping before every RAM checkpoint reached the disk (waited %s)", persistWait)
@@ -1143,4 +1143,41 @@ func (s *Server) startingWorker(pid int, on bool) {
 	} else {
 		delete(s.starting, pid)
 	}
+}
+
+// shutdownSessionWait bounds how long ending the sessions may take at
+// shutdown before every connection is closed (a variable for tests).
+var shutdownSessionWait = 10 * time.Second
+
+// closeSessionsForShutdown ends every session, all at once. A session's end
+// answers its pending requests on its connection, and a Guest that reads a
+// large reply slowly can hold that connection's writer for as long as it
+// likes; after wait, every connection is closed, which ends those writes,
+// and the sessions finish ending (ADR-184).
+func (s *Server) closeSessionsForShutdown(wait time.Duration) {
+	var wg sync.WaitGroup
+	for _, sess := range s.allSessions() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sess.close("reflopd stopped")
+		}()
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return
+	case <-time.After(wait):
+	}
+	s.logf("ending the sessions took over %s (a connection reading slowly?); closing every connection", wait)
+	s.mu.Lock()
+	for c := range s.conns {
+		c.rw.Close()
+	}
+	s.mu.Unlock()
+	<-done
 }

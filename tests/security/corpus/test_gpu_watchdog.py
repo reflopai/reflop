@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The Owner's execute_wall_ms on the GPU (ADR-184): an execute is answered
+when its kernels are queued, so the worker times each execute's GPU work
+itself and ends the worker past the limit."""
+from __future__ import annotations
+
+import threading
+import time
+
+import pytest
+import torch
+from helpers import INTS, NONE, F, graph, make_session, register, tnode
+from reflop_worker._pb import compute_pb2 as cpb
+from reflop_worker._pb import graph_pb2 as gpb
+from reflop_worker._pb import worker_pb2 as wpb
+from reflop_worker.gpuwatch import STEP_CAP, GpuWatch
+
+
+class FakeEvent:
+    """Done once the fake clock reaches done_at."""
+
+    def __init__(self, clock, done_at):
+        self.clock, self.done_at = clock, done_at
+
+    def synchronize(self):
+        while self.clock.t < self.done_at:
+            self.clock.advance(0.001)
+
+    def query(self):
+        return self.clock.t >= self.done_at
+
+
+class FakeClock:
+    def __init__(self):
+        self.t = 0.0
+        self.lock = threading.Lock()
+
+    def __call__(self):
+        return self.t
+
+    def advance(self, dt):
+        with self.lock:
+            self.t += dt
+
+
+def watch(limit_ms, clock, sleep=None):
+    over = []
+    done = threading.Event()
+
+    def on_over(what, spent):
+        over.append((what, spent))
+        done.set()
+
+    w = GpuWatch(limit_ms, on_over, clock=clock, sleep=sleep or (lambda dt: clock.advance(dt)))
+    return w, over, done
+
+
+def test_an_execute_past_the_limit_is_reported():
+    clock = FakeClock()
+    w, over, done = watch(200, clock)
+    w.watch(FakeEvent(clock, 0.0), FakeEvent(clock, 0.5), "execute 1")
+    assert done.wait(5) and over[0][0] == "execute 1" and over[0][1] > 0.2
+
+
+def test_queued_executes_are_timed_from_their_own_start():
+    # Ten 100 ms executes queued at once: the last finishes 1 s after it was
+    # queued, but each ran 100 ms, under a 200 ms limit.
+    clock = FakeClock()
+    w, over, done = watch(200, clock)
+    for i in range(10):
+        w.watch(FakeEvent(clock, 0.1 * i), FakeEvent(clock, 0.1 * (i + 1)), f"execute {i}")
+    for _ in range(1000):
+        if clock.t >= 1.0:
+            break
+        time.sleep(0.001)
+    w.stop()
+    assert not done.is_set(), over
+
+
+def test_a_suspension_is_not_charged():
+    # The process stopped (pause --now) for an hour in the middle of a short
+    # execute: one poll step counts as STEP_CAP at most.
+    clock = FakeClock()
+    jumped = []
+
+    def sleep(dt):
+        clock.advance(3600 if not jumped else dt)
+        jumped.append(1)
+
+    w, over, done = watch(int(STEP_CAP * 1000) + 100, clock, sleep)
+    w.watch(FakeEvent(clock, 0.0), FakeEvent(clock, 3600.05), "execute 1")
+    assert not done.wait(0.5), over
+    w.stop()
+
+
+def test_no_limit_watches_nothing():
+    clock = FakeClock()
+    w, over, done = watch(0, clock)
+    w.watch(FakeEvent(clock, 0.0), FakeEvent(clock, 0.5), "execute 1")
+    time.sleep(0.2)
+    assert not done.is_set()
+    w.stop()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_gpu_work_past_the_wall_limit_ends_the_worker():
+    """A chain of large matmuls with a stored output: the ExecuteResult comes
+    back as soon as the kernels are queued, and the watch reports the GPU
+    work past the limit. The same execute under a long limit is not."""
+    for limit_ms, want in ((150, True), (60_000, False)):
+        s = make_session("cuda")
+        s.limits.quota_execute_wall_ms = limit_ms
+        over = threading.Event()
+        s.on_gpu_over = lambda what, spent, over=over: over.set()
+        n = 4096
+        nodes = [("aten.full.default", [INTS(n, n), F(1e-4), NONE, NONE, gpb.Arg(device=s.gdevice), NONE])]
+        for i in range(120):
+            nodes.append(("aten.mm.default", [tnode(i), tnode(i)]))
+        g = graph(s, [], nodes, [(torch.float32, (n, n))])
+        h = register(s, g).graph_registered.graph_hash
+        ex = cpb.Execute(graph_hash=h, outputs=[cpb.OutputSpec(kind=cpb.OutputSpec.KIND_STORE, handle=b"o" * 16)])
+        out = []
+        start = time.monotonic()
+        s.handle(cpb.Envelope(request_id=5, execute=ex), out.append)
+        answered = time.monotonic() - start
+        assert out and out[0].HasField("execute_result"), out
+        torch.cuda.synchronize()
+        gpu = time.monotonic() - start
+        assert gpu > 4 * answered, (answered, gpu)  # answered before the GPU work finished
+        assert over.wait(5) == want, (limit_ms, gpu)
+        if s.gpuwatch is not None:
+            s.gpuwatch.stop()
+
+
+def test_wall_limit_reaches_a_running_session():
+    s = make_session("cpu")
+    s.set_quotas(wpb.OwnerAllowed(execute_wall_ms=1234))
+    assert s.limits.quota_execute_wall_ms == 1234

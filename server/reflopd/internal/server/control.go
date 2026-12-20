@@ -633,7 +633,7 @@ func (s *Server) suspendAll(seq uint64, kill bool, why string) PauseResult {
 			// Its GPU memory is about to move into its host RAM: lift the
 			// worker's own limit (the headroom was reserved above).
 			_ = sess.worker.SetMemoryMax(0)
-			err := s.suspendHelper(sess).Suspend(j.pid)
+			err := sess.worker.WithPID(s.suspendHelper(sess).Suspend)
 			results <- outcome{sess, err}
 		}(j)
 	}
@@ -684,7 +684,7 @@ var resumeWorker = func(s *Server, sess *Session, frozen bool) error {
 	if frozen {
 		return sess.worker.Freeze(false)
 	}
-	return s.suspendHelper(sess).Resume(sess.worker.PID())
+	return sess.worker.WithPID(s.suspendHelper(sess).Resume)
 }
 
 // resumeSuspended brings suspended workers back before held work is

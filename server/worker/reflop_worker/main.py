@@ -155,6 +155,13 @@ def main() -> None:
             _log("isolation probes are not part of this build")
             os._exit(2)
         os._exit(_probes.run(probe))
+    def gpu_over(what: str, spent: float) -> None:
+        # From GpuWatch's thread: CUDA kernels cannot be preempted, so
+        # ending the process is what stops this execute (ADR-184).
+        fatal(f"{what} ran on the GPU for {spent:.1f} s, past the Owner's wall-clock quota "
+              f"({session.limits.quota_execute_wall_ms} ms)", cpb.ERROR_TIMEOUT)
+
+    session.on_gpu_over = gpu_over
     ready = session.ready(rep)
     freeze_startup_heap()
     ch.send(wpb.WorkerEnvelope(ready=ready))
