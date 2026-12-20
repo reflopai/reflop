@@ -62,6 +62,7 @@ type admission struct {
 	done    sync.Once
 	seq     uint64 // admission order, for evicting the oldest
 	closer  func() // closes the connection still handshaking; under s.mu
+	evicted bool   // closed to make room; it may not authenticate; under s.mu
 }
 
 // admit reserves a connection slot, or returns nil if the server is full or
@@ -97,7 +98,7 @@ func (s *Server) admit(remote string, perSource bool) *admission {
 		if oldest == nil {
 			return nil
 		}
-		evict, oldest.closer = oldest.closer, nil
+		evict, oldest.closer, oldest.evicted = oldest.closer, nil, true
 		delete(s.handshaking, oldest)
 	} else if s.nconns >= limit {
 		return nil
@@ -126,16 +127,21 @@ func (a *admission) onEvict(f func()) {
 	}
 }
 
-// authenticated releases the pre-authentication slot.
-func (a *admission) authenticated() {
+// authenticated releases the pre-authentication slot once the peer has
+// authenticated. It reports false for a connection evicted meanwhile,
+// which must then end: eviction and authentication exclude each other
+// under s.mu, so an authenticated connection is never closed by one.
+func (a *admission) authenticated() bool {
 	if a == nil {
-		return
+		return true
 	}
+	ok := true
 	a.preauth.Do(func() {
 		if a.host == "" {
 			return
 		}
 		a.s.mu.Lock()
+		ok = !a.evicted
 		if a.s.preauth[a.host]--; a.s.preauth[a.host] <= 0 {
 			delete(a.s.preauth, a.host)
 		}
@@ -144,6 +150,7 @@ func (a *admission) authenticated() {
 		a.closer = nil
 		a.s.mu.Unlock()
 	})
+	return ok
 }
 
 // release frees the connection slot.

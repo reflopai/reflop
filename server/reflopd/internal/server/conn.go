@@ -52,7 +52,7 @@ type clientConn struct {
 	account    atomic.Pointer[auth.Identity] // the authenticated identity, readable from other goroutines
 	lastFrame  int                           // bytes of the last frame read, with its length prefix
 	idle       bool                          // authenticated: a started frame gets readStall per read
-	inFrame    bool                          // a frame read with no deadline has started: its bytes must keep coming
+	inFrame    atomic.Bool                   // a frame read after authentication has started: its bytes must keep coming
 	data       chan *pb.Envelope             // dataset requests for dataLoop; made by the first one
 }
 
@@ -67,7 +67,9 @@ func (s *Server) handleConn(rw io.ReadWriteCloser, transport, remote, sshID stri
 		return
 	}
 	c.r.SetMax(max)
-	adm.authenticated()
+	if !adm.authenticated() {
+		return // evicted while it authenticated
+	}
 	s.addConn(c)
 	defer s.removeConn(c)
 	c.loop()
@@ -82,7 +84,7 @@ func (s *Server) newClientConn(rw io.ReadWriteCloser, transport, remote, sshID s
 	// Until AuthResult, frames are capped at a few KiB: an unauthenticated
 	// peer cannot make reflopd hold max_frame_bytes per connection (M1).
 	c.r = wire.NewReader(&countingReader{stallReader{c}, &c.bytesUp}, preAuthMaxFrame)
-	c.r.OnHeader = func(uint32) { c.inFrame = c.idle }
+	c.r.OnHeader = func(uint32) { c.inFrame.Store(c.idle) }
 	c.w = wire.NewWriter(&countingWriter{stallWriter{c, writeStall}, &c.bytesDown}, uint32(s.cfg().Limits.MaxFrameBytes))
 	return c
 }
@@ -201,7 +203,8 @@ func (c *clientConn) quiet() bool {
 func (c *clientConn) sessionLost(ended *Session) {
 	c.deadlineMu.Lock()
 	defer c.deadlineMu.Unlock()
-	if cur := c.currentSession(); c.identity == nil || (cur != nil && cur != ended) || !c.quiet() {
+	// A started frame keeps its readStall deadline; the next read decides.
+	if cur := c.currentSession(); c.identity == nil || c.inFrame.Load() || (cur != nil && cur != ended) || !c.quiet() {
 		return
 	}
 	if d, ok := c.rw.(interface{ SetReadDeadline(time.Time) error }); ok {
@@ -221,7 +224,7 @@ var readStall = 30 * time.Second // a variable for tests
 type stallReader struct{ c *clientConn }
 
 func (s stallReader) Read(p []byte) (int, error) {
-	if s.c.inFrame {
+	if s.c.inFrame.Load() {
 		if d, ok := s.c.rw.(interface{ SetReadDeadline(time.Time) error }); ok {
 			d.SetReadDeadline(time.Now().Add(readStall))
 		}
@@ -253,8 +256,9 @@ func (c *clientConn) read(timeout time.Duration) (*request, error) {
 	// After authentication a started frame must keep arriving, whatever
 	// the deadline between frames; before it the handshake's deadline
 	// covers the whole frame.
-	c.idle, c.inFrame = c.identity != nil, false
-	defer func() { c.inFrame = false }()
+	c.idle = c.identity != nil
+	c.inFrame.Store(false)
+	defer c.inFrame.Store(false)
 	// Read into the connection's reused buffer (GH#182): a decoded body
 	// copies every field, and a forwarded one is copied when it is held
 	// (request.hold) or encoded for the worker.

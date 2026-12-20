@@ -333,6 +333,9 @@ func TestPreAuthEvictsTheOldestHandshake(t *testing.T) {
 	if a == nil || !closed[0] || len(closed) != 1 {
 		t.Fatalf("admitted %v, closed %v: want the oldest closed for the new one", a != nil, closed)
 	}
+	if held[0].authenticated() {
+		t.Fatal("an evicted connection authenticated")
+	}
 	held[0].release() // the evicted connection ends
 	a.authenticated() // the new one authenticates: not evictable any more
 	filler := s.admit("10.0.9.10:1", true)
