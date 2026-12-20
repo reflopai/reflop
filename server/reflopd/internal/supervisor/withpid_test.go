@@ -48,3 +48,15 @@ func TestReaperWaitsForWithPID(t *testing.T) {
 	close(release)
 	<-marked
 }
+
+// A worker its GPU watchdog ended exits with ExitGPUTimeout, and its exit
+// reason says so: the session ends with that reason even when reflopd sees
+// the exit before the worker's fatal frame.
+func TestGPUTimeoutExitStatusNamesTheReason(t *testing.T) {
+	cmd := exec.Command("sh", "-c", "exit 7")
+	err := cmd.Run()
+	w := &Worker{cmd: cmd, exitErr: err}
+	if got := w.ExitReason(); got != GPUTimeoutReason {
+		t.Fatalf("exit reason %q", got)
+	}
+}

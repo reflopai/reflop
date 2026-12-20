@@ -552,6 +552,13 @@ func (w *Worker) reap(err error, cg *cgroup.Worker) {
 	}
 }
 
+// ExitGPUTimeout is the exit status of a worker its GPU watchdog ended
+// (ADR-184; EXIT_GPU_TIMEOUT in the worker's main.py).
+const ExitGPUTimeout = 7
+
+// GPUTimeoutReason is why such a worker ended.
+const GPUTimeoutReason = "execute exceeded the Owner's wall-clock quota on the GPU (CUDA kernels cannot be preempted)"
+
 // Done is closed when the process has exited.
 func (w *Worker) Done() <-chan struct{} { return w.done }
 
@@ -564,6 +571,9 @@ func (w *Worker) ExitReason() string {
 	}
 	if w.oomKilled {
 		return "host memory safety rail (OOM in worker cgroup)"
+	}
+	if ee, ok := w.exitErr.(*exec.ExitError); ok && ee.ExitCode() == ExitGPUTimeout {
+		return GPUTimeoutReason
 	}
 	if w.exitErr != nil {
 		return w.exitErr.Error()

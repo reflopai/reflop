@@ -574,15 +574,15 @@ func (s *Session) readWorker() {
 func (s *Session) onFatal(e *pb.Error) {
 	if e.Code == pb.ErrorCode_ERROR_TIMEOUT {
 		// The worker's GPU watchdog: an execute ran on the GPU past the
-		// Owner's execute_wall_ms (ADR-184). As the watchdog does.
-		s.srv.audit.Write(audit.Record{Identity: s.Identity.Name, ID: s.Identity.ID, Session: s.hex(),
-			Event: "watchdog", Fields: map[string]any{"limit_ms": s.srv.quota(s.Identity.Name).ExecuteWallMS, "gpu": true}})
-		why := "execute exceeded the Owner's wall-clock quota on the GPU (CUDA kernels cannot be preempted)"
-		// The worker exits now: its Done observer may end the session before
-		// close runs, and must give this reason, not "exited".
+		// Owner's execute_wall_ms (ADR-184). As the watchdog does. The
+		// worker exits now, with a status its ExitReason names, so the
+		// session ends with this reason whichever path ends it first.
+		why := supervisor.GPUTimeoutReason
 		s.mu.Lock()
 		s.endWhy = why
 		s.mu.Unlock()
+		s.srv.audit.Write(audit.Record{Identity: s.Identity.Name, ID: s.Identity.ID, Session: s.hex(),
+			Event: "watchdog", Fields: map[string]any{"limit_ms": s.srv.quota(s.Identity.Name).ExecuteWallMS, "gpu": true}})
 		go s.close(why)
 		return
 	}

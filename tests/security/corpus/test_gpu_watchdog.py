@@ -161,3 +161,16 @@ def test_wall_limit_reaches_a_running_session():
     s = make_session("cpu")
     s.set_quotas(wpb.OwnerAllowed(execute_wall_ms=1234))
     assert s.limits.quota_execute_wall_ms == 1234
+
+
+def test_a_watch_failure_ends_the_worker():
+    """A CUDA error on an event stops the watch thread: on_error ends the
+    worker, so the limit never silently stops applying."""
+    class Broken:
+        def synchronize(self):
+            raise RuntimeError("CUDA error: an illegal memory access")
+
+    failed = threading.Event()
+    w = GpuWatch(200, lambda *a: None, on_error=lambda e: failed.set())
+    w.watch(Broken(), Broken(), "execute 1")
+    assert failed.wait(5)

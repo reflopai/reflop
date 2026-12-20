@@ -30,9 +30,12 @@ STEP_CAP = 0.25  # a longer step means the process was stopped: not counted
 
 
 class GpuWatch:
-    def __init__(self, limit_ms: int, on_over, clock=time.monotonic, sleep=time.sleep) -> None:
+    def __init__(self, limit_ms: int, on_over, on_error=None, clock=time.monotonic, sleep=time.sleep) -> None:
         self.limit = limit_ms / 1000.0
         self.on_over = on_over
+        # A failure of this thread (a CUDA error on an event) ends the worker
+        # too: otherwise the limit would silently stop applying.
+        self.on_error = on_error
         self._clock, self._sleep = clock, sleep
         self._queue: collections.deque = collections.deque()
         self._cv = threading.Condition()
@@ -69,6 +72,13 @@ class GpuWatch:
             self._cv.notify_all()
 
     def _run(self) -> None:
+        try:
+            self._loop()
+        except Exception as e:  # noqa: BLE001 - any failure ends the watch, and so the worker
+            if self.on_error is not None:
+                self.on_error(e)
+
+    def _loop(self) -> None:
         while True:
             with self._cv:
                 while not self._queue and not self._stopped:

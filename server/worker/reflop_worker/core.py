@@ -1069,8 +1069,10 @@ class Session:
         if self.tuning is not None:
             self.tuning.allowed("tuning" in self.owner_allowed)
 
-    # main sets this: report ERROR_TIMEOUT to reflopd and end the worker.
+    # main sets these: report ERROR_TIMEOUT (or the watch's own failure) to
+    # reflopd and end the worker.
     on_gpu_over = None
+    on_gpu_error = None
     gpuwatch = None
 
     @contextlib.contextmanager
@@ -1082,7 +1084,7 @@ class Session:
             yield
             return
         if self.gpuwatch is None:
-            self.gpuwatch = GpuWatch(ms, self.on_gpu_over)
+            self.gpuwatch = GpuWatch(ms, self.on_gpu_over, self.on_gpu_error)
         start = torch.cuda.Event(enable_timing=True)
         start.record()
         try:

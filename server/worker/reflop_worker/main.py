@@ -28,6 +28,11 @@ FD_TUNING, TUNING_LOAD_FILE = 6, "tunableop-load.csv"
 
 
 
+# The exit status of a worker its GPU watchdog ended (ADR-184): reflopd
+# names the reason from it whichever of the exit and the fatal frame it sees
+# first (supervisor.ExitGPUTimeout).
+EXIT_GPU_TIMEOUT = 7
+
 def _try_send(ch, msg) -> None:
     try:
         ch.send(msg)
@@ -171,12 +176,17 @@ def main() -> None:
         # process, and its GPU work, alive.
         msg = (f"{what} ran on the GPU for {spent:.1f} s, past the Owner's wall-clock quota "
                f"({session.limits.quota_execute_wall_ms} ms)")
+        bounded_fatal(msg, cpb.ERROR_TIMEOUT, EXIT_GPU_TIMEOUT)
+
+    def bounded_fatal(msg: str, code: int, status: int) -> None:
         t = threading.Thread(target=lambda: _try_send(ch, wpb.WorkerEnvelope(
-            fatal=cpb.Error(code=cpb.ERROR_TIMEOUT, message=msg))), daemon=True)
+            fatal=cpb.Error(code=code, message=msg[:2000]))), daemon=True)
         t.start()
         t.join(2.0)
         _log(msg)
-        os._exit(3)
+        os._exit(status)
+
+    session.on_gpu_error = lambda e: bounded_fatal(f"the GPU watchdog failed: {e}", cpb.ERROR_INTERNAL, 3)
 
     session.on_gpu_over = gpu_over
     ready = session.ready(rep)
