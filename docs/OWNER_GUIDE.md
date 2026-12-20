@@ -748,6 +748,12 @@ before anything from the release runs, and refuse releases without one, so
 they cannot install 0.1.5 or older. `REFLOP_UPDATE_URL` must be an `https://`
 URL (plain `http://` works only for `localhost`).
 
+`reflopd update` installs a release only if it is newer than the running one.
+`--force` reinstalls the latest release, but refuses one older than the
+running binary: a latest release older than the running one means the
+release host named the wrong release. To go back to an older release on purpose, name it:
+`reflopd update --version v0.9.0`.
+
 ## Benchmarking the GPU
 
 The [live suite](../benchmark/README.md) runs from a Guest. With your
