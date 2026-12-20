@@ -3,7 +3,6 @@
 package server
 
 import (
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -182,22 +181,23 @@ func TestEvictionClaimsTheVictimFirst(t *testing.T) {
 	resumed := make(chan error, 1)
 	old := deviceMemory
 	deviceMemory = func(gpu.GPU) (uint64, uint64, bool) {
-		_, err := srv.resume(&clientConn{identity: &b.Identity}, b.ID[:]) // the client comes back meanwhile
-		resumed <- err
-		return 1024, 24576, true // mostly free: nothing is ended
+		go func() { // the client comes back meanwhile
+			_, err := srv.resume(&clientConn{identity: &b.Identity}, b.ID[:])
+			resumed <- err
+		}()
+		time.Sleep(100 * time.Millisecond) // the resume waits on the claim
+		return 1024, 24576, true           // mostly free: nothing is ended
 	}
 	t.Cleanup(func() { deviceMemory = old })
 	if srv.evictDetached(b, a.Device, a.Identity.ID, 2<<20, "test") {
 		t.Fatal("ended a session on a GPU with memory to spare")
 	}
-	if err := <-resumed; err == nil || !strings.Contains(err.Error(), "being ended") {
+	// The resume waited for the outcome and then attached.
+	if err := <-resumed; err != nil {
 		t.Fatalf("resume during the measurement: %v", err)
 	}
-	if b.evicting {
-		t.Fatal("the claim was not released")
-	}
-	if _, err := srv.resume(&clientConn{identity: &b.Identity}, b.ID[:]); err != nil {
-		t.Fatalf("resume after the claim was released: %v", err)
+	if b.evicting || b.conn == nil {
+		t.Fatalf("claim %v, attached %v", b.evicting, b.conn != nil)
 	}
 }
 

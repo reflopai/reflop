@@ -9712,13 +9712,21 @@ IPv6 /64 took all 256 slots without authenticating; now it takes 16.
   goes on only when the GPU has no more than `size` + 256 MiB free. It does
   not trust the worker's report for this. One Guest's failures end at most
   one detached session every 30 s, and the same check guards eviction when
-  a new session cannot start. A failed reading means no eviction.
-- `max_sessions` reserves the slot before the spawn (`reserveSession`), and
-  the reservation counts until the session is in the table or has failed.
+  a new session cannot start. A failed reading means no eviction. The
+  victim is claimed while still detached before the reading: a client that
+  resumes it meanwhile waits for the outcome (at most 20 s) and then
+  attaches, or is told it ended. After a running request's failure, the
+  reading and the eviction run on their own goroutine, never on the one
+  that reads the worker's responses.
+- `max_sessions` reserves the slot before the spawn (`reserveSession`); the
+  reservation turns into the session under the same lock that puts it in the
+  table, or is given back when the open fails.
 - `suspendAll` marks the GPU reclaimed until resume. Until then a new GPU
   session is refused with `ERROR_PAUSED` and told to wait for resume. Uploads
   to GPU sessions are held like executes, within the same held-queue limits;
-  CPU sessions' uploads go on. A plain `pause` is unchanged.
+  CPU sessions' uploads go on. A GPU session whose worker was still starting
+  when the GPU was reclaimed is refused when it would join the table, under
+  the lock that `suspendAll`'s snapshot takes. A plain `pause` is unchanged.
 - `OwnerAllowed` carries the identity's device-memory and FLOP quotas. On
   each reload reflopd sends it to every running worker whose allowances or
   quotas changed, and the worker applies them to its next graph. An older

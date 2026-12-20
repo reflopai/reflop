@@ -333,8 +333,21 @@ func (s *Server) resume(c *clientConn, id []byte) (*Session, error) {
 	if sess.conn != nil {
 		return nil, errors.New("session is attached to another connection")
 	}
-	if sess.evicting {
+	// An eviction is deciding on this session (it measures the GPU, which
+	// can take seconds): wait for the outcome rather than refuse a resume
+	// the client would not retry.
+	for deadline := time.Now().Add(20 * time.Second); sess.evicting && time.Now().Before(deadline); {
+		sess.mu.Unlock()
+		time.Sleep(20 * time.Millisecond)
+		sess.mu.Lock()
+	}
+	switch {
+	case sess.closed:
+		return nil, errors.New("session ended: " + sess.lostWhy)
+	case sess.evicting:
 		return nil, errors.New("session is being ended to free GPU memory for another session")
+	case sess.conn != nil:
+		return nil, errors.New("session is attached to another connection")
 	}
 	sess.conn = c
 	sess.detached = time.Time{}
@@ -589,12 +602,18 @@ func (s *Session) deliver(env *pb.Envelope) {
 		return
 	}
 	if e := env.GetError(); e != nil {
-		if victim := s.evictionVictim(e); victim != nil &&
-			s.srv.evictDetached(victim, s.Device, s.Identity.ID, e.GetOom().GetSize(), "ended while detached: the GPU was needed by another session") {
-			s.srv.logf("GPU out of memory in session %s of %q: ended detached session %s of %q", s.hex()[:8], s.srv.shown(s.Identity.Name), victim.hex()[:8], s.srv.shown(victim.Identity.Name))
-			s.srv.audit.Write(audit.Record{Identity: victim.Identity.Name, ID: victim.Identity.ID, Session: victim.hex(), Event: "session_evicted",
-				Fields: map[string]any{"reason": "gpu_full", "for": s.Identity.Name}})
-			e.Message += " (a disconnected session was holding GPU memory and has been ended; retrying may succeed)"
+		if victim := s.evictionVictim(e); victim != nil {
+			// The GPU reading (nvidia-smi) can take seconds: not on the
+			// goroutine that reads this worker's responses.
+			need := e.GetOom().GetSize()
+			go func() {
+				if s.srv.evictDetached(victim, s.Device, s.Identity.ID, need, "ended while detached: the GPU was needed by another session") {
+					s.srv.logf("GPU out of memory in session %s of %q: ended detached session %s of %q", s.hex()[:8], s.srv.shown(s.Identity.Name), victim.hex()[:8], s.srv.shown(victim.Identity.Name))
+					s.srv.audit.Write(audit.Record{Identity: victim.Identity.Name, ID: victim.Identity.ID, Session: victim.hex(), Event: "session_evicted",
+						Fields: map[string]any{"reason": "gpu_full", "for": s.Identity.Name}})
+				}
+			}()
+			e.Message += " (a disconnected session may be holding GPU memory; reflopd ends it if the GPU is full, and retrying may then succeed)"
 		}
 		s.srv.audit.Write(audit.Record{Identity: s.Identity.Name, ID: s.Identity.ID, Session: s.hex(), Event: "request_failed",
 			Fields: map[string]any{"kind": r.kind, "code": e.Code.String(), "stage": e.Stage.String(), "message": trunc(e.Message, 300)}})
