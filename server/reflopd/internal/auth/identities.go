@@ -324,9 +324,6 @@ func (s *Store) Redeem(req *pb.Pair, nonce, serverFP []byte) (*Identity, error) 
 	if len(req.InviteId) != 16 || len(req.PublicKey) != ed25519.PublicKeySize || len(req.Mac) != 32 || len(req.Signature) != ed25519.SignatureSize {
 		return nil, inviteErr("malformed pair request")
 	}
-	if smallOrder(req.PublicKey) {
-		return nil, inviteErr("unusable public key")
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	lock, err := s.lockWrite()
@@ -352,6 +349,10 @@ func (s *Store) Redeem(req *pb.Pair, nonce, serverFP []byte) (*Identity, error) 
 			inv.Expires.UTC().Format(time.RFC3339), now.Sub(inv.Expires).Round(time.Second))
 	}
 	inv.Used = true
+	if smallOrder(req.PublicKey) { // after the invite is used up, as for any failed attempt
+		_ = s.saveLocked()
+		return nil, inviteErr("unusable public key for the invite for %q; the invite is now used up", inv.Name)
+	}
 	msg := PairMessage(nonce, serverFP, req.InviteId, req.PublicKey)
 	mac := hmac.New(sha256.New, inv.Secret)
 	mac.Write(msg)

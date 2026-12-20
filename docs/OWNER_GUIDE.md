@@ -306,8 +306,9 @@ for a Guest that runs more processes than that:
 max_connections_per_identity = 64
 ```
 
-Unauthenticated connections hold at most half of `max_connections`, and 16
-from one source, where a source is an IPv4 address or an IPv6 /64. A
+Connections still in their handshake hold at most half of `max_connections`
+(when they do, the oldest is closed for a new one), and 16 from one source,
+where a source is an IPv4 address or an IPv6 /64. A
 connection with no session and no event subscription is closed after 5
 minutes without a request. The Python client pings every 30 seconds, so this
 only closes connections that send nothing.

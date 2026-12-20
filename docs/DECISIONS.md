@@ -9634,7 +9634,11 @@ a key.
   `AuthResult`, and the Owner's log names the Guest. SSH-pipe connections
   count the same way.
 - Unauthenticated connections hold at most half of `max_connections`, so the
-  rest is always there for Guests that authenticate. The 16 per source count
+  rest stays with Guests that authenticated. When they hold their half, a new
+  connection closes the one that has handshaken longest (its TCP connection,
+  so a TLS close cannot wait), instead of being refused: a real handshake
+  takes milliseconds, so peers that never finish one must replace the whole
+  half faster than that to keep a Guest out. The 16 per source count
   an IPv4 address (IPv4-mapped included) or an IPv6 /64 as one source
   (`sourceKey`), here and in the audit limiter.
 - An authenticated connection with no session and no event subscription is
@@ -9658,6 +9662,8 @@ and performance.
   programs that hold a session and wait; they do not ping. 3/5/5.
 - Grouping IPv4 by /24: Guests behind one LAN or NAT would share 16
   handshakes. 3/4/5.
+- A cap on handshaking connections without eviction: a full half would
+  refuse every new Guest just as a full `max_connections` did. 5/3/5.
 - `filippo.io/edwards25519` for the order check: a new module for one check.
   5/4/5.
 
@@ -9666,5 +9672,7 @@ once needs the Owner to raise `max_connections_per_identity`. An SSH Guest's
 `ssh -N` connections never reach reflopd; OWNER_GUIDE suggests sshd settings
 for them. Tests: `TestAdmission`, `TestAdmissionAcrossManyAddresses`,
 `TestConnectionsPerIdentity`, `TestIdleConnectionWithoutSessionIsClosed`,
-`TestFailLimiterTableIsBounded`, `auth/smallorder_test.go`. On `main` one
+`TestFailLimiterTableIsBounded`, `TestPreAuthEvictsTheOldestHandshake`,
+`TestLostSessionStartsTheIdleLimit`, `auth/smallorder_test.go`. A refused
+small-order pairing uses its invite up, like any failed attempt. On `main` one
 IPv6 /64 took all 256 slots without authenticating; now it takes 16.

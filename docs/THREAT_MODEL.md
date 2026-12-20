@@ -159,8 +159,10 @@ event and the current PR head before it applies the CodeRabbit review label.
   as bytes arrive. Only Hello, Pair and Authenticate are decoded; any other
   request is refused unread. Every connection counts against
   `max_connections` from the moment it is accepted. Connections that have not
-  authenticated hold at most half of `max_connections`, and one source (an
-  IPv4 address or an IPv6 /64) at most 16 of them. Audit records for failed
+  authenticated hold at most half of `max_connections`; when they do, the one
+  that has handshaken longest is closed to make room for a new one, so peers
+  that never finish a handshake cannot keep a Guest from starting one. One
+  source (an IPv4 address or an IPv6 /64) holds at most 16 of them. Audit records for failed
   handshakes are rate-limited per source and in total, and the per-source
   table is bounded (ADR-182).
 - After authentication: one Guest holds at most

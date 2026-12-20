@@ -60,32 +60,70 @@ type admission struct {
 	host    string // "" when the per-source limit does not apply (SSH bridge)
 	preauth sync.Once
 	done    sync.Once
+	seq     uint64 // admission order, for evicting the oldest
+	closer  func() // closes the connection still handshaking; under s.mu
 }
 
-// admit reserves a connection slot, or returns nil if the server is full,
-// the source already has too many unauthenticated connections, or
-// unauthenticated connections already hold half of max_connections: the
-// other half is kept for Guests that authenticate.
+// admit reserves a connection slot, or returns nil if the server is full or
+// the source already has too many unauthenticated connections.
+// Unauthenticated connections hold at most half of max_connections: when
+// they do, the one that has handshaken longest is closed to make room, so
+// peers that never finish a handshake cannot keep a Guest from starting
+// one, and the other half stays with Guests that authenticated (ADR-182).
 func (s *Server) admit(remote string, perSource bool) *admission {
 	host := ""
 	if perSource {
 		host = sourceKey(remote)
 	}
 	limit := int(s.cfg().Limits.MaxConnections)
+	var evict func()
+	defer func() {
+		if evict != nil {
+			evict()
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.nconns >= limit {
+	if host != "" && s.preauth[host] >= maxPreAuthPerSource {
 		return nil
 	}
-	if host != "" {
-		if s.preauth[host] >= maxPreAuthPerSource || s.npreauth >= max(limit/2, 1) {
+	if host != "" && s.npreauth >= max(limit/2, 1) {
+		var oldest *admission
+		for a := range s.handshaking {
+			if a.closer != nil && (oldest == nil || a.seq < oldest.seq) {
+				oldest = a
+			}
+		}
+		if oldest == nil {
 			return nil
 		}
+		evict, oldest.closer = oldest.closer, nil
+		delete(s.handshaking, oldest)
+	} else if s.nconns >= limit {
+		return nil
+	}
+	a := &admission{s: s, host: host}
+	if host != "" {
 		s.preauth[host]++
 		s.npreauth++
+		s.admitted++
+		a.seq = s.admitted
+		if s.handshaking == nil {
+			s.handshaking = map[*admission]struct{}{}
+		}
+		s.handshaking[a] = struct{}{}
 	}
 	s.nconns++
-	return &admission{s: s, host: host}
+	return a
+}
+
+// onEvict sets how to close the connection while it handshakes.
+func (a *admission) onEvict(f func()) {
+	a.s.mu.Lock()
+	defer a.s.mu.Unlock()
+	if _, ok := a.s.handshaking[a]; ok {
+		a.closer = f
+	}
 }
 
 // authenticated releases the pre-authentication slot.
@@ -102,6 +140,8 @@ func (a *admission) authenticated() {
 			delete(a.s.preauth, a.host)
 		}
 		a.s.npreauth--
+		delete(a.s.handshaking, a)
+		a.closer = nil
 		a.s.mu.Unlock()
 	})
 }

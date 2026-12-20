@@ -301,7 +301,7 @@ func TestLostSessionStartsTheIdleLimit(t *testing.T) {
 	errc := make(chan error, 1)
 	go func() { _, err := c.read(0); errc <- err }()
 	time.Sleep(50 * time.Millisecond) // the read is waiting
-	c.sessionLost()
+	c.sessionLost(nil)
 	select {
 	case err := <-errc:
 		var ne net.Error
@@ -310,5 +310,41 @@ func TestLostSessionStartsTheIdleLimit(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the waiting read did not end after the session was lost")
+	}
+}
+
+// When unauthenticated connections hold their half of max_connections, a
+// new one closes the connection that has handshaken longest instead of
+// being refused, so peers that never finish a handshake cannot keep a Guest
+// from starting one.
+func TestPreAuthEvictsTheOldestHandshake(t *testing.T) {
+	s := testServer(8)
+	closed := map[int]bool{}
+	var held []*admission
+	for i := 0; i < 4; i++ {
+		a := s.admit(fmt.Sprintf("10.0.0.%d:1", i+1), true)
+		if a == nil {
+			t.Fatalf("admission %d refused", i)
+		}
+		a.onEvict(func() { closed[i] = true })
+		held = append(held, a)
+	}
+	a := s.admit("10.0.9.9:1", true)
+	if a == nil || !closed[0] || len(closed) != 1 {
+		t.Fatalf("admitted %v, closed %v: want the oldest closed for the new one", a != nil, closed)
+	}
+	held[0].release() // the evicted connection ends
+	a.authenticated() // the new one authenticates: not evictable any more
+	filler := s.admit("10.0.9.10:1", true)
+	filler.onEvict(func() { closed[9] = true })
+	b := s.admit("10.0.9.11:1", true)
+	if filler == nil || b == nil || !closed[1] || closed[9] {
+		t.Fatalf("next eviction: closed %v, want the oldest still handshaking (1)", closed)
+	}
+	for _, x := range append(held[1:], a, filler, b) {
+		x.release()
+	}
+	if s.nconns != 0 || s.npreauth != 0 || len(s.handshaking) != 0 {
+		t.Fatalf("leaked: %d conns, %d preauth, %d handshaking", s.nconns, s.npreauth, len(s.handshaking))
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	pb "github.com/reflopai/reflop/pkg/reflopv1"
 )
@@ -91,8 +92,17 @@ func TestSmallOrderKeyIsRefusedEverywhere(t *testing.T) {
 	if _, err := s.Authenticate(&pb.Authenticate{PublicKey: pub, Signature: forged}, make([]byte, 32), make([]byte, 32), ""); err == nil {
 		t.Error("Authenticate took a small-order key")
 	}
-	_, err = s.Redeem(&pb.Pair{InviteId: make([]byte, 16), PublicKey: pub, Mac: make([]byte, 32), Signature: forged}, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "unusable public key") {
+	// Pairing refuses it, and uses the invite up like any failed attempt.
+	inv, err := s.CreateInvite("nina", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invID, _ := hex.DecodeString(inv.ID)
+	pair := &pb.Pair{InviteId: invID, PublicKey: pub, Mac: make([]byte, 32), Signature: forged}
+	if _, err := s.Redeem(pair, nil, nil); err == nil || !strings.Contains(err.Error(), "unusable public key") {
 		t.Errorf("Redeem: %v, want the small-order refusal", err)
+	}
+	if _, err := s.Redeem(pair, nil, nil); err == nil || !strings.Contains(err.Error(), "already used") {
+		t.Errorf("second Redeem: %v, want the invite used up", err)
 	}
 }

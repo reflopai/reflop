@@ -45,8 +45,9 @@ type clientConn struct {
 	bytesUp    atomic.Uint64
 	bytesDown  atomic.Uint64
 	eventsRID  atomic.Uint64
-	subscribed atomic.Bool // SubscribeEvents received
-	identSlot  bool        // holds one of its identity's connection slots
+	subscribed atomic.Bool
+	deadlineMu sync.Mutex // orders read's deadline with sessionLost's // SubscribeEvents received
+	identSlot  bool       // holds one of its identity's connection slots
 	events     eventQueue
 	account    atomic.Pointer[auth.Identity] // the authenticated identity, readable from other goroutines
 	lastFrame  int                           // bytes of the last frame read, with its length prefix
@@ -186,13 +187,24 @@ func (s stallWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-// sessionLost starts the idle limit on a connection whose session ended
-// while its read waited with no deadline (ADR-182).
-func (c *clientConn) sessionLost() {
-	if c.subscribed.Load() {
+// quiet reports a connection with no live session and no event
+// subscription.
+func (c *clientConn) quiet() bool {
+	sess := c.currentSession()
+	return (sess == nil || sess.isClosed()) && !c.subscribed.Load()
+}
+
+// sessionLost starts the idle limit on a read that waits with no deadline
+// when ended, the session it held, ends. Under deadlineMu with read, so
+// neither undoes the other; a connection that already holds a live
+// replacement session is left alone (ADR-182).
+func (c *clientConn) sessionLost(ended *Session) {
+	c.deadlineMu.Lock()
+	defer c.deadlineMu.Unlock()
+	if cur := c.currentSession(); c.identity == nil || (cur != nil && cur != ended) || !c.quiet() {
 		return
 	}
-	if d, ok := c.rw.(interface{ SetReadDeadline(time.Time) error }); ok && c.identity != nil {
+	if d, ok := c.rw.(interface{ SetReadDeadline(time.Time) error }); ok {
 		d.SetReadDeadline(time.Now().Add(idleNoSession))
 	}
 }
@@ -221,7 +233,15 @@ func (c *clientConn) sendErr(rid uint64, code pb.ErrorCode, msg string) {
 	_ = c.send(&pb.Envelope{RequestId: rid, End: true, Body: &pb.Envelope_Error{Error: &pb.Error{Code: code, Message: msg}}})
 }
 
+// read reads the next request. timeout bounds the whole frame (the
+// handshake); 0 after authentication means no deadline between frames
+// while the connection holds a live session or an event subscription, and
+// idleNoSession otherwise (ADR-182).
 func (c *clientConn) read(timeout time.Duration) (*request, error) {
+	c.deadlineMu.Lock()
+	if timeout == 0 && c.identity != nil && c.quiet() {
+		timeout = idleNoSession
+	}
 	if d, ok := c.rw.(interface{ SetReadDeadline(time.Time) error }); ok {
 		if timeout > 0 {
 			d.SetReadDeadline(time.Now().Add(timeout))
@@ -229,6 +249,7 @@ func (c *clientConn) read(timeout time.Duration) (*request, error) {
 			d.SetReadDeadline(time.Time{})
 		}
 	}
+	c.deadlineMu.Unlock()
 	// After authentication a started frame must keep arriving, whatever
 	// the deadline between frames; before it the handshake's deadline
 	// covers the whole frame.
@@ -391,13 +412,7 @@ func contains(xs []uint32, v uint32) bool {
 // loop routes requests until the connection ends.
 func (c *clientConn) loop() {
 	for {
-		// No deadline between frames while the connection holds a session or
-		// an event subscription; otherwise idleNoSession.
-		var timeout time.Duration
-		if sess := c.currentSession(); (sess == nil || sess.isClosed()) && !c.subscribed.Load() {
-			timeout = idleNoSession
-		}
-		req, err := c.read(timeout)
+		req, err := c.read(0)
 		if err != nil {
 			if errors.Is(err, errDecode) || errors.Is(err, wire.ErrFrameTooLarge) {
 				c.sendErr(0, pb.ErrorCode_ERROR_PROTOCOL, err.Error())
