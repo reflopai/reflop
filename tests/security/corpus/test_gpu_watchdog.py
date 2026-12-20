@@ -174,3 +174,21 @@ def test_a_watch_failure_ends_the_worker():
     w = GpuWatch(200, lambda *a: None, on_error=lambda e: failed.set())
     w.watch(Broken(), Broken(), "execute 1")
     assert failed.wait(5)
+
+
+def test_a_pause_during_an_execute_is_not_charged():
+    """pause --now blocks CUDA calls, so an end event recorded after it
+    carries the stop in its timestamp; once the thread has seen the stop,
+    its polled time decides."""
+    clock = FakeClock()
+    jumped = []
+
+    def sleep(dt):
+        clock.advance(3600 if not jumped else dt)
+        jumped.append(1)
+
+    w, over, done = watch(200, clock, sleep)
+    w.watch(FakeEvent(clock, 0.0, at=0.0), FakeEvent(clock, 3600.05, at=3600.05), "execute 1")
+    assert w.wait_checked(1, 5)
+    assert not done.is_set(), over
+    w.stop()

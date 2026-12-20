@@ -13,6 +13,7 @@ import (
 	pb "github.com/reflopai/reflop/pkg/reflopv1"
 	"github.com/reflopai/reflop/server/reflopd/internal/audit"
 	"github.com/reflopai/reflop/server/reflopd/internal/config"
+	"github.com/reflopai/reflop/server/reflopd/internal/supervisor"
 )
 
 // The worker's GPU watchdog reports ERROR_TIMEOUT before it exits: reflopd
@@ -35,14 +36,24 @@ func TestGPUWatchdogEndsTheSession(t *testing.T) {
 	if !strings.Contains(why, "wall-clock quota on the GPU") {
 		t.Fatalf("ended with %q", why)
 	}
-	// Ended first by the worker's exit (the Done observer): same reason.
+	// Ended by the worker's exit before its fatal frame was read: the exit
+	// status gives the reason, and the watchdog record is written too.
 	s2 := &Session{ID: [16]byte{0x77}, Identity: sess.Identity, srv: srv, routes: map[uint64]*route{}}
-	s2.endWhy = "execute exceeded the Owner's wall-clock quota on the GPU"
-	s2.lost("exited")
-	if !strings.Contains(s2.lostWhy, "wall-clock quota") {
-		t.Fatalf("the exit replaced the reason: %q", s2.lostWhy)
-	}
+	s2.lost(supervisor.GPUTimeoutReason)
 	recs, err := audit.Query(srv.layout.Audit(), "alice", time.Now().Add(-time.Hour), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, r := range recs {
+		if r.Event == "watchdog" && r.Session == s2.hex() {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d watchdog records for the exit-first session, want 1", n)
+	}
+	recs, err = audit.Query(srv.layout.Audit(), "alice", time.Now().Add(-time.Hour), 0)
 	if err != nil {
 		t.Fatal(err)
 	}

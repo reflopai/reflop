@@ -577,12 +577,11 @@ func (s *Session) onFatal(e *pb.Error) {
 		// Owner's execute_wall_ms (ADR-184). As the watchdog does. The
 		// worker exits now, with a status its ExitReason names, so the
 		// session ends with this reason whichever path ends it first.
+		// lost writes the watchdog record for this reason, once.
 		why := supervisor.GPUTimeoutReason
 		s.mu.Lock()
 		s.endWhy = why
 		s.mu.Unlock()
-		s.srv.audit.Write(audit.Record{Identity: s.Identity.Name, ID: s.Identity.ID, Session: s.hex(),
-			Event: "watchdog", Fields: map[string]any{"limit_ms": s.srv.quota(s.Identity.Name).ExecuteWallMS, "gpu": true}})
 		go s.close(why)
 		return
 	}
@@ -670,6 +669,12 @@ func (s *Session) lost(why string) {
 		why = s.endWhy
 	}
 	s.lostWhy = why
+	if why == supervisor.GPUTimeoutReason {
+		// The worker's GPU watchdog ended it (ADR-184), whether reflopd saw
+		// its fatal frame or its exit first: one watchdog record.
+		defer s.srv.audit.Write(audit.Record{Identity: s.Identity.Name, ID: s.Identity.ID, Session: s.hex(),
+			Event: "watchdog", Fields: map[string]any{"limit_ms": s.srv.quota(s.Identity.Name).ExecuteWallMS, "gpu": true}})
+	}
 	conn := s.conn
 	routes := s.routes
 	s.routes = map[uint64]*route{}

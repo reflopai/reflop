@@ -89,7 +89,7 @@ class GpuWatch:
             start.synchronize()  # the execute's first kernel can start now
             spent = 0.0
             last = self._clock()
-            over = False
+            over = stopped = False
             while not end.query():
                 self._sleep(POLL)
                 now = self._clock()
@@ -97,12 +97,19 @@ class GpuWatch:
                 last = now
                 if step <= STEP_CAP:
                     spent += step
+                else:
+                    stopped = True
                 limit = self.limit  # one read per comparison: set_limit may change it
                 if limit and spent > limit and not end.query():
                     over = True
                     break
-            if not over:  # finished: its own GPU time decides
-                spent = start.elapsed_time(end) / 1000.0
+            if not over:
+                # Finished: its own GPU time decides, unless the process was
+                # seen stopped meanwhile (pause --now blocks CUDA calls, so an
+                # end event recorded after it carries the stop): then the
+                # polled time, which leaves the stop out.
+                if not stopped:
+                    spent = start.elapsed_time(end) / 1000.0
                 limit = self.limit
                 over = bool(limit) and spent > limit
             if over:

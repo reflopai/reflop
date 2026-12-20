@@ -181,10 +181,12 @@ def main() -> None:
     def bounded_fatal(msg: str, code: int, status: int) -> None:
         t = threading.Thread(target=lambda: _try_send(ch, wpb.WorkerEnvelope(
             fatal=cpb.Error(code=code, message=msg[:2000]))), daemon=True)
-        t.start()
-        t.join(2.0)
-        _log(msg)
-        os._exit(status)
+        try:
+            t.start()
+            t.join(2.0)
+            _log(msg)
+        finally:
+            os._exit(status)  # whatever happened above
 
     session.on_gpu_error = lambda e: bounded_fatal(f"the GPU watchdog failed: {e}", cpb.ERROR_INTERNAL, 3)
 
