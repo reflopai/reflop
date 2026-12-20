@@ -212,6 +212,24 @@ def test_rng_restore_checks_state(tmp_path, off):
     assert len(s.handles) == 0 and torch.equal(torch.get_rng_state(), state)
 
 
+@pytest.mark.parametrize("left,nxt", [(624, 624), (2, 624), (313, 313)])
+def test_rng_restore_refuses_a_state_that_draws_past_its_words(tmp_path, left, nxt):
+    # left and next each pass PyTorch's check, but the draws before the next
+    # twist read past mt19937's 624 words (ADR-179). The session first: it
+    # seeds the process's generator.
+    s = session()
+    state = torch.get_rng_state()
+    bad = state.clone()
+    bad[8:12] = torch.tensor([left], dtype=torch.int32).view(torch.uint8)
+    bad[16:24] = torch.tensor([nxt], dtype=torch.int64).view(torch.uint8)
+    p = tmp_path / "bad"
+    _file(p, [(H1.hex(), torch.ones(1)), (RNG_CPU_KEY, bad)])
+    with pytest.raises(ReflopError) as e:
+        read(s, p, [H1.hex()], [H1], rng=True)
+    assert e.value.code == cpb.ERROR_PROTOCOL
+    assert len(s.handles) == 0 and torch.equal(torch.get_rng_state(), state)
+
+
 def test_restore_checks_rank(tmp_path):
     # The file format allows 16 dims; a session may allow fewer.
     s = session()

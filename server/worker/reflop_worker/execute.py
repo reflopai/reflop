@@ -334,7 +334,11 @@ CONTIGUOUS = {
     # dimension: worker heap memory came back as values (BUGS #136).
     "aten.median.dim": ("self",),
     "aten.nanmedian.dim": ("self",),
-    "aten._scaled_dot_product_flash_attention_for_cpu_backward.default": ("out",),
+    "aten._scaled_dot_product_flash_attention_for_cpu_backward.default": ("grad_out", "query", "key", "value", "out"),
+    # The forward allocates its output with the query's strides and writes
+    # each row as head_dim contiguous elements: with a query whose head dim
+    # is not innermost most of the output was never written (ADR-179).
+    "aten._scaled_dot_product_flash_attention_for_cpu.default": ("query", "key", "value"),
 }
 
 
@@ -444,9 +448,57 @@ def _histc(self, bins=100, lo=0, hi=0):
     return torch.ops.aten.histc.default(self, bins, lo, hi)
 
 
+def _safe_grid(input, grid, interpolation_mode, padding_mode, align_corners):
+    """The grid the CUDA kernels may read (ADR-179). Under zeros padding they
+    take a coordinate that unnormalizes, in float32, to exactly 2^31 as a
+    valid one and index outside the input. Each coordinate
+    past every tap of the last pixel is clamped down to a value still past
+    it (cost.grid_clamp), so the results are the same and no coordinate
+    reaches 2^31. Everything else is the grid as it is."""
+    c = cost.grid_clamp(input, grid, padding_mode, align_corners, input.device.type)
+    if c is None:
+        return grid
+    if interpolation_mode == 2:
+        # Bicubic weights from a coordinate that unnormalizes to infinity are
+        # NaN in PyTorch, so only the band that can reach 2^31 is moved.
+        sizes = tuple(reversed(input.shape[2:]))
+        one = cost.grid_band_one(sizes, grid.dtype, bool(align_corners))
+        if one is not None:
+            b, top = one
+            return torch.where(grid > top, grid, grid.clamp(max=b))
+        out = grid.clone()
+        for i, (b, top) in enumerate(cost.grid_band(sizes, grid.dtype, bool(align_corners))):
+            if b != math.inf:
+                v = out[..., i]
+                v.masked_fill_((v > b) & (v <= top), b)
+        return out
+    # Bilinear and nearest sample nothing for any coordinate past the input,
+    # infinite ones included, so a plain clamp gives the same results.
+    if isinstance(c, float):
+        return grid.clamp(max=c)
+    out = grid.clone()
+    for i, b in enumerate(c):
+        if b != math.inf:
+            out[..., i].clamp_(max=b)
+    return out
+
+
+def _grid_sampler_3d(input, grid, interpolation_mode, padding_mode, align_corners):
+    grid = _safe_grid(input, grid, interpolation_mode, padding_mode, align_corners)
+    return torch.ops.aten.grid_sampler_3d.default(input, grid, interpolation_mode, padding_mode, align_corners)
+
+
+def _grid_sampler_3d_backward(grad_output, input, grid, interpolation_mode, padding_mode, align_corners,
+                              output_mask):
+    grid = _safe_grid(input, grid, interpolation_mode, padding_mode, align_corners)
+    return torch.ops.aten.grid_sampler_3d_backward.default(grad_output, input, grid, interpolation_mode,
+                                                           padding_mode, align_corners, output_mask)
+
+
 def _grid_sampler_2d(input, grid, interpolation_mode, padding_mode, align_corners):
     """Run in a wider dtype where the CPU kernel would index past the input
     (cost.grid_sampler_dtype), and round back."""
+    grid = _safe_grid(input, grid, interpolation_mode, padding_mode, align_corners)
     dt = cost.grid_sampler_dtype(input, grid, padding_mode, input.device.type)
     if dt is None:
         return torch.ops.aten.grid_sampler_2d.default(input, grid, interpolation_mode, padding_mode, align_corners)
@@ -458,6 +510,7 @@ def _grid_sampler_2d(input, grid, interpolation_mode, padding_mode, align_corner
 
 def _grid_sampler_2d_backward(grad_output, input, grid, interpolation_mode, padding_mode, align_corners,
                               output_mask):
+    grid = _safe_grid(input, grid, interpolation_mode, padding_mode, align_corners)
     dt = cost.grid_sampler_dtype(input, grid, padding_mode, input.device.type)
     if dt is None:
         return torch.ops.aten.grid_sampler_2d_backward.default(grad_output, input, grid, interpolation_mode,
@@ -476,6 +529,8 @@ KERNELS = {
     "aten.histc.default": _histc,
     "aten.grid_sampler_2d.default": _grid_sampler_2d,
     "aten.grid_sampler_2d_backward.default": _grid_sampler_2d_backward,
+    "aten.grid_sampler_3d.default": _grid_sampler_3d,
+    "aten.grid_sampler_3d_backward.default": _grid_sampler_3d_backward,
 }
 
 

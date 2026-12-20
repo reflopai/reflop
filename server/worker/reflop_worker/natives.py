@@ -1203,6 +1203,10 @@ def _steps(params, steps):
     for t in steps:
         if t.numel() != 1:
             raise ValueError("each state step must have one element")
+        # The CUDA kernels read a step as one float32 whatever its dtype
+        # (ADR-179); PyTorch's fused optimizers keep float32 steps.
+        if t.dtype != torch.float32:
+            raise ValueError(f"each state step must be float32, got {t.dtype}")
 
 
 def _lr(name, lr):

@@ -169,3 +169,48 @@ def test_the_worker_needs_no_numpy(monkeypatch):
     monkeypatch.setattr(torch.Tensor, "numpy", refuse)
     st = _ok(sess, action=A.ACTION_GET_STATE, id=6).generator_state
     assert st == bytes(torch.Generator().manual_seed(2).get_state().tolist())
+
+
+def _mt(state: bytes, left: int, nxt: int) -> bytes:
+    """A CPU generator state with mt19937's left and next fields set."""
+    b = bytearray(state)
+    b[8:12] = left.to_bytes(4, "little", signed=True)
+    b[16:24] = nxt.to_bytes(8, "little")
+    return bytes(b)
+
+
+# left and next each in PyTorch's range, but the draws before the next twist
+# would read past mt19937's 624 words (ADR-179).
+PAST_THE_WORDS = [(624, 624), (624, 2), (2, 624), (313, 313)]
+
+
+def test_a_cpu_state_that_draws_past_its_words_is_refused():
+    sess = make_session("cpu")
+    before = _rt(sess, op=S.OP_GET_RNG_STATE).session_runtime_reply.rng_state
+    for left, nxt in PAST_THE_WORDS:
+        _refused(_rt(sess, op=S.OP_SET_RNG_STATE, rng_state=_mt(before, left, nxt)))
+    assert _rt(sess, op=S.OP_GET_RNG_STATE).session_runtime_reply.rng_state == before
+    _ok(sess, action=A.ACTION_CREATE, id=4, seed=1)
+    g0 = _ok(sess, action=A.ACTION_GET_STATE, id=4).generator_state
+    for left, nxt in PAST_THE_WORDS:
+        _refused(_gen(sess, action=A.ACTION_SET_STATE, id=4, state=_mt(g0, left, nxt)))
+    assert _ok(sess, action=A.ACTION_GET_STATE, id=4).generator_state == g0
+
+
+def test_every_state_mt19937_reaches_is_accepted():
+    # Right after seeding (left 1, next 0), and after any number of draws
+    # (left + next = 625).
+    sess = make_session("cpu")
+    g = torch.Generator().manual_seed(3)
+    states = [bytes(g.get_state().tolist())]
+    for n in (1, 2, 311, 623, 624, 625, 1000):
+        g.manual_seed(3)
+        torch.randint(0, 2**31, (n,), generator=g)
+        states.append(bytes(g.get_state().tolist()))
+    _ok(sess, action=A.ACTION_CREATE, id=5, seed=0)
+    for st in states:
+        assert _rt(sess, op=S.OP_SET_RNG_STATE, rng_state=st).WhichOneof("body") == "session_runtime_reply"
+        _ok(sess, action=A.ACTION_SET_STATE, id=5, state=st)
+    for left, nxt in ((1, 0), (624, 1), (1, 624), (300, 325)):
+        assert generators.cpu_state_error(torch.frombuffer(bytearray(_mt(states[0], left, nxt)),
+                                                           dtype=torch.uint8)) is None

@@ -522,6 +522,13 @@ UNWRITTEN = {"aten._ctc_loss.default": _ctc_written, "aten._ctc_loss.Tensor": _c
 # Runtime checks that run before any kernel launch (I4): a call PyTorch
 # rejects may pass V4 when the reason depends on the data.
 BEFORE_KERNEL = (cpb.STAGE_E1_BINDINGS, cpb.STAGE_E2_RUNTIME)
+# Ops flagged RNG that draw nothing for these arguments: their values are
+# compared too. The CPU flash attention forward returned memory it never
+# wrote for a permuted query, and only a value comparison shows it (ADR-179).
+NO_DRAW = {
+    "aten._scaled_dot_product_flash_attention_for_cpu.default": lambda c: c.args[3] == 0.0,
+    "aten._scaled_dot_product_flash_attention_for_cpu_backward.default": lambda c: c.args[6] == 0.0,
+}
 # A session offers fp8 only on a CUDA device that computes in it
 # (core.detect_capabilities), so a CPU session refuses fp8 tensors and
 # dtypes that PyTorch's CPU kernels take.
@@ -582,7 +589,7 @@ def check(sess, call: Call, device="cpu", mark=lambda s: None):
         return f"PyTorch accepts; the worker failed: {cpb.ValidationStage.Name(got.stage)} {got.message[:300]}"
     if [(t.dtype, tuple(t.shape)) for t in want] != outs:
         return f"meta shapes {outs} differ from the kernel's {[(t.dtype, tuple(t.shape)) for t in want]}"
-    if SPEC[call.op].flags & (FLAG_UNINIT | FLAG_RNG):
+    if SPEC[call.op].flags & (FLAG_UNINIT | FLAG_RNG) and not NO_DRAW.get(call.op, lambda c: False)(call):
         return None  # the values are not the kernel's to compare
     tol = 1e-5 if device == "cpu" else 1e-3
     if call.op in UNWRITTEN:

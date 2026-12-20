@@ -872,8 +872,10 @@ class Session:
                 # set_rng_state rejects a state it cannot use (an mt19937 index
                 # out of range, a Philox offset not a multiple of 4): try it on
                 # a scratch generator first, so the commit below cannot fail.
+                gen_dev = self.device if k == RNG_CUDA_KEY or k.startswith(RNG_GEN_PREFIX) else torch.device("cpu")
+                if gen_dev.type == "cpu" and generators.cpu_state_error(states[k]) is not None:
+                    raise ReflopError(cpb.ERROR_PROTOCOL, "checkpoint RNG state is not valid")
                 try:
-                    gen_dev = self.device if k == RNG_CUDA_KEY or k.startswith(RNG_GEN_PREFIX) else "cpu"
                     torch.Generator(gen_dev).set_state(states[k])
                 except RuntimeError:
                     raise ReflopError(cpb.ERROR_PROTOCOL, "checkpoint RNG state is not valid") from None
@@ -946,6 +948,10 @@ class Session:
                 state = torch.frombuffer(bytearray(raw), dtype=torch.uint8)
                 # set_state rejects a state it cannot use (a Philox offset
                 # not a multiple of 4, a wrong size): try a scratch generator.
+                # It accepts some CPU states that draw past the generator.
+                why = generators.cpu_state_error(state) if self.device.type != "cuda" else None
+                if why is not None:
+                    raise ReflopError(cpb.ERROR_BINDING, why)
                 try:
                     torch.Generator(self.device).set_state(state)
                 except RuntimeError as e:

@@ -26,6 +26,30 @@ _A = cpb.GeneratorRequest
 _U64 = (1 << 64) - 1
 
 
+# A CPU generator's state (CPUGeneratorImpl) starts with the legacy layout:
+# the initial seed (uint64), left (int32), seeded (int32), next (uint64),
+# then mt19937's 624 words. PyTorch checks left in [1, 624] and next <= 624
+# apart, but a draw reads word `next` for each of the left - 1 draws before
+# the next twist, so a state with left + next > 625 reads past the words
+# (ADR-179). Every state mt19937 itself produces has left + next = 625, or 1
+# right after seeding.
+MT_N = 624
+CPU_STATE_SIZES = (5048, 5056)
+
+
+def cpu_state_error(state: torch.Tensor) -> str | None:
+    """Why a CPU generator state may not be set, or None. Only the size and
+    the draw position are checked here; set_state checks the rest."""
+    if state.numel() not in CPU_STATE_SIZES:
+        return None  # set_state refuses other sizes
+    head = bytes(state[:24].tolist())
+    left = int.from_bytes(head[8:12], "little", signed=True)
+    nxt = int.from_bytes(head[16:24], "little")
+    if not 1 <= left <= MT_N or nxt > MT_N or left + nxt > MT_N + 1:
+        return f"not a valid CPU generator state: left {left} and next {nxt} leave the Mersenne Twister state"
+    return None
+
+
 def _refused(e: Exception) -> ReflopError:
     """PyTorch refused a value: the Guest raises its RuntimeError text."""
     return ReflopError(cpb.ERROR_BINDING, str(e)[:500])
@@ -66,6 +90,9 @@ class Generators:
         """set_state refuses some states (a Philox offset not a multiple of
         4): try a scratch generator first, so the session's is never left
         half set."""
+        why = cpu_state_error(state) if self.device.type == "cpu" else None
+        if why is not None:
+            raise ReflopError(cpb.ERROR_BINDING, why)
         try:
             torch.Generator(self.device).set_state(state)
         except RuntimeError as e:
