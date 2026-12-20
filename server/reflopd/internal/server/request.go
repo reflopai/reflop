@@ -69,6 +69,7 @@ type request struct {
 	datasets [][]byte     // execute: dataset ids the bindings name
 	graph    *graphCounts // register: node, input and op counts
 	final    bool         // upload: the stream's last frame
+	scanned  bool
 }
 
 // scan reads what reflopd needs from a forwarded body. A body it cannot
@@ -86,6 +87,7 @@ func (r *request) scan() error {
 	case numUpload:
 		r.final, err = uploadFinal(r.body)
 	}
+	r.scanned = err == nil
 	return err
 }
 
@@ -189,8 +191,10 @@ func bodyNumber(env *pb.Envelope) protowire.Number {
 // next read overwrites.
 func (r *request) hold() {
 	if r.body != nil {
+		// What scan read aliases the old buffer and is not counted in
+		// r.cost: drop it; dispatch walks the copy again.
 		r.body = bytes.Clone(r.body)
-		_ = r.scan() // the same bytes: re-point what scan read at the copy
+		r.hash, r.datasets, r.graph, r.scanned = nil, nil, nil, false
 	}
 }
 

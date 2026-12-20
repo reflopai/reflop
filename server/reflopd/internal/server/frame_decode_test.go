@@ -467,3 +467,25 @@ func TestMalformedForwardedBodyEndsTheConnection(t *testing.T) {
 		}
 	}
 }
+
+// A held forwarded request keeps only its bytes: what reflopd walked out of
+// it is dropped until dispatch walks the held copy again.
+func TestHeldRequestsKeepOnlyTheirBytes(t *testing.T) {
+	srv, sess, c, _ := snapFixture(t)
+	srv.paused.Store(true)
+	var body []byte
+	for i := 0; i < 1000; i++ {
+		body = append(body, wrap(2, wrap(4, wrap(1, []byte{byte(i)})))...)
+	}
+	r, err := parseFrame(envFrame(5, numExecute, body), false)
+	if err != nil || len(r.datasets) != 1000 {
+		t.Fatalf("%v %d", err, len(r.datasets))
+	}
+	if err := sess.forwardRequest(c, r); err != nil {
+		t.Fatal(err)
+	}
+	h := sess.held[0].req
+	if h.datasets != nil || h.scanned || !bytes.Equal(h.body, body) {
+		t.Fatalf("held request kept %d dataset ids, scanned %v", len(h.datasets), h.scanned)
+	}
+}

@@ -326,6 +326,12 @@ func (s *Session) dispatchRequest(c *clientConn, req *request) error {
 		// forwarded the queue (see detach).
 		return nil
 	}
+	if req.body != nil && !req.scanned {
+		if err := req.scan(); err != nil { // a held copy of bytes already walked once
+			c.sendErr(req.rid, pb.ErrorCode_ERROR_PROTOCOL, "malformed request")
+			return nil
+		}
+	}
 	rt := &route{gen: c.gen, rid: req.rid, start: time.Now(), kind: "other"}
 	var registered *graphCounts
 	switch req.kind {
