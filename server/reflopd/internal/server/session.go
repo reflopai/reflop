@@ -273,7 +273,9 @@ func (s *Server) mayEvict(slot *DeviceSlot, id string, need uint64) bool {
 func (s *Server) evictDetached(victim *Session, slot *DeviceSlot, id string, need uint64, why string) bool {
 	victim.mu.Lock()
 	ok := victim.conn == nil && !victim.closed && !victim.detached.IsZero() && !victim.evicting
-	victim.evicting = ok
+	if ok {
+		victim.evicting = true // another attempt's claim is never touched
+	}
 	victim.mu.Unlock()
 	if !ok {
 		return false
@@ -297,7 +299,7 @@ func (s *Server) oldestDetached(slot *DeviceSlot) *Session {
 		}
 		sess.mu.Lock()
 		// A suspended session holds no GPU memory: ending it frees nothing.
-		d, ok := sess.detached, sess.conn == nil && !sess.closed && !sess.suspended && !sess.detached.IsZero()
+		d, ok := sess.detached, sess.conn == nil && !sess.closed && !sess.suspended && !sess.detached.IsZero() && !sess.evicting
 		sess.mu.Unlock()
 		if ok && (best == nil || d.Before(since)) {
 			best, since = sess, d

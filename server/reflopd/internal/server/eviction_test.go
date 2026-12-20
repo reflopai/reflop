@@ -216,3 +216,19 @@ func TestReservationBecomesTheSession(t *testing.T) {
 		t.Fatal("one session and no reservation left counted as two")
 	}
 }
+
+// A second eviction attempt neither takes nor releases a claim another
+// attempt holds, and a claimed session is not picked again.
+func TestEvictionClaimIsExclusive(t *testing.T) {
+	srv, a, b := evictionFixture()
+	b.evicting = true // another attempt is measuring
+	if srv.evictDetached(b, a.Device, a.Identity.ID, 0, "test") {
+		t.Fatal("a claimed session was ended by a second attempt")
+	}
+	if !b.evicting {
+		t.Fatal("the second attempt released the first attempt's claim")
+	}
+	if v := srv.oldestDetached(a.Device); v != nil {
+		t.Fatalf("a claimed session was picked again: %q", v.Identity.Name)
+	}
+}
