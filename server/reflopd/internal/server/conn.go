@@ -186,6 +186,17 @@ func (s stallWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+// sessionLost starts the idle limit on a connection whose session ended
+// while its read waited with no deadline (ADR-182).
+func (c *clientConn) sessionLost() {
+	if c.subscribed.Load() {
+		return
+	}
+	if d, ok := c.rw.(interface{ SetReadDeadline(time.Time) error }); ok && c.identity != nil {
+		d.SetReadDeadline(time.Now().Add(idleNoSession))
+	}
+}
+
 // readStall is how long the rest of a started frame may stop arriving
 // before reflopd gives up on the connection. Between frames an
 // authenticated connection may stay quiet for as long as it likes; inside
@@ -383,7 +394,7 @@ func (c *clientConn) loop() {
 		// No deadline between frames while the connection holds a session or
 		// an event subscription; otherwise idleNoSession.
 		var timeout time.Duration
-		if c.currentSession() == nil && !c.subscribed.Load() {
+		if sess := c.currentSession(); (sess == nil || sess.isClosed()) && !c.subscribed.Load() {
 			timeout = idleNoSession
 		}
 		req, err := c.read(timeout)

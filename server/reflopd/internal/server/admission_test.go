@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	pb "github.com/reflopai/reflop/pkg/reflopv1"
 	"github.com/reflopai/reflop/pkg/wire"
@@ -282,5 +283,32 @@ func TestFailLimiterTableIsBounded(t *testing.T) {
 	}
 	if d := time.Since(start); d > 2*time.Second {
 		t.Fatalf("%d failures took %v", 4*failSources, d)
+	}
+}
+
+// A session that ends while its connection's read waits with no deadline
+// starts the idle limit on that read, so the connection does not keep its
+// identity slot for good.
+func TestLostSessionStartsTheIdleLimit(t *testing.T) {
+	old := idleNoSession
+	idleNoSession = 200 * time.Millisecond
+	t.Cleanup(func() { idleNoSession = old })
+	s := testServer(8)
+	client, srvSide := net.Pipe()
+	defer client.Close()
+	c := s.newClientConn(srvSide, "tls", "10.0.0.2:1", "")
+	c.identity = &auth.Identity{Name: "alice", ID: "aa"}
+	errc := make(chan error, 1)
+	go func() { _, err := c.read(0); errc <- err }()
+	time.Sleep(50 * time.Millisecond) // the read is waiting
+	c.sessionLost()
+	select {
+	case err := <-errc:
+		var ne net.Error
+		if !errors.As(err, &ne) || !ne.Timeout() {
+			t.Fatalf("read ended with %v, want a timeout", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the waiting read did not end after the session was lost")
 	}
 }

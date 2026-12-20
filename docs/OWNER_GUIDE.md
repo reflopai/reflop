@@ -230,9 +230,11 @@ command as critical. `reflopd revoke bob --gpu 0` removes the line.
 reflopd limits a Guest's connections through the pipe like any other
 (`max_connections_per_identity`). It cannot see `ssh -N` connections: they
 authenticate the key but never start the forced command. Those cost sshd
-processes, which sshd itself bounds. In `sshd_config`, a `Match` block for the
-Guests' keys can set `ClientAliveInterval 30`, `ClientAliveCountMax 4` and
-`MaxSessions 1`, and `MaxStartups` and `PerSourcePenalties` bound handshakes.
+processes, which only sshd can bound: `UnusedConnectionTimeout 5m` in
+`sshd_config` (OpenSSH 9.8 and later) closes an authenticated connection that
+opens no channel, and `MaxStartups` and `PerSourcePenalties` bound
+handshakes. sshd cannot tell Guest keys apart from yours, so these settings
+apply to every login to your account.
 
 ## Level 1: the system install
 

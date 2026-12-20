@@ -3,10 +3,13 @@
 package auth
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"math/big"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -64,6 +67,26 @@ func TestSmallOrderKeyIsRefusedEverywhere(t *testing.T) {
 	}
 	if _, err := s.AddKey("mallory", pub, "tls", ""); err == nil {
 		t.Error("AddKey took a small-order key")
+	}
+	// A store written before this check may already hold such a key: put
+	// one in by hand, in place of a real key.
+	real, _, _ := ed25519.GenerateKey(rand.Reader)
+	if _, err := s.AddKey("mallory", real, "tls", ""); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := func(k []byte) []byte { j, _ := json.Marshal(k); return j }
+	if err := os.WriteFile(s.path, bytes.Replace(b, enc(real), enc(pub), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if id := s.byKeyLocked(pub); id == nil {
+		t.Fatal("the hand-written key is not in the store")
 	}
 	if _, err := s.Authenticate(&pb.Authenticate{PublicKey: pub, Signature: forged}, make([]byte, 32), make([]byte, 32), ""); err == nil {
 		t.Error("Authenticate took a small-order key")

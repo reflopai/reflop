@@ -552,6 +552,7 @@ func (s *Session) lost(why string) {
 				conn.sendErr(r.rid, pb.ErrorCode_ERROR_SESSION_LOST, "session lost: "+why)
 			}
 		}
+		conn.sessionLost()
 	}
 	// Requests held during a pause never reached the worker: answer them too.
 	for _, h := range held {
