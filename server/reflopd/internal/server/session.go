@@ -170,8 +170,9 @@ func (s *Server) openSession(c *clientConn, req *pb.OpenSession) (*Session, erro
 		return nil, statusf(pb.ErrorCode_ERROR_UNAUTHENTICATED, revokedMessage)
 	}
 	// A reload between workerInit and now changed nothing in this worker:
-	// send it what is in force (only if it differs).
-	go sess.pushAllowed()
+	// send it what is in force (only if it differs), before the client can
+	// send it anything.
+	sess.pushAllowed()
 	go sess.readWorker()
 	go func() {
 		<-w.Done()

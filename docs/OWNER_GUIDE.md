@@ -498,8 +498,8 @@ froze and killed, and why.
 
 Until `reflopd resume`, after `pause --now` (or auto-yield's suspend), the GPU
 stays yours: a Guest that opens a new GPU session is told to wait for resume,
-and uploads to GPU sessions wait in reflopd's queue like executes. A plain
-`reflopd pause` holds executes only.
+and uploads to GPU sessions wait in reflopd's queue like the rest. A plain
+`reflopd pause` holds every session request but uploads.
 
 Auto-yield pauses Guests but leaves their GPU memory allocated. With
 `yield --auto --suspend` it also suspends them, so your own programs get that
