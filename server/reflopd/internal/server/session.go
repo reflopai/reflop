@@ -331,10 +331,11 @@ func (s *Session) dispatchRequest(c *clientConn, req *request) error {
 	switch req.kind {
 	case numExecute:
 		hash, datasets, err := executeInfo(req.body)
-		if err == nil {
-			err = s.ensureDatasets(datasets)
-		}
 		if err != nil {
+			c.sendErr(req.rid, pb.ErrorCode_ERROR_PROTOCOL, "malformed execute")
+			return nil
+		}
+		if err := s.ensureDatasets(datasets); err != nil {
 			var se *statusError
 			if errors.As(err, &se) {
 				c.sendErr(req.rid, se.code, se.msg)
