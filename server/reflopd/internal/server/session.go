@@ -68,6 +68,7 @@ type Session struct {
 	workerAllowed  []string   // the allowances the worker has (WorkerInit, then OwnerAllowed)
 	workerQuota    [3]uint64  // the device-memory, FLOP and wall-clock quotas the worker has, likewise
 	evicting       bool       // claimed by evictDetached: resume refuses it
+	endWhy         string     // why the session ends when its worker exits on its own (the GPU watchdog)
 	allowMu        sync.Mutex // serializes OwnerAllowed sends
 	statsAsked     bool       // a StatsRequest is on its way to the worker or not yet answered
 	lastStats      *pb.WorkerStats
@@ -576,7 +577,13 @@ func (s *Session) onFatal(e *pb.Error) {
 		// Owner's execute_wall_ms (ADR-184). As the watchdog does.
 		s.srv.audit.Write(audit.Record{Identity: s.Identity.Name, ID: s.Identity.ID, Session: s.hex(),
 			Event: "watchdog", Fields: map[string]any{"limit_ms": s.srv.quota(s.Identity.Name).ExecuteWallMS, "gpu": true}})
-		go s.close("execute exceeded the Owner's wall-clock quota on the GPU (CUDA kernels cannot be preempted)")
+		why := "execute exceeded the Owner's wall-clock quota on the GPU (CUDA kernels cannot be preempted)"
+		// The worker exits now: its Done observer may end the session before
+		// close runs, and must give this reason, not "exited".
+		s.mu.Lock()
+		s.endWhy = why
+		s.mu.Unlock()
+		go s.close(why)
 		return
 	}
 	s.srv.logf("session %s worker fatal: %s", s.hex()[:8], e.Message)
@@ -659,6 +666,9 @@ func (s *Session) lost(why string) {
 		return
 	}
 	s.closed = true
+	if s.endWhy != "" {
+		why = s.endWhy
+	}
 	s.lostWhy = why
 	conn := s.conn
 	routes := s.routes

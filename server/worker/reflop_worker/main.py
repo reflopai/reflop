@@ -17,6 +17,7 @@ import gc
 import os
 import socket
 import sys
+import threading
 import warnings
 
 FD_CONTROL, FD_PASS = 3, 4
@@ -25,6 +26,13 @@ FD_CONTROL, FD_PASS = 3, 4
 # supervisor.TuningLoadFile.
 FD_TUNING, TUNING_LOAD_FILE = 6, "tunableop-load.csv"
 
+
+
+def _try_send(ch, msg) -> None:
+    try:
+        ch.send(msg)
+    except OSError:
+        pass
 
 def _log(msg: str) -> None:
     sys.stderr.write(msg + "\n")
@@ -157,9 +165,18 @@ def main() -> None:
         os._exit(_probes.run(probe))
     def gpu_over(what: str, spent: float) -> None:
         # From GpuWatch's thread: CUDA kernels cannot be preempted, so
-        # ending the process is what stops this execute (ADR-184).
-        fatal(f"{what} ran on the GPU for {spent:.1f} s, past the Owner's wall-clock quota "
-              f"({session.limits.quota_execute_wall_ms} ms)", cpb.ERROR_TIMEOUT)
+        # ending the process is what stops this execute (ADR-184). The
+        # report goes from a thread of its own, waited on for 2 s at most:
+        # a full control socket or a held write lock must not keep the
+        # process, and its GPU work, alive.
+        msg = (f"{what} ran on the GPU for {spent:.1f} s, past the Owner's wall-clock quota "
+               f"({session.limits.quota_execute_wall_ms} ms)")
+        t = threading.Thread(target=lambda: _try_send(ch, wpb.WorkerEnvelope(
+            fatal=cpb.Error(code=cpb.ERROR_TIMEOUT, message=msg))), daemon=True)
+        t.start()
+        t.join(2.0)
+        _log(msg)
+        os._exit(3)
 
     session.on_gpu_over = gpu_over
     ready = session.ready(rep)

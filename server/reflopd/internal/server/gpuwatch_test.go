@@ -29,6 +29,19 @@ func TestGPUWatchdogEndsTheSession(t *testing.T) {
 	if !sess.isClosed() {
 		t.Fatal("the session was not ended")
 	}
+	sess.mu.Lock()
+	why := sess.lostWhy
+	sess.mu.Unlock()
+	if !strings.Contains(why, "wall-clock quota on the GPU") {
+		t.Fatalf("ended with %q", why)
+	}
+	// Ended first by the worker's exit (the Done observer): same reason.
+	s2 := &Session{ID: [16]byte{0x77}, Identity: sess.Identity, srv: srv, routes: map[uint64]*route{}}
+	s2.endWhy = "execute exceeded the Owner's wall-clock quota on the GPU"
+	s2.lost("exited")
+	if !strings.Contains(s2.lostWhy, "wall-clock quota") {
+		t.Fatalf("the exit replaced the reason: %q", s2.lostWhy)
+	}
 	recs, err := audit.Query(srv.layout.Audit(), "alice", time.Now().Add(-time.Hour), 0)
 	if err != nil {
 		t.Fatal(err)

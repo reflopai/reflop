@@ -74,10 +74,7 @@ def test_queued_executes_are_timed_from_their_own_start():
     w, over, done = watch(200, clock)
     for i in range(10):
         w.watch(FakeEvent(clock, 0.1 * i), FakeEvent(clock, 0.1 * (i + 1)), f"execute {i}")
-    for _ in range(1000):
-        if clock.t >= 1.0:
-            break
-        time.sleep(0.001)
+    assert w.wait_checked(10, 5), w.checked
     w.stop()
     assert not done.is_set(), over
 
@@ -95,7 +92,8 @@ def test_a_suspension_is_not_charged():
 
     w, over, done = watch(int(STEP_CAP * 1000) // 2, clock, sleep)
     w.watch(FakeEvent(clock, 0.0), FakeEvent(clock, 3600.05, at=0.05), "execute 1")
-    assert not done.wait(0.5), over
+    assert w.wait_checked(1, 5)
+    assert not done.is_set(), over
     w.stop()
 
 
@@ -105,7 +103,8 @@ def test_a_fast_execute_is_not_charged_the_polling():
     clock = FakeClock()
     w, over, done = watch(2, clock)
     w.watch(FakeEvent(clock, 0.0), FakeEvent(clock, 0.001), "execute 1")
-    assert not done.wait(0.3), over
+    assert w.wait_checked(1, 5)
+    assert not done.is_set(), over
     w.stop()
 
 
@@ -123,7 +122,7 @@ def test_no_limit_watches_nothing():
     clock = FakeClock()
     w, over, done = watch(0, clock)
     w.watch(FakeEvent(clock, 0.0), FakeEvent(clock, 0.5), "execute 1")
-    time.sleep(0.2)
+    assert w.wait_checked(1, 5)
     assert not done.is_set()
     w.stop()
 
@@ -153,9 +152,9 @@ def test_gpu_work_past_the_wall_limit_ends_the_worker():
         torch.cuda.synchronize()
         gpu = time.monotonic() - start
         assert gpu > 4 * answered, (answered, gpu)  # answered before the GPU work finished
-        assert over.wait(5) == want, (limit_ms, gpu)
-        if s.gpuwatch is not None:
-            s.gpuwatch.stop()
+        assert s.gpuwatch.wait_checked(1, 30)  # decided, not merely waited for
+        assert over.is_set() == want, (limit_ms, gpu)
+        s.gpuwatch.stop()
 
 
 def test_wall_limit_reaches_a_running_session():

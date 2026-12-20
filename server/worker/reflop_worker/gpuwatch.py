@@ -37,6 +37,7 @@ class GpuWatch:
         self._queue: collections.deque = collections.deque()
         self._cv = threading.Condition()
         self._stopped = False
+        self.checked = 0  # executes decided so far (tests wait on it)
         self._thread = threading.Thread(target=self._run, name="reflop-gpuwatch", daemon=True)
         self._thread.start()
 
@@ -57,11 +58,15 @@ class GpuWatch:
             self._stopped = True
             self._cv.notify()
 
-    def _over(self, what: str, spent: float) -> bool:
-        if self.limit and spent > self.limit:
-            self.on_over(what, spent)
-            return True
-        return False
+    def wait_checked(self, n: int, timeout: float) -> bool:
+        """Wait until n executes have been decided (for tests)."""
+        with self._cv:
+            return self._cv.wait_for(lambda: self.checked >= n, timeout)
+
+    def _decided(self) -> None:
+        with self._cv:
+            self.checked += 1
+            self._cv.notify_all()
 
     def _run(self) -> None:
         while True:
@@ -74,6 +79,7 @@ class GpuWatch:
             start.synchronize()  # the execute's first kernel can start now
             spent = 0.0
             last = self._clock()
+            over = False
             while not end.query():
                 self._sleep(POLL)
                 now = self._clock()
@@ -81,9 +87,16 @@ class GpuWatch:
                 last = now
                 if step <= STEP_CAP:
                     spent += step
-                if self.limit and spent > self.limit and not end.query():
-                    self._over(what, spent)
-                    return
-            # Finished: its own GPU time decides.
-            if self._over(what, start.elapsed_time(end) / 1000.0):
+                limit = self.limit  # one read per comparison: set_limit may change it
+                if limit and spent > limit and not end.query():
+                    over = True
+                    break
+            if not over:  # finished: its own GPU time decides
+                spent = start.elapsed_time(end) / 1000.0
+                limit = self.limit
+                over = bool(limit) and spent > limit
+            if over:
+                self.on_over(what, spent)  # ends the worker in production
+                self._decided()
                 return
+            self._decided()
