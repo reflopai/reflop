@@ -298,10 +298,21 @@ func TestLostSessionStartsTheIdleLimit(t *testing.T) {
 	defer client.Close()
 	c := s.newClientConn(srvSide, "tls", "10.0.0.2:1", "")
 	c.identity = &auth.Identity{Name: "alice", ID: "aa"}
+	sess := &Session{srv: s}
+	c.sessMu.Lock()
+	c.session = sess // a live session: the read waits with no deadline
+	c.sessMu.Unlock()
 	errc := make(chan error, 1)
 	go func() { _, err := c.read(0); errc <- err }()
-	time.Sleep(50 * time.Millisecond) // the read is waiting
-	c.sessionLost(nil)
+	select {
+	case err := <-errc:
+		t.Fatalf("a read with a live session ended: %v", err)
+	case <-time.After(3 * idleNoSession):
+	}
+	sess.mu.Lock()
+	sess.closed = true
+	sess.mu.Unlock()
+	c.sessionLost(sess)
 	select {
 	case err := <-errc:
 		var ne net.Error
