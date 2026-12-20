@@ -100,6 +100,7 @@ type Server struct {
 	npreauth     int                     // unauthenticated connections from all sources
 	handshaking  map[*admission]struct{} // unauthenticated admissions, to evict the oldest
 	admitted     uint64                  // admissions so far, for their order
+	evicting     int                     // evicted connections whose handlers have not exited
 	identConns   map[string]int          // authenticated connections per identity ID
 	fails        failLimiter
 	paused       atomic.Bool

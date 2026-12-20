@@ -97,9 +97,13 @@ func (s *Server) admit(remote string, perSource bool) *admission {
 				oldest = a
 			}
 		}
-		if oldest == nil {
+		// An evicted handler can take a moment to exit (a failed
+		// authentication waits 500 ms): at most half of max_connections
+		// of them at once, so handlers never exceed 1.5 x the limit.
+		if oldest == nil || s.evicting >= max(limit/2, 1) {
 			return nil
 		}
+		s.evicting++
 		// The newcomer takes over the victim's connection slot, and the
 		// victim's pre-authentication counts go now, not when its handler
 		// returns: the totals never grow with eviction.
@@ -174,7 +178,9 @@ func (a *admission) release() {
 	a.authenticated()
 	a.done.Do(func() {
 		a.s.mu.Lock()
-		if !a.evicted { // an evicted one's slot went to the newcomer
+		if a.evicted { // its slot went to the newcomer; its handler has exited
+			a.s.evicting--
+		} else {
 			a.s.nconns--
 		}
 		a.s.mu.Unlock()

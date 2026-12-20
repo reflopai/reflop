@@ -406,3 +406,42 @@ func TestPairingCompletesAtTheConnectionLimit(t *testing.T) {
 		t.Fatalf("a third connection: %v", env)
 	}
 }
+
+// Evicted handlers that have not exited yet (a failed authentication waits
+// 500 ms) are bounded: past half of max_connections of them, a new
+// connection is refused rather than evicting another.
+func TestEvictedHandlersAreBounded(t *testing.T) {
+	s := testServer(8) // 4 handshaking, at most 4 evicted handlers
+	var held []*admission
+	defer func() {
+		for _, a := range held {
+			a.release()
+		}
+	}()
+	admit := func(i int) *admission {
+		a := s.admit(fmt.Sprintf("10.0.%d.1:1", i), true)
+		if a != nil {
+			a.onEvict(func() {}) // closed, but its handler stays until released
+			held = append(held, a)
+		}
+		return a
+	}
+	for i := 0; i < 4; i++ {
+		admit(i)
+	}
+	for i := 4; i < 8; i++ { // four evictions; the victims do not exit
+		if admit(i) == nil {
+			t.Fatalf("eviction %d refused", i-3)
+		}
+	}
+	if admit(8) != nil {
+		t.Fatal("a fifth eviction while four evicted handlers still run")
+	}
+	if s.evicting != 4 || s.nconns != 4 {
+		t.Fatalf("%d evicting, %d conns", s.evicting, s.nconns)
+	}
+	held[0].release() // one evicted handler exits
+	if admit(9) == nil {
+		t.Fatal("refused after an evicted handler exited")
+	}
+}

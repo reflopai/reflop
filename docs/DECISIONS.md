@@ -9640,7 +9640,9 @@ a key.
   connection closes the one that has handshaken longest (its TCP connection,
   so a TLS close cannot wait), instead of being refused, and takes over its
   slot and counts at once, so the totals never grow while the victim's
-  handler exits. Authentication commits the admission before `AuthResult`,
+  handler exits; at most half of `max_connections` evicted handlers may still
+  be exiting at once (a failed authentication waits 500 ms), past which a new
+  connection is refused. Authentication commits the admission before `AuthResult`,
   under the same lock as eviction, so a Guest never gets a success for a
   connection that eviction has already closed: a real handshake
   takes milliseconds, so peers that never finish one must replace the whole
