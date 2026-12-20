@@ -9430,8 +9430,13 @@ returned memory the kernel never wrote:
   above `2^31 - 2^12` once unnormalized. One bound, the largest, serves every
   coordinate when it stays under that along each (it does unless one extent
   is small and another very large); otherwise each coordinate gets its own.
-  Infinite and NaN coordinates are left alone (the kernels already send them
-  outside), so bicubic's NaN for an infinite coordinate is kept. The user's
+  Bilinear and nearest sample nothing for any coordinate past the input, so
+  a plain clamp (one op) gives their results. Bicubic's weights for a
+  coordinate that unnormalizes to infinity (an infinite one, or a finite one
+  past float32's range) are NaN in PyTorch, so under bicubic only the band
+  from the bound to a coordinate that unnormalizes to about 2^32 is moved
+  (`cost.grid_band`); past it the kernels already send a coordinate
+  outside. NaN coordinates are never changed. The user's
   call (2026-12-20, option A; correctness 5, security 5, performance 4;
   recommendation 5). Only an extent above about 2.139 billion (bfloat16;
   2.147 billion for float32) has a bound that reaches inside the input.
@@ -9460,9 +9465,10 @@ returned memory the kernel never wrote:
 **Consequences.** The refused calls fail at V4 with a message naming the
 input; CPU generator states that draw past their words fail with
 `ERROR_BINDING` (`ERROR_PROTOCOL` from a checkpoint). A CUDA `grid_sample`
-under zeros padding runs one more small kernel: measured on the RTX 5070,
-the same convolution step +0.3 % (1.619 → 1.624 ms), and a 2×3×32×32 call
-on its own 3.3 → 6.8 µs (launch-bound; bicubic adds a mask and a fill).
+under zeros padding runs one more small kernel (bicubic three, on inputs
+about as wide as they are high): measured on the RTX 5070, the same
+convolution step +0.3 % (1.619 → 1.624 ms), and a 2×3×32×32 call on its own
+3.3 → 6.8 µs bilinear, 12.3 → 15.5 µs bicubic (launch-bound).
 Results are unchanged. Tests: `test_kernel_input_shapes.py`,
 `test_empty_inputs.py` (every parity seed's tensor arguments as empty views
 inside a storage filled with two patterns: outputs that differ read outside

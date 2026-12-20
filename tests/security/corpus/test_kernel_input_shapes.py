@@ -183,21 +183,26 @@ def _grids(dt, spatial, align):
     float32 along x, next to ordinary, huge, infinite and NaN ones."""
     w = spatial[-1]
     top = 2.0 ** 31 * 2 / (w - 1) - 1 if align else (2 * 2.0 ** 31 + 1) / w - 1
-    xs = [top, 2.0 ** 31, 0.3, -0.7, 1.0, 1e10, -1e10, math.inf, -math.inf, math.nan, 1.02, 3.0]
+    # 3e38 unnormalizes past float32's range: bicubic gives NaN there.
+    xs = [top, 2.0 ** 31, 0.3, -0.7, 1.0, 1e10, -1e10, math.inf, -math.inf, math.nan, 1.02, 3.0, 3e38, 2.0 ** 33]
     g = torch.zeros(1, *([1] * (len(spatial) - 1)), len(xs), len(spatial))
     g[..., 0] = torch.tensor(xs)
     g[..., 1:] = 0.25
     return g.to(dt)
 
 
+# (3, 3) takes one clamp; (3, 50) under bicubic one band per coordinate.
+SPATIAL = {2: [(3, 3), (3, 50)], 3: [(2, 3, 3), (2, 3, 40)]}
+
+
 @pytest.mark.parametrize("dt", [torch.float32, torch.bfloat16, torch.float16])
-@pytest.mark.parametrize("dims", [2, 3])
+@pytest.mark.parametrize("dims,shape", [(2, 0), (2, 1), (3, 0), (3, 1)])
 @pytest.mark.parametrize("mode", [0, 1, 2])
 @pytest.mark.parametrize("align", [True, False])
-def test_grid_sampler_at_2_31_matches_native(sess, dt, dims, mode, align):
+def test_grid_sampler_at_2_31_matches_native(sess, dt, dims, shape, mode, align):
     if dims == 3 and mode == 2:
         pytest.skip("3-d has no bicubic")
-    spatial = (3, 3) if dims == 2 else (2, 3, 3)
+    spatial = SPATIAL[dims][shape]
     inp = (torch.arange(math.prod(spatial), dtype=torch.float32).reshape(1, 1, *spatial) + 1).to(dt)
     grid = _grids(dt, spatial, align)
     fwd, bwd = (GS2, GS2B) if dims == 2 else (GS3, GS3B)
@@ -234,6 +239,16 @@ def test_grid_sampler_at_2_31_matches_native(sess, dt, dims, mode, align):
 
 @pytest.mark.parametrize("dt", [torch.float32, torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("align", [True, False])
+def test_bicubic_band_ends_past_2_31(dt, align):
+    for n in [2, 3, 7, 100, 1023, 65504, 1 << 20, 1 << 30]:
+        b, c = cost.grid_band((n,), dt, align)[0]
+        assert c >= b and float(torch.tensor(c, dtype=dt)) == c
+        if c < torch.finfo(dt).max:
+            assert cost._unnormalize(c, n, align) > 2**31 + 2**12, (n, c)
+
+
+@pytest.mark.parametrize("dt", [torch.float32, torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("align", [True, False])
 def test_grid_bounds_stay_past_the_input_and_below_2_31(dt, align):
     for n in [1, 2, 3, 7, 100, 1023, 65504, 1 << 20, (1 << 24) + 1, 1 << 30, 2 ** 31 - (1 << 24)]:
         b = cost.grid_bounds([n], dt, align)[0]
@@ -251,6 +266,25 @@ def test_grid_clamp_copy_is_charged_on_cuda():
     grid = torch.empty(2, 8, 8, 2, device="meta")
     inp = torch.empty(2, 3, 8, 8, device="meta")
     node = type("N", (), {"op": type("O", (), {"name": GS2})()})()
-    assert cost._grid_sampler_workspace(node, [inp, grid, 0, 0, True], [], "cuda") == grid.numel() * 5
+    assert cost._grid_sampler_workspace(node, [inp, grid, 0, 0, True], [], "cuda") == grid.numel() * 6
     assert cost._grid_sampler_workspace(node, [inp, grid, 0, 1, True], [], "cuda") == 0
     assert cost._grid_sampler_workspace(node, [inp, grid.double(), 0, 0, True], [], "cuda") == 0
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_grid_clamp_one_bound_per_coordinate(monkeypatch):
+    # Inputs with one extent small and another near 2^30 get a bound per
+    # coordinate; forced here on a small input with the same bounds.
+    from reflop_worker import execute
+
+    inp = torch.arange(15.0, device="cuda").reshape(1, 1, 3, 5)
+    grid = _grids(torch.float32, (3, 5), True).cuda()
+    bounds = cost.grid_bounds((5, 3), torch.float32, True)
+    monkeypatch.setattr(cost, "grid_clamp", lambda *a: list(bounds))
+    out = execute._safe_grid(inp, grid, 0, 0, True)
+    assert out[..., 0].max() <= bounds[0] or torch.isinf(out[..., 0]).any()
+    safe = grid.clone()
+    safe[..., :2, 0] = 1e10
+    torch.testing.assert_close(A.grid_sampler_2d(inp, out, 0, 0, True), A.grid_sampler_2d(inp, safe, 0, 0, True),
+                               equal_nan=True, atol=0, rtol=0)
+

@@ -692,6 +692,43 @@ def _grid_clamp(sizes: tuple, dtype: torch.dtype, align_corners: bool):
     return bounds
 
 
+@functools.lru_cache(maxsize=256)
+def grid_band(sizes: tuple, dtype: torch.dtype, align_corners: bool) -> list[tuple[float, float]]:
+    """For bicubic: per coordinate (x first), the values (b, c] that
+    execute._safe_grid moves to b. Past c a coordinate unnormalizes to
+    about 2^32 or more, which the kernels already send outside (or, past
+    float32's range, to infinity, whose bicubic weights are NaN in PyTorch),
+    so it is left as it is. b is grid_bounds'; c is rounded down in the
+    grid's dtype and at most its largest finite value."""
+    out = []
+    for n, b in zip(sizes, grid_bounds(sizes, dtype, align_corners)):
+        if b == math.inf:
+            out.append((b, b))
+            continue
+        g = 2 * 2.0**32 / (n - 1) - 1 if align_corners else (2 * 2.0**32 + 1) / n - 1
+        c = min(float(torch.tensor(g, dtype=dtype)), torch.finfo(dtype).max)
+        if c > g:
+            c = _step(c, dtype, up=False)
+        out.append((b, max(b, c)))
+    return out
+
+
+@functools.lru_cache(maxsize=256)
+def grid_band_one(sizes: tuple, dtype: torch.dtype, align_corners: bool):
+    """One (b, c) for every coordinate, or None: the largest b and the
+    smallest c, when c still unnormalizes past 2^31 along every coordinate,
+    which holds for inputs about as wide as they are high."""
+    band = grid_band(sizes, dtype, align_corners)
+    if any(b == math.inf for b, _ in band):
+        return None
+    b, c = max(x for x, _ in band), min(y for _, y in band)
+    if c < b or any(_unnormalize(b, n, align_corners) > _GRID_TOP for n in sizes):
+        return None
+    if any(_unnormalize(c, n, align_corners) <= 2**31 + 2**12 for n in sizes) and c < torch.finfo(dtype).max:
+        return None
+    return b, c
+
+
 def grid_bounds(sizes, dtype: torch.dtype, align_corners: bool) -> list[float]:
     """The largest value of each grid coordinate (x first) that a CUDA kernel
     may see for an input of these spatial sizes. It is rounded up in the
@@ -721,7 +758,7 @@ def _grid_sampler_workspace(node, ins, outs, device_type) -> int:
     inp, grid, padding, align = (ins[1], ins[2], ins[4], ins[5]) if back else (ins[0], ins[1], ins[3], ins[4])
     n = 0
     if grid_clamp(inp, grid, padding, align, device_type) is not None:
-        n = grid.numel() * (grid.element_size() + 1)  # the clamped copy; bicubic's inf mask
+        n = grid.numel() * (grid.element_size() + 2)  # the clamped copy; bicubic's masks, one coordinate at a time
     dt = grid_sampler_dtype(inp, grid, padding, device_type)
     if dt is None:
         return n

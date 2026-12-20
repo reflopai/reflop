@@ -458,17 +458,28 @@ def _safe_grid(input, grid, interpolation_mode, padding_mode, align_corners):
     c = cost.grid_clamp(input, grid, padding_mode, align_corners, input.device.type)
     if c is None:
         return grid
-    if isinstance(c, float):
-        out = grid.clamp(max=c)
-    else:
-        out = grid.clone()
-        for i, b in enumerate(c):
-            if b != math.inf:
-                out[..., i].clamp_(max=b)
     if interpolation_mode == 2:
-        # Bicubic weights from an infinite coordinate are NaN in PyTorch;
-        # bilinear and nearest give the same zeros for inf as for the bound.
-        out.masked_fill_(grid == math.inf, math.inf)
+        # Bicubic weights from a coordinate that unnormalizes to infinity are
+        # NaN in PyTorch, so only the band that can reach 2^31 is moved.
+        sizes = tuple(reversed(input.shape[2:]))
+        one = cost.grid_band_one(sizes, grid.dtype, bool(align_corners))
+        if one is not None:
+            b, top = one
+            return torch.where(grid > top, grid, grid.clamp(max=b))
+        out = grid.clone()
+        for i, (b, top) in enumerate(cost.grid_band(sizes, grid.dtype, bool(align_corners))):
+            if b != math.inf:
+                v = out[..., i]
+                v.masked_fill_((v > b) & (v <= top), b)
+        return out
+    # Bilinear and nearest sample nothing for any coordinate past the input,
+    # infinite ones included, so a plain clamp gives the same results.
+    if isinstance(c, float):
+        return grid.clamp(max=c)
+    out = grid.clone()
+    for i, b in enumerate(c):
+        if b != math.inf:
+            out[..., i].clamp_(max=b)
     return out
 
 
