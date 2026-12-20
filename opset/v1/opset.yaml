@@ -13483,8 +13483,12 @@ ops:
   tier: 2
   category: linalg
   flags:
+  - IDX
   - RESTRICTED
-  validator: linalg
+  validator: lu_solve
+  index_inputs:
+  - arg: pivots
+    into: rows(LU)
   capability: linalg
   cost: cubic
   devices:

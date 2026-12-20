@@ -141,7 +141,10 @@ def bounds(node, idx: torch.Tensor, lo: int, hi: int, sentinel: int | None = Non
     ADR-120, writes floating-point tensors only), so a tensor's value range,
     once known (measured on the host at upload, scanned for datasets,
     inherited through gathers and views, or measured here), stays valid and
-    is reused instead of synchronizing with the device again. A known range
+    is reused instead of synchronizing with the device again. That holds
+    only while no kernel writes outside its outputs: every op that takes an
+    integer tensor has a runtime validator or a reviewed reason why its
+    integers are not positions (test_integer_ranges.py, ADR-178). A known range
     may be a bound rather than the exact span (argmax, pooling indices), so
     one that does not fit is measured before the index is refused. A range
     that keeps a sentinel apart (lo, hi, nxt) passes when lo is the sentinel
@@ -626,6 +629,23 @@ def linalg_static(node, a):
             raise _bad(node, "matrix dimension exceeds 32768", code=cpb.ERROR_RESOURCE_LIMIT)
 
 
+def lu_solve_static(node, a):
+    linalg_static(node, a)
+    lu, piv = a["LU"], a["pivots"]
+    if _is_t(piv) and piv.dtype != torch.int32:
+        raise _bad(node, f"pivots must be int32, got {piv.dtype}")
+    if _is_t(lu) and _is_t(piv) and (lu.dim() < 2 or tuple(piv.shape) != tuple(lu.shape[:-1])):
+        raise _bad(node, "pivots must have the shape LU.shape[:-1]")
+
+
+def lu_solve_runtime(node, a):
+    """Each pivot names the row that row i was swapped with: [1, n]. Only the
+    CPU kernel checks them; both CUDA paths (cuBLAS getrsBatched and the
+    triangular path through unpack_pivots) swap at whatever row a pivot names
+    (ADR-178)."""
+    bounds(node, a["pivots"], 1, a["LU"].shape[-2] + 1, what="pivots")
+
+
 def scaled_mm_static(node, a):
     for k in ("scale_a", "scale_b"):
         s = a.get(k)
@@ -1074,7 +1094,7 @@ STATIC = {
     "nll_loss": nll_loss_static, "take": take_static, "multinomial": multinomial_static,
     "as_strided": as_strided_static, "empty_strided": empty_strided_static, "to_copy": to_copy_static,
     "cdist": cdist_static, "reduction": reduction_static, "bce": reduction_static, "attention": attention_static,
-    "int_mm": int_mm_static, "linalg": linalg_static, "scaled_mm": scaled_mm_static,
+    "int_mm": int_mm_static, "linalg": linalg_static, "lu_solve": lu_solve_static, "scaled_mm": scaled_mm_static,
     "ctc": ctc_static, "foreach_lengths": foreach_lengths_static,
     "fused_optim": fused_optim_static, "dataset_gather": dataset_gather_static, "alloc": alloc_static,
     "sdpa": sdpa_static, "rnn_sequence": rnn_sequence_static, "rnn_stack": rnn_stack_static,
@@ -1093,7 +1113,7 @@ RUNTIME = {
     "dataset_gather": dataset_gather_runtime, "bounds_check": bounds_check_runtime, "bce": bce_runtime,
     "probability": probability_runtime, "normal_std": normal_std_runtime, "guard": guard_runtime,
     "bincount_size": bincount_size_runtime, "bincount": bincount_runtime,
-    "grid_sampler_backward": grid_sampler_backward_runtime,
+    "grid_sampler_backward": grid_sampler_backward_runtime, "lu_solve": lu_solve_runtime,
 }
 
 # Runtime validators that guard a CPU kernel only. A CUDA plan leaves them

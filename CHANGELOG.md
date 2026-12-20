@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- `torch.linalg.lu_solve` checks its pivots on every device: each must be
+  in `[1, n]`, or the call is refused with an index-out-of-bounds error
+  before the kernel runs (ADR-178). PyTorch checks them only in its CPU
+  kernel. Pivots from `torch.linalg.lu_factor` are always in range, so
+  programs that pass them run as before.
+
 ## 0.9.1 (2026-12-19)
 
 - The flush at the end of an optimizer step (GH#329) finds the optimizer's

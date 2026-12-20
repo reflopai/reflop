@@ -39,7 +39,10 @@ would make a probe skip or pass without testing the sandbox is a failure. See
   one change: the `opset.yaml` entry with a new id, a validator for any `IDX`,
   `ALLOC`, `RESTRICTED` or `DDS` flag, a cost function, a conformance test, a
   security test for each flag, and `python codegen/gen.py`. CI checks that
-  generated files are current. A change to `proto/reflop/v1` also needs
+  generated files are current. An op that takes an integer tensor needs a
+  runtime validator, or an entry in `REVIEWED` in
+  `tests/security/corpus/test_integer_ranges.py` that says why its integers
+  are not indices (ADR-178). A change to `proto/reflop/v1` also needs
   `python codegen/gen.py` after `codegen/gen_proto.sh`: it regenerates the
   worker's frame checks (`wire_generated.py`, ADR-117).
 - Op ids are permanent; never reuse one.

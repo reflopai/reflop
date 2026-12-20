@@ -9316,3 +9316,63 @@ session's error at its step).
 **Consequences.** Step-end flushes behave as in 0.8.9; an optimizer whose
 parameters are swapped in place finds its sessions again at its next step.
 Tests: `tests/client/test_step_flush.py`.
+
+## ADR-178: linalg_lu_solve's pivots are checked before the kernel, and every integer tensor input is reviewed
+
+**Context.** `aten.linalg_lu_solve.default` (op 553) takes `pivots`, the row
+interchanges `lu_factor` returns: for row i of each system, the 1-based row it
+was swapped with. PyTorch checks them against `[1, n]` in its CPU kernel only.
+Both CUDA paths, cuBLAS `getrsBatched` (small systems and batches) and the
+triangular path through `unpack_pivots` (the rest), swap at whatever row a
+pivot names, for every dtype and every `left`/`adjoint` form. The opset entry
+had no `IDX` flag and only the `linalg` matrix-size check, so the worker ran
+any pivot values on CUDA.
+
+The bounds checks (I4) also rest on stored value ranges: an integer tensor's
+range, once measured, is reused instead of reading the device again, because
+integer server tensors are never written in place (buffer donation writes
+floating-point tensors only, ADR-120). That holds only while no kernel writes
+outside its own outputs, which is what an unchecked index lets a kernel do.
+
+**Decision.**
+- Op 553 is flagged `IDX` and gets its own validator, `lu_solve`. V4 requires
+  int32 pivots of shape `LU.shape[:-1]` (as PyTorch does) and keeps the
+  matrix-size limit. At E2, on every device, every pivot of every batch element
+  must be in `[1, n]` (`n = LU.size(-2)`), through `validators.bounds`: a
+  stored or uploaded range decides without a device read, pivots computed in
+  the graph are measured once. Out-of-range values are refused with
+  `ERROR_INDEX_OUT_OF_BOUNDS` before the kernel.
+- The stored ranges stay as they are. The user's call (2026-12-20, option A;
+  correctness 5, security 4, performance 5; recommendation 5): keep the range
+  cache and make the assumption under it checked. `test_integer_ranges.py`
+  fails on any op that takes an integer tensor (in a parity seed, or through
+  an argument named like an index) with no runtime validator, unless the op is
+  in its `REVIEWED` table with the reason its integers are not positions (data
+  such as bitwise operands, or `searchsorted`'s `sorter`, which PyTorch checks
+  on the host on both devices). Every op flagged `IDX` must have a runtime
+  validator.
+- The same file runs every parity seed with an integer tensor argument, with
+  that tensor (whole, first or last element) set to the dtype's limits, the
+  int32 edges, -1 and the operands' size and a little past it: about 5,200
+  cases per device. The worker must refuse each before the kernel or PyTorch's
+  CPU kernel must accept it; on CUDA the values must also match the CPU
+  kernel's. lu_solve was the only op that failed it.
+
+**Alternatives.** Rated by the user.
+- Measure a device tensor's range at every check, keeping stored ranges only
+  for host tensors: 5/5/2, 2. A later out-of-bounds write could not leave a
+  stale range behind, but each index check costs a device synchronization:
+  0.2 µs → 14.7 µs per check on an idle RTX 5070, and +2.3 % on an execute of
+  two 2048² matmuls, an embedding and an `index_select` (shuffled A/B, a
+  same-code control within 0.1 %); more for eager steps of many small graphs.
+- Measure again only after a non-`IDX` op with an integer output: 5/4/4, 1. An
+  out-of-bounds write lands in another tensor, not in the op's output, so this
+  would not see it.
+
+**Consequences.** lu_solve with pivots out of range fails at E2 on every
+device; valid pivots give the same results as before, and those from an
+`lu_factor` in the same graph cost one device read. A new op that takes an
+integer tensor needs a runtime validator or a reviewed reason before
+`test_integer_ranges.py` passes. Tests: `test_lu_solve_pivots.py`,
+`test_integer_ranges.py`, the fuzz corpus case
+`lu-solve-pivots-out-of-range.bin`.
