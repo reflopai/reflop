@@ -27,36 +27,42 @@ var connGen atomic.Uint64
 
 // clientConn is one authenticated (or authenticating) connection.
 type clientConn struct {
-	srv       *Server
-	rw        io.ReadWriteCloser
-	r         *wire.Reader
-	w         *wire.Writer
-	gen       uint64
-	transport string // "tls" or "ssh"
-	remote    string
-	sshID     string // SSH mode: identity id fixed by the forced command
-	nonce     []byte
-	identity  *auth.Identity
-	sessMu    sync.Mutex // guards session and closed: close runs on other goroutines (Reload)
-	session   *Session
-	closed    bool // close has run; no session may attach any more
-	closeOnce sync.Once
-	done      chan struct{}
-	bytesUp   atomic.Uint64
-	bytesDown atomic.Uint64
-	eventsRID atomic.Uint64
-	events    eventQueue
-	account   atomic.Pointer[auth.Identity] // the authenticated identity, readable from other goroutines
-	lastFrame int                           // bytes of the last frame read, with its length prefix
-	idle      bool                          // read waits for the next frame with no deadline
-	inFrame   bool                          // a frame read with no deadline has started: its bytes must keep coming
-	data      chan *pb.Envelope             // dataset requests for dataLoop; made by the first one
+	srv        *Server
+	rw         io.ReadWriteCloser
+	r          *wire.Reader
+	w          *wire.Writer
+	gen        uint64
+	transport  string // "tls" or "ssh"
+	remote     string
+	sshID      string // SSH mode: identity id fixed by the forced command
+	nonce      []byte
+	identity   *auth.Identity
+	sessMu     sync.Mutex // guards session and closed: close runs on other goroutines (Reload)
+	session    *Session
+	closed     bool // close has run; no session may attach any more
+	closeOnce  sync.Once
+	done       chan struct{}
+	bytesUp    atomic.Uint64
+	bytesDown  atomic.Uint64
+	eventsRID  atomic.Uint64
+	subscribed atomic.Bool
+	deadlineMu sync.Mutex // orders every read deadline change: read, frame start, stalls, sessionLost // SubscribeEvents received
+	identSlot  bool       // holds one of its identity's connection slots
+	adm        *admission // its slot; nil in tests and for the SSH bridge
+	paired     bool       // a Pair succeeded on this connection
+	events     eventQueue
+	account    atomic.Pointer[auth.Identity] // the authenticated identity, readable from other goroutines
+	lastFrame  int                           // bytes of the last frame read, with its length prefix
+	idle       bool                          // authenticated: a started frame gets readStall per read
+	inFrame    atomic.Bool                   // a frame read after authentication has started: its bytes must keep coming
+	data       chan *pb.Envelope             // dataset requests for dataLoop; made by the first one
 }
 
 // handleConn serves one connection. adm (from admit) is released by the
 // caller; handleConn only gives back its pre-authentication slot.
 func (s *Server) handleConn(rw io.ReadWriteCloser, transport, remote, sshID string, adm *admission) {
 	c := s.newClientConn(rw, transport, remote, sshID)
+	c.adm = adm
 	max := uint32(s.cfg().Limits.MaxFrameBytes)
 	defer c.close()
 	if err := c.handshake(); err != nil {
@@ -64,7 +70,7 @@ func (s *Server) handleConn(rw io.ReadWriteCloser, transport, remote, sshID stri
 		return
 	}
 	c.r.SetMax(max)
-	adm.authenticated()
+	adm.authenticated() // done in the handshake, before AuthResult
 	s.addConn(c)
 	defer s.removeConn(c)
 	c.loop()
@@ -79,7 +85,11 @@ func (s *Server) newClientConn(rw io.ReadWriteCloser, transport, remote, sshID s
 	// Until AuthResult, frames are capped at a few KiB: an unauthenticated
 	// peer cannot make reflopd hold max_frame_bytes per connection (M1).
 	c.r = wire.NewReader(&countingReader{stallReader{c}, &c.bytesUp}, preAuthMaxFrame)
-	c.r.OnHeader = func(uint32) { c.inFrame = c.idle }
+	c.r.OnHeader = func(uint32) {
+		c.deadlineMu.Lock()
+		c.inFrame.Store(c.idle)
+		c.deadlineMu.Unlock()
+	}
 	c.w = wire.NewWriter(&countingWriter{stallWriter{c, writeStall}, &c.bytesDown}, uint32(s.cfg().Limits.MaxFrameBytes))
 	return c
 }
@@ -94,6 +104,9 @@ func (c *clientConn) close() {
 		c.sessMu.Unlock()
 		if sess != nil {
 			sess.detach(c)
+		}
+		if c.identSlot {
+			c.srv.releaseIdentityConn(c.identity.ID)
 		}
 		if c.identity != nil {
 			c.srv.audit.Write(audit.Record{Identity: c.identity.Name, ID: c.identity.ID, Event: "disconnect",
@@ -181,6 +194,29 @@ func (s stallWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+// quiet reports a connection with no live session and no event
+// subscription.
+func (c *clientConn) quiet() bool {
+	sess := c.currentSession()
+	return (sess == nil || sess.isClosed()) && !c.subscribed.Load()
+}
+
+// sessionLost starts the idle limit on a read that waits with no deadline
+// when ended, the session it held, ends. Under deadlineMu with read, so
+// neither undoes the other; a connection that already holds a live
+// replacement session is left alone (ADR-182).
+func (c *clientConn) sessionLost(ended *Session) {
+	c.deadlineMu.Lock()
+	defer c.deadlineMu.Unlock()
+	// A started frame keeps its readStall deadline; the next read decides.
+	if cur := c.currentSession(); c.identity == nil || c.inFrame.Load() || (cur != nil && cur != ended) || !c.quiet() {
+		return
+	}
+	if d, ok := c.rw.(interface{ SetReadDeadline(time.Time) error }); ok {
+		d.SetReadDeadline(time.Now().Add(idleNoSession))
+	}
+}
+
 // readStall is how long the rest of a started frame may stop arriving
 // before reflopd gives up on the connection. Between frames an
 // authenticated connection may stay quiet for as long as it likes; inside
@@ -193,9 +229,11 @@ var readStall = 30 * time.Second // a variable for tests
 type stallReader struct{ c *clientConn }
 
 func (s stallReader) Read(p []byte) (int, error) {
-	if s.c.inFrame {
+	if s.c.inFrame.Load() {
 		if d, ok := s.c.rw.(interface{ SetReadDeadline(time.Time) error }); ok {
+			s.c.deadlineMu.Lock() // ordered with sessionLost
 			d.SetReadDeadline(time.Now().Add(readStall))
+			s.c.deadlineMu.Unlock()
 		}
 	}
 	return s.c.rw.Read(p)
@@ -205,7 +243,15 @@ func (c *clientConn) sendErr(rid uint64, code pb.ErrorCode, msg string) {
 	_ = c.send(&pb.Envelope{RequestId: rid, End: true, Body: &pb.Envelope_Error{Error: &pb.Error{Code: code, Message: msg}}})
 }
 
+// read reads the next request. timeout bounds the whole frame (the
+// handshake); 0 after authentication means no deadline between frames
+// while the connection holds a live session or an event subscription, and
+// idleNoSession otherwise (ADR-182).
 func (c *clientConn) read(timeout time.Duration) (*request, error) {
+	c.deadlineMu.Lock()
+	if timeout == 0 && c.identity != nil && c.quiet() {
+		timeout = idleNoSession
+	}
 	if d, ok := c.rw.(interface{ SetReadDeadline(time.Time) error }); ok {
 		if timeout > 0 {
 			d.SetReadDeadline(time.Now().Add(timeout))
@@ -213,8 +259,13 @@ func (c *clientConn) read(timeout time.Duration) (*request, error) {
 			d.SetReadDeadline(time.Time{})
 		}
 	}
-	c.idle, c.inFrame = timeout == 0, false
-	defer func() { c.inFrame = false }()
+	c.deadlineMu.Unlock()
+	// After authentication a started frame must keep arriving, whatever
+	// the deadline between frames; before it the handshake's deadline
+	// covers the whole frame.
+	c.idle = c.identity != nil
+	c.inFrame.Store(false)
+	defer c.inFrame.Store(false)
 	// Read into the connection's reused buffer (GH#182): a decoded body
 	// copies every field, and a forwarded one is copied when it is held
 	// (request.hold) or encoded for the worker.
@@ -309,6 +360,7 @@ func (c *clientConn) handshake() error {
 				c.sendErr(env.RequestId, pb.ErrorCode_ERROR_INVITE, msg)
 				return err
 			}
+			c.paired = true
 			c.srv.audit.Write(audit.Record{Identity: id.Name, ID: id.ID, Event: "paired", Fields: map[string]any{"remote": c.remote}})
 			c.srv.logf("paired a new key for %q from %s", c.srv.shown(id.Name), c.remote)
 			if err := c.send(&pb.Envelope{RequestId: env.RequestId, End: true, Body: &pb.Envelope_PairResult{
@@ -323,7 +375,24 @@ func (c *clientConn) handshake() error {
 				c.sendErr(env.RequestId, pb.ErrorCode_ERROR_UNAUTHENTICATED, "authentication failed")
 				return err
 			}
+			// A connection that just paired authenticates even at the
+			// limit: its invite is used up and its key saved, and the
+			// client keeps the pairing only once it authenticates.
+			if !c.srv.claimIdentityConn(id.ID, c.paired) {
+				n := c.srv.cfg().Limits.MaxConnectionsPerIdentity
+				c.srv.logf("%q already has %d connections (limits.max_connections_per_identity); refused one more from %s",
+					c.srv.shown(id.Name), n, c.remote)
+				c.sendErr(env.RequestId, pb.ErrorCode_ERROR_BUSY, fmt.Sprintf(
+					"you already have %d connections to this server, its limit per Guest; close one and try again", n))
+				return errors.New("too many connections for one identity")
+			}
+			c.identSlot = true
 			c.identity = id
+			// Commit the admission before AuthResult: a handshake evicted
+			// meanwhile ends here, without a success the client would trust.
+			if !c.adm.authenticated() {
+				return errors.New("closed to make room for a newer handshake")
+			}
 			c.account.Store(id)
 			caps := c.srv.capabilitiesFor(id)
 			c.srv.audit.Write(audit.Record{Identity: id.Name, ID: id.ID, Event: "connect",
@@ -434,6 +503,7 @@ func (c *clientConn) route(env *pb.Envelope) error {
 		return c.gpuTelemetry(rid)
 	case *pb.Envelope_SubscribeEvents:
 		c.eventsRID.Store(rid)
+		c.subscribed.Store(true)
 		c.srv.events.subscribe(c)
 		c.srv.sendPauseState(c)
 		return nil

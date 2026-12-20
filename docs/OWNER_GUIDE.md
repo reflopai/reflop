@@ -227,6 +227,15 @@ belong to the identity named in the forced command. `reflopd doctor` scans
 `authorized_keys` and reports any reFLOP key missing `restrict` or the forced
 command as critical. `reflopd revoke bob --gpu 0` removes the line.
 
+reflopd limits a Guest's connections through the pipe like any other
+(`max_connections_per_identity`). It cannot see `ssh -N` connections: they
+authenticate the key but never start the forced command. Those cost sshd
+processes, which only sshd can bound: `UnusedConnectionTimeout 5m` in
+`sshd_config` (OpenSSH 9.2 and later) closes an authenticated connection that
+opens no channel, and `MaxStartups` and `PerSourcePenalties` bound
+handshakes. sshd cannot tell Guest keys apart from yours, so these settings
+apply to every login to your account.
+
 ## Level 1: the system install
 
 At Level 0, reflopd and its workers run as you. The sandbox makes an escape
@@ -286,6 +295,23 @@ than the current value needs `--force`. No value turns a rail off. The minimums 
 RAM and 64 processes, and reflopd refuses to start with anything lower in
 `reflopd.toml` or `settings.json`. Every protocol limit in `[limits]` has a
 range, and 0 is outside all of them.
+
+Connections: reflopd serves at most `max_connections` (256) at once, and one
+Guest at most `max_connections_per_identity` (32) of them. A Python client
+uses one per process that opens a session, so raise the second limit only
+for a Guest that runs more processes than that:
+
+```toml
+[limits]
+max_connections_per_identity = 64
+```
+
+Connections still in their handshake hold at most half of `max_connections`
+(when they do, the oldest is closed for a new one), and 16 from one source,
+where a source is an IPv4 address or an IPv6 /64. A
+connection with no session and no event subscription is closed after 5
+minutes without a request. The Python client pings every 30 seconds, so this
+only closes connections that send nothing.
 
 Quotas are about fairness, and there are none by default: Guests and you agree
 on usage among yourselves. When the GPU is full, the Guest whose allocation fails

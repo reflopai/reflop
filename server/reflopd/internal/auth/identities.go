@@ -349,6 +349,10 @@ func (s *Store) Redeem(req *pb.Pair, nonce, serverFP []byte) (*Identity, error) 
 			inv.Expires.UTC().Format(time.RFC3339), now.Sub(inv.Expires).Round(time.Second))
 	}
 	inv.Used = true
+	if smallOrder(req.PublicKey) { // after the invite is used up, as for any failed attempt
+		_ = s.saveLocked()
+		return nil, inviteErr("unusable public key for the invite for %q; the invite is now used up", inv.Name)
+	}
 	msg := PairMessage(nonce, serverFP, req.InviteId, req.PublicKey)
 	mac := hmac.New(sha256.New, inv.Secret)
 	mac.Write(msg)
@@ -404,6 +408,9 @@ func (s *Store) AddGPUKey(name string, pub []byte, via, comment, uuid string) (*
 	if len(pub) != ed25519.PublicKeySize {
 		return nil, errors.New("public key must be Ed25519")
 	}
+	if smallOrder(pub) {
+		return nil, errors.New("public key is a point of small order, which anyone can sign for")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	lock, err := s.lockWrite()
@@ -456,7 +463,7 @@ var ErrAuth = errors.New("authentication failed")
 // Authenticate checks a signature and returns the key's identity. If
 // wantID is non-empty (SSH mode), the key must belong to that identity.
 func (s *Store) Authenticate(req *pb.Authenticate, nonce, serverFP []byte, wantID string) (*Identity, error) {
-	if len(req.PublicKey) != ed25519.PublicKeySize || len(req.Signature) != ed25519.SignatureSize {
+	if len(req.PublicKey) != ed25519.PublicKeySize || len(req.Signature) != ed25519.SignatureSize || smallOrder(req.PublicKey) {
 		return nil, ErrAuth
 	}
 	s.mu.Lock()

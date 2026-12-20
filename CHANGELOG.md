@@ -18,6 +18,16 @@
   reads the few bytes reflopd's wrapper adds. It used to refuse the frame
   and end the session.
 
+- One Guest may hold at most `[limits] max_connections_per_identity`
+  connections at once (32 by default; ADR-182); a connection past it is
+  refused with `ERROR_BUSY`. Connections that have not authenticated hold at
+  most half of `max_connections`, and when they do the oldest is closed for a
+  new one; the 16 per source now count an IPv6 /64 as one source. A connection with no session and no event
+  subscription is closed after 5 minutes without a request (the Python
+  client pings every 30 s). The failed-handshake audit limiter keeps a
+  bounded table. Public keys of small order are refused at pairing, at
+  `reflopd invite --via ssh --key` and at authentication.
+
 ## 0.9.2 (2026-12-21)
 
 ### Security

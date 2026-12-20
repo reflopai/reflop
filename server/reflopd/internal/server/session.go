@@ -547,6 +547,7 @@ func (s *Session) lost(why string) {
 		}
 	}
 	if conn != nil {
+		conn.sessionLost(s) // first: the sends below can wait on a slow reader
 		for _, r := range routes {
 			if r.gen == conn.gen {
 				conn.sendErr(r.rid, pb.ErrorCode_ERROR_SESSION_LOST, "session lost: "+why)

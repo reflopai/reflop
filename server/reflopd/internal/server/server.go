@@ -95,8 +95,13 @@ type Server struct {
 	mu           sync.Mutex
 	sessions     map[string]*Session
 	conns        map[*clientConn]bool
-	nconns       int            // accepted and not yet closed, authenticated or not
-	preauth      map[string]int // unauthenticated connections per source address
+	nconns       int                     // accepted and not yet closed, authenticated or not
+	preauth      map[string]int          // unauthenticated connections per source (sourceKey)
+	npreauth     int                     // unauthenticated connections from all sources
+	handshaking  map[*admission]struct{} // unauthenticated admissions, to evict the oldest
+	admitted     uint64                  // admissions so far, for their order
+	evicting     int                     // evicted connections whose handlers have not exited
+	identConns   map[string]int          // authenticated connections per identity ID
 	fails        failLimiter
 	paused       atomic.Bool
 	heldBytes    atomic.Int64 // requests held during a pause, all sessions (held.go)
@@ -987,6 +992,13 @@ func (s *Server) acceptTLS(ctx context.Context, ln net.Listener) {
 		if adm == nil {
 			conn.Close()
 			continue
+		}
+		// Eviction closes the TCP connection under TLS: a TLS close
+		// could wait on its peer.
+		if tc, ok := conn.(*tls.Conn); ok {
+			adm.onEvict(func() { tc.NetConn().Close() })
+		} else {
+			adm.onEvict(func() { conn.Close() })
 		}
 		go func() {
 			defer adm.release()

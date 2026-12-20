@@ -157,17 +157,27 @@ event and the current PR head before it applies the CodeRabbit review label.
   unpair`. Before authentication it is refused like any other request.
 - Before authentication: frames are capped at 64 KiB, and buffers grow only
   as bytes arrive. Only Hello, Pair and Authenticate are decoded; any other
-  request is refused unread.
+  request is refused unread. Every connection counts against
+  `max_connections` from the moment it is accepted. Connections that have not
+  authenticated hold at most half of `max_connections`; when they do, the one
+  that has handshaken longest is closed to make room for a new one, so peers
+  that never finish a handshake cannot keep a Guest from starting one. One
+  source (an IPv4 address or an IPv6 /64) holds at most 16 of them. Audit records for failed
+  handshakes are rate-limited per source and in total, and the per-source
+  table is bounded (ADR-182).
+- After authentication: one Guest holds at most
+  `max_connections_per_identity` (32) connections, so while that is below
+  `max_connections` (256) no Guest can take every slot. A connection that has
+  just paired may authenticate even at the limit, so its pairing completes. A connection with no session and no event subscription is closed after
+  5 minutes without a request. Public keys of small order, which anyone can
+  sign for, are refused at pairing, `reflopd invite --via ssh --key` and authentication
+  (ADR-182).
 - Decoding (ADR-181): graphs, executes, uploads, fetches, frees, reseeds and
   fence clears are forwarded to the worker as the Guest encoded them, and the
   worker decodes and checks them in its own cgroup. reflopd decodes any other
   request only after a walk of its encoding shows that the decoded form stays
-  within 4 × its bytes plus 1 MiB. Once a frame has
-  started, its bytes must keep arriving: a connection that stops inside a
-  frame for 30 s is closed. Every connection counts against `max_connections` from the
-  moment it is accepted, one source address may hold at most 16 connections
-  that have not authenticated, and audit records for failed handshakes are
-  rate-limited per source and in total.
+  within 4 × its bytes plus 1 MiB. Once a frame has started, its bytes must
+  keep arriving: a connection that stops inside a frame for 30 s is closed.
 - SSH mode: `restrict` and a forced command, with the reflopd path and
   `REFLOP_HOME` shell-quoted; inside the pipe the same signature check runs,
   and the key must belong to the identity in the forced command.

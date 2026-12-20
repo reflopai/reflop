@@ -9614,3 +9614,73 @@ connection, pre-authentication frames, the stall deadline, strict top-level
 parsing, forwarded bodies against decoding, the walked field numbers, held
 bytes; `FuzzParseFrame`, in the nightly fuzz job) and
 `tests/security/corpus/test_worker_frame_limit.py`.
+
+## ADR-182: connection limits per Guest and per source, an idle limit, and no small-order keys
+
+**Context.** `max_connections` (256) was the only limit on authenticated
+connections, and they had no idle limit. So one paired Guest could open
+every slot and keep it, and every other Guest's connection was then refused
+before its handshake. Before authentication, the limit of 16 connections per
+source counted each exact address, and one IPv6 host holds a whole /64. The
+failed-handshake audit limiter swept its whole table on each failure once it
+held more than 4,096 sources. A public key of small order (for example the
+identity point) was accepted, and anyone can make a valid signature for such
+a key.
+
+**Decision.**
+
+- `[limits] max_connections_per_identity` (default 32, range 1–65,536): an
+  authenticated connection past it is refused with `ERROR_BUSY` before
+  `AuthResult`, and the Owner's log names the Guest. SSH-pipe connections
+  count the same way. A connection that has just paired authenticates even
+  at the limit: its invite is used up and its key saved by then, and the
+  client keeps the pairing only once it authenticates.
+- Unauthenticated connections hold at most half of `max_connections`, so the
+  rest stays with Guests that authenticated. When they hold their half, a new
+  connection closes the one that has handshaken longest (its TCP connection,
+  so a TLS close cannot wait), instead of being refused, and takes over its
+  slot and counts at once, so the totals never grow while the victim's
+  handler exits; at most half of `max_connections` evicted handlers may still
+  be exiting at once (a failed authentication waits 500 ms), past which a new
+  connection is refused. Authentication commits the admission before `AuthResult`,
+  under the same lock as eviction, so a Guest never gets a success for a
+  connection that eviction has already closed: a real handshake
+  takes milliseconds, so peers that never finish one must replace the whole
+  half faster than that to keep a Guest out. The 16 per source count
+  an IPv4 address (IPv4-mapped included) or an IPv6 /64 as one source
+  (`sourceKey`), here and in the audit limiter.
+- An authenticated connection with no session and no event subscription is
+  closed after 5 minutes without a frame. The Python client pings every 30 s
+  (since 0.7.2), so only a connection that sends nothing is closed. A
+  connection with a session keeps no deadline between frames, so idle
+  libreflop programs are not cut off.
+- The failure limiter's per-source table is capped at 16,384 entries and swept
+  at most every 10 s; a source with no room is limited by the global bucket.
+- `auth` refuses public keys whose y coordinate, reduced mod p, is that of a
+  point of order 1, 2, 4 or 8. That covers every encoding libsodium refuses,
+  non-canonical ones included. Pairing, adding an SSH Guest's key and
+  authenticating all check it. No new dependency.
+
+**Alternatives.** Chosen without asking under the user's rule for this run
+(2026-12-21): every chosen option rates at least 4 on correctness, security
+and performance.
+- A smaller per-Guest default (8): leaves less room for a Guest with several
+  training processes; 32 of 256 still leaves room for eight Guests. 5/4/5.
+- An idle limit for every authenticated connection: would close libreflop
+  programs that hold a session and wait; they do not ping. 3/5/5.
+- Grouping IPv4 by /24: Guests behind one LAN or NAT would share 16
+  handshakes. 3/4/5.
+- A cap on handshaking connections without eviction: a full half would
+  refuse every new Guest just as a full `max_connections` did. 5/3/5.
+- `filippo.io/edwards25519` for the order check: a new module for one check.
+  5/4/5.
+
+**Consequences.** A Guest that runs more than 32 processes with sessions at
+once needs the Owner to raise `max_connections_per_identity`. An SSH Guest's
+`ssh -N` connections never reach reflopd; OWNER_GUIDE suggests sshd settings
+for them. Tests: `TestAdmission`, `TestAdmissionAcrossManyAddresses`,
+`TestConnectionsPerIdentity`, `TestIdleConnectionWithoutSessionIsClosed`,
+`TestFailLimiterTableIsBounded`, `TestPreAuthEvictsTheOldestHandshake`,
+`TestLostSessionStartsTheIdleLimit`, `auth/smallorder_test.go`. A refused
+small-order pairing uses its invite up, like any failed attempt. On `main` one
+IPv6 /64 took all 256 slots without authenticating; now it takes 16.
