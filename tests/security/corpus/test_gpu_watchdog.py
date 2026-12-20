@@ -17,10 +17,12 @@ from reflop_worker.gpuwatch import STEP_CAP, GpuWatch
 
 
 class FakeEvent:
-    """Done once the fake clock reaches done_at."""
+    """Done once the fake clock reaches done_at; at is its GPU timestamp
+    (done_at unless given)."""
 
-    def __init__(self, clock, done_at):
+    def __init__(self, clock, done_at, at=None):
         self.clock, self.done_at = clock, done_at
+        self.at = done_at if at is None else at
 
     def synchronize(self):
         while self.clock.t < self.done_at:
@@ -28,6 +30,9 @@ class FakeEvent:
 
     def query(self):
         return self.clock.t >= self.done_at
+
+    def elapsed_time(self, end):
+        return (end.at - self.at) * 1000.0
 
 
 class FakeClock:
@@ -78,8 +83,9 @@ def test_queued_executes_are_timed_from_their_own_start():
 
 
 def test_a_suspension_is_not_charged():
-    # The process stopped (pause --now) for an hour in the middle of a short
-    # execute: one poll step counts as STEP_CAP at most.
+    # The process stopped (pause --now) for an hour in the middle of a 50 ms
+    # execute, under a limit shorter than STEP_CAP: the stopped hour adds
+    # nothing, and the GPU timestamps show 50 ms.
     clock = FakeClock()
     jumped = []
 
@@ -87,10 +93,30 @@ def test_a_suspension_is_not_charged():
         clock.advance(3600 if not jumped else dt)
         jumped.append(1)
 
-    w, over, done = watch(int(STEP_CAP * 1000) + 100, clock, sleep)
-    w.watch(FakeEvent(clock, 0.0), FakeEvent(clock, 3600.05), "execute 1")
+    w, over, done = watch(int(STEP_CAP * 1000) // 2, clock, sleep)
+    w.watch(FakeEvent(clock, 0.0), FakeEvent(clock, 3600.05, at=0.05), "execute 1")
     assert not done.wait(0.5), over
     w.stop()
+
+
+def test_a_fast_execute_is_not_charged_the_polling():
+    # A 1 ms execute under a 2 ms limit: the thread's 5 ms poll would pass
+    # the limit; the events' own time decides.
+    clock = FakeClock()
+    w, over, done = watch(2, clock)
+    w.watch(FakeEvent(clock, 0.0), FakeEvent(clock, 0.001), "execute 1")
+    assert not done.wait(0.3), over
+    w.stop()
+
+
+def test_an_execute_seen_late_is_still_timed():
+    # The thread looks only after a 500 ms execute has finished (it was
+    # busy): the events' own time catches it.
+    clock = FakeClock()
+    clock.t = 0.6
+    w, over, done = watch(200, clock)
+    w.watch(FakeEvent(clock, 0.0, at=0.0), FakeEvent(clock, 0.5, at=0.5), "execute 1")
+    assert done.wait(5) and over[0][1] > 0.2
 
 
 def test_no_limit_watches_nothing():

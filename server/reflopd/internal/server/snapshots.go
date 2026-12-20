@@ -378,8 +378,8 @@ func (s *Session) finishRAM(c *clientConn, rid uint64, pw *pendingWrite, resp *p
 	// Take the memfd under s.mu: from here on it is this function's, and
 	// clearWrite (a session ending meanwhile) no longer closes it under us.
 	s.mu.Lock()
-	mf := pw.memfd
-	pw.memfd = nil
+	mf, reserved := pw.memfd, pw.ramRes
+	pw.memfd, pw.ramRes = nil, 0 // with its RAM reservation, which stays counted until adopted
 	s.mu.Unlock()
 	var n uint64
 	err := errSessionFinal // clearWrite took it first: the session ended
@@ -398,6 +398,7 @@ func (s *Session) finishRAM(c *clientConn, rid uint64, pw *pendingWrite, resp *p
 		if mf != nil {
 			mf.Close()
 		}
+		s.srv.releaseRAMReservation(reserved)
 		s.srv.logf("session %s: checkpoint not saved: %v", s.hex()[:8], err)
 		code := pb.ErrorCode_ERROR_INTERNAL
 		if errors.Is(err, errSessionFinal) {
@@ -409,8 +410,6 @@ func (s *Session) finishRAM(c *clientConn, rid uint64, pw *pendingWrite, resp *p
 	}
 	rc := &ramCheckpoint{f: mf, gen: pw.generation, bytes: n, created: time.Now()}
 	s.mu.Lock()
-	reserved := pw.ramRes
-	pw.ramRes = 0
 	s.lastCheckpoint, s.checkpointGen = time.Now(), pw.generation
 	s.mu.Unlock()
 	if !s.adoptRAM(rc, reserved) {

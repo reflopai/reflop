@@ -4,15 +4,20 @@
 An execute is answered once its kernels are queued; unless the client asked
 for a value back, nothing waits for the device, so reflopd's watchdog,
 which times requests, never saw the GPU work. With a wall limit set, the
-worker records a CUDA event before and after each execute and a thread
-measures, for each execute in order, the time from its first kernel's start
-(its start event completing) to its end event. An execute past the limit
-calls on_over, which reports ERROR_TIMEOUT to reflopd and ends the worker:
-CUDA kernels cannot be preempted, so ending the process is what stops them.
+worker records timing events before and after each execute, and a thread
+takes them in order:
 
-Time is counted in short steps, and a step longer than STEP_CAP (the process
-was stopped: pause --now, a frozen cgroup) counts as STEP_CAP, so a
-suspension is not charged to the execute.
+- once an execute has finished, its GPU time is the events' own elapsed
+  time, which counts neither the thread's polling nor a late look;
+- while it still runs, the thread counts time from its start event in short
+  steps, so an execute that never finishes is caught too. A step longer
+  than STEP_CAP (the process was stopped: pause --now, a frozen cgroup)
+  counts as nothing, and a step that would pass the limit is checked
+  against the events again first.
+
+An execute past the limit calls on_over, which reports ERROR_TIMEOUT to
+reflopd and ends the worker: CUDA kernels cannot be preempted, so ending the
+process is what stops them.
 """
 from __future__ import annotations
 
@@ -21,7 +26,7 @@ import threading
 import time
 
 POLL = 0.005  # seconds between queries of an end event
-STEP_CAP = 0.25  # the most one poll step may add
+STEP_CAP = 0.25  # a longer step means the process was stopped: not counted
 
 
 class GpuWatch:
@@ -40,8 +45,9 @@ class GpuWatch:
         self.limit = limit_ms / 1000.0
 
     def watch(self, start, end, what: str) -> None:
-        """start and end are events recorded before and after an execute's
-        kernels (anything with synchronize() and query())."""
+        """start and end are timing events recorded before and after an
+        execute's kernels (synchronize(), query() and elapsed_time() in ms,
+        as torch.cuda.Event)."""
         with self._cv:
             self._queue.append((start, end, what))
             self._cv.notify()
@@ -50,6 +56,12 @@ class GpuWatch:
         with self._cv:
             self._stopped = True
             self._cv.notify()
+
+    def _over(self, what: str, spent: float) -> bool:
+        if self.limit and spent > self.limit:
+            self.on_over(what, spent)
+            return True
+        return False
 
     def _run(self) -> None:
         while True:
@@ -65,8 +77,13 @@ class GpuWatch:
             while not end.query():
                 self._sleep(POLL)
                 now = self._clock()
-                spent += min(now - last, STEP_CAP)
+                step = now - last
                 last = now
-                if self.limit and spent > self.limit:
-                    self.on_over(what, spent)
+                if step <= STEP_CAP:
+                    spent += step
+                if self.limit and spent > self.limit and not end.query():
+                    self._over(what, spent)
                     return
+            # Finished: its own GPU time decides.
+            if self._over(what, start.elapsed_time(end) / 1000.0):
+                return

@@ -1083,12 +1083,12 @@ class Session:
             return
         if self.gpuwatch is None:
             self.gpuwatch = GpuWatch(ms, self.on_gpu_over)
-        start = torch.cuda.Event()
+        start = torch.cuda.Event(enable_timing=True)
         start.record()
         try:
             yield
         finally:
-            end = torch.cuda.Event()
+            end = torch.cuda.Event(enable_timing=True)
             end.record()
             self.gpuwatch.watch(start, end, f"execute {rid}")
 

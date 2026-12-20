@@ -9777,10 +9777,12 @@ executes do. Tests: `eviction_test.go` (`TestOOMOnAFreeGPUDoesNotEvict`,
 
 - The worker learns the identity's `execute_wall_ms` (`Limits` at start,
   `OwnerAllowed` when it changes). On a CUDA session with a limit, it records
-  an event before and after each execute. `GpuWatch`, a thread, takes them in
-  order: it waits for the start event, then polls the end event, counting
-  time in steps of at most 250 ms. A stopped process (`pause --now`, a frozen
-  cgroup) therefore adds no more than one step. Past the limit the worker
+  a timing event before and after each execute. `GpuWatch`, a thread, takes
+  them in order. Once an execute has finished, the events' own elapsed time
+  decides, so neither the thread's polling nor a late look counts. While it
+  still runs, the thread counts time from its start event in short steps, and
+  a step longer than 250 ms (the process was stopped: `pause --now`, a frozen
+  cgroup) counts as nothing. Past the limit the worker
   reports `ERROR_TIMEOUT` and exits, which stops its kernels. reflopd treats
   that like its own watchdog: a `watchdog` audit record (`gpu: true`) and the
   session ended. Without a limit nothing is recorded.
@@ -9796,7 +9798,8 @@ executes do. Tests: `eviction_test.go` (`TestOOMOnAFreeGPUDoesNotEvict`,
   and clears the mark once the checkpoint is deleted. RecoverSession refuses
   a marked session.
 - `finishRAM` takes the memfd out of the pending write under the session
-  lock before it seals it, and closes it on its own error paths.
+  lock, with its RAM reservation, before it seals it. On its own error
+  paths it closes the memfd and gives the reservation back.
 
 **Alternatives.** Chosen without asking under the user's rule for this run
 (2026-12-21); the chosen options rate at least 4 on correctness, security
