@@ -46,7 +46,7 @@ type clientConn struct {
 	bytesDown  atomic.Uint64
 	eventsRID  atomic.Uint64
 	subscribed atomic.Bool
-	deadlineMu sync.Mutex // orders read's deadline with sessionLost's // SubscribeEvents received
+	deadlineMu sync.Mutex // orders every read deadline change: read, frame start, stalls, sessionLost // SubscribeEvents received
 	identSlot  bool       // holds one of its identity's connection slots
 	events     eventQueue
 	account    atomic.Pointer[auth.Identity] // the authenticated identity, readable from other goroutines
@@ -84,7 +84,11 @@ func (s *Server) newClientConn(rw io.ReadWriteCloser, transport, remote, sshID s
 	// Until AuthResult, frames are capped at a few KiB: an unauthenticated
 	// peer cannot make reflopd hold max_frame_bytes per connection (M1).
 	c.r = wire.NewReader(&countingReader{stallReader{c}, &c.bytesUp}, preAuthMaxFrame)
-	c.r.OnHeader = func(uint32) { c.inFrame.Store(c.idle) }
+	c.r.OnHeader = func(uint32) {
+		c.deadlineMu.Lock()
+		c.inFrame.Store(c.idle)
+		c.deadlineMu.Unlock()
+	}
 	c.w = wire.NewWriter(&countingWriter{stallWriter{c, writeStall}, &c.bytesDown}, uint32(s.cfg().Limits.MaxFrameBytes))
 	return c
 }
@@ -226,7 +230,9 @@ type stallReader struct{ c *clientConn }
 func (s stallReader) Read(p []byte) (int, error) {
 	if s.c.inFrame.Load() {
 		if d, ok := s.c.rw.(interface{ SetReadDeadline(time.Time) error }); ok {
+			s.c.deadlineMu.Lock() // ordered with sessionLost
 			d.SetReadDeadline(time.Now().Add(readStall))
+			s.c.deadlineMu.Unlock()
 		}
 	}
 	return s.c.rw.Read(p)
