@@ -223,7 +223,7 @@ func (c *clientConn) read(timeout time.Duration) (*request, error) {
 		return nil, err
 	}
 	c.lastFrame = len(b) + frameHeaderBytes
-	r, err := parseFrame(b)
+	r, err := parseFrame(b, c.identity == nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", errDecode, err)
 	}
@@ -395,7 +395,7 @@ func (c *clientConn) loop() {
 // routeRequest routes one request: a forwarded kind straight to the
 // session, any other through route.
 func (c *clientConn) routeRequest(req *request) error {
-	if req.env != nil {
+	if req.env != nil && !sessionKind(req.env) {
 		return c.route(req.env)
 	}
 	sess := c.currentSession()
@@ -406,10 +406,22 @@ func (c *clientConn) routeRequest(req *request) error {
 	return sess.forwardRequest(c, req)
 }
 
+// sessionKind reports a decoded request the session answers or forwards:
+// it goes to the session with its request, which carries its decoded cost
+// for the held queue.
+func sessionKind(env *pb.Envelope) bool {
+	switch env.Body.(type) {
+	case *pb.Envelope_Snapshot, *pb.Envelope_Restore, *pb.Envelope_Checkpoint, *pb.Envelope_RecoverSession,
+		*pb.Envelope_NativeBaseline, *pb.Envelope_SessionRuntime:
+		return true
+	}
+	return false
+}
+
 func (c *clientConn) route(env *pb.Envelope) error {
 	rid := env.RequestId
-	if req := envRequest(env); req.env == nil {
-		return c.routeRequest(req) // a forwarded kind, from a test
+	if req := envRequest(env); req.env == nil || sessionKind(env) {
+		return c.routeRequest(req) // from a test or the self-test
 	}
 	switch b := env.Body.(type) {
 	case *pb.Envelope_Ping:

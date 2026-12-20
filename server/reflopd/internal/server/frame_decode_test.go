@@ -156,6 +156,17 @@ func TestPreAuthFramesOfOtherKindsAreNotDecoded(t *testing.T) {
 	defer func() { client.Close(); <-done }()
 	client.SetDeadline(time.Now().Add(5 * time.Second))
 	w, r := wire.NewWriter(client, 1<<20), wire.NewReader(client, 1<<20)
+	// A graph (forwarded after authentication) and a snapshot (decoded
+	// after authentication) are both refused unread.
+	for _, frame := range [][]byte{
+		envFrame(1, numRegister, emptyNodesGraph(30_000)),
+		envFrame(1, field(envDesc, "snapshot"), repeatedEmpty(2, 1_000)),
+	} {
+		r, err := parseFrame(frame, true)
+		if err != nil || r.env != nil {
+			t.Fatalf("parsed before authentication: %+v %v", r, err)
+		}
+	}
 	frame := envFrame(1, numRegister, emptyNodesGraph(30_000))
 	var env pb.Envelope
 	got := allocated(func() {
@@ -171,6 +182,64 @@ func TestPreAuthFramesOfOtherKindsAreNotDecoded(t *testing.T) {
 	}
 	if got > 1<<20 {
 		t.Errorf("%d KiB allocated for a %d KiB frame before authentication", got>>10, len(frame)>>10)
+	}
+}
+
+// An execute's dataset ids are read as decoding reads them: the last
+// dataset_id of a binding, nothing when a later value replaces the
+// dataset, and every binding's.
+func TestExecuteDatasetsFollowDecoding(t *testing.T) {
+	ds := func(id string) []byte { return wrap(1, []byte(id))[0:] }
+	dsField := func(inner ...[]byte) []byte { return wrap(4, bytes.Join(inner, nil)) }
+	bindings := [][]byte{
+		dsField(ds("first"), ds("second")),                   // last id wins
+		append(dsField(ds("gone")), wrap(1, []byte("h"))...), // a handle replaces it
+		append(dsField(ds("a")), dsField()...),               // merged: keeps "a"
+		append(wrap(1, []byte("h")), dsField(ds("b"))...),    // a dataset replaces a handle
+	}
+	var body []byte
+	for _, b := range bindings {
+		body = append(body, wrap(2, b)...)
+	}
+	_, got, err := executeInfo(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ex pb.Execute
+	if err := proto.Unmarshal(body, &ex); err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for _, b := range ex.Bindings {
+		if d := b.GetDataset(); d != nil {
+			want = append(want, string(d.DatasetId))
+		}
+	}
+	var gotS []string
+	for _, g := range got {
+		gotS = append(gotS, string(g))
+	}
+	if strings.Join(gotS, ",") != strings.Join(want, ",") || strings.Join(want, ",") != "second,a,b" {
+		t.Fatalf("walked %q, decoded %q", gotS, want)
+	}
+}
+
+// A decoded request held during a pause is charged its estimated decoded
+// size, not its bytes.
+func TestHeldDecodedRequestsChargeTheirDecodedSize(t *testing.T) {
+	srv, sess, c, _ := snapFixture(t)
+	c.session = sess
+	srv.paused.Store(true)
+	frame := envFrame(5, field(envDesc, "snapshot"), repeatedEmpty(2, 1_000))
+	r, err := parseFrame(frame, false)
+	if err != nil || r.env == nil {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if err := c.routeRequest(r); err != nil {
+		t.Fatal(err)
+	}
+	if len(sess.held) != 1 || sess.heldBytes != r.cost || r.cost < 10*int64(len(frame)) {
+		t.Fatalf("held %d, charged %d for a frame of %d (cost %d)", len(sess.held), sess.heldBytes, len(frame), r.cost)
 	}
 }
 
@@ -205,7 +274,7 @@ func TestStartedFrameMustKeepArriving(t *testing.T) {
 
 func TestParseFrameIsStrictAtTheTop(t *testing.T) {
 	ok := envFrame(1, numExecute, nil)
-	if _, err := parseFrame(ok); err != nil {
+	if _, err := parseFrame(ok, false); err != nil {
 		t.Fatal(err)
 	}
 	bad := map[string][]byte{
@@ -218,7 +287,7 @@ func TestParseFrameIsStrictAtTheTop(t *testing.T) {
 		"group":            protowire.AppendTag(nil, 3, protowire.StartGroupType),
 	}
 	for name, b := range bad {
-		if _, err := parseFrame(b); err == nil {
+		if _, err := parseFrame(b, false); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
@@ -243,7 +312,7 @@ func TestForwardedBodiesMatchDecoding(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r, err := parseFrame(b)
+		r, err := parseFrame(b, false)
 		if err != nil || r.env != nil || r.rid != env.RequestId || r.end != env.End {
 			t.Fatalf("%v: parsed %+v, %v", env, r, err)
 		}
@@ -307,7 +376,7 @@ func TestHeldRequestsHoldTheirBytes(t *testing.T) {
 	runtime.ReadMemStats(&before)
 	for i := 0; i < 3; i++ {
 		buf := bytes.Clone(frame)
-		r, err := parseFrame(buf)
+		r, err := parseFrame(buf, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -350,7 +419,7 @@ func FuzzParseFrame(f *testing.F) {
 	}
 	f.Add(envFrame(4, numRegister, emptyNodesGraph(100)))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		r, err := parseFrame(b)
+		r, err := parseFrame(b, false)
 		_, _, _ = executeInfo(b)
 		_, _ = graphOps(b)
 		if err != nil {

@@ -34,14 +34,20 @@ def _send(raw: bytes, declared: int | None = None) -> wpb.WorkerEnvelope:
     length (the worker refuses it before reading on)."""
     a, b = socket.socketpair()
     data = struct.pack(">I", declared) if declared is not None else struct.pack(">I", len(raw)) + raw
-    t = threading.Thread(target=lambda: b.sendall(data))
+    def send() -> None:
+        try:
+            b.sendall(data)
+        except OSError:
+            pass  # the worker refused the frame and closed its end
+
+    t = threading.Thread(target=send, daemon=True)
     t.start()
     try:
         a.settimeout(30)
         return Channel(a, MAX).recv()
     finally:
-        t.join()
-        a.close()
+        a.close()  # unblocks a sender whose frame was refused unread
+        t.join(timeout=30)
         b.close()
 
 

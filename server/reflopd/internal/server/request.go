@@ -65,9 +65,16 @@ type request struct {
 	cost int64  // memory it takes while held
 }
 
+// handshakeKinds are the bodies decoded before authentication.
+var handshakeKinds = map[protowire.Number]bool{
+	field(envDesc, "hello"): true, field(envDesc, "pair"): true, field(envDesc, "authenticate"): true,
+}
+
 // parseFrame reads frame b as a request. Unknown and repeated top-level
 // fields are refused here (I11); a forwarded body is checked by the worker.
-func parseFrame(b []byte) (*request, error) {
+// Before authentication (preauth) only the handshake's bodies are decoded:
+// any other comes back undecoded, for the handshake to refuse.
+func parseFrame(b []byte, preauth bool) (*request, error) {
 	r := &request{}
 	var seenRID, seenEnd bool
 	err := wire.Walk(b, func(f wire.Field) error {
@@ -97,7 +104,7 @@ func parseFrame(b []byte) (*request, error) {
 	if err != nil {
 		return nil, err
 	}
-	if forwarded[r.kind] {
+	if forwarded[r.kind] || (preauth && !handshakeKinds[r.kind]) {
 		r.cost = int64(len(r.body)) + 64
 		return r, nil
 	}
@@ -122,7 +129,10 @@ func parseFrame(b []byte) (*request, error) {
 // envRequest is the request for an envelope reflopd holds decoded (tests,
 // the self-test): a forwarded kind is encoded, as a client would send it.
 func envRequest(env *pb.Envelope) *request {
-	r := &request{rid: env.RequestId, end: env.End, env: env, cost: int64(proto.Size(env))}
+	r := &request{rid: env.RequestId, end: env.End, env: env}
+	if b, err := proto.Marshal(env); err == nil {
+		r.cost, _ = wire.DecodedCost(b, envDesc)
+	}
 	if env.Body == nil {
 		return r
 	}
@@ -179,21 +189,43 @@ func executeInfo(body []byte) (hash []byte, datasets [][]byte, err error) {
 		case f.Num == 1 && f.Type == protowire.BytesType:
 			hash = f.Bytes
 		case f.Num == 2 && f.Type == protowire.BytesType:
-			return wire.Walk(f.Bytes, func(b wire.Field) error {
-				if b.Num != 4 || b.Type != protowire.BytesType {
-					return nil
-				}
-				return wire.Walk(b.Bytes, func(d wire.Field) error {
-					if d.Num == 1 && d.Type == protowire.BytesType {
-						datasets = append(datasets, d.Bytes)
-					}
-					return nil
-				})
-			})
+			id, ok, err := bindingDataset(f.Bytes)
+			if ok {
+				datasets = append(datasets, id)
+			}
+			return err
 		}
 		return nil
 	})
 	return hash, datasets, err
+}
+
+// bindingDataset returns the dataset id a Binding body ends up with, as
+// decoding would: value is a oneof, so a later handle, inline or scalar
+// replaces a dataset, two dataset occurrences merge, and within them the
+// last dataset_id wins.
+func bindingDataset(b []byte) (id []byte, ok bool, err error) {
+	err = wire.Walk(b, func(f wire.Field) error {
+		switch f.Num {
+		case 1, 2, 3:
+			id, ok = nil, false
+		case 4:
+			if f.Type != protowire.BytesType {
+				return nil
+			}
+			if !ok {
+				id, ok = []byte{}, true
+			}
+			return wire.Walk(f.Bytes, func(d wire.Field) error {
+				if d.Num == 1 && d.Type == protowire.BytesType {
+					id = d.Bytes
+				}
+				return nil
+			})
+		}
+		return nil
+	})
+	return id, ok, err
 }
 
 // graphCounts is what the register audit record says of a graph.
