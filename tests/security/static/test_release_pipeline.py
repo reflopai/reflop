@@ -74,10 +74,13 @@ def test_release_jobs_restore_no_cache():
     for name in ("release.yml", "pypi.yml"):
         for step in _steps(ROOT / ".github" / "workflows" / name):
             uses = step.get("uses", "")
+            assert "actions/cache" not in uses, name
             if "actions/setup-go" in uses:
                 assert step["with"].get("cache") is False, name
-            if "actions/setup-python" in uses or "astral-sh/setup-uv" in uses or "actions/cache" in uses:
-                assert "cache" not in step.get("with", {}) and "actions/cache" not in uses, name
+            if "actions/setup-python" in uses:  # caches only when `cache` is given
+                assert "cache" not in step.get("with", {}), name
+            if "astral-sh/setup-uv" in uses:  # enable-cache defaults to auto
+                assert step.get("with", {}).get("enable-cache") is False, name
 
 
 def test_verify_release_builds_like_goreleaser():
