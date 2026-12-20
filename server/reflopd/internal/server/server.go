@@ -824,10 +824,27 @@ func (s *Server) quotaByID(idHex string) config.Quota {
 // reservation becomes the session under the same lock, and *reserved is
 // cleared.
 func (s *Server) addSession(sess *Session, reserved *bool) bool {
+	return s.publishSession(sess, reserved) == nil
+}
+
+var (
+	errRevoked   = errors.New("identity revoked")
+	errReclaimed = errors.New("the Owner took the GPU back")
+)
+
+// publishSession puts sess in the table, or says why not: the identity was
+// revoked, or the Owner took the GPU back while its worker started. The
+// reclaimed check is under s.mu, which suspendAll's snapshot of the table
+// takes after marking the GPU: a GPU session is either in that snapshot,
+// and suspended, or refused here (ADR-183).
+func (s *Server) publishSession(sess *Session, reserved *bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ids != nil && !s.ids.IsActive(sess.Identity.ID) {
-		return false
+		return errRevoked
+	}
+	if sess.Device != nil && sess.Device.GPU != nil && s.reclaimed.Load() {
+		return errReclaimed
 	}
 	s.sessions[sess.hex()] = sess
 	if reserved != nil && *reserved {
@@ -839,7 +856,7 @@ func (s *Server) addSession(sess *Session, reserved *bool) bool {
 	if sess.worker != nil {
 		delete(s.starting, sess.worker.PID()) // now ours as a session's
 	}
-	return true
+	return nil
 }
 
 func (s *Server) removeSession(sess *Session) {

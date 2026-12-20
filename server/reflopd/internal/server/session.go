@@ -161,10 +161,17 @@ func (s *Server) openSession(c *clientConn, req *pb.OpenSession) (*Session, erro
 	}
 	sess.worker = w
 	sess.conn = c
-	if !s.addSession(sess, &reserved) {
+	switch err := s.publishSession(sess, &reserved); {
+	case errors.Is(err, errReclaimed):
+		sess.closeFinal("the Owner took the GPU back while the session started")
+		return nil, statusf(pb.ErrorCode_ERROR_PAUSED, "the Owner has taken the GPU back (pause --now, or their own GPU work); open the session after GPU sharing resumes")
+	case err != nil:
 		sess.closeFinal("identity revoked")
 		return nil, statusf(pb.ErrorCode_ERROR_UNAUTHENTICATED, revokedMessage)
 	}
+	// A reload between workerInit and now changed nothing in this worker:
+	// send it what is in force (only if it differs).
+	go sess.pushAllowed()
 	go sess.readWorker()
 	go func() {
 		<-w.Done()

@@ -92,3 +92,23 @@ func TestStartingWorkersAreNotTheOwner(t *testing.T) {
 		t.Fatal("a forgotten pid is still ours")
 	}
 }
+
+// A GPU session whose worker was still starting when the Owner took the
+// GPU back is refused when it would join the table, under the lock that
+// suspendAll's snapshot takes: it is never left running unsuspended.
+func TestSessionStartingDuringAReclaimIsRefused(t *testing.T) {
+	srv := testServer(8)
+	gpuSess := &Session{ID: [16]byte{1}, Identity: auth.Identity{ID: "a"}, Device: &DeviceSlot{Name: "cuda:0", GPU: &gpu.GPU{}}}
+	cpuSess := &Session{ID: [16]byte{2}, Identity: auth.Identity{ID: "a"}, Device: &DeviceSlot{Name: "cpu"}}
+	srv.reclaimed.Store(true)
+	if err := srv.publishSession(gpuSess, nil); !errors.Is(err, errReclaimed) {
+		t.Fatalf("GPU session published during a reclaim: %v", err)
+	}
+	if err := srv.publishSession(cpuSess, nil); err != nil {
+		t.Fatalf("CPU session refused during a reclaim: %v", err)
+	}
+	srv.reclaimed.Store(false)
+	if err := srv.publishSession(gpuSess, nil); err != nil {
+		t.Fatalf("after resume: %v", err)
+	}
+}
