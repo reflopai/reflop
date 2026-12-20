@@ -53,16 +53,20 @@ func TestGPUWatchdogEndsTheSession(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("%d watchdog records for the exit-first session, want 1", n)
 	}
-	recs, err = audit.Query(srv.layout.Audit(), "alice", time.Now().Add(-time.Hour), 0)
-	if err != nil {
-		t.Fatal(err)
+	// The record is written as the session's end finishes: wait for it.
+	own := 0
+	for end := time.Now().Add(5 * time.Second); own == 0 && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if recs, err = audit.Query(srv.layout.Audit(), "alice", time.Now().Add(-time.Hour), 0); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range recs {
+			if r.Event == "watchdog" && r.Session == sess.hex() && r.Fields["gpu"] == true {
+				own++
+			}
+		}
 	}
-	found := false
-	for _, r := range recs {
-		found = found || (r.Event == "watchdog" && r.Fields["gpu"] == true)
-	}
-	if !found {
-		t.Fatalf("no GPU watchdog audit record: %+v", recs)
+	if own != 1 {
+		t.Fatalf("%d GPU watchdog records for the fatal-frame session, want 1: %+v", own, recs)
 	}
 }
 

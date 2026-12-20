@@ -56,7 +56,7 @@ def watch(limit_ms, clock, sleep=None):
         over.append((what, spent))
         done.set()
 
-    w = GpuWatch(limit_ms, on_over, clock=clock, sleep=sleep or (lambda dt: clock.advance(dt)))
+    w = GpuWatch(limit_ms, on_over, clock=clock, sleep=sleep or (lambda dt: clock.advance(dt)), detect_stops=False)
     return w, over, done
 
 
@@ -189,6 +189,37 @@ def test_a_pause_during_an_execute_is_not_charged():
 
     w, over, done = watch(200, clock, sleep)
     w.watch(FakeEvent(clock, 0.0, at=0.0), FakeEvent(clock, 3600.05, at=3600.05), "execute 1")
+    assert w.wait_checked(1, 5)
+    assert not done.is_set(), over
+    w.stop()
+
+
+def test_a_stop_before_the_watch_saw_the_execute():
+    """The process stopped between the start event and the end event's
+    record, before the thread had the execute: the stop detector marks it,
+    and the execute, never polled, is not charged."""
+    clock = FakeClock()
+    w, over, done = watch(200, clock)
+    w.last_stop = 5.0  # the detector saw a stop after the execute began
+    clock.t = 10.0
+    w.watch(FakeEvent(clock, 0.0, at=0.0), FakeEvent(clock, 9.0, at=9.0), "execute 1", began=1.0)
+    assert w.wait_checked(1, 5)
+    assert not done.is_set(), over
+    w.stop()
+
+
+def test_a_short_execute_after_a_stop_gets_one_poll_of_slack():
+    """A 1 ms execute under a 2 ms limit, polled across a stop: its polled
+    time is one 5 ms step, within the limit plus one poll."""
+    clock = FakeClock()
+    steps = []
+
+    def sleep(dt):
+        clock.advance(3600 if not steps else dt)
+        steps.append(1)
+
+    w, over, done = watch(2, clock, sleep)
+    w.watch(FakeEvent(clock, 0.0, at=0.0), FakeEvent(clock, 3600.001, at=3600.001), "execute 1")
     assert w.wait_checked(1, 5)
     assert not done.is_set(), over
     w.stop()

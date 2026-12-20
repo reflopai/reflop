@@ -1086,13 +1086,14 @@ class Session:
         if self.gpuwatch is None:
             self.gpuwatch = GpuWatch(ms, self.on_gpu_over, self.on_gpu_error)
         start = torch.cuda.Event(enable_timing=True)
+        began = time.monotonic()
         start.record()
         try:
             yield
         finally:
             end = torch.cuda.Event(enable_timing=True)
             end.record()
-            self.gpuwatch.watch(start, end, f"execute {rid}")
+            self.gpuwatch.watch(start, end, f"execute {rid}", began)
 
     def set_quotas(self, msg) -> None:
         """reflopd: the Owner's quotas for this identity now (OwnerAllowed,

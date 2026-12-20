@@ -27,10 +27,12 @@ import time
 
 POLL = 0.005  # seconds between queries of an end event
 STEP_CAP = 0.25  # a longer step means the process was stopped: not counted
+TICK = 0.05  # the stop detector's period
 
 
 class GpuWatch:
-    def __init__(self, limit_ms: int, on_over, on_error=None, clock=time.monotonic, sleep=time.sleep) -> None:
+    def __init__(self, limit_ms: int, on_over, on_error=None, clock=time.monotonic, sleep=time.sleep,
+                 detect_stops: bool = True) -> None:
         self.limit = limit_ms / 1000.0
         self.on_over = on_over
         # A failure of this thread (a CUDA error on an event) ends the worker
@@ -41,19 +43,36 @@ class GpuWatch:
         self._cv = threading.Condition()
         self._stopped = False
         self.checked = 0  # executes decided so far (tests wait on it)
+        # When the process was last seen stopped (pause --now, a frozen
+        # cgroup): an execute that overlapped it is judged on time that
+        # leaves the stop out, or not at all. Only the Owner stops a worker.
+        self.last_stop = float("-inf")
         self._thread = threading.Thread(target=self._run, name="reflop-gpuwatch", daemon=True)
         self._thread.start()
+        if detect_stops:
+            threading.Thread(target=self._detect_stops, name="reflop-gpuwatch-stops", daemon=True).start()
+
+    def _detect_stops(self) -> None:
+        last = time.monotonic()
+        while not self._stopped:
+            time.sleep(TICK)
+            now = time.monotonic()
+            if now - last > STEP_CAP:
+                self.last_stop = now
+            last = now
 
     def set_limit(self, limit_ms: int) -> None:
         """A new limit (OwnerAllowed); 0 leaves executes unwatched."""
         self.limit = limit_ms / 1000.0
 
-    def watch(self, start, end, what: str) -> None:
+    def watch(self, start, end, what: str, began: float | None = None) -> None:
         """start and end are timing events recorded before and after an
         execute's kernels (synchronize(), query() and elapsed_time() in ms,
-        as torch.cuda.Event)."""
+        as torch.cuda.Event); began is the clock when start was recorded."""
+        if began is None:
+            began = self._clock()
         with self._cv:
-            self._queue.append((start, end, what))
+            self._queue.append((start, end, what, began))
             self._cv.notify()
 
     def stop(self) -> None:
@@ -85,12 +104,13 @@ class GpuWatch:
                     self._cv.wait()
                 if self._stopped:
                     return
-                start, end, what = self._queue.popleft()
+                start, end, what, began = self._queue.popleft()
             start.synchronize()  # the execute's first kernel can start now
             spent = 0.0
             last = self._clock()
-            over = stopped = False
+            over = stopped = polled = False
             while not end.query():
+                polled = True
                 self._sleep(POLL)
                 now = self._clock()
                 step = now - last
@@ -105,13 +125,16 @@ class GpuWatch:
                     break
             if not over:
                 # Finished: its own GPU time decides, unless the process was
-                # seen stopped meanwhile (pause --now blocks CUDA calls, so an
-                # end event recorded after it carries the stop): then the
-                # polled time, which leaves the stop out.
-                if not stopped:
-                    spent = start.elapsed_time(end) / 1000.0
+                # stopped while it ran (pause --now blocks CUDA calls, so an
+                # end event recorded after the stop carries it). Then the
+                # polled time decides, which leaves the stop out, with one
+                # poll step of slack; an execute never polled is not charged.
                 limit = self.limit
-                over = bool(limit) and spent > limit
+                if not (stopped or self.last_stop >= began):
+                    spent = start.elapsed_time(end) / 1000.0
+                    over = bool(limit) and spent > limit
+                else:
+                    over = polled and bool(limit) and spent > limit + POLL
             if over:
                 self.on_over(what, spent)  # ends the worker in production
                 self._decided()

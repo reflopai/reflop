@@ -9782,7 +9782,10 @@ executes do. Tests: `eviction_test.go` (`TestOOMOnAFreeGPUDoesNotEvict`,
   decides, so neither the thread's polling nor a late look counts. While it
   still runs, the thread counts time from its start event in short steps, and
   a step longer than 250 ms (the process was stopped: `pause --now`, a frozen
-  cgroup) counts as nothing. A failure of the thread itself ends the worker
+  cgroup) counts as nothing. A second thread notices when the process was
+  stopped. An execute that overlapped a stop is judged on its polled time,
+  with one poll step of slack, or not at all if it was never polled; only
+  the Owner stops a worker. A failure of the thread itself ends the worker
   too, so the limit never silently stops applying. Past the limit the worker
   reports `ERROR_TIMEOUT` (from a thread waited on for 2 s at most) and exits
   with status 7, which stops its kernels. reflopd names the reason from the
