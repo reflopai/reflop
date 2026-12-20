@@ -128,7 +128,7 @@ def releasearchive(tmp_path_factory):
     if not shutil.which("go"):
         pytest.skip("needs Go")
     out = tmp_path_factory.mktemp("tool") / "releasearchive"
-    env = {k: v for k, v in os.environ.items() if k not in ("GOFLAGS", "GOEXPERIMENT", "GOOS", "GOARCH")}
+    env = {k: v for k, v in os.environ.items() if k not in ("GOFLAGS", "GOEXPERIMENT", "GOOS", "GOARCH")} | {"GOENV": "off"}
     subprocess.run(["go", "build", "-o", str(out), "./server/reflopd/internal/selfupdate/releasearchive"],
                    cwd=ROOT, env=env, check=True)
     return out
