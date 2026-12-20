@@ -755,10 +755,12 @@ def _grid_sampler_workspace(node, ins, outs, device_type) -> int:
     tensor argument and every result; on CUDA, the clamped grid
     (execute._safe_grid)."""
     back = node.op.name.endswith("_backward.default")
-    inp, grid, padding, align = (ins[1], ins[2], ins[4], ins[5]) if back else (ins[0], ins[1], ins[3], ins[4])
+    inp, grid, mode, padding, align = ins[1:6] if back else ins[0:5]
     n = 0
     if grid_clamp(inp, grid, padding, align, device_type) is not None:
-        n = grid.numel() * (grid.element_size() + 2)  # the clamped copy; bicubic's masks, one coordinate at a time
+        # The clamped grid; under bicubic also the clamp's result and the
+        # band's condition alive with it (execute._safe_grid).
+        n = grid.numel() * (2 * grid.element_size() + 2 if mode == 2 else grid.element_size())
     dt = grid_sampler_dtype(inp, grid, padding, device_type)
     if dt is None:
         return n

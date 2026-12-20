@@ -266,7 +266,8 @@ def test_grid_clamp_copy_is_charged_on_cuda():
     grid = torch.empty(2, 8, 8, 2, device="meta")
     inp = torch.empty(2, 3, 8, 8, device="meta")
     node = type("N", (), {"op": type("O", (), {"name": GS2})()})()
-    assert cost._grid_sampler_workspace(node, [inp, grid, 0, 0, True], [], "cuda") == grid.numel() * 6
+    assert cost._grid_sampler_workspace(node, [inp, grid, 0, 0, True], [], "cuda") == grid.numel() * 4
+    assert cost._grid_sampler_workspace(node, [inp, grid, 2, 0, True], [], "cuda") == grid.numel() * 10
     assert cost._grid_sampler_workspace(node, [inp, grid, 0, 1, True], [], "cuda") == 0
     assert cost._grid_sampler_workspace(node, [inp, grid.double(), 0, 0, True], [], "cuda") == 0
 
