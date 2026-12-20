@@ -6878,7 +6878,9 @@ reflection padding reads its grid once more, and a non-finite grid is
 refused instead of ending the worker. Under reflection padding the check
 scales the grid once more (one copy of each coordinate). `test_corpus.py`
 runs the faulting inputs, including values that overflow when scaled, on
-both devices: refused on the CPU, run on CUDA.
+both devices: refused on the CPU, run on CUDA. The CUDA kernels go out of
+bounds on another input, a coordinate that reaches 2^31 under zeros padding;
+ADR-179 clamps it.
 
 ## ADR-139: CPU grid_sampler_2d in a wider dtype when its index cannot reach
 
@@ -9376,3 +9378,94 @@ integer tensor needs a runtime validator or a reviewed reason before
 `test_integer_ranges.py` passes. Tests: `test_lu_solve_pivots.py`,
 `test_integer_ranges.py`, the fuzz corpus case
 `lu-solve-pivots-out-of-range.bin`.
+
+## ADR-179: inputs some kernels read outside of, or leave unwritten
+
+**Context.** Six calls passed V1–V5 and then read outside their inputs or
+returned memory the kernel never wrote:
+
+- `_pdist_forward` reads `size(0) * size(1)` elements whatever the later
+  dimensions are. With a later dimension of 0 the input has no elements, so
+  every read is past it: past a fresh empty input (a crash), or past an empty
+  view at the end of another tensor's storage (the memory that follows).
+- `binary_cross_entropy` (forward): `prechecks._bce` checked `weight` against
+  `self` but never `target`. The CPU kernel allocates the loss in `self`'s
+  shape and writes only the elements `target` broadcasts to, so a `target`
+  of shape `[0, 4, 5]` for a `[4, 5]` `self` returned the loss unwritten.
+- The CUDA grid samplers (2-d and 3-d, forward and backward) unnormalize a
+  float32, float16 or bfloat16 grid coordinate in float32 and take one equal
+  to 2^31 as in range: `safe_downgrade_to_int_range` compares with
+  `INT_MAX - 1`, which rounds to 2^31 in float32. Under zeros padding nothing
+  clips the coordinate first, and the corner index wraps around to an
+  address outside the input. Border and reflection padding
+  clip first; float64 grids compare in float64.
+- The CPU flash attention forward allocates its output with the query's
+  strides and writes each row as `head_dim` contiguous elements. With a
+  query whose head dimension is not innermost (a permuted view), most of the
+  output was never written.
+- A CPU generator state with `left` and `next` each in range but
+  `left + next > 625` passed PyTorch's own check (`mt19937::is_valid` checks
+  them apart). The draws before the next twist read past the generator's
+  624 words. Reached through `OP_SET_RNG_STATE`, an explicit generator's
+  `ACTION_SET_STATE` and a checkpoint's RNG state.
+- The CUDA fused Adam, AdamW and Adagrad kernels read each `state_steps`
+  tensor as one float32 whatever its dtype; V4 checked only that it has one
+  element.
+
+**Decision.**
+- `_pdist_forward`: V4 refuses an input with `size(0) >= 2`, `size(1) >= 1`
+  and a 0 among the later dimensions (`prechecks._pdist`). The user's call
+  (2026-12-20, option A; correctness 5, security 5, performance 5;
+  recommendation 5). Later dimensions of 1 or more hold at least the
+  elements the kernel reads, so other inputs of rank 3 or more, which
+  PyTorch's op takes directly, still run.
+- `binary_cross_entropy`: the forward's `target` must broadcast to `self`,
+  as the backward's already had to.
+- CUDA grid samplers: under zeros padding, a float32, float16 or bfloat16
+  grid is clamped from above before the kernel (`execute._safe_grid`,
+  `cost.grid_clamp`). A coordinate's bound unnormalizes to at least
+  `size - 1 + 8 + size / 2^20`, past every tap of the last pixel (bicubic
+  reaches two) and float32's rounding, so a clamped coordinate samples
+  nothing, as before; it is rounded up in the grid's dtype and is never
+  above `2^31 - 2^12` once unnormalized. One bound, the largest, serves every
+  coordinate when it stays under that along each (it does unless one extent
+  is small and another very large); otherwise each coordinate gets its own.
+  Infinite and NaN coordinates are left alone (the kernels already send them
+  outside), so bicubic's NaN for an infinite coordinate is kept. The user's
+  call (2026-12-20, option A; correctness 5, security 5, performance 4;
+  recommendation 5). Only an extent above about 2.139 billion (bfloat16;
+  2.147 billion for float32) has a bound that reaches inside the input.
+  V5 charges the clamped copy.
+- CPU flash attention: the forward's `query`, `key` and `value`, and the
+  backward's `grad_out`, `query`, `key` and `value` besides `out`, are in
+  `execute.CONTIGUOUS`: a strided one is passed as a contiguous copy. The
+  Python client sends contiguous tensors, so its calls copy nothing.
+- CPU generator states: the worker reads `left` and `next` from the state's
+  head (the layout both the 5048- and 5056-byte states share) and refuses
+  `left + next > 625` before PyTorch sees the state, at all three places
+  (`generators.cpu_state_error`). Every state mt19937 itself reaches has
+  `left + next` of 625, or 1 right after seeding.
+- Fused optimizers: each `state_steps` tensor must be float32
+  (`natives._steps`), the dtype PyTorch's fused optimizers keep.
+
+**Alternatives.** Rated by the user.
+- `_pdist_forward`: refuse rank above 2, as `torch.pdist` does: 4/5/5, 3.
+  Simpler, but it refuses direct calls PyTorch runs.
+- Grid samplers: refuse a grid with a coordinate past 2^30 at E2: 4/5/3, 2.
+  A device synchronization per call, +1.4 % on a 16×64×128² convolution
+  followed by `grid_sample` (RTX 5070, shuffled A/B, a same-code control
+  within 0.1 %), and an error where PyTorch returns zeros for a coordinate
+  far outside the input.
+
+**Consequences.** The refused calls fail at V4 with a message naming the
+input; CPU generator states that draw past their words fail with
+`ERROR_BINDING` (`ERROR_PROTOCOL` from a checkpoint). A CUDA `grid_sample`
+under zeros padding runs one more small kernel: measured on the RTX 5070,
+the same convolution step +0.3 % (1.619 → 1.624 ms), and a 2×3×32×32 call
+on its own 3.3 → 6.8 µs (launch-bound; bicubic adds a mask and a fill).
+Results are unchanged. Tests: `test_kernel_input_shapes.py`,
+`test_empty_inputs.py` (every parity seed's tensor arguments as empty views
+inside a storage filled with two patterns: outputs that differ read outside
+the empty input; it found the `binary_cross_entropy` case),
+`test_worker_generators.py`, `test_snapshots.py`, and the parity test, which
+now compares CPU flash attention values when `dropout_p` is 0.

@@ -14,6 +14,7 @@ allocation.
 
 from __future__ import annotations
 
+import functools
 import math
 
 import torch
@@ -643,15 +644,88 @@ def grid_sampler_dtype(inp, grid, padding_mode, device_type: str):
     return torch.float32 if inp.dtype != torch.float32 and fits(torch.float32) else torch.float64
 
 
+# The CUDA grid sampler kernels unnormalize a float32, float16 or bfloat16
+# grid coordinate in float32 and take one equal to 2^31 as in range
+# (safe_downgrade_to_int_range compares with INT_MAX - 1, which rounds to
+# 2^31); under zeros padding nothing clips it first, and the corner index
+# wraps around. Border and reflection padding clip the coordinate to the
+# input, and float64 grids are compared in float64.
+_GRID_TOP = 2**31 - 2**12        # no clamped coordinate unnormalizes past this
+_GRID_CLAMPED = (torch.float32, torch.float16, torch.bfloat16)
+
+
+def _unnormalize(g: float, size: int, align_corners: bool) -> float:
+    return (g + 1) / 2 * (size - 1) if align_corners else ((g + 1) * size - 1) / 2
+
+
+def _step(v: float, dt: torch.dtype, up: bool) -> float:
+    """The next value of dtype dt above (or below) v, for v > 0."""
+    t = torch.tensor([v], dtype=dt)
+    bits = {torch.float32: torch.int32, torch.float16: torch.int16, torch.bfloat16: torch.int16}[dt]
+    return float((t.view(bits) + (1 if up else -1)).view(dt))
+
+
+def grid_clamp(inp, grid, padding_mode, align_corners, device_type: str):
+    """What execute._safe_grid clamps a CUDA grid to: None (nothing), one
+    bound for every coordinate, or a list with one per coordinate (x, y[, z]).
+
+    Each coordinate's bound unnormalizes to at least size - 1 + 8 + size /
+    2^20: past the last pixel by more than bicubic's two taps and float32's
+    rounding, so a clamped coordinate samples nothing, as it did before.
+    One bound, the largest, serves every coordinate when it unnormalizes to
+    at most _GRID_TOP along each (one clamp); otherwise, with one extent
+    small and another very large, each coordinate gets its own."""
+    if (device_type != "cuda" or not isinstance(inp, torch.Tensor) or not isinstance(grid, torch.Tensor)
+            or padding_mode != 0 or grid.dtype not in _GRID_CLAMPED or inp.dim() not in (4, 5)):
+        return None
+    return _grid_clamp(tuple(reversed(inp.shape[2:])), grid.dtype, bool(align_corners))  # x is the last dim
+
+
+@functools.lru_cache(maxsize=256)
+def _grid_clamp(sizes: tuple, dtype: torch.dtype, align_corners: bool):
+    bounds = grid_bounds(sizes, dtype, align_corners)
+    one = max(bounds)
+    if one == math.inf:
+        return None if all(b == math.inf for b in bounds) else bounds
+    if all(_unnormalize(one, n, align_corners) <= _GRID_TOP for n in sizes):
+        return one
+    return bounds
+
+
+def grid_bounds(sizes, dtype: torch.dtype, align_corners: bool) -> list[float]:
+    """The largest value of each grid coordinate (x first) that a CUDA kernel
+    may see for an input of these spatial sizes. It is rounded up in the
+    grid's dtype, then stepped down only if it would unnormalize past
+    _GRID_TOP, which only an extent within 2^12 of 2^31 can need."""
+    out = []
+    for n in sizes:
+        if align_corners and n <= 1:
+            out.append(math.inf)  # every coordinate unnormalizes to 0
+            continue
+        u = min(n - 1 + 8 + n / 2**20, _GRID_TOP - 2**12)
+        g = 2 * u / (n - 1) - 1 if align_corners else (2 * u + 1) / n - 1
+        b = float(torch.tensor(g, dtype=dtype))
+        if b < g:
+            b = _step(b, dtype, up=True)
+        while _unnormalize(b, n, align_corners) > _GRID_TOP:
+            b = _step(b, dtype, up=False)
+        out.append(b)
+    return out
+
+
 def _grid_sampler_workspace(node, ins, outs, device_type) -> int:
     """execute._grid_sampler_2d's copies, in grid_sampler_dtype, of every
-    tensor argument and every result."""
-    back = node.op.name == "aten.grid_sampler_2d_backward.default"
-    inp, grid, padding = (ins[1], ins[2], ins[4]) if back else (ins[0], ins[1], ins[3])
+    tensor argument and every result; on CUDA, the clamped grid
+    (execute._safe_grid)."""
+    back = node.op.name.endswith("_backward.default")
+    inp, grid, padding, align = (ins[1], ins[2], ins[4], ins[5]) if back else (ins[0], ins[1], ins[3], ins[4])
+    n = 0
+    if grid_clamp(inp, grid, padding, align, device_type) is not None:
+        n = grid.numel() * (grid.element_size() + 1)  # the clamped copy; bicubic's inf mask
     dt = grid_sampler_dtype(inp, grid, padding, device_type)
     if dt is None:
-        return 0
-    return dt.itemsize * sum(t.numel() for t in (*ins, *outs) if isinstance(t, torch.Tensor))
+        return n
+    return n + dt.itemsize * sum(t.numel() for t in (*ins, *outs) if isinstance(t, torch.Tensor))
 
 
 def _bincount_workspace(node, ins, outs, device_type) -> int:
@@ -672,6 +746,8 @@ WORKSPACE = {"aten.affine_grid_generator.default": _affine_grid_workspace,
              "aten.histc.default": _histc_workspace, "reflop.bincount_static.default": _bincount_workspace,
              "aten.grid_sampler_2d.default": _grid_sampler_workspace,
              "aten.grid_sampler_2d_backward.default": _grid_sampler_workspace,
+             "aten.grid_sampler_3d.default": _grid_sampler_workspace,
+             "aten.grid_sampler_3d_backward.default": _grid_sampler_workspace,
              **{f"reflop.fused_{o}.{ov}": _fused_optim_workspace for o in ("adam", "adamw", "sgd", "adagrad")
                 for ov in ("default", "tensor_lr")},
              "reflop.sdpa.default": _sdpa_workspace(False),
@@ -690,7 +766,9 @@ WORKSPACE = {"aten.affine_grid_generator.default": _affine_grid_workspace,
 COPIES_IN_WORKSPACE = frozenset(WORKSPACE) - {"aten.affine_grid_generator.default", "aten._pdist_backward.default",
                                               "aten.histc.default", "reflop.bincount_static.default",
                                               "aten.grid_sampler_2d.default",
-                                              "aten.grid_sampler_2d_backward.default"} - set(LINALG)
+                                              "aten.grid_sampler_2d_backward.default",
+                                              "aten.grid_sampler_3d.default",
+                                              "aten.grid_sampler_3d_backward.default"} - set(LINALG)
 
 
 def input_copy_bytes(ins) -> int:

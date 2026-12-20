@@ -65,7 +65,11 @@ practice": the main agent must stop and ask the user.
 - [ ] **I12, privacy.** The client sends only IR, tensors and protocol
       fields: no environment, paths, hostnames, secrets or source text.
 - [ ] **I13, no uninitialized memory.** New `empty*`-like outputs are filled
-      before a Guest can read them.
+      before a Guest can read them. A kernel that writes only part of its
+      output for some inputs (a broadcast it does not check, a layout it
+      assumes) gets only inputs it writes in full; compare values in a test,
+      not just shapes (ADR-179). A precheck that checks some arguments'
+      shapes must check every one the kernel indexes by.
 - [ ] **Guest-chosen native configuration.** A value the worker hands a
       native library as configuration (a TunableOp solution name, an
       algorithm id, a workspace size) is accepted only if the worker made it

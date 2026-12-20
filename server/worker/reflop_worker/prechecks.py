@@ -340,6 +340,12 @@ def _index_put(a, cuda):
 def _pdist(a, cuda):
     if _dim(a["self"]) < 2:
         _fail(f"self must have at least 2 dims, got {_dim(a['self'])}")
+    # The kernels read size(0) * size(1) elements whatever the later dims
+    # are; with one of them 0 the input has none, and they read past it
+    # (ADR-179). Later dims of 1 or more hold at least that many elements.
+    s = _shape(a["self"])
+    if s[0] >= 2 and s[1] >= 1 and 0 in s[2:]:
+        _fail(f"self {list(s)} has an empty dimension after the first two")
 
 
 def _log_sigmoid_backward(a, cuda):
@@ -606,7 +612,10 @@ def _bce(a, cuda):
     x = _shape(a["self"])
     names = ("grad_output", "self", "target") if "grad_output" in a else ("self", "target")
     _same_dtype(a, *names)
-    shapes = [_shape(a[n]) for n in names] if "grad_output" in a else [x]
+    # The CPU forward allocates the loss in self's shape and writes only the
+    # elements target broadcasts to: a target that broadcasts to a larger
+    # (or empty) shape left the loss unwritten (ADR-179).
+    shapes = [_shape(a[n]) for n in names]
     if a.get("weight") is not None:
         shapes.append(_shape(a["weight"]))
     if torch.broadcast_shapes(*shapes) != x:

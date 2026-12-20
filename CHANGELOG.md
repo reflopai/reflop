@@ -10,6 +10,20 @@
   kernel. Pivots from `torch.linalg.lu_factor` are always in range, so
   programs that pass them run as before.
 
+- The worker refuses or adjusts inputs some PyTorch kernels mishandle,
+  before the kernel runs (ADR-179):
+  - `_pdist_forward` with a later dimension of size 0 is refused (rank 3
+    and more is otherwise still accepted, as PyTorch accepts it);
+  - `binary_cross_entropy` requires its target to broadcast to `self`, as
+    its backward already did;
+  - on CUDA, `grid_sample` under zeros padding clamps grid coordinates that
+    lie past the input to a value still past it, with the same results;
+  - the CPU flash attention kernels get contiguous inputs;
+  - a CPU generator state is refused when its draws would leave the
+    generator's state words;
+  - the fused Adam, AdamW and Adagrad steps (`state_steps`) must be float32,
+    as PyTorch's fused optimizers keep them.
+
 ## 0.9.1 (2026-12-19)
 
 - The flush at the end of an optimizer step (GH#329) finds the optimizer's
