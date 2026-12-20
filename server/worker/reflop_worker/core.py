@@ -1070,6 +1070,11 @@ class Session:
         ADR-183). A field reflopd did not send (an older reflopd) keeps the
         quota the session started with."""
         if msg.HasField("device_memory_quota_bytes"):
+            if msg.device_memory_quota_bytes != self.init.device_memory_quota_bytes:
+                # V5 checked the cached programs against the old quota:
+                # check each again before it next runs.
+                for prog in self.programs.values():
+                    prog.charge_version = -1
             self.init.device_memory_quota_bytes = msg.device_memory_quota_bytes
             self.executor.device_memory_quota = msg.device_memory_quota_bytes
         if msg.HasField("execute_flops_quota"):

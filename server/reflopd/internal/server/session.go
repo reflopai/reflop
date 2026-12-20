@@ -232,7 +232,7 @@ func (s *Server) mayEvict(slot *DeviceSlot, id string, need uint64) bool {
 	last, seen := s.lastEviction[id]
 	s.mu.Unlock()
 	if seen && time.Since(last) < evictEvery {
-		return false
+		return false // checked again below, after the reading
 	}
 	used, total, ok := deviceMemory(*slot.GPU)
 	if !ok {
@@ -247,6 +247,9 @@ func (s *Server) mayEvict(slot *DeviceSlot, id string, need uint64) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if last, seen := s.lastEviction[id]; seen && time.Since(last) < evictEvery {
+		return false // another failure of this Guest's evicted meanwhile
+	}
 	if s.lastEviction == nil {
 		s.lastEviction = map[string]time.Time{}
 	}

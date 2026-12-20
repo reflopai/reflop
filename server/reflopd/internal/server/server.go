@@ -606,11 +606,6 @@ func (s *Server) spawnWorker(ctx context.Context, sess *Session) (*supervisor.Wo
 	// From then on the worker counts as ours for auto-yield, though it is in
 	// no session yet (ADR-183).
 	var started int
-	defer func() {
-		if started != 0 {
-			s.startingWorker(started, false)
-		}
-	}()
 	w, err := supervisor.SpawnWithFilter(ctx, spec, func(pid int) ([]byte, error) {
 		started = pid
 		s.startingWorker(pid, true)
@@ -629,8 +624,20 @@ func (s *Server) spawnWorker(ctx context.Context, sess *Session) (*supervisor.Wo
 		return sandbox.Encode(f), nil
 	})
 	if err != nil {
+		if started != 0 {
+			s.startingWorker(started, false)
+		}
 		os.RemoveAll(scratch)
 		return nil, err
+	}
+	// The pid stays ours until addSession moves it into the session table,
+	// under the same lock, or the worker exits (a self-test or probe
+	// worker, or a session that never joined the table).
+	if started != 0 {
+		go func() {
+			<-w.Done()
+			s.startingWorker(started, false)
+		}()
 	}
 	return w, nil
 }
@@ -820,6 +827,9 @@ func (s *Server) addSession(sess *Session) bool {
 		return false
 	}
 	s.sessions[sess.hex()] = sess
+	if sess.worker != nil {
+		delete(s.starting, sess.worker.PID()) // now ours as a session's
+	}
 	return true
 }
 
