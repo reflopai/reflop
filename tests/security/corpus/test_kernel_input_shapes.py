@@ -275,17 +275,61 @@ def test_grid_clamp_copy_is_charged_on_cuda():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 def test_grid_clamp_one_bound_per_coordinate(monkeypatch):
     # Inputs with one extent small and another near 2^30 get a bound per
-    # coordinate; forced here on a small input with the same bounds.
+    # coordinate; forced here on a small input with the same bounds. Both
+    # coordinates hold the large values, so a bound applied to the wrong
+    # coordinate shows.
     from reflop_worker import execute
 
     inp = torch.arange(15.0, device="cuda").reshape(1, 1, 3, 5)
-    grid = _grids(torch.float32, (3, 5), True).cuda()
+    grid = _grids(torch.float32, (3, 5), True)
+    grid[..., 1] = grid[..., 0]
+    grid = grid.cuda()
     bounds = cost.grid_bounds((5, 3), torch.float32, True)
+    assert bounds[0] != bounds[1]
     monkeypatch.setattr(cost, "grid_clamp", lambda *a: list(bounds))
     out = execute._safe_grid(inp, grid, 0, 0, True)
-    assert out[..., 0].max() <= bounds[0] or torch.isinf(out[..., 0]).any()
+    for i, b in enumerate(bounds):
+        v = out[..., i]
+        assert bool(((v <= b) | v.isnan()).all()), (i, b, v)
+        g = grid[..., i]
+        unchanged = (g <= b) | g.isnan()
+        assert torch.equal(v[unchanged].nan_to_num(), g[unchanged].nan_to_num())
     safe = grid.clone()
-    safe[..., :2, 0] = 1e10
+    safe[safe.isfinite() & (safe >= 2.0 ** 29) & (safe < 1e10)] = 1e10
     torch.testing.assert_close(A.grid_sampler_2d(inp, out, 0, 0, True), A.grid_sampler_2d(inp, safe, 0, 0, True),
                                equal_nan=True, atol=0, rtol=0)
 
+
+@pytest.mark.parametrize("dt", [torch.float32, torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("align", [True, False])
+def test_grid_bounds_for_extents_past_2_31(dt, align):
+    # Past about 2^31 (align_corners=False) a bound is negative; stepping it
+    # down used to raise it, and the loop never ended.
+    for n in (2**31 - 100, 2**31 + 5, 2**33, 2**40, 2**62):
+        sizes = (n, 3)
+        for m, b in zip(sizes, cost.grid_bounds(sizes, dt, align), strict=True):
+            assert cost._unnormalize(b, m, align) <= cost._GRID_TOP, (m, b)
+        cost.grid_band(sizes, dt, align)
+        cost.grid_band_one(sizes, dt, align)
+
+
+def test_held_input_copies_are_charged_with_the_relayout():
+    # A permuted query is copied contiguous before the CPU flash attention
+    # kernel and still held when the output is copied into the query's
+    # strides: V5 charges both together.
+    from reflop_worker import meta
+
+    sess = make_session("cpu")
+    nodes = [("aten.permute.default", [tin(0), INTS(0, 2, 1, 3)]), (FWD, [tnode(0), tin(1), tin(2), F(0.0), B(False), NONE, NONE])]
+    g = graph(sess, [(torch.float32, (NB, L, H, E)), (torch.float32, (NB, H, S, E)), (torch.float32, (NB, H, S, E))],
+              nodes, [(torch.float32, (NB, H, L, E)), (torch.float32, (NB, H, L))], outputs=[(1, 0), (1, 1)])
+    prog = sess.builder.build(g)
+    meta.infer(prog, sess.limits)
+    node = prog.nodes[1]
+    assert cost.relayouts(node, prog.metas)
+    assert cost.held_copy_bytes(node, prog.metas) == NB * H * L * E * 4
+    r = register(sess, g)
+    assert r.WhichOneof("body") == "graph_registered", r
+    # The inputs, the query's copy, then both outputs and their relaid-out copy.
+    assert r.graph_registered.peak_memory_bytes >= 4 * (NB * L * H * E + 2 * NB * H * S * E + NB * H * L * E
+                                                        + 2 * (NB * H * L * E + NB * H * L))

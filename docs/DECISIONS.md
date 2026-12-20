@@ -9444,7 +9444,10 @@ returned memory the kernel never wrote:
 - CPU flash attention: the forward's `query`, `key` and `value`, and the
   backward's `grad_out`, `query`, `key` and `value` besides `out`, are in
   `execute.CONTIGUOUS`: a strided one is passed as a contiguous copy. The
-  Python client sends contiguous tensors, so its calls copy nothing.
+  Python client sends contiguous tensors, so its calls copy nothing. The
+  forward's output keeps the query's strides in V4, so the executor copies
+  it into them while the input copies are still held; V5 charges the two
+  together (`cost.held_copy_bytes`).
 - CPU generator states: the worker reads `left` and `next` from the state's
   head (the layout both the 5048- and 5056-byte states share) and refuses
   `left + next > 625` before PyTorch sees the state, at all three places

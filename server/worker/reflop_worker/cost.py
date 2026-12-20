@@ -659,10 +659,15 @@ def _unnormalize(g: float, size: int, align_corners: bool) -> float:
 
 
 def _step(v: float, dt: torch.dtype, up: bool) -> float:
-    """The next value of dtype dt above (or below) v, for v > 0."""
-    t = torch.tensor([v], dtype=dt)
+    """The next value of dtype dt above (or below) a finite v of dt. A bound
+    is negative for an extent past about 2^31 (align_corners=False), where a
+    step down takes a larger magnitude."""
     bits = {torch.float32: torch.int32, torch.float16: torch.int16, torch.bfloat16: torch.int16}[dt]
-    return float((t.view(bits) + (1 if up else -1)).view(dt))
+    if v == 0:
+        tiny = float(torch.tensor([1], dtype=bits).view(dt))  # the smallest subnormal
+        return tiny if up else -tiny
+    away = (v > 0) == up  # a step away from zero adds one to the magnitude's bits
+    return float((torch.tensor([v], dtype=dt).view(bits) + (1 if away else -1)).view(dt))
 
 
 def grid_clamp(inp, grid, padding_mode, align_corners, device_type: str):
@@ -744,8 +749,14 @@ def grid_bounds(sizes, dtype: torch.dtype, align_corners: bool) -> list[float]:
         b = float(torch.tensor(g, dtype=dtype))
         if b < g:
             b = _step(b, dtype, up=True)
-        while _unnormalize(b, n, align_corners) > _GRID_TOP:
+        # One rounding is at most an ulp off, so a few steps suffice; -1
+        # unnormalizes to 0 or -0.5, which is always safe.
+        for _ in range(64):
+            if _unnormalize(b, n, align_corners) <= _GRID_TOP:
+                break
             b = _step(b, dtype, up=False)
+        else:
+            b = -1.0
         out.append(b)
     return out
 
@@ -821,6 +832,22 @@ def input_copy_bytes(ins) -> int:
 
 
 _BUILD_LAYOUTS = frozenset({torch.ops.aten._fft_r2c.default, torch.ops.aten._fft_c2r.default, torch.ops.aten._fft_c2c.default})
+
+
+def held_copy_bytes(node, metas) -> int:
+    """The contiguous copies execute.CONTIGUOUS makes of a node's arguments
+    before the kernel: unlike a kernel's own copies, they stay held until
+    the node's outputs are relaid out."""
+    from .execute import CONTIGUOUS
+
+    names = CONTIGUOUS.get(node.op.name, ())
+    n = 0
+    for spec, a in zip(node.op.args, node.args):
+        if spec.name in names and isinstance(a, Ref):
+            m = metas.get(a)
+            if isinstance(m, torch.Tensor) and not m.is_contiguous():
+                n += _bytes(m)
+    return n
 
 
 def relayouts(node, metas) -> bool:
@@ -909,8 +936,11 @@ def analyze(prog: Program, input_bytes: int = 0) -> None:
                 temps + sum(_bytes(m) for m in outs))
         if relayouts(node, metas):
             # The executor's copies of outputs laid out other than V4 says,
-            # made after the kernel has freed its workspace.
-            ws = max(ws, sum(_bytes(m) for m in outs))
+            # made after the kernel has freed its workspace but while the
+            # contiguous copies of its inputs (execute.CONTIGUOUS) are still
+            # held: a CPU flash attention forward given a permuted query has
+            # both (ADR-179).
+            ws = max(ws, held_copy_bytes(node, metas) + sum(_bytes(m) for m in outs))
         peak = max(peak, live + ws)
         if node.index in held:
             end, b = held[node.index]
