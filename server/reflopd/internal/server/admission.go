@@ -13,8 +13,9 @@ const (
 	// preAuthMaxFrame bounds every frame before AuthResult. Hello, Pair and
 	// Authenticate are a few hundred bytes.
 	preAuthMaxFrame = 64 << 10
-	// maxPreAuthPerSource is how many connections one source address may
-	// hold open while still in the TLS or reflop handshake.
+	// maxPreAuthPerSource is how many connections one source may hold open
+	// while still in the TLS or reflop handshake. A source is an IPv4
+	// address or an IPv6 /64 (sourceKey).
 	maxPreAuthPerSource = 16
 	// Failed Pair/Authenticate audit records: a burst per source address,
 	// then one per failRefill; a global cap bounds the total across sources.
@@ -22,7 +23,35 @@ const (
 	failRefill       = 30 * time.Second
 	failGlobalBurst  = 120
 	failGlobalRefill = time.Second
+	// failSources caps the per-source table of the failure limiter; past
+	// it a new source is limited only by the global bucket. failPrune is
+	// how often a full table is swept.
+	failSources = 16_384
+	failPrune   = 10 * time.Second
 )
+
+// idleNoSession closes an authenticated connection that holds no session
+// and no event subscription after this long without a frame (ADR-182).
+// The Python client pings every 30 s. A variable for tests.
+var idleNoSession = 5 * time.Minute
+
+// sourceKey is the source a remote address counts as for the
+// pre-authentication limits: the IPv4 address, or the IPv6 /64, which one
+// host usually holds whole (ADR-182).
+func sourceKey(remote string) string {
+	host := remote
+	if h, _, err := net.SplitHostPort(remote); err == nil {
+		host = h
+	}
+	ip := net.ParseIP(host)
+	switch {
+	case ip == nil:
+		return host
+	case ip.To4() != nil: // also an IPv4-mapped IPv6 address
+		return ip.To4().String()
+	}
+	return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
+}
 
 // admission tracks one accepted connection from accept to close, so
 // connections count against limits.max_connections while they handshake.
@@ -33,27 +62,27 @@ type admission struct {
 	done    sync.Once
 }
 
-// admit reserves a connection slot, or returns nil if the server is full or
-// the source already has too many unauthenticated connections.
+// admit reserves a connection slot, or returns nil if the server is full,
+// the source already has too many unauthenticated connections, or
+// unauthenticated connections already hold half of max_connections: the
+// other half is kept for Guests that authenticate.
 func (s *Server) admit(remote string, perSource bool) *admission {
 	host := ""
 	if perSource {
-		host = remote
-		if h, _, err := net.SplitHostPort(remote); err == nil {
-			host = h
-		}
+		host = sourceKey(remote)
 	}
-	max := int(s.cfg().Limits.MaxConnections)
+	limit := int(s.cfg().Limits.MaxConnections)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.nconns >= max {
+	if s.nconns >= limit {
 		return nil
 	}
 	if host != "" {
-		if s.preauth[host] >= maxPreAuthPerSource {
+		if s.preauth[host] >= maxPreAuthPerSource || s.npreauth >= max(limit/2, 1) {
 			return nil
 		}
 		s.preauth[host]++
+		s.npreauth++
 	}
 	s.nconns++
 	return &admission{s: s, host: host}
@@ -72,6 +101,7 @@ func (a *admission) authenticated() {
 		if a.s.preauth[a.host]--; a.s.preauth[a.host] <= 0 {
 			delete(a.s.preauth, a.host)
 		}
+		a.s.npreauth--
 		a.s.mu.Unlock()
 	})
 }
@@ -96,6 +126,7 @@ type failLimiter struct {
 	perSource  map[string]*tokens
 	global     tokens
 	suppressed uint64
+	pruned     time.Time
 }
 
 type tokens struct {
@@ -123,17 +154,16 @@ func (t *tokens) take(now time.Time, burst float64, refill time.Duration) bool {
 // allow reports whether a failure record for remote may be written, and how
 // many earlier records were suppressed (to note in the record).
 func (f *failLimiter) allow(remote string, now time.Time) (bool, uint64) {
-	host := remote
-	if h, _, err := net.SplitHostPort(remote); err == nil {
-		host = h
-	}
+	host := sourceKey(remote)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.perSource == nil {
 		f.perSource = map[string]*tokens{}
 	}
-	if len(f.perSource) > 4096 {
-		// Forget sources whose bucket has refilled; they lose nothing.
+	if len(f.perSource) >= failSources && now.Sub(f.pruned) >= failPrune {
+		// Forget sources whose bucket has refilled; they lose nothing. At
+		// most once per failPrune, so a full table costs no sweep per call.
+		f.pruned = now
 		for k, t := range f.perSource {
 			if now.Sub(t.last) > failBurst*failRefill {
 				delete(f.perSource, k)
@@ -141,15 +171,42 @@ func (f *failLimiter) allow(remote string, now time.Time) (bool, uint64) {
 		}
 	}
 	t := f.perSource[host]
-	if t == nil {
+	if t == nil && len(f.perSource) < failSources {
 		t = &tokens{}
 		f.perSource[host] = t
 	}
-	if !t.take(now, failBurst, failRefill) || !f.global.take(now, failGlobalBurst, failGlobalRefill) {
+	// A source the full table has no room for is limited by the global
+	// bucket alone.
+	if (t != nil && !t.take(now, failBurst, failRefill)) || !f.global.take(now, failGlobalBurst, failGlobalRefill) {
 		f.suppressed++
 		return false, 0
 	}
 	n := f.suppressed
 	f.suppressed = 0
 	return true, n
+}
+
+// claimIdentityConn takes one of identity id's authenticated connection
+// slots, or reports false when it already holds max_connections_per_identity
+// of them (ADR-182). releaseIdentityConn gives it back.
+func (s *Server) claimIdentityConn(id string) bool {
+	limit := int(s.cfg().Limits.MaxConnectionsPerIdentity)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.identConns == nil {
+		s.identConns = map[string]int{}
+	}
+	if s.identConns[id] >= limit {
+		return false
+	}
+	s.identConns[id]++
+	return true
+}
+
+func (s *Server) releaseIdentityConn(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.identConns[id]--; s.identConns[id] <= 0 {
+		delete(s.identConns, id)
+	}
 }

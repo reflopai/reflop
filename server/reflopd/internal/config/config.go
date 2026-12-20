@@ -110,6 +110,9 @@ type Limits struct {
 	MaxGraphsPerSession  uint32 `toml:"max_graphs_per_session" json:"max_graphs_per_session"`
 	MaxHandlesPerSession uint32 `toml:"max_handles_per_session" json:"max_handles_per_session"`
 	MaxConnections       uint32 `toml:"max_connections" json:"max_connections"`
+	// MaxConnectionsPerIdentity caps one Guest's authenticated connections,
+	// so no Guest can hold every max_connections slot (ADR-182).
+	MaxConnectionsPerIdentity uint32 `toml:"max_connections_per_identity" json:"max_connections_per_identity"`
 }
 
 // Quota is an optional per-identity fairness limit. Zero means unset, so
@@ -307,6 +310,8 @@ func Defaults() Config {
 		MaxGraphsPerSession:  65_536,
 		MaxHandlesPerSession: 1 << 22,
 		MaxConnections:       256,
+
+		MaxConnectionsPerIdentity: 32,
 	}
 	c.Numerics = Numerics{TF32Matmul: false, TF32CuDNN: true}
 	c.Session.TTL = Duration(30 * time.Minute)
@@ -490,6 +495,7 @@ func (c Config) Validate() error {
 		{"max_graphs_per_session", uint64(l.MaxGraphsPerSession), 1, 1 << 24},
 		{"max_handles_per_session", uint64(l.MaxHandlesPerSession), 1, 1 << 26},
 		{"max_connections", uint64(l.MaxConnections), 1, 65_536},
+		{"max_connections_per_identity", uint64(l.MaxConnectionsPerIdentity), 1, 65_536},
 	} {
 		if x.v < x.min || x.v > x.max {
 			return fmt.Errorf("limits.%s must be %d..%d (got %d)", x.name, x.min, x.max, x.v)

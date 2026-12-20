@@ -102,7 +102,7 @@ func TestGPUOwnerCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, uuid := range []string{a, b} {
-		if _, err := ids.AddGPUKey("alice", bytes.Repeat([]byte{byte(i)}, 32), "tls", "", uuid); err != nil {
+		if _, err := ids.AddGPUKey("alice", bytes.Repeat([]byte{byte(i + 5)}, 32), "tls", "", uuid); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -27,30 +27,32 @@ var connGen atomic.Uint64
 
 // clientConn is one authenticated (or authenticating) connection.
 type clientConn struct {
-	srv       *Server
-	rw        io.ReadWriteCloser
-	r         *wire.Reader
-	w         *wire.Writer
-	gen       uint64
-	transport string // "tls" or "ssh"
-	remote    string
-	sshID     string // SSH mode: identity id fixed by the forced command
-	nonce     []byte
-	identity  *auth.Identity
-	sessMu    sync.Mutex // guards session and closed: close runs on other goroutines (Reload)
-	session   *Session
-	closed    bool // close has run; no session may attach any more
-	closeOnce sync.Once
-	done      chan struct{}
-	bytesUp   atomic.Uint64
-	bytesDown atomic.Uint64
-	eventsRID atomic.Uint64
-	events    eventQueue
-	account   atomic.Pointer[auth.Identity] // the authenticated identity, readable from other goroutines
-	lastFrame int                           // bytes of the last frame read, with its length prefix
-	idle      bool                          // read waits for the next frame with no deadline
-	inFrame   bool                          // a frame read with no deadline has started: its bytes must keep coming
-	data      chan *pb.Envelope             // dataset requests for dataLoop; made by the first one
+	srv        *Server
+	rw         io.ReadWriteCloser
+	r          *wire.Reader
+	w          *wire.Writer
+	gen        uint64
+	transport  string // "tls" or "ssh"
+	remote     string
+	sshID      string // SSH mode: identity id fixed by the forced command
+	nonce      []byte
+	identity   *auth.Identity
+	sessMu     sync.Mutex // guards session and closed: close runs on other goroutines (Reload)
+	session    *Session
+	closed     bool // close has run; no session may attach any more
+	closeOnce  sync.Once
+	done       chan struct{}
+	bytesUp    atomic.Uint64
+	bytesDown  atomic.Uint64
+	eventsRID  atomic.Uint64
+	subscribed atomic.Bool // SubscribeEvents received
+	identSlot  bool        // holds one of its identity's connection slots
+	events     eventQueue
+	account    atomic.Pointer[auth.Identity] // the authenticated identity, readable from other goroutines
+	lastFrame  int                           // bytes of the last frame read, with its length prefix
+	idle       bool                          // authenticated: a started frame gets readStall per read
+	inFrame    bool                          // a frame read with no deadline has started: its bytes must keep coming
+	data       chan *pb.Envelope             // dataset requests for dataLoop; made by the first one
 }
 
 // handleConn serves one connection. adm (from admit) is released by the
@@ -94,6 +96,9 @@ func (c *clientConn) close() {
 		c.sessMu.Unlock()
 		if sess != nil {
 			sess.detach(c)
+		}
+		if c.identSlot {
+			c.srv.releaseIdentityConn(c.identity.ID)
 		}
 		if c.identity != nil {
 			c.srv.audit.Write(audit.Record{Identity: c.identity.Name, ID: c.identity.ID, Event: "disconnect",
@@ -213,7 +218,10 @@ func (c *clientConn) read(timeout time.Duration) (*request, error) {
 			d.SetReadDeadline(time.Time{})
 		}
 	}
-	c.idle, c.inFrame = timeout == 0, false
+	// After authentication a started frame must keep arriving, whatever
+	// the deadline between frames; before it the handshake's deadline
+	// covers the whole frame.
+	c.idle, c.inFrame = c.identity != nil, false
 	defer func() { c.inFrame = false }()
 	// Read into the connection's reused buffer (GH#182): a decoded body
 	// copies every field, and a forwarded one is copied when it is held
@@ -323,6 +331,15 @@ func (c *clientConn) handshake() error {
 				c.sendErr(env.RequestId, pb.ErrorCode_ERROR_UNAUTHENTICATED, "authentication failed")
 				return err
 			}
+			if !c.srv.claimIdentityConn(id.ID) {
+				n := c.srv.cfg().Limits.MaxConnectionsPerIdentity
+				c.srv.logf("%q already has %d connections (limits.max_connections_per_identity); refused one more from %s",
+					c.srv.shown(id.Name), n, c.remote)
+				c.sendErr(env.RequestId, pb.ErrorCode_ERROR_BUSY, fmt.Sprintf(
+					"you already have %d connections to this server, its limit per Guest; close one and try again", n))
+				return errors.New("too many connections for one identity")
+			}
+			c.identSlot = true
 			c.identity = id
 			c.account.Store(id)
 			caps := c.srv.capabilitiesFor(id)
@@ -363,7 +380,13 @@ func contains(xs []uint32, v uint32) bool {
 // loop routes requests until the connection ends.
 func (c *clientConn) loop() {
 	for {
-		req, err := c.read(0)
+		// No deadline between frames while the connection holds a session or
+		// an event subscription; otherwise idleNoSession.
+		var timeout time.Duration
+		if c.currentSession() == nil && !c.subscribed.Load() {
+			timeout = idleNoSession
+		}
+		req, err := c.read(timeout)
 		if err != nil {
 			if errors.Is(err, errDecode) || errors.Is(err, wire.ErrFrameTooLarge) {
 				c.sendErr(0, pb.ErrorCode_ERROR_PROTOCOL, err.Error())
@@ -434,6 +457,7 @@ func (c *clientConn) route(env *pb.Envelope) error {
 		return c.gpuTelemetry(rid)
 	case *pb.Envelope_SubscribeEvents:
 		c.eventsRID.Store(rid)
+		c.subscribed.Store(true)
 		c.srv.events.subscribe(c)
 		c.srv.sendPauseState(c)
 		return nil

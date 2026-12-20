@@ -3,10 +3,17 @@
 package server
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/binary"
+	"fmt"
+	pb "github.com/reflopai/reflop/pkg/reflopv1"
+	"github.com/reflopai/reflop/pkg/wire"
+	"github.com/reflopai/reflop/server/reflopd/internal/auth"
 	"io"
 	"log"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,7 +30,7 @@ func testServer(maxConns uint32) *Server {
 // SEC_SWEEP M1: connections count from accept, and one source cannot hold
 // more than maxPreAuthPerSource unauthenticated connections.
 func TestAdmission(t *testing.T) {
-	s := testServer(maxPreAuthPerSource + 4)
+	s := testServer(2*maxPreAuthPerSource + 8)
 	var held []*admission
 	for i := 0; i < maxPreAuthPerSource; i++ {
 		a := s.admit("10.0.0.1:1234", true)
@@ -41,27 +48,79 @@ func TestAdmission(t *testing.T) {
 	} else {
 		held = append(held, a)
 	}
-	for i := 0; i < 3; i++ {
-		if a := s.admit("10.0.0.2:1", true); a == nil {
-			t.Fatalf("other source refused at %d", i)
-		} else {
-			held = append(held, a)
+	// Authenticated connections fill the rest; the bridge counts too.
+	for len(held) < 2*maxPreAuthPerSource+7 {
+		a := s.admit("10.0.0.2:1", true)
+		if a == nil {
+			t.Fatalf("refused at %d of %d", len(held), 2*maxPreAuthPerSource+8)
 		}
+		a.authenticated()
+		held = append(held, a)
+	}
+	if a := s.admit("ssh", false); a == nil {
+		t.Fatal("bridge refused below max_connections")
+	} else {
+		held = append(held, a)
 	}
 	if s.admit("10.0.0.3:1", true) != nil || s.admit("ssh", false) != nil {
-		t.Fatal("max_connections not enforced for connections still handshaking")
+		t.Fatal("max_connections not enforced")
 	}
 	for _, a := range held {
 		a.release()
 		a.release() // idempotent
 	}
-	if s.nconns != 0 || len(s.preauth) != 0 {
-		t.Fatalf("leaked slots: %d conns, preauth %v", s.nconns, s.preauth)
+	if s.nconns != 0 || len(s.preauth) != 0 || s.npreauth != 0 {
+		t.Fatalf("leaked slots: %d conns, %d preauth, %v", s.nconns, s.npreauth, s.preauth)
 	}
 }
 
-// SEC_SWEEP M1: before authentication a peer cannot declare a frame larger
-// than preAuthMaxFrame; the connection ends without reading it.
+// A peer with many addresses: an IPv6 /64 counts as one source, and
+// unauthenticated connections from every source together hold at most half
+// of max_connections, so Guests that authenticate always find a slot.
+func TestAdmissionAcrossManyAddresses(t *testing.T) {
+	s := testServer(64)
+	var held []*admission
+	defer func() {
+		for _, a := range held {
+			a.release()
+		}
+	}()
+	n := 0
+	for i := 0; i < 100; i++ {
+		if a := s.admit(fmt.Sprintf("[2001:db8:1:2::%x]:1", i+1), true); a != nil {
+			held = append(held, a)
+			n++
+		}
+	}
+	if n != maxPreAuthPerSource {
+		t.Fatalf("one /64 got %d unauthenticated connections, want %d", n, maxPreAuthPerSource)
+	}
+	for i := 0; i < 100; i++ {
+		if a := s.admit(fmt.Sprintf("10.0.%d.1:1", i), true); a != nil {
+			held = append(held, a)
+		}
+	}
+	if s.npreauth != 32 || s.nconns != 32 {
+		t.Fatalf("%d unauthenticated of 64, want 32", s.npreauth)
+	}
+	for i := 0; i < 32; i++ { // authenticating Guests still get in
+		if a := s.admit("ssh", false); a == nil {
+			t.Fatalf("authenticated slot %d refused", i)
+		} else {
+			held = append(held, a)
+		}
+	}
+	for _, c := range []struct{ remote, want string }{
+		{"[2001:db8:1:2:aaaa::1]:5", "2001:db8:1:2::/64"},
+		{"10.1.2.3:4", "10.1.2.3"},
+		{"[::ffff:10.1.2.3]:4", "10.1.2.3"},
+	} {
+		if got := sourceKey(c.remote); got != c.want {
+			t.Errorf("sourceKey(%s) = %s, want %s", c.remote, got, c.want)
+		}
+	}
+}
+
 func TestPreAuthFrameCap(t *testing.T) {
 	s := testServer(8)
 	client, server := net.Pipe()
@@ -113,5 +172,115 @@ func TestFailLimiter(t *testing.T) {
 	}
 	if written > failGlobalBurst {
 		t.Fatalf("%d records written in one instant across sources; global cap is %d", written, failGlobalBurst)
+	}
+}
+
+// dialAs opens a connection and authenticates as name with a new key of
+// its own; it returns the reply to Authenticate.
+func dialAs(t *testing.T, s *Server, name string) (*pb.Envelope, *wire.Writer, *wire.Reader, chan struct{}) {
+	t.Helper()
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	if _, err := s.ids.AddKey(name, pub, "tls", ""); err != nil {
+		t.Fatal(err)
+	}
+	w, r, nonce, done := dialPipe(t, s)
+	fp := s.key.Fingerprint[:]
+	if err := w.Write(&pb.Envelope{RequestId: 2, Body: &pb.Envelope_Authenticate{Authenticate: &pb.Authenticate{
+		PublicKey: pub, Signature: ed25519.Sign(priv, auth.AuthMessage(nonce, fp, pub))}}}); err != nil {
+		t.Fatal(err)
+	}
+	env := &pb.Envelope{}
+	if err := r.Read(env); err != nil {
+		t.Fatal(err)
+	}
+	return env, w, r, done
+}
+
+// One Guest cannot hold every connection slot: past
+// max_connections_per_identity its next connection is refused with
+// ERROR_BUSY, while another Guest still gets in; a closed connection gives
+// its slot back.
+func TestConnectionsPerIdentity(t *testing.T) {
+	s, _, _ := unpairServer(t)
+	cfg := s.cfg()
+	cfg.Limits.MaxConnectionsPerIdentity = 2
+	s.config = cfg
+	for i := 0; i < 2; i++ {
+		if env, _, _, _ := dialAs(t, s, "alice"); env.GetAuthResult() == nil {
+			t.Fatalf("connection %d refused: %v", i, env)
+		}
+	}
+	env, _, _, done := dialAs(t, s, "alice")
+	if env.GetError().GetCode() != pb.ErrorCode_ERROR_BUSY || !strings.Contains(env.GetError().GetMessage(), "2 connections") {
+		t.Fatalf("third connection: %v", env)
+	}
+	<-done
+	if env, _, _, _ := dialAs(t, s, "bob"); env.GetAuthResult() == nil {
+		t.Fatalf("another Guest refused: %v", env)
+	}
+	s.mu.Lock()
+	n := s.identConns[mustID(t, s, "alice")]
+	s.mu.Unlock()
+	if n != 2 {
+		t.Fatalf("alice holds %d slots, want 2", n)
+	}
+}
+
+func mustID(t *testing.T, s *Server, name string) string {
+	id, ok := s.ids.Get(name)
+	if !ok {
+		t.Fatalf("no identity %s", name)
+	}
+	return id.ID
+}
+
+// An authenticated connection with no session and no event subscription
+// is closed after idleNoSession without a frame; one that subscribed to
+// events stays.
+func TestIdleConnectionWithoutSessionIsClosed(t *testing.T) {
+	old := idleNoSession
+	idleNoSession = 300 * time.Millisecond
+	t.Cleanup(func() { idleNoSession = old })
+	s, _, _ := unpairServer(t)
+	_, _, _, done := dialAs(t, s, "alice")
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("an idle connection without a session stayed open")
+	}
+	env, w, _, done2 := dialAs(t, s, "bob")
+	if env.GetAuthResult() == nil {
+		t.Fatal(env)
+	}
+	if err := w.Write(&pb.Envelope{RequestId: 3, Body: &pb.Envelope_SubscribeEvents{SubscribeEvents: &pb.SubscribeEvents{}}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done2:
+		t.Fatal("a connection subscribed to events was closed as idle")
+	case <-time.After(4 * idleNoSession):
+	}
+	s.mu.Lock()
+	_, alice := s.identConns[mustID(t, s, "alice")]
+	s.mu.Unlock()
+	if alice {
+		t.Fatal("the idle connection's identity slot was not given back")
+	}
+}
+
+// Past failSources sources, the failure limiter neither grows its table nor
+// sweeps it on every call.
+func TestFailLimiterTableIsBounded(t *testing.T) {
+	var f failLimiter
+	now := time.Now()
+	start := time.Now()
+	for i := 0; i < 4*failSources; i++ {
+		f.allow(fmt.Sprintf("10.%d.%d.%d:1", i>>16&255, i>>8&255, i&255), now)
+	}
+	if len(f.perSource) > failSources {
+		t.Fatalf("%d sources tracked, cap %d", len(f.perSource), failSources)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("%d failures took %v", 4*failSources, d)
 	}
 }

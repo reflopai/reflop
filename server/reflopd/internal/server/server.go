@@ -96,7 +96,9 @@ type Server struct {
 	sessions     map[string]*Session
 	conns        map[*clientConn]bool
 	nconns       int            // accepted and not yet closed, authenticated or not
-	preauth      map[string]int // unauthenticated connections per source address
+	preauth      map[string]int // unauthenticated connections per source (sourceKey)
+	npreauth     int            // unauthenticated connections from all sources
+	identConns   map[string]int // authenticated connections per identity ID
 	fails        failLimiter
 	paused       atomic.Bool
 	heldBytes    atomic.Int64 // requests held during a pause, all sessions (held.go)

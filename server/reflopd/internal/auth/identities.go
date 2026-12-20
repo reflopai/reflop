@@ -324,6 +324,9 @@ func (s *Store) Redeem(req *pb.Pair, nonce, serverFP []byte) (*Identity, error) 
 	if len(req.InviteId) != 16 || len(req.PublicKey) != ed25519.PublicKeySize || len(req.Mac) != 32 || len(req.Signature) != ed25519.SignatureSize {
 		return nil, inviteErr("malformed pair request")
 	}
+	if smallOrder(req.PublicKey) {
+		return nil, inviteErr("unusable public key")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	lock, err := s.lockWrite()
@@ -404,6 +407,9 @@ func (s *Store) AddGPUKey(name string, pub []byte, via, comment, uuid string) (*
 	if len(pub) != ed25519.PublicKeySize {
 		return nil, errors.New("public key must be Ed25519")
 	}
+	if smallOrder(pub) {
+		return nil, errors.New("public key is a point of small order, which anyone can sign for")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	lock, err := s.lockWrite()
@@ -456,7 +462,7 @@ var ErrAuth = errors.New("authentication failed")
 // Authenticate checks a signature and returns the key's identity. If
 // wantID is non-empty (SSH mode), the key must belong to that identity.
 func (s *Store) Authenticate(req *pb.Authenticate, nonce, serverFP []byte, wantID string) (*Identity, error) {
-	if len(req.PublicKey) != ed25519.PublicKeySize || len(req.Signature) != ed25519.SignatureSize {
+	if len(req.PublicKey) != ed25519.PublicKeySize || len(req.Signature) != ed25519.SignatureSize || smallOrder(req.PublicKey) {
 		return nil, ErrAuth
 	}
 	s.mu.Lock()

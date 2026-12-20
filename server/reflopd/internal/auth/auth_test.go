@@ -3,6 +3,7 @@
 package auth
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rand"
@@ -148,7 +149,7 @@ func TestInviteFailureReasons(t *testing.T) {
 
 func TestDeleteOnlyRevoked(t *testing.T) {
 	s, _ := Open(t.TempDir())
-	if _, err := s.AddKey("erin", make([]byte, 32), "ssh", ""); err != nil {
+	if _, err := s.AddKey("erin", bytes.Repeat([]byte{9}, 32), "ssh", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Delete("erin"); !errors.Is(err, ErrNotRevoked) {
