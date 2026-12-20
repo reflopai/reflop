@@ -473,6 +473,10 @@ func NewPipe(r io.Reader, w io.Writer) *Worker {
 // Send writes one envelope.
 func (w *Worker) Send(e *pb.WorkerEnvelope) error { return w.w.Write(e) }
 
+// SendEncoded writes an envelope already encoded after a 4-byte gap for the
+// frame header (reflopd forwards client bodies without decoding them).
+func (w *Worker) SendEncoded(b []byte) error { return w.w.WriteEncoded(b) }
+
 // Recv reads one envelope.
 func (w *Worker) Recv() (*pb.WorkerEnvelope, error) {
 	e := &pb.WorkerEnvelope{}

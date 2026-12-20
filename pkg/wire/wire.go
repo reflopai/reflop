@@ -30,6 +30,10 @@ type Reader struct {
 	max atomic.Uint32
 	hdr [4]byte
 	buf []byte // ReadFrameReused's buffer: the largest frame read so far, up to reuseMax
+
+	// OnHeader, when set, runs once a frame's length is read, before its
+	// payload: reflopd starts the deadline its remaining bytes must meet.
+	OnHeader func(n uint32)
 }
 
 // NewReader returns a frame reader that rejects frames larger than max bytes.
@@ -89,6 +93,9 @@ func (r *Reader) header() (uint32, error) {
 	n := binary.BigEndian.Uint32(r.hdr[:])
 	if max := r.max.Load(); n > max {
 		return 0, fmt.Errorf("%w: %d > %d", ErrFrameTooLarge, n, max)
+	}
+	if r.OnHeader != nil {
+		r.OnHeader(n)
 	}
 	return n, nil
 }
@@ -212,6 +219,10 @@ func (w *Writer) Write(m proto.Message) error {
 	}
 	return err
 }
+
+// WriteEncoded writes b, a 4-byte gap then the payload, as one frame. It
+// does not keep b.
+func (w *Writer) WriteEncoded(b []byte) error { return w.writeEncoded(b) }
 
 // writeEncoded writes b, a 4-byte gap then the payload, as one frame.
 func (w *Writer) writeEncoded(b []byte) error {

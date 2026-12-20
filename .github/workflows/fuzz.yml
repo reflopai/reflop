@@ -99,6 +99,7 @@ jobs:
         timeout-minutes: 25
         run: |
           go test -run=^$ -fuzz=FuzzUnmarshalEnvelope -fuzztime=5m ./pkg/wire
+          go test -run=^$ -fuzz=FuzzParseFrame -fuzztime=5m ./server/reflopd/internal/server
           go test -run=^$ -fuzz=FuzzSafetensors -fuzztime=5m ./server/reflopd/internal/store
           go test -run=^$ -fuzz=FuzzManifest -fuzztime=5m ./server/reflopd/internal/store
       - name: upload failing inputs

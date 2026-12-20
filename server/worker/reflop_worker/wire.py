@@ -55,6 +55,12 @@ class Channel:
     writes are serialized by a lock, because the snapshot writer thread
     answers from the background (ADR-029)."""
 
+    # reflopd wraps a Guest's frame (up to max_frame_bytes) in a
+    # WorkerEnvelope with its own request id, a few bytes more; it allows
+    # itself this much over the limit (server.go, MaxFrame), so the worker
+    # reads that much too. Frames the worker sends stay within max_frame.
+    RECV_SLACK = 1 << 20
+
     def __init__(self, sock: socket.socket, max_frame: int) -> None:
         self.sock = sock
         self.max_frame = max_frame
@@ -92,8 +98,8 @@ class Channel:
 
     def recv(self) -> worker_pb2.WorkerEnvelope:
         (n,) = _HDR.unpack(self._read_exact(4))
-        if n > self.max_frame:
-            raise ProtocolError(f"frame of {n} bytes exceeds limit {self.max_frame}")
+        if n > self.max_frame + self.RECV_SLACK:
+            raise ProtocolError(f"frame of {n} bytes exceeds limit {self.max_frame + self.RECV_SLACK}")
         msg = worker_pb2.WorkerEnvelope()
         msg.ParseFromString(self._read_frame(n) if n >= _DIRECT else self._read_exact(n))
         check_frame(msg)

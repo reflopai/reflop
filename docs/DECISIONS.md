@@ -9549,3 +9549,68 @@ signing fail until `WriteArchive` follows it, so it fails closed. Tests:
 cases include two archives GNU tar reads as the honest files, and it checks the
 `pypi.yml` ref, the release jobs' caches and the `.goreleaser.yaml`
 `info` fields against `WriteArchive`.
+
+## ADR-181: reflopd forwards the worker's requests undecoded and bounds what it decodes
+
+**Context.** reflopd decoded every frame in full before it looked at it,
+including before "open a session first" and, after authentication, up to
+`max_frame_bytes` (64 MiB by default). Protobuf decoding turns a tiny
+repeated message, two bytes on the wire, into a Go struct of about a hundred
+bytes, so what a frame took in reflopd's heap was not bounded by its size,
+and while a pause held a request the queue counted its encoded bytes. Two
+smaller gaps: an authenticated connection could stop in the
+middle of a frame and keep its partial frame buffered with no deadline, and a
+Guest frame of exactly `max_frame_bytes` reached the worker a few bytes over
+its limit, which ended the session.
+
+**Decision.**
+
+- A frame is read in two steps (`request.go`). A walk of the top level finds
+  the request id, the end flag and the body, and refuses unknown or repeated
+  top-level fields (I11 at the top).
+- Graphs, executes, uploads, fetches, frees, reseeds and fence clears are
+  forwarded to the worker as the Guest encoded them, wrapped with the
+  session's request id. The worker decodes them and checks them in full
+  (I11, ADR-117) in its own cgroup under its own limits. What reflopd needs
+  from them (an execute's datasets and graph hash, a graph's node and op
+  counts for the audit record, an upload's final flag) is read by walking
+  the encoding with the protobuf merge rules.
+- Every other body is decoded only when `wire.DecodedCost` puts its decoded
+  form within 4 × its bytes plus 1 MiB. `DecodedCost` walks the encoding with
+  the message descriptors: messages and repeated elements at a fixed cost,
+  bytes and strings at their length. Before authentication only Hello, Pair
+  and Authenticate are decoded.
+- Held requests are counted by what they hold: a forwarded body by its
+  bytes, a decoded one by its estimated size. A held body is copied out of
+  the connection's read buffer.
+- Once a frame's length is read on an authenticated connection, each read of
+  its payload must make progress within 30 s (`readStall`). Between frames
+  there is no deadline.
+- The worker reads frames up to `max_frame_bytes` plus 1 MiB, the slack
+  reflopd's writer to it already had. Frames it sends stay within
+  `max_frame_bytes`.
+
+**Alternatives.**
+- Decode everything as before, after a cost walk with one bound for every
+  kind (correctness, security, performance: 3, 3, 3). Legitimate graphs
+  decode to dozens of times their bytes, so a bound tight enough to protect
+  reflopd would refuse large graphs. A loose one would protect little, and
+  the second decode in the worker stays.
+- Count the decoded size only in the held queue: leaves the transient decode
+  of every frame.
+
+Forwarding rates 4, 5, 5, so it was chosen without asking (the user's rule
+for this run, 2026-12-21).
+
+**Consequences.** A malformed forwarded body is refused by the worker, which
+treats it as a protocol error of that session, instead of by reflopd. A
+client never sends one. reflopd's own work per request drops, because it no
+longer decodes and re-encodes the largest messages. Measured in-process on
+the per-request path (shuffled A/B against main, main-vs-main control within
+2 %): an execute of 24 bindings goes from 11.5 µs to 0.44 µs, and a 4 MiB upload
+chunk from 360 µs to 234 µs. A frame of empty nodes or bindings now allocates
+under three times its bytes in reflopd. Tests: `server/frame_decode_test.go` (amplifying frames through a real
+connection, pre-authentication frames, the stall deadline, strict top-level
+parsing, forwarded bodies against decoding, the walked field numbers, held
+bytes; `FuzzParseFrame`, in the nightly fuzz job) and
+`tests/security/corpus/test_worker_frame_limit.py`.

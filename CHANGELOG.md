@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- reflopd no longer decodes graphs, executes, uploads, fetches, frees,
+  reseeds and fence clears: it forwards them to the worker as the Guest
+  encoded them, and the worker decodes and checks them in its own cgroup
+  (ADR-181). Any other request is decoded only when its decoded form stays
+  within 4 × its bytes plus 1 MiB, and before authentication only Hello,
+  Pair and Authenticate are decoded. Requests held during a pause are
+  counted by the memory they hold. A connection that stops sending in the
+  middle of a frame is closed after 30 s. reflopd's own work per execute
+  drops from about 11 µs to under 1 µs.
+
+- A Guest frame of exactly `max_frame_bytes` reaches the worker: the worker
+  reads the few bytes reflopd's wrapper adds. It used to refuse the frame
+  and end the session.
+
 ## 0.9.2 (2026-12-21)
 
 ### Security
