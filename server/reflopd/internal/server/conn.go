@@ -48,6 +48,8 @@ type clientConn struct {
 	events    eventQueue
 	account   atomic.Pointer[auth.Identity] // the authenticated identity, readable from other goroutines
 	lastFrame int                           // bytes of the last frame read, with its length prefix
+	idle      bool                          // read waits for the next frame with no deadline
+	inFrame   bool                          // a frame read with no deadline has started: its bytes must keep coming
 	data      chan *pb.Envelope             // dataset requests for dataLoop; made by the first one
 }
 
@@ -76,7 +78,8 @@ func (s *Server) newClientConn(rw io.ReadWriteCloser, transport, remote, sshID s
 	}
 	// Until AuthResult, frames are capped at a few KiB: an unauthenticated
 	// peer cannot make reflopd hold max_frame_bytes per connection (M1).
-	c.r = wire.NewReader(&countingReader{rw, &c.bytesUp}, preAuthMaxFrame)
+	c.r = wire.NewReader(&countingReader{stallReader{c}, &c.bytesUp}, preAuthMaxFrame)
+	c.r.OnHeader = func(uint32) { c.inFrame = c.idle }
 	c.w = wire.NewWriter(&countingWriter{stallWriter{c, writeStall}, &c.bytesDown}, uint32(s.cfg().Limits.MaxFrameBytes))
 	return c
 }
@@ -178,11 +181,31 @@ func (s stallWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+// readStall is how long the rest of a started frame may stop arriving
+// before reflopd gives up on the connection. Between frames an
+// authenticated connection may stay quiet for as long as it likes; inside
+// one, a peer that stops sending would otherwise keep its partial frame
+// buffered for good (ADR-181).
+var readStall = 30 * time.Second // a variable for tests
+
+// stallReader gives each read inside a started frame a fresh deadline of
+// readStall, so a slow link that keeps moving is never cut off.
+type stallReader struct{ c *clientConn }
+
+func (s stallReader) Read(p []byte) (int, error) {
+	if s.c.inFrame {
+		if d, ok := s.c.rw.(interface{ SetReadDeadline(time.Time) error }); ok {
+			d.SetReadDeadline(time.Now().Add(readStall))
+		}
+	}
+	return s.c.rw.Read(p)
+}
+
 func (c *clientConn) sendErr(rid uint64, code pb.ErrorCode, msg string) {
 	_ = c.send(&pb.Envelope{RequestId: rid, End: true, Body: &pb.Envelope_Error{Error: &pb.Error{Code: code, Message: msg}}})
 }
 
-func (c *clientConn) read(timeout time.Duration) (*pb.Envelope, error) {
+func (c *clientConn) read(timeout time.Duration) (*request, error) {
 	if d, ok := c.rw.(interface{ SetReadDeadline(time.Time) error }); ok {
 		if timeout > 0 {
 			d.SetReadDeadline(time.Now().Add(timeout))
@@ -190,21 +213,30 @@ func (c *clientConn) read(timeout time.Duration) (*pb.Envelope, error) {
 			d.SetReadDeadline(time.Time{})
 		}
 	}
-	// The frame is decoded (every field copied) and dropped: read it into
-	// the connection's reused buffer (GH#182).
+	c.idle, c.inFrame = timeout == 0, false
+	defer func() { c.inFrame = false }()
+	// Read into the connection's reused buffer (GH#182): a decoded body
+	// copies every field, and a forwarded one is copied when it is held
+	// (request.hold) or encoded for the worker.
 	b, err := c.r.ReadFrameReused()
 	if err != nil {
 		return nil, err
 	}
 	c.lastFrame = len(b) + frameHeaderBytes
-	env := &pb.Envelope{}
-	if err := wire.Unmarshal(b, env); err != nil {
+	r, err := parseFrame(b, c.identity == nil)
+	if err != nil {
 		return nil, fmt.Errorf("%w: %v", errDecode, err)
 	}
-	if err := wire.CheckEnums(env.ProtoReflect()); err != nil {
-		return nil, fmt.Errorf("%w: %v", errDecode, err)
+	return r, nil
+}
+
+// decoded returns the request's envelope: for a forwarded kind, one with
+// no body, which the handshake refuses like any other unexpected message.
+func (r *request) decoded() *pb.Envelope {
+	if r.env != nil {
+		return r.env
 	}
-	return env, nil
+	return &pb.Envelope{RequestId: r.rid, End: r.end}
 }
 
 var errDecode = errors.New("malformed message")
@@ -214,10 +246,11 @@ const frameHeaderBytes = 4
 
 // handshake: Hello → HelloResponse → (Pair →) Authenticate → AuthResult.
 func (c *clientConn) handshake() error {
-	env, err := c.read(15 * time.Second)
+	req, err := c.read(15 * time.Second)
 	if err != nil {
 		return err
 	}
+	env := req.decoded()
 	h := env.GetHello()
 	if h == nil {
 		c.sendErr(env.RequestId, pb.ErrorCode_ERROR_PROTOCOL, "expected Hello")
@@ -244,10 +277,11 @@ func (c *clientConn) handshake() error {
 		return err
 	}
 	for attempts := 0; attempts < 3; attempts++ {
-		env, err = c.read(30 * time.Second)
+		req, err = c.read(30 * time.Second)
 		if err != nil {
 			return err
 		}
+		env = req.decoded()
 		switch b := env.Body.(type) {
 		case *pb.Envelope_Pair:
 			if c.transport != "tls" {
@@ -329,7 +363,7 @@ func contains(xs []uint32, v uint32) bool {
 // loop routes requests until the connection ends.
 func (c *clientConn) loop() {
 	for {
-		env, err := c.read(0)
+		req, err := c.read(0)
 		if err != nil {
 			if errors.Is(err, errDecode) || errors.Is(err, wire.ErrFrameTooLarge) {
 				c.sendErr(0, pb.ErrorCode_ERROR_PROTOCOL, err.Error())
@@ -339,7 +373,7 @@ func (c *clientConn) loop() {
 			return
 		}
 		if !c.srv.ids.IsActive(c.identity.ID) {
-			c.sendErr(env.RequestId, pb.ErrorCode_ERROR_UNAUTHENTICATED, revokedMessage)
+			c.sendErr(req.rid, pb.ErrorCode_ERROR_UNAUTHENTICATED, revokedMessage)
 			return
 		}
 		// The upload-bandwidth quota covers every byte the Guest sends
@@ -349,7 +383,7 @@ func (c *clientConn) loop() {
 		if q := c.srv.quota(c.identity.Name); q.UploadBytesPerSec > 0 {
 			c.srv.throttle(c.identity.ID, uint64(c.lastFrame), uint64(q.UploadBytesPerSec))
 		}
-		if err := c.route(env); err != nil {
+		if err := c.routeRequest(req); err != nil {
 			if !errors.Is(err, errUnpaired) && !errors.Is(err, errConnClosed) {
 				c.srv.logf("%s: %v", c.srv.shown(c.identity.Name), err)
 			}
@@ -358,8 +392,37 @@ func (c *clientConn) loop() {
 	}
 }
 
+// routeRequest routes one request: a forwarded kind straight to the
+// session, any other through route.
+func (c *clientConn) routeRequest(req *request) error {
+	if req.env != nil && !sessionKind(req.env) {
+		return c.route(req.env)
+	}
+	sess := c.currentSession()
+	if sess == nil {
+		c.sendErr(req.rid, pb.ErrorCode_ERROR_UNKNOWN_SESSION, "open a session first")
+		return nil
+	}
+	return sess.forwardRequest(c, req)
+}
+
+// sessionKind reports a decoded request the session answers or forwards:
+// it goes to the session with its request, which carries its decoded cost
+// for the held queue.
+func sessionKind(env *pb.Envelope) bool {
+	switch env.Body.(type) {
+	case *pb.Envelope_Snapshot, *pb.Envelope_Restore, *pb.Envelope_Checkpoint, *pb.Envelope_RecoverSession,
+		*pb.Envelope_NativeBaseline, *pb.Envelope_SessionRuntime:
+		return true
+	}
+	return false
+}
+
 func (c *clientConn) route(env *pb.Envelope) error {
 	rid := env.RequestId
+	if sessionKind(env) || forwarded[bodyNumber(env)] {
+		return c.routeRequest(envRequest(env)) // from a test or the self-test
+	}
 	switch b := env.Body.(type) {
 	case *pb.Envelope_Ping:
 		return c.send(&pb.Envelope{RequestId: rid, End: true, Body: &pb.Envelope_Pong{Pong: &pb.Pong{Nonce: b.Ping.Nonce}}})
@@ -410,10 +473,8 @@ func (c *clientConn) route(env *pb.Envelope) error {
 		return c.queueData(env)
 	case *pb.Envelope_ListSnapshots, *pb.Envelope_DeleteSnapshot, *pb.Envelope_DescribeSnapshot:
 		return c.snapshotAdmin(env)
-	case *pb.Envelope_RegisterGraph, *pb.Envelope_Execute, *pb.Envelope_UploadTensor, *pb.Envelope_Fetch,
-		*pb.Envelope_Free, *pb.Envelope_Snapshot, *pb.Envelope_Restore, *pb.Envelope_Reseed,
-		*pb.Envelope_Checkpoint, *pb.Envelope_RecoverSession, *pb.Envelope_NativeBaseline, *pb.Envelope_ClearGuardFence,
-		*pb.Envelope_SessionRuntime:
+	case *pb.Envelope_Snapshot, *pb.Envelope_Restore, *pb.Envelope_Checkpoint, *pb.Envelope_RecoverSession,
+		*pb.Envelope_NativeBaseline, *pb.Envelope_SessionRuntime:
 		sess := c.currentSession()
 		if sess == nil {
 			c.sendErr(rid, pb.ErrorCode_ERROR_UNKNOWN_SESSION, "open a session first")

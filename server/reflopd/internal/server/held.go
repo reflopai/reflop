@@ -5,9 +5,6 @@ package server
 import (
 	"fmt"
 
-	"google.golang.org/protobuf/proto"
-
-	pb "github.com/reflopai/reflop/pkg/reflopv1"
 	"github.com/reflopai/reflop/server/reflopd/internal/audit"
 )
 
@@ -22,7 +19,7 @@ const maxHeldRequests = 4096 // per session
 var maxHeldBytesTotal int64 = 1 << 30
 
 type heldReq struct {
-	env  *pb.Envelope
+	req  *request
 	conn *clientConn
 	size int64
 }
@@ -33,12 +30,14 @@ func (s *Session) maxHeldBytes() int64 {
 	return min(2*int64(s.srv.cfg().Limits.MaxFrameBytes), maxHeldBytesTotal)
 }
 
-// holdLocked queues env behind earlier held requests. When the session or
+// holdLocked queues r behind earlier held requests. A held request is
+// counted by the memory it takes: a forwarded body's bytes, or a decoded
+// one's estimated size (ADR-181). When the session or
 // reflopd already holds too much it returns the message for an ERROR_PAUSED
 // answer instead, which the caller sends after unlocking s.mu: a Guest that
 // stops reading must not be able to block the session lock with it.
-func (s *Session) holdLocked(env *pb.Envelope, c *clientConn) (reject string) {
-	n := int64(proto.Size(env))
+func (s *Session) holdLocked(r *request, c *clientConn) (reject string) {
+	n := r.cost
 	full := ""
 	switch {
 	case len(s.held) >= maxHeldRequests:
@@ -57,7 +56,8 @@ func (s *Session) holdLocked(env *pb.Envelope, c *clientConn) (reject string) {
 		}
 		return "the Owner has paused execution and " + full + "; send this request again after execution resumes"
 	}
-	s.held = append(s.held, heldReq{env: env, conn: c, size: n})
+	r.hold()
+	s.held = append(s.held, heldReq{req: r, conn: c, size: n})
 	s.heldBytes += n
 	return ""
 }
@@ -96,7 +96,7 @@ func (s *Session) release() {
 		s.heldBytes -= h.size
 		s.mu.Unlock()
 		s.srv.heldBytes.Add(-h.size)
-		_ = s.dispatch(h.conn, h.env)
+		_ = s.dispatchRequest(h.conn, h.req)
 	}
 }
 

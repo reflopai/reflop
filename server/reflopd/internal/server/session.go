@@ -3,6 +3,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -266,33 +267,37 @@ func (s *Session) detach(c *clientConn) {
 
 // forward sends a client request to the worker with a session-internal id.
 func (s *Session) forward(c *clientConn, env *pb.Envelope) error {
+	return s.forwardRequest(c, envRequest(env))
+}
+
+func (s *Session) forwardRequest(c *clientConn, r *request) error {
 	s.mu.Lock()
 	if s.closed {
 		why := s.lostWhy
 		s.mu.Unlock()
-		c.sendErr(env.RequestId, pb.ErrorCode_ERROR_SESSION_LOST, "session lost: "+why)
+		c.sendErr(r.rid, pb.ErrorCode_ERROR_SESSION_LOST, "session lost: "+why)
 		return nil
 	}
-	_, isUpload := env.Body.(*pb.Envelope_UploadTensor)
+	isUpload := r.kind == numUpload
 	// Hold while paused (uploads go on), and keep order behind held requests.
 	// The memory tags of an execute or upload, and the pool creates they
 	// name (ADR-169), are never held or refused: the worker keys tags to the
 	// request they name, which may be held, an upload goes on while paused,
 	// and a create allocates nothing. Only when they release no pool.
-	if bypassesHold(env) {
+	if r.env != nil && bypassesHold(r.env) {
 		s.mu.Unlock()
-		return s.dispatch(c, env)
+		return s.dispatchRequest(c, r)
 	}
 	if (s.srv.paused.Load() && !isUpload) || len(s.held) > 0 || s.releasing {
-		reject := s.holdLocked(env, c)
+		reject := s.holdLocked(r, c)
 		s.mu.Unlock()
 		if reject != "" {
-			c.sendErr(env.RequestId, pb.ErrorCode_ERROR_PAUSED, reject)
+			c.sendErr(r.rid, pb.ErrorCode_ERROR_PAUSED, reject)
 		}
 		return nil
 	}
 	s.mu.Unlock()
-	return s.dispatch(c, env)
+	return s.dispatchRequest(c, r)
 }
 
 func bypassesHold(env *pb.Envelope) bool {
@@ -309,6 +314,10 @@ func bypassesHold(env *pb.Envelope) bool {
 }
 
 func (s *Session) dispatch(c *clientConn, env *pb.Envelope) error {
+	return s.dispatchRequest(c, envRequest(env))
+}
+
+func (s *Session) dispatchRequest(c *clientConn, req *request) error {
 	s.mu.Lock()
 	gone := s.conn != c
 	s.mu.Unlock()
@@ -317,82 +326,90 @@ func (s *Session) dispatch(c *clientConn, env *pb.Envelope) error {
 		// forwarded the queue (see detach).
 		return nil
 	}
-	switch b := env.Body.(type) {
-	case *pb.Envelope_Execute:
-		if err := s.ensureDatasets(b.Execute); err != nil {
-			var se *statusError
-			if errors.As(err, &se) {
-				c.sendErr(env.RequestId, se.code, se.msg)
-				return nil
-			}
-			c.sendErr(env.RequestId, pb.ErrorCode_ERROR_DATASET, err.Error())
-			return nil
-		}
-	case *pb.Envelope_Snapshot:
-		return s.snapshot(c, env, b.Snapshot)
-	case *pb.Envelope_Restore:
-		return s.restore(c, env, b.Restore)
-	case *pb.Envelope_Checkpoint:
-		return s.checkpoint(c, env, b.Checkpoint)
-	case *pb.Envelope_RecoverSession:
-		return s.recoverSession(c, env, b.RecoverSession)
-	case *pb.Envelope_NativeBaseline:
-		return s.nativeBaseline(c, env, b.NativeBaseline)
-	case *pb.Envelope_SessionRuntime:
-		if a := runtimeAllowance(b.SessionRuntime); a != "" && !s.allow(c, env.RequestId, a) {
+	if req.body != nil && !req.scanned {
+		if err := req.scan(); err != nil { // a held copy of bytes already walked once
+			c.sendErr(req.rid, pb.ErrorCode_ERROR_PROTOCOL, "malformed request")
 			return nil
 		}
 	}
+	rt := &route{gen: c.gen, rid: req.rid, start: time.Now(), kind: "other"}
+	var registered *graphCounts
+	switch req.kind {
+	case numExecute:
+		if err := s.ensureDatasets(req.datasets); err != nil {
+			var se *statusError
+			if errors.As(err, &se) {
+				c.sendErr(req.rid, se.code, se.msg)
+				return nil
+			}
+			c.sendErr(req.rid, pb.ErrorCode_ERROR_DATASET, err.Error())
+			return nil
+		}
+		rt.kind, rt.hash = "execute", bytes.Clone(req.hash)
+	case numRegister:
+		rt.kind, rt.nodes, registered = "register", req.graph.nodes, req.graph
+	case numUpload:
+		rt.kind = "upload"
+	}
+	if req.env != nil {
+		switch b := req.env.Body.(type) {
+		case *pb.Envelope_Snapshot:
+			return s.snapshot(c, req.env, b.Snapshot)
+		case *pb.Envelope_Restore:
+			return s.restore(c, req.env, b.Restore)
+		case *pb.Envelope_Checkpoint:
+			return s.checkpoint(c, req.env, b.Checkpoint)
+		case *pb.Envelope_RecoverSession:
+			return s.recoverSession(c, req.env, b.RecoverSession)
+		case *pb.Envelope_NativeBaseline:
+			return s.nativeBaseline(c, req.env, b.NativeBaseline)
+		case *pb.Envelope_SessionRuntime:
+			if a := runtimeAllowance(b.SessionRuntime); a != "" && !s.allow(c, req.rid, a) {
+				return nil
+			}
+		}
+	}
+	final := req.kind == numUpload && req.final
 	s.mu.Lock()
 	if s.conn != c {
 		s.mu.Unlock()
 		return nil
 	}
-	key := [2]uint64{c.gen, env.RequestId}
+	key := [2]uint64{c.gen, req.rid}
 	id, streaming := s.streams[key]
 	if !streaming {
 		s.nextID++
 		id = s.nextID
-		r := &route{gen: c.gen, rid: env.RequestId, start: time.Now()}
-		switch b := env.Body.(type) {
-		case *pb.Envelope_RegisterGraph:
-			r.kind, r.nodes = "register", len(b.RegisterGraph.GetGraph().GetNodes())
-		case *pb.Envelope_Execute:
-			r.kind, r.hash = "execute", b.Execute.GraphHash
-		case *pb.Envelope_UploadTensor:
-			r.kind = "upload"
-			if !b.UploadTensor.Final {
-				s.streams[key] = id
-			}
-		default:
-			r.kind = "other"
+		if req.kind == numUpload && !final {
+			s.streams[key] = id
 		}
-		s.routes[id] = r
-	} else if u := env.GetUploadTensor(); u != nil && u.Final {
+		s.routes[id] = rt
+	} else if final {
 		delete(s.streams, key)
 	}
 	s.mu.Unlock()
-	if rg := env.GetRegisterGraph(); rg != nil {
-		s.auditRegister(rg.Graph)
+	var err error
+	if req.env != nil {
+		fwd := &pb.Envelope{RequestId: id, End: req.end, Body: req.env.Body}
+		err = s.worker.Send(&pb.WorkerEnvelope{Body: &pb.WorkerEnvelope_Client{Client: fwd}})
+	} else {
+		err = s.worker.SendEncoded(req.workerFrame(id))
 	}
-	fwd := &pb.Envelope{RequestId: id, End: env.End, Body: env.Body}
-	if err := s.worker.Send(&pb.WorkerEnvelope{Body: &pb.WorkerEnvelope_Client{Client: fwd}}); err != nil {
-		c.sendErr(env.RequestId, pb.ErrorCode_ERROR_SESSION_LOST, "worker is gone")
+	if err != nil {
+		c.sendErr(req.rid, pb.ErrorCode_ERROR_SESSION_LOST, "worker is gone")
+	} else if registered != nil {
+		s.auditRegister(registered)
 	}
 	return nil
 }
 
-func (s *Session) auditRegister(g *pb.Graph) {
-	hist := map[uint32]int{}
-	for _, n := range g.GetNodes() {
-		hist[n.OpId]++
-	}
+func (s *Session) auditRegister(g *graphCounts) {
 	type kv struct {
 		Op    uint32 `json:"op"`
 		Count int    `json:"n"`
 	}
 	var top []kv
-	for k, v := range hist {
+	for k, v := range g.ops {
 		top = append(top, kv{k, v})
 	}
 	sort.Slice(top, func(i, j int) bool { return top[i].Count > top[j].Count })
@@ -400,7 +417,7 @@ func (s *Session) auditRegister(g *pb.Graph) {
 		top = top[:20]
 	}
 	s.srv.audit.Write(audit.Record{Identity: s.Identity.Name, ID: s.Identity.ID, Session: s.hex(), Event: "register",
-		Fields: map[string]any{"nodes": len(g.GetNodes()), "inputs": len(g.GetInputs()), "ops": top}})
+		Fields: map[string]any{"nodes": g.nodes, "inputs": g.inputs, "ops": top}})
 }
 
 // readWorker routes worker responses back to the attached connection.
@@ -538,7 +555,7 @@ func (s *Session) lost(why string) {
 	}
 	// Requests held during a pause never reached the worker: answer them too.
 	for _, h := range held {
-		h.conn.sendErr(h.env.RequestId, pb.ErrorCode_ERROR_SESSION_LOST, "session lost: "+why)
+		h.conn.sendErr(h.req.rid, pb.ErrorCode_ERROR_SESSION_LOST, "session lost: "+why)
 	}
 	os.RemoveAll(s.srv.layout.SessionScratch(s.hex()))
 	s.srv.usage.SessionEnd(s.Identity.ID, s.Identity.Name, time.Since(s.created))
@@ -601,20 +618,18 @@ func (s *Session) stats(timeout time.Duration) *pb.WorkerStats {
 
 // ---------------------------------------------------------------- datasets
 
-func (s *Session) ensureDatasets(ex *pb.Execute) error {
-	for _, b := range ex.Bindings {
-		ds := b.GetDataset()
-		if ds == nil {
-			continue
-		}
-		key := hex.EncodeToString(ds.DatasetId)
+// ensureDatasets opens, for the worker, each dataset an execute binds that
+// the session has not opened yet. ids are the bindings' dataset ids.
+func (s *Session) ensureDatasets(ids [][]byte) error {
+	for _, dsID := range ids {
+		key := hex.EncodeToString(dsID)
 		s.mu.Lock()
 		open := s.datasets[key]
 		s.mu.Unlock()
 		if open {
 			continue
 		}
-		rec, err := s.srv.store.Get(s.Identity.ID, ds.DatasetId)
+		rec, err := s.srv.store.Get(s.Identity.ID, dsID)
 		if err != nil {
 			return statusf(pb.ErrorCode_ERROR_UNKNOWN_DATASET, "unknown dataset")
 		}
@@ -622,7 +637,7 @@ func (s *Session) ensureDatasets(ex *pb.Execute) error {
 		if err != nil {
 			return err
 		}
-		msg := &pb.DatasetOpen{DatasetId: ds.DatasetId}
+		msg := &pb.DatasetOpen{DatasetId: dsID}
 		for _, t := range rec.Manifest.Tensors {
 			msg.Tensors = append(msg.Tensors, &pb.DatasetTensor{Name: t.Name,
 				Meta: &pb.TensorMeta{Dtype: store.ManifestDTypeToPB[t.DType], Shape: t.Shape}})
@@ -634,7 +649,7 @@ func (s *Session) ensureDatasets(ex *pb.Execute) error {
 		for i, f := range files {
 			fds[i] = int(f.Fd())
 		}
-		err = s.worker.SendFDs(ds.DatasetId, fds)
+		err = s.worker.SendFDs(dsID, fds)
 		for _, f := range files {
 			f.Close()
 		}

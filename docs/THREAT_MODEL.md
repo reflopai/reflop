@@ -87,7 +87,7 @@ by accepting only validated opset graphs and tensor data.
 | seccomp | worker allowlist: no `execve`, no process creation, no new sockets of any family, no `connect`/`bind`, no `ptrace`, mount, namespaces, eBPF, perf, keyrings, `userfaultfd`, `io_uring`; signals, resource limits and CPU affinity only for itself; no changes to file mode or times. Fails closed: if the filter cannot be built, sent or installed, the worker never starts | same |
 | Namespaces | user + empty network namespace when unprivileged ones are allowed | same |
 | cgroup | per-worker leaf under a delegated scope: `pids.max`, OOM kills the whole worker, a shared `memory.max` that tracks the host-RAM floor, and a per-worker `memory.max` (its use plus 7/8 of the free headroom, lifted while suspended), so the worker that grows is the one killed (ADR-035) | delegated from the system unit |
-| reflopd itself | Landlock (system read-only, its own directories read-write, TCP bind only on its ports) and a seccomp denylist, applied by re-exec; a failure after part of it applied stops reflopd (ADR-107); its own cgroup's `memory.max` keeps the host-RAM floor | plus systemd hardening |
+| reflopd itself | Landlock (system read-only, its own directories read-write, TCP bind only on its ports) and a seccomp denylist, applied by re-exec; a failure after part of it applied stops reflopd (ADR-107); its own cgroup's `memory.max` is host RAM less the floor, so reflopd alone never takes the floor, and what it holds per request stays near the request's bytes (ADR-181) | plus systemd hardening |
 | Environment | an explicit allowlist (no Owner variables) | same |
 
 Two details found on real hardware shaped the policy (ADR-004): the CUDA driver
@@ -156,7 +156,15 @@ event and the current PR head before it applies the CodeRabbit review label.
   another's, and it deletes no data; deletion is the Owner's `reflopd
   unpair`. Before authentication it is refused like any other request.
 - Before authentication: frames are capped at 64 KiB, and buffers grow only
-  as bytes arrive. Every connection counts against `max_connections` from the
+  as bytes arrive. Only Hello, Pair and Authenticate are decoded; any other
+  request is refused unread.
+- Decoding (ADR-181): graphs, executes, uploads, fetches, frees, reseeds and
+  fence clears are forwarded to the worker as the Guest encoded them, and the
+  worker decodes and checks them in its own cgroup. reflopd decodes any other
+  request only after a walk of its encoding shows that the decoded form stays
+  within 4 × its bytes plus 1 MiB. Once a frame has
+  started, its bytes must keep arriving: a connection that stops inside a
+  frame for 30 s is closed. Every connection counts against `max_connections` from the
   moment it is accepted, one source address may hold at most 16 connections
   that have not authenticated, and audit records for failed handshakes are
   rate-limited per source and in total.
@@ -203,7 +211,8 @@ until resume. A session can hold at most 4096 requests and twice
 `max_frame_bytes`, and all sessions together at most 1 GiB; past that a
 request is answered with `ERROR_PAUSED` instead of queued, so a Guest that
 keeps sending during a pause cannot grow reflopd until its cgroup OOM-kills
-it (#15).
+it (#15). Held requests are counted by the memory they hold: a forwarded
+body by its bytes, a decoded one by its estimated decoded size (ADR-181).
 
 A connection's dataset requests are stored by a goroutine of their own
 behind a queue of 2 (ADR-131). A chunk longer than the store's chunk size
