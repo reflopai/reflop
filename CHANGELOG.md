@@ -37,6 +37,11 @@
   release is older. Downgrade with `reflopd update --version vX.Y.Z`
   (ADR-180).
 
+- reflopd and libreflop are built with Go 1.27.5 (was 1.27.4), which fixes
+  four standard-library advisories that `govulncheck` reports as called:
+  GO-2026-7038 (`encoding/json`), GO-2026-7049, GO-2026-7051 and
+  GO-2026-7052 (`net/http`) (#363).
+
 ## 0.9.1 (2026-12-19)
 
 - The flush at the end of an optimizer step (GH#329) finds the optimizer's
