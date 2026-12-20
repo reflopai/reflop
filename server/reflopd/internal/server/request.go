@@ -63,6 +63,30 @@ type request struct {
 	kind protowire.Number
 	body []byte // forwarded kinds: aliases the read buffer until held
 	cost int64  // memory it takes while held
+
+	// What reflopd reads from a forwarded body (scan), aliasing body.
+	hash     []byte       // execute: graph hash
+	datasets [][]byte     // execute: dataset ids the bindings name
+	graph    *graphCounts // register: node, input and op counts
+	final    bool         // upload: the stream's last frame
+}
+
+// scan reads what reflopd needs from a forwarded body. A body it cannot
+// walk is a malformed frame, refused when read like any other, so the
+// connection ends as it did when reflopd decoded every frame.
+func (r *request) scan() error {
+	var err error
+	switch r.kind {
+	case numExecute:
+		r.hash, r.datasets, err = executeInfo(r.body)
+	case numRegister:
+		var g graphCounts
+		g, err = graphOps(r.body)
+		r.graph = &g
+	case numUpload:
+		r.final, err = uploadFinal(r.body)
+	}
+	return err
 }
 
 // handshakeKinds are the bodies decoded before authentication.
@@ -104,9 +128,13 @@ func parseFrame(b []byte, preauth bool) (*request, error) {
 	if err != nil {
 		return nil, err
 	}
-	if forwarded[r.kind] || (preauth && !handshakeKinds[r.kind]) {
+	if preauth && !handshakeKinds[r.kind] {
 		r.cost = int64(len(r.body)) + 64
 		return r, nil
+	}
+	if forwarded[r.kind] {
+		r.cost = int64(len(r.body)) + 64
+		return r, r.scan()
 	}
 	cost, err := wire.DecodedCost(b, envDesc)
 	if err != nil {
@@ -142,6 +170,9 @@ func envRequest(env *pb.Envelope) *request {
 			panic(err)
 		}
 		r.env, r.kind, r.body = nil, fd.Number(), body
+		if err := r.scan(); err != nil {
+			panic(err) // reflopd's own encoding
+		}
 	}
 	return r
 }
@@ -159,6 +190,7 @@ func bodyNumber(env *pb.Envelope) protowire.Number {
 func (r *request) hold() {
 	if r.body != nil {
 		r.body = bytes.Clone(r.body)
+		_ = r.scan() // the same bytes: re-point what scan read at the copy
 	}
 }
 

@@ -330,12 +330,7 @@ func (s *Session) dispatchRequest(c *clientConn, req *request) error {
 	var registered *graphCounts
 	switch req.kind {
 	case numExecute:
-		hash, datasets, err := executeInfo(req.body)
-		if err != nil {
-			c.sendErr(req.rid, pb.ErrorCode_ERROR_PROTOCOL, "malformed execute")
-			return nil
-		}
-		if err := s.ensureDatasets(datasets); err != nil {
+		if err := s.ensureDatasets(req.datasets); err != nil {
 			var se *statusError
 			if errors.As(err, &se) {
 				c.sendErr(req.rid, se.code, se.msg)
@@ -344,14 +339,9 @@ func (s *Session) dispatchRequest(c *clientConn, req *request) error {
 			c.sendErr(req.rid, pb.ErrorCode_ERROR_DATASET, err.Error())
 			return nil
 		}
-		rt.kind, rt.hash = "execute", bytes.Clone(hash)
+		rt.kind, rt.hash = "execute", bytes.Clone(req.hash)
 	case numRegister:
-		g, err := graphOps(req.body)
-		if err != nil {
-			c.sendErr(req.rid, pb.ErrorCode_ERROR_PROTOCOL, "malformed graph")
-			return nil
-		}
-		rt.kind, rt.nodes, registered = "register", g.nodes, &g
+		rt.kind, rt.nodes, registered = "register", req.graph.nodes, req.graph
 	case numUpload:
 		rt.kind = "upload"
 	}
@@ -373,14 +363,7 @@ func (s *Session) dispatchRequest(c *clientConn, req *request) error {
 			}
 		}
 	}
-	final := false
-	if req.kind == numUpload {
-		var err error
-		if final, err = uploadFinal(req.body); err != nil {
-			c.sendErr(req.rid, pb.ErrorCode_ERROR_PROTOCOL, "malformed upload")
-			return nil
-		}
-	}
+	final := req.kind == numUpload && req.final
 	s.mu.Lock()
 	if s.conn != c {
 		s.mu.Unlock()

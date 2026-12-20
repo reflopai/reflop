@@ -445,3 +445,25 @@ func FuzzParseFrame(f *testing.F) {
 		}
 	})
 }
+
+// A forwarded body reflopd cannot walk is a malformed frame: refused with
+// ERROR_PROTOCOL and the connection closed, as when every frame was
+// decoded, so no half-finished upload stream outlives it.
+func TestMalformedForwardedBodyEndsTheConnection(t *testing.T) {
+	for _, kind := range []protowire.Number{numExecute, numRegister, numUpload} {
+		s, _, _ := unpairServer(t)
+		w, r, _, done := authedPipe(t, s)
+		if err := w.WriteFrame(envFrame(5, kind, []byte{0x0a, 0x05, 'x'})); err != nil {
+			t.Fatal(err)
+		}
+		var env pb.Envelope
+		if err := r.Read(&env); err != nil || env.GetError().GetCode() != pb.ErrorCode_ERROR_PROTOCOL {
+			t.Fatalf("kind %d: reply %v %v", kind, &env, err)
+		}
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("kind %d: the connection stayed open", kind)
+		}
+	}
+}
