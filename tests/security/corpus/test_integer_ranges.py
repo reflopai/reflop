@@ -102,8 +102,9 @@ def cases(seed: Call) -> list[Call]:
 
 
 def decide(sess, call: Call, device: str) -> str | None:
-    """None when the worker refuses the call before a kernel runs, or runs
-    it and PyTorch's CPU kernel accepts it with the same values; else why."""
+    """None when the worker refuses the call before a kernel runs, runs it
+    and PyTorch's CPU kernel accepts it with the same values, or fails it in
+    PyTorch's own check on a call the CPU kernel also refuses; else why."""
     outs, err = infer_outputs(sess, call)
     if err is not None or not outs:
         return None
@@ -116,10 +117,15 @@ def decide(sess, call: Call, device: str) -> str | None:
     if want is TOO_BIG:
         return None
     if want is NATIVE_REJECTS:
+        # A failure after validation here is PyTorch's own host-side check
+        # (searchsorted's sorter, embedding_bag's indices), which raises
+        # before its kernel reads anything.
         if kind == "ran" and not any(call.label.startswith(p) for p in ALLOWED_RUN.get(call.op, ())):
             return "the worker ran a call PyTorch's CPU kernel refuses"
         return None
-    if kind != "ran" or device == "cpu" or call.op in RACY or SPEC[call.op].flags & (FLAG_RNG | FLAG_UNINIT):
+    if kind == "failed":
+        return f"PyTorch's CPU kernel accepts it; the worker failed after validation: {got.message[:200]}"
+    if device == "cpu" or call.op in RACY or SPEC[call.op].flags & (FLAG_RNG | FLAG_UNINIT):
         return None
     for w, g in zip(want, got, strict=True):
         if w.dtype.is_floating_point or w.dtype.is_complex:
