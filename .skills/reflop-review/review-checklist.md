@@ -28,9 +28,14 @@ practice": the main agent must stop and ask the user.
       before any device allocation. A check moved after an allocation, or one
       cached across executes ("never cache a per-execute check"), blocks.
 - [ ] **I4, bounds before kernels.** A new op that reads indices from data
-      needs a validator in `validators.py` that runs before every launch.
-      Integer tensors are never written in place: value ranges stored on them
-      are reused by bounds checks.
+      needs a validator in `validators.py` that runs before every launch, on
+      every device: PyTorch's CPU kernel checking an index does not mean the
+      CUDA kernel does (ADR-178). Integer tensors are never written in place:
+      value ranges stored on them are reused by bounds checks, which holds
+      only while no kernel writes outside its outputs. An op that takes an
+      integer tensor without a runtime validator needs an entry in
+      `REVIEWED` (`tests/security/corpus/test_integer_ranges.py`) saying why
+      its integers are not positions; a weak reason blocks.
 - [ ] **Buffer donation (ADR-120).** An op marked `inplace: true` in
       `opset/v1/opset.yaml` must pass `tests/security/corpus/test_donation.py`.
       Anything new that holds server tensors (a cache, a background copy, a
