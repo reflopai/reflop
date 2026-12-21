@@ -162,6 +162,13 @@ func (s *Session) checkpoint(c *clientConn, env *pb.Envelope, req *pb.Checkpoint
 	}
 	diskDue := lastDisk.IsZero() || time.Since(lastDisk) >= disk
 	ram := cfg.RAMOn()
+	if !ram && !diskDue {
+		// Every checkpoint goes to disk: not before the identity's interval,
+		// whichever of its sessions asks (ADR-188).
+		c.sendErr(env.RequestId, pb.ErrorCode_ERROR_RESOURCE_LIMIT, fmt.Sprintf(
+			"the Owner allows one checkpoint every %s; this Guest's last one went to disk %s ago", disk, time.Since(lastDisk).Truncate(time.Second)))
+		return nil
+	}
 	if ram && refused > 0 && !diskDue {
 		// The last one did not fit in RAM: this session gets disk
 		// checkpoints only, until its state fits again.
@@ -788,11 +795,10 @@ func (s *Server) noteDiskCheckpoint(identity string, at time.Time) {
 // dataset store: snapshots and checkpoints on disk and writes of them in
 // progress. The store calls it with its own lock held; it takes diskMu.
 func (s *Server) storageOutsideStore(identity string) uint64 {
-	n := dirUsage(s.layout.IdentitySnapshots(identity))
+	// The scan and the reservations are read together, under diskMu.
 	s.diskMu.Lock()
-	n += s.idReserved[identity]
-	s.diskMu.Unlock()
-	return n
+	defer s.diskMu.Unlock()
+	return dirUsage(s.layout.IdentitySnapshots(identity)) + s.idReserved[identity]
 }
 
 func (s *Server) releaseWrite(identity string, n uint64) {

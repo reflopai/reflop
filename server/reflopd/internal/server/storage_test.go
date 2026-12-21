@@ -178,3 +178,19 @@ func TestChargedWritesAreNeverRefusedButCount(t *testing.T) {
 		t.Fatalf("debt %v past one burst", tok)
 	}
 }
+
+// With every checkpoint going to disk (RAM checkpoints off), a new session
+// of the identity cannot write one before the identity's disk interval.
+func TestCheckpointIntervalAcrossSessions(t *testing.T) {
+	srv, sess, c, out := snapFixture(t)
+	off := false
+	srv.config.Checkpoints = config.Checkpoints{Enabled: true, Interval: config.Duration(10 * time.Minute), RAM: &off}
+	srv.noteDiskCheckpoint(sess.Identity.ID, time.Now()) // another session's, a moment ago
+	env := &pb.Envelope{RequestId: 3}
+	if err := sess.checkpoint(c, env, &pb.Checkpoint{}); err != nil {
+		t.Fatal(err)
+	}
+	if e := lastError(t, out); e.Code != pb.ErrorCode_ERROR_RESOURCE_LIMIT {
+		t.Fatalf("a disk checkpoint inside the identity's interval: %v", e)
+	}
+}
