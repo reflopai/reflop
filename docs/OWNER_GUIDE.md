@@ -581,7 +581,11 @@ longer one, and reflopd refuses a checkpoint that comes sooner.
 
 Each session keeps one checkpoint, replaced atomically, in
 `snapshots/<identity>/.checkpoints/`. Checkpoints count against the disk rail
-and the identity's storage quota. A Guest who closes the session, `reflopd
+and the identity's storage quota, as do snapshots and datasets, against one
+quota. Snapshots and checkpoints written to disk also share a budget per
+Guest of about one full state of the session's device every 5 minutes (two at
+once), so `reflop.save` in a loop cannot wear your disk faster than
+checkpoints can. A Guest who closes the session, `reflopd
 kill`, `revoke` and `unpair` delete the session's checkpoint: a session ended
 on purpose can never be brought back. After any other end (a crash, a rail,
 the session TTL, eviction, a restart) the checkpoint stays for 24 hours so the

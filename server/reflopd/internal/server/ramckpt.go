@@ -128,6 +128,9 @@ func (s *Server) ramFits(n uint64) string {
 
 // reserveRAM accounts n bytes of a RAM checkpoint being written.
 func (s *Server) reserveRAM(n uint64) error {
+	if n > maxWriteBytes {
+		return fmt.Errorf("a state of %d bytes", n)
+	}
 	if why := s.ramFits(n); why != "" {
 		return errors.New(why)
 	}

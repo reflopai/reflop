@@ -10046,3 +10046,72 @@ grow with the work a Guest does; the disk floor stops them. A test that
 forced a partial scan with an over-long line now uses an unreadable day
 file. Tests: `audit/audit_test.go`, `supervisor/stderr_test.go`
 (`TestReadStderrBounds`), `usage/usage_test.go`.
+## ADR-188: storage accounting: one quota, bounded uploads, snapshot writes through a pipe, a disk-write budget
+
+**Context.** The storage quota and the disk floor had gaps:
+
+- A manifest could name one shard content (sha256) twice with two sizes.
+  The quota counted the last size, an upload wrote the first, and a stored
+  blob was never compared with a declared size at commit.
+- Each `PackBegin` writes a `.begin` file holding the manifest. These files
+  counted against neither the quota nor the disk floor, had no limit in
+  number, and any chunk sent, valid or not, kept them alive.
+- `PackBegin` built every shard's missing-chunk list before it checked the
+  disk floor, so declared sizes alone decided how much memory it took.
+- Datasets and snapshots were two halves of one quota that did not see each
+  other.
+- A second `SnapshotCut` for one write re-reserved and left the first
+  reservation counted; announced sizes could make the reservation sums wrap.
+- The worker kept a writable descriptor to the snapshot or checkpoint file
+  after reflopd's size check, the rename and any unlink.
+- Snapshots had no bound on how often they were written to disk, a session's
+  first checkpoint went to disk at once whatever the identity's other
+  sessions had written, and a failed memfd turned a RAM checkpoint into an
+  early disk one.
+- reflopd's safetensors parser accepted headers the worker's refuses.
+
+**Decision.**
+
+- One sha256, one size in a manifest; at commit a stored blob must have the
+  declared size.
+- At most 16 uploads in progress per identity; `.begin` files count against
+  the quota and the disk floor (always checked, also when every shard is
+  stored); only a chunk that validates refreshes an upload's age.
+- `PackBegin` bounds the chunks it may still need (4M) from the declared
+  sizes before building any list.
+- One quota: the store's check adds what the identity holds outside it
+  (snapshots, checkpoints, writes in progress, `Store.Other`), and
+  snapshot reservations add what the store holds and has reserved
+  (`Store.Reserved`, read before the server's lock, which the store's
+  callback takes).
+- One cut per write; announcements over 1 PiB, or zero, are refused.
+- The worker's disk target is a pipe's write end. On the cut, reflopd copies
+  exactly the announced bytes from the pipe into its own descriptor of the
+  file (`io.CopyN`, which splices on Linux), then closes both; publish waits
+  for the copy (a minute at most once the worker reports done).
+- A disk-write budget per identity for snapshots and checkpoints: about one
+  full state of the session's device (GPU memory, host RAM for CPU) per
+  `MinCheckpointInterval`, two at once; past it, `ERROR_QUOTA` with the wait.
+  The checkpoint disk interval holds across the identity's sessions, and a
+  failed memfd refuses a checkpoint whose disk interval has not passed.
+- The Go parser refuses invalid UTF-8, unpaired surrogate escapes, null or
+  non-integer shape and offset elements, duplicate keys inside an entry,
+  a second or non-string-map `__metadata__`, names over 256 bytes and huge
+  dims beside a zero one; it accepts JSON whitespace after the object, as
+  the worker's does.
+
+**Alternatives.** Asked the user (2026-12-21). For the descriptor: a sealed
+memfd the worker fills and reflopd copies (RAM equal to the state for each
+write), or only documenting it. For snapshots: a minimum interval between
+snapshots (stops legitimate back-to-back saves), or fixing checkpoints only.
+Refusing duplicate shard contents was rejected: a dataset may hold two equal
+shards. A direct `splice` loop was measured and was slower than `io.CopyN`.
+
+**Consequences.** Writing a 512 MiB state from a Python writer and syncing,
+on this NVMe disk, took 0.165 s through the pipe against 0.135 s into the file
+directly (direct against direct 0.135/0.136; shuffled, 6 rounds): about 65 ms
+per GiB more, on snapshot and disk-checkpoint writes only, which also copy
+the state off the GPU. A Guest that saved full states back to back is
+refused past the budget. Tests: `store/accounting_test.go`,
+`server/storage_test.go`, `tests/security/corpus/test_safetensors_parity.py`,
+`store/store_test.go` (quota test now counts `.begin` files).

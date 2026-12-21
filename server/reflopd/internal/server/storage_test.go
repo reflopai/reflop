@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	pb "github.com/reflopai/reflop/pkg/reflopv1"
+	"github.com/reflopai/reflop/server/reflopd/internal/config"
+	"github.com/reflopai/reflop/server/reflopd/internal/store"
+)
+
+// diskWrite is a snapshot write with its disk target set up as startWrite
+// does: reflopd's file and a pipe whose write end the worker gets.
+func diskWrite(t *testing.T, rid uint64) (*pendingWrite, *os.File) {
+	t.Helper()
+	dir := t.TempDir()
+	tmp := filepath.Join(dir, ".s.tmp")
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr, pwr, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &pendingWrite{rid: rid, tmp: tmp, final: filepath.Join(dir, "s.safetensors"), file: f, pipeR: pr}, pwr
+}
+
+// The worker writes through a pipe: exactly the bytes it announced reach the
+// file, and what it writes past them fails (ADR-188).
+func TestDiskTargetTakesOnlyTheAnnouncedBytes(t *testing.T) {
+	_, sess, _, _ := snapFixture(t)
+	pw, w := diskWrite(t, 7)
+	sess.writing = pw
+	if g := sess.cutVerdict(pw, &pb.SnapshotCut{RequestId: 7, Bytes: 64 << 10}); g == nil || !g.Proceed {
+		t.Fatalf("cut refused: %v", g)
+	}
+	wrote := make(chan error, 1)
+	go func() {
+		buf := bytes.Repeat([]byte{1}, 32<<10)
+		var err error
+		for i := 0; i < 256 && err == nil; i++ { // 8 MiB, far past the 64 KiB announced
+			_, err = w.Write(buf)
+		}
+		w.Close()
+		wrote <- err
+	}()
+	if err := sess.publish(pw); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-wrote; err == nil {
+		t.Fatal("the worker wrote 8 MiB into a 64 KiB snapshot without an error")
+	}
+	if fi, err := os.Stat(pw.final); err != nil || fi.Size() != 64<<10 {
+		t.Fatalf("published file: %v, %v", fi, err)
+	}
+	sess.clearWrite(pw)
+}
+
+// One cut per write: a second reserves nothing and is not answered; an
+// announcement too large to add up safely is refused.
+func TestSecondCutAndHugeCut(t *testing.T) {
+	srv, sess, _, _ := snapFixture(t)
+	pw, w := diskWrite(t, 7)
+	defer w.Close()
+	sess.writing = pw
+	if g := sess.cutVerdict(pw, &pb.SnapshotCut{RequestId: 7, Bytes: 1 << 20}); g == nil || !g.Proceed {
+		t.Fatalf("first cut: %v", g)
+	}
+	if g := sess.cutVerdict(pw, &pb.SnapshotCut{RequestId: 7, Bytes: 1}); g != nil {
+		t.Fatalf("a second cut was answered: %v", g)
+	}
+	sess.clearWrite(pw)
+	if srv.diskReserved != 0 || len(srv.idReserved) != 0 {
+		t.Fatalf("reservations left after the write: %d %v", srv.diskReserved, srv.idReserved)
+	}
+	pw2, w2 := diskWrite(t, 8)
+	defer w2.Close()
+	sess.writing = pw2
+	if g := sess.cutVerdict(pw2, &pb.SnapshotCut{RequestId: 8, Bytes: 1 << 63}); g == nil || g.Proceed {
+		t.Fatalf("a 2^63-byte cut: %v", g)
+	}
+	sess.clearWrite(pw2)
+	if srv.diskReserved != 0 {
+		t.Fatalf("a refused cut reserved %d", srv.diskReserved)
+	}
+}
+
+// Datasets and snapshots count against one storage quota, in both orders.
+func TestOneStorageQuota(t *testing.T) {
+	srv, _, _, _ := snapFixture(t)
+	const q = 1 << 20
+	srv.store = store.New(srv.layout.Store(), 4<<20, 1<<40, func() config.Rails { return srv.cfg().Rails },
+		func(string) uint64 { return q })
+	srv.store.Other = srv.storageOutsideStore
+	// Snapshots hold 900 KiB: a 200 KiB dataset no longer fits.
+	os.MkdirAll(srv.layout.IdentitySnapshots("aa"), 0o700)
+	os.WriteFile(filepath.Join(srv.layout.IdentitySnapshots("aa"), "s.safetensors"), make([]byte, 900<<10), 0o600)
+	m := []byte(`{"format_version":1,"num_samples":1,"tensors":[{"name":"x","dtype":"uint8","shape":[1,204800]}],` +
+		`"shards":[{"file":"shard-00000.safetensors","sha256":"` + string(bytes.Repeat([]byte("a"), 64)) + `","size_bytes":204900,"num_samples":1}]}`)
+	if _, err := srv.store.Begin("aa", &pb.PackBegin{Name: "d", Manifest: m}, 1<<20); err == nil {
+		t.Fatal("a dataset upload fit beside snapshots that fill the quota")
+	}
+	// A pending upload of 900 KiB: a 200 KiB snapshot no longer fits.
+	os.Remove(filepath.Join(srv.layout.IdentitySnapshots("aa"), "s.safetensors"))
+	m = bytes.ReplaceAll(m, []byte("204800"), []byte("921600"))
+	m = bytes.ReplaceAll(m, []byte("204900"), []byte("921700"))
+	if _, err := srv.store.Begin("aa", &pb.PackBegin{Name: "d", Manifest: m}, 1<<20); err != nil {
+		t.Fatalf("the upload alone: %v", err)
+	}
+	if _, err := srv.reserveWriteQuota("aa", q, 200<<10, 0); err == nil {
+		t.Fatal("a snapshot reservation fit beside a pending upload that fills the quota")
+	}
+}
+
+// Disk writes of snapshots and checkpoints draw on one budget per identity:
+// about one full device state per MinCheckpointInterval, two at once.
+func TestDiskWriteBudget(t *testing.T) {
+	srv, _, _, _ := snapFixture(t)
+	const state = 1 << 30
+	for i := 0; i < 2; i++ {
+		if _, ok := srv.takeDiskWrite("aa", state, state); !ok {
+			t.Fatalf("write %d of the burst refused", i)
+		}
+	}
+	wait, ok := srv.takeDiskWrite("aa", state, state)
+	if ok || wait < config.MinCheckpointInterval-time.Second || wait > config.MinCheckpointInterval+time.Second {
+		t.Fatalf("a third full state at once: ok=%v wait=%v", ok, wait)
+	}
+	if _, ok := srv.takeDiskWrite("bb", state, state); !ok {
+		t.Fatal("another identity's budget was used")
+	}
+	srv.giveDiskWrite("aa", state)
+	if _, ok := srv.takeDiskWrite("aa", state, state); !ok {
+		t.Fatal("bytes given back were not available")
+	}
+	// A checkpoint on disk does not empty a budget that did not exist yet.
+	srv.noteDiskCheckpoint("cc", time.Now())
+	if _, ok := srv.takeDiskWrite("cc", state, state); !ok {
+		t.Fatal("a new identity's first write refused after noteDiskCheckpoint")
+	}
+	if srv.identityLastDisk("cc").IsZero() {
+		t.Fatal("the identity's last disk checkpoint was not kept")
+	}
+}

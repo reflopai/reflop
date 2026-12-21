@@ -134,6 +134,9 @@ type Server struct {
 	diskMu       sync.Mutex
 	diskReserved uint64
 	idReserved   map[string]uint64
+	// writeBudgets limit each identity's snapshot and checkpoint disk
+	// writes (snapshots.go, ADR-188); under diskMu.
+	writeBudgets map[string]*writeBudget
 
 	// RAM checkpoints (ramckpt.go): bytes held by complete ones and
 	// reserved by writes in progress; sessions whose RAM checkpoint is
@@ -201,6 +204,8 @@ func New(opts Options) (*Server, error) {
 		below, err := rails.BelowFloor(s.cfg().Rails, l.Audit())
 		return err != nil || below
 	})
+	// Datasets and snapshots count against one storage quota (ADR-188).
+	s.store.Other = s.storageOutsideStore
 	return s, nil
 }
 

@@ -261,19 +261,27 @@ storage, upload bandwidth) are optional and off by default. The upload
 bandwidth quota counts every frame an authenticated Guest sends, on all of
 the identity's connections (ADR-054). 0 is rejected as
 a quota value, because an unset quota means no limit; `unlimited` removes one.
-The storage quota counts uploads still in progress, and uploads with no
-progress for 7 days are deleted. Snapshots and checkpoints count against it
-too, and so do their writes in progress: the worker announces a write's exact
-size before writing, and reflopd reserves it against the disk rail and the
-quota or refuses it (ADR-028).
+The storage quota counts uploads still in progress (their files included,
+at most 16 at once), and uploads with no progress for 7 days are deleted.
+Snapshots and checkpoints count against it too, and so do their writes in
+progress, and both halves count each other: the worker announces a write's
+exact size before writing, and reflopd reserves it against the disk rail and
+the quota or refuses it (ADR-028, ADR-188). The worker writes through a pipe,
+never into the file: reflopd copies exactly the announced bytes and closes
+it, so nothing more reaches the disk (ADR-188). One shard content has one
+size, and a stored one is checked against it. Snapshots and checkpoints
+written to disk share one budget per identity: about one full state of the
+session's device every 5 minutes, two at once (ADR-188).
 The FLOP quota counts V5's estimate. It charges each op at least the
 largest tensor it reads, at its expanded size, or what it writes, and more
 for ops that do more work. `matrix_exp` is charged for the largest norm its
 dtype can hold, since its cost depends on the values (ADR-084).
 
 Checkpoints are off unless the Owner turns them on, and then at most one per
-session per interval: on disk never more often than every 5 minutes
-(ADR-029), in RAM never more often than every 30 seconds (ADR-061).
+session per interval: on disk never more often than every 5 minutes, for the
+identity's sessions together (ADR-029, ADR-188), in RAM never more often than
+every 30 seconds (ADR-061). A RAM checkpoint that cannot be made does not go
+to disk before that interval.
 
 ## Client protection
 

@@ -212,9 +212,10 @@ func FuzzManifest(f *testing.F) {
 // reserve their full size at PackBegin.
 func TestQuotaCountsPendingUploads(t *testing.T) {
 	dir := t.TempDir()
-	s := New(dir, 4, 1<<40, func() config.Rails { return config.Rails{} }, func(string) uint64 { return 150 })
+	// 150 kB: one 100 kB upload and its .begin files fit, two do not.
+	s := New(dir, 4, 1<<40, func() config.Rails { return config.Rails{} }, func(string) uint64 { return 150_000 })
 	begin := func(name, sha string) error {
-		m := manifest(t, ManifestShard{File: "shard-00000.safetensors", SHA256: sha, SizeBytes: 100, NumSamples: 2})
+		m := manifest(t, ManifestShard{File: "shard-00000.safetensors", SHA256: sha, SizeBytes: 100_000, NumSamples: 2})
 		_, err := s.Begin("id1", &pb.PackBegin{Name: name, Manifest: m}, 1<<20)
 		return err
 	}
