@@ -204,7 +204,10 @@ func seccompChild() int {
 	// fallocate: mode 0 only (FALLOC_FL_KEEP_SIZE ignores RLIMIT_FSIZE).
 	expectEPERM("fallocate(KEEP_SIZE)", unix.Fallocate(scratchFd, unix.FALLOC_FL_KEEP_SIZE, 0, 4096))
 	expectEPERM("fallocate(PUNCH_HOLE)", unix.Fallocate(scratchFd, unix.FALLOC_FL_PUNCH_HOLE|unix.FALLOC_FL_KEEP_SIZE, 0, 4096))
-	expectOK("fallocate(0)", unix.Fallocate(scratchFd, 0, 0, 4096))
+	// Mode 0 reaches the kernel; a filesystem without fallocate says so.
+	if err := unix.Fallocate(scratchFd, 0, 0, 4096); err != unix.EOPNOTSUPP {
+		expectOK("fallocate(0)", err)
+	}
 	// What the C library, Python and the GPU driver use keeps working.
 	fl, err := unix.FcntlInt(uintptr(rfd), unix.F_GETFL, 0)
 	expectOK("fcntl(F_GETFL)", err)

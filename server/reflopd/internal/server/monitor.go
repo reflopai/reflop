@@ -4,8 +4,11 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
@@ -19,10 +22,12 @@ import (
 	"github.com/reflopai/reflop/server/reflopd/internal/audit"
 	"github.com/reflopai/reflop/server/reflopd/internal/rails"
 	"github.com/reflopai/reflop/server/reflopd/internal/store"
+	"github.com/reflopai/reflop/server/reflopd/internal/supervisor"
+	"golang.org/x/sys/unix"
 )
 
-// monitor enforces the host-RAM and disk rails, session TTLs, the optional watchdog
-// and the optional auto-yield.
+// monitor enforces the host-RAM and disk rails, session TTLs, the optional
+// watchdog and the optional auto-yield.
 func (s *Server) monitor(ctx context.Context) {
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
@@ -173,17 +178,7 @@ type scratchUse struct{ bytes, files uint64 }
 // scratchAllowance ends, and its scratch is removed with it. The floor is
 // checked every tick with one statfs; scratch is walked only under it.
 func (s *Server) diskRail() {
-	below, err := rails.BelowFloor(s.cfg().Rails, s.layout.Scratch)
-	if err != nil {
-		// Fail closed: with no reading, look for a worker over its allowance.
-		if s.diskErrLogged.CompareAndSwap(false, true) {
-			s.logf("disk rail: %v; checking every worker's scratch use", err)
-		}
-		below = true
-	} else {
-		s.diskErrLogged.Store(false)
-	}
-	if !below || !s.diskWalk.CompareAndSwap(false, true) {
+	if !s.belowDiskFloor() || !s.diskWalk.CompareAndSwap(false, true) {
 		return
 	}
 	go func() {
@@ -191,6 +186,10 @@ func (s *Server) diskRail() {
 		// next tick does not walk and close them again.
 		defer s.diskWalk.Store(false)
 		for _, v := range overScratch(s.allSessions(), s.layout.SessionScratch, scratchAllowance) {
+			// An earlier session's scratch may have freed enough.
+			if !s.belowDiskFloor() {
+				return
+			}
 			sess, use := v.sess, v.use
 			s.audit.Write(audit.Record{Identity: sess.Identity.Name, ID: sess.Identity.ID, Session: sess.hex(),
 				Event: "rail_hit", Fields: map[string]any{"rail": "disk", "scratch_bytes": use.bytes, "scratch_files": use.files}})
@@ -201,30 +200,85 @@ func (s *Server) diskRail() {
 	}()
 }
 
+// belowDiskFloor reads the scratch filesystem. Without a reading it fails
+// closed: under the floor, so workers over their allowance still end.
+func (s *Server) belowDiskFloor() bool {
+	below, err := rails.BelowFloor(s.cfg().Rails, s.layout.Scratch)
+	if err != nil {
+		if s.diskErrLogged.CompareAndSwap(false, true) {
+			s.logf("disk rail: %v; checking every worker's scratch use", err)
+		}
+		return true
+	}
+	s.diskErrLogged.Store(false)
+	return below
+}
+
+// removeScratch deletes a session's scratch directory once its worker has
+// exited. The worker may have made directories without read or write
+// permission (mkdir takes a mode; only chmod is filtered): make each usable
+// before reading it, so nothing it wrote stays on disk.
+func removeScratch(dir string) {
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			os.Chmod(p, 0o700)
+		}
+		return nil
+	})
+	os.RemoveAll(dir)
+}
+
 type scratchHit struct {
 	sess *Session
 	use  scratchUse
 }
 
-// overScratch returns the sessions whose scratch directory holds more than
-// limit: allocated blocks (not file sizes, so sparse files cost nothing and
-// preallocated ones count) or directory entries.
+// overScratch returns the sessions whose scratch holds more than limit:
+// what its directory holds (scratchUsage) plus the files on its filesystem
+// the worker holds open after unlinking them (heldUsage).
 func overScratch(sessions []*Session, dir func(string) string, limit scratchUse) []scratchHit {
 	var out []scratchHit
 	for _, sess := range sessions {
-		if use, over := scratchUsage(dir(sess.hex()), limit); over {
+		d := dir(sess.hex())
+		use, over := scratchUsage(d, limit)
+		if !over && sess.worker != nil {
+			var held scratchUse
+			err := sess.worker.WithPID(func(pid int) error {
+				var err error
+				held, over, err = heldUsage(fmt.Sprintf("/proc/%d", pid), d)
+				return err
+			})
+			switch {
+			case errors.Is(err, supervisor.ErrExited):
+			case err != nil:
+				over = true // fail closed: what it holds cannot be read
+			default:
+				use.bytes += held.bytes
+				use.files += held.files
+				over = over || use.bytes > limit.bytes || use.files > limit.files
+			}
+		}
+		if over {
 			out = append(out, scratchHit{sess, use})
 		}
 	}
 	return out
 }
 
-// scratchUsage walks dir until its use passes limit.
+// scratchUsage walks dir until its use passes limit: allocated blocks (not
+// file sizes, so sparse files cost nothing and preallocated ones count) and
+// directory entries. An entry it cannot read counts as over the limit (a
+// worker may make a directory without read permission); a missing dir is
+// empty.
 func scratchUsage(dir string, limit scratchUse) (scratchUse, bool) {
 	var u scratchUse
 	over := false
-	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				over = true
+				return filepath.SkipAll
+			}
 			return nil
 		}
 		u.files++
@@ -240,6 +294,49 @@ func scratchUsage(dir string, limit scratchUse) (scratchUse, bool) {
 		return nil
 	})
 	return u, over
+}
+
+// heldUsage counts the files on dir's filesystem that the process at
+// procDir holds open after unlinking them: the walk does not see them, but
+// they keep their blocks until closed. A deleted file there that the
+// process still maps counts as over (over): its blocks cannot be read from
+// the mapping. memfds and other in-memory files are on other filesystems
+// and count against the RAM rail instead.
+func heldUsage(procDir, dir string) (u scratchUse, over bool, err error) {
+	var dst syscall.Stat_t
+	if err := syscall.Stat(dir, &dst); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return u, false, nil
+		}
+		return u, false, err
+	}
+	entries, err := os.ReadDir(filepath.Join(procDir, "fd"))
+	if err != nil {
+		return u, false, err
+	}
+	for _, e := range entries {
+		var st syscall.Stat_t
+		if syscall.Stat(filepath.Join(procDir, "fd", e.Name()), &st) != nil {
+			continue // closed meanwhile
+		}
+		if st.Dev == dst.Dev && st.Nlink == 0 && st.Mode&syscall.S_IFMT == syscall.S_IFREG {
+			u.bytes += uint64(st.Blocks) * 512
+			u.files++
+		}
+	}
+	maps, err := os.ReadFile(filepath.Join(procDir, "maps"))
+	if err != nil {
+		return u, false, err
+	}
+	devField := fmt.Sprintf("%02x:%02x", unix.Major(dst.Dev), unix.Minor(dst.Dev))
+	for _, line := range strings.Split(string(maps), "\n") {
+		// address perms offset dev inode path
+		f := strings.Fields(line)
+		if len(f) >= 7 && f[3] == devField && f[len(f)-1] == "(deleted)" {
+			return u, true, nil
+		}
+	}
+	return u, false, nil
 }
 
 func (s *Server) reapDetached() {

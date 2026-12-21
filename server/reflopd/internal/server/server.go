@@ -634,7 +634,7 @@ func (s *Server) spawnWorker(ctx context.Context, sess *Session) (*supervisor.Wo
 		if started != 0 {
 			s.startingWorker(started, false)
 		}
-		os.RemoveAll(scratch)
+		removeScratch(scratch)
 		return nil, err
 	}
 	// The pid stays ours until addSession moves it into the session table,

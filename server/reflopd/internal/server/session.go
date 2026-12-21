@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -713,7 +712,7 @@ func (s *Session) lost(why string) {
 	for _, h := range held {
 		h.conn.sendErr(h.req.rid, pb.ErrorCode_ERROR_SESSION_LOST, "session lost: "+why)
 	}
-	os.RemoveAll(s.srv.layout.SessionScratch(s.hex()))
+	removeScratch(s.srv.layout.SessionScratch(s.hex()))
 	s.srv.usage.SessionEnd(s.Identity.ID, s.Identity.Name, time.Since(s.created))
 	s.srv.audit.Write(audit.Record{Identity: s.Identity.Name, ID: s.Identity.ID, Session: s.hex(), Event: "session_end",
 		Fields: map[string]any{"reason": why, "executes": s.executes, "flops": s.flops}})

@@ -9872,8 +9872,14 @@ here:
   scratch filesystem. Under the floor (space, or free inodes under the
   same percentage), each session whose scratch holds more than 1 GiB of
   allocated blocks or 100,000 entries ends (audit `rail_hit`, rail
-  `disk`), and its scratch is removed. A failed `statfs` counts as under
-  the floor.
+  `disk`), and its scratch is removed; the floor is read again before each
+  one, so the rail stops once space is back. Scratch counts the directory
+  and the files on its filesystem the worker holds open after unlinking
+  them (`/proc/<pid>/fd`). An entry the walk cannot read, a deleted file
+  there the worker still maps, or an fd table reflopd cannot read counts
+  as over. A failed `statfs` counts as under the floor. Scratch removal
+  makes each directory usable first (a worker may `mkdir` one without
+  read permission), after the worker has exited.
 - Below Landlock ABI 6, `reflopd doctor` warns and `reflopd up` prints a
   note; Guests are still served.
 - NVML in a CUDA worker, and `/proc/self/net` when user namespaces are
@@ -9898,12 +9904,14 @@ here:
 on `main`, `main` against `main` 68.3/68.2, shuffled, 15 rounds). An `fcntl`
 costs about 9 ns more (64.1 against 54.7 ns), because the kernel can no
 longer cache an allow for it; the worker's Python makes none while serving.
-Under the floor, several sessions each just under the allowance, and writes
-within one tick, can take the disk below the floor by that much; the floor
-(at least 1 GiB, 20 GiB by default) keeps the disk from filling. Writes to
+The rail reacts; it does not reserve space. Several sessions each just
+under the allowance, and what workers write within one tick, can take the
+disk below the floor by that much, so the floor (20 GiB by default, at
+least 1 GiB) is headroom against those, not a guarantee. Writes to
 descriptors reflopd passes (snapshots, checkpoints) are bounded by
 reflopd's size checks, not by this rail. Tests: `TestWorkerSeccompFilter`
 (new cases), six probes in `server/worker/testprobes/_probes.py`
 (`sigio_owner_pipe`, `sigio_owner_socket`, `lease_runtime`, `ifconf`,
-`setflags`, `fallocate_keep_size`), `server/diskrail_test.go`,
+`setflags`, `fallocate_keep_size`), `server/diskrail_test.go` (held
+unlinked and mapped files, unreadable directories),
 `cli/doctor_test.go`. On `main` every new probe reports a hole.

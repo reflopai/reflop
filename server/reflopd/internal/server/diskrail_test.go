@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -140,5 +141,68 @@ func TestDiskRailEndsTheScratchFiller(t *testing.T) {
 	}
 	if !strings.Contains(string(all), `"rail":"disk"`) || !strings.Contains(string(all), "mallory") {
 		t.Fatalf("no disk rail_hit record in the audit log:\n%s", all)
+	}
+}
+
+// A directory the worker made without read permission hides nothing: the
+// walk counts it as over the allowance, and removal still deletes it.
+func TestScratchUnreadableDirectory(t *testing.T) {
+	dir := t.TempDir()
+	hidden := filepath.Join(dir, "hidden")
+	if err := os.Mkdir(hidden, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeReal(t, filepath.Join(hidden, "data"), 4<<10)
+	if err := os.Mkdir(filepath.Join(hidden, "sealed"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(hidden, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() != 0 {
+		if _, over := scratchUsage(dir, scratchUse{bytes: 1 << 30, files: 100}); !over {
+			t.Fatal("an unreadable directory in scratch was not counted as over")
+		}
+	}
+	removeScratch(dir)
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("scratch with unreadable directories was not removed: %v", err)
+	}
+}
+
+// Files the worker keeps open after unlinking them hold their blocks: they
+// count. A deleted file it still maps counts as over.
+func TestHeldUsage(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "gone")
+	writeReal(t, p, 256<<10)
+	f, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	// The test process may hold other unlinked files on this filesystem.
+	base, over, err := heldUsage("/proc/self", dir)
+	if err != nil || over {
+		t.Fatalf("before unlink: %+v over=%v err=%v", base, over, err)
+	}
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	u, over, err := heldUsage("/proc/self", dir)
+	if err != nil || over || u.files != base.files+1 || u.bytes < base.bytes+256<<10 {
+		t.Fatalf("an open unlinked file: %+v (before %+v) over=%v err=%v", u, base, over, err)
+	}
+	m, err := syscall.Mmap(int(f.Fd()), 0, 4096, syscall.PROT_READ, syscall.MAP_SHARED)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Munmap(m)
+	f.Close()
+	if _, over, err := heldUsage("/proc/self", dir); err != nil || !over {
+		t.Fatalf("a mapped deleted file: over=%v err=%v", over, err)
+	}
+	if _, over, err := heldUsage("/proc/self", filepath.Join(dir, "missing")); err != nil || over {
+		t.Fatalf("a missing scratch directory: over=%v err=%v", over, err)
 	}
 }
