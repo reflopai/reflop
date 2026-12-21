@@ -375,7 +375,17 @@ var (
 // check its size, keep it as the session's RAM checkpoint, and write it to
 // disk in the background when the disk interval has passed.
 func (s *Session) finishRAM(c *clientConn, rid uint64, pw *pendingWrite, resp *pb.Envelope) {
-	n, err := sealMemfd(pw.memfd)
+	// Take the memfd under s.mu: from here on it is this function's, and
+	// clearWrite (a session ending meanwhile) no longer closes it under us.
+	s.mu.Lock()
+	mf, reserved := pw.memfd, pw.ramRes
+	pw.memfd, pw.ramRes = nil, 0 // with its RAM reservation, which stays counted until adopted
+	s.mu.Unlock()
+	var n uint64
+	err := errSessionFinal // clearWrite took it first: the session ended
+	if mf != nil {
+		n, err = sealMemfd(mf)
+	}
 	if err == nil && (n != pw.expect || n == 0) {
 		err = fmt.Errorf("the RAM checkpoint has %d bytes, the worker announced %d", n, pw.expect)
 	}
@@ -385,6 +395,10 @@ func (s *Session) finishRAM(c *clientConn, rid uint64, pw *pendingWrite, resp *p
 	}
 	s.mu.Unlock()
 	if err != nil {
+		if mf != nil {
+			mf.Close()
+		}
+		s.srv.releaseRAMReservation(reserved)
 		s.srv.logf("session %s: checkpoint not saved: %v", s.hex()[:8], err)
 		code := pb.ErrorCode_ERROR_INTERNAL
 		if errors.Is(err, errSessionFinal) {
@@ -394,10 +408,8 @@ func (s *Session) finishRAM(c *clientConn, rid uint64, pw *pendingWrite, resp *p
 			Message: fmt.Sprintf("the checkpoint was not saved: %v", err)}}})
 		return
 	}
-	rc := &ramCheckpoint{f: pw.memfd, gen: pw.generation, bytes: n, created: time.Now()}
+	rc := &ramCheckpoint{f: mf, gen: pw.generation, bytes: n, created: time.Now()}
 	s.mu.Lock()
-	reserved := pw.ramRes
-	pw.memfd, pw.ramRes = nil, 0
 	s.lastCheckpoint, s.checkpointGen = time.Now(), pw.generation
 	s.mu.Unlock()
 	if !s.adoptRAM(rc, reserved) {
@@ -592,9 +604,16 @@ func (s *Session) recoverSession(c *clientConn, env *pb.Envelope, req *pb.Recove
 	s.srv.waitPersist(hex.EncodeToString(from), persistWait)
 	s.srv.mu.Lock()
 	old := s.srv.sessions[hex.EncodeToString(from)]
+	ending := s.srv.endingFinal[hex.EncodeToString(from)]
 	s.srv.mu.Unlock()
 	if old != nil && old.Identity.ID == s.Identity.ID {
 		c.sendErr(rid, pb.ErrorCode_ERROR_PROTOCOL, "that session is still running: resume it instead")
+		return nil
+	}
+	if ending {
+		// Ended on purpose (reflopd kill, revoke, unpair, CloseSession):
+		// its checkpoint is being deleted.
+		c.sendErr(rid, pb.ErrorCode_ERROR_UNKNOWN_SESSION, "that session was ended and has no checkpoint")
 		return nil
 	}
 	// The path comes from the caller's own identity: another identity's
@@ -721,6 +740,19 @@ func (s *Session) closeFinal(why string) {
 	s.mu.Lock()
 	s.final = true
 	s.mu.Unlock()
+	// Marked before it leaves the session table and until its checkpoint
+	// is gone: RecoverSession refuses it in between (ADR-184).
+	s.srv.mu.Lock()
+	if s.srv.endingFinal == nil {
+		s.srv.endingFinal = map[string]bool{}
+	}
+	s.srv.endingFinal[s.hex()] = true
+	s.srv.mu.Unlock()
+	defer func() {
+		s.srv.mu.Lock()
+		delete(s.srv.endingFinal, s.hex())
+		s.srv.mu.Unlock()
+	}()
 	s.close(why)
 	s.deleteCheckpoint()
 }

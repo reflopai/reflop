@@ -17,6 +17,7 @@ import gc
 import os
 import socket
 import sys
+import threading
 import warnings
 
 FD_CONTROL, FD_PASS = 3, 4
@@ -25,6 +26,18 @@ FD_CONTROL, FD_PASS = 3, 4
 # supervisor.TuningLoadFile.
 FD_TUNING, TUNING_LOAD_FILE = 6, "tunableop-load.csv"
 
+
+
+# The exit status of a worker its GPU watchdog ended (ADR-184): reflopd
+# names the reason from it whichever of the exit and the fatal frame it sees
+# first (supervisor.ExitGPUTimeout).
+EXIT_GPU_TIMEOUT = 7
+
+def _try_send(ch, msg) -> None:
+    try:
+        ch.send(msg)
+    except OSError:
+        pass
 
 def _log(msg: str) -> None:
     sys.stderr.write(msg + "\n")
@@ -155,6 +168,29 @@ def main() -> None:
             _log("isolation probes are not part of this build")
             os._exit(2)
         os._exit(_probes.run(probe))
+    def gpu_over(what: str, spent: float) -> None:
+        # From GpuWatch's thread: CUDA kernels cannot be preempted, so
+        # ending the process is what stops this execute (ADR-184). The
+        # report goes from a thread of its own, waited on for 2 s at most:
+        # a full control socket or a held write lock must not keep the
+        # process, and its GPU work, alive.
+        msg = (f"{what} ran on the GPU for {spent:.1f} s, past the Owner's wall-clock quota "
+               f"({session.limits.quota_execute_wall_ms} ms)")
+        bounded_fatal(msg, cpb.ERROR_TIMEOUT, EXIT_GPU_TIMEOUT)
+
+    def bounded_fatal(msg: str, code: int, status: int) -> None:
+        t = threading.Thread(target=lambda: _try_send(ch, wpb.WorkerEnvelope(
+            fatal=cpb.Error(code=code, message=msg[:2000]))), daemon=True)
+        try:
+            t.start()
+            t.join(2.0)
+            _log(msg)
+        finally:
+            os._exit(status)  # whatever happened above
+
+    session.on_gpu_error = lambda e: bounded_fatal(f"the GPU watchdog failed: {e}", cpb.ERROR_INTERNAL, 3)
+
+    session.on_gpu_over = gpu_over
     ready = session.ready(rep)
     freeze_startup_heap()
     ch.send(wpb.WorkerEnvelope(ready=ready))

@@ -1078,8 +1078,11 @@ type OwnerAllowed struct {
 	// a session runs reaches its worker. Absent from older reflopd versions.
 	DeviceMemoryQuotaBytes *uint64 `protobuf:"varint,2,opt,name=device_memory_quota_bytes,json=deviceMemoryQuotaBytes,proto3,oneof" json:"device_memory_quota_bytes,omitempty"`
 	ExecuteFlopsQuota      *uint64 `protobuf:"varint,3,opt,name=execute_flops_quota,json=executeFlopsQuota,proto3,oneof" json:"execute_flops_quota,omitempty"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	// The Owner's execute_wall_ms: the worker times each execute's GPU work
+	// against it (ADR-184).
+	ExecuteWallMs *uint64 `protobuf:"varint,4,opt,name=execute_wall_ms,json=executeWallMs,proto3,oneof" json:"execute_wall_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *OwnerAllowed) Reset() {
@@ -1129,6 +1132,13 @@ func (x *OwnerAllowed) GetDeviceMemoryQuotaBytes() uint64 {
 func (x *OwnerAllowed) GetExecuteFlopsQuota() uint64 {
 	if x != nil && x.ExecuteFlopsQuota != nil {
 		return *x.ExecuteFlopsQuota
+	}
+	return 0
+}
+
+func (x *OwnerAllowed) GetExecuteWallMs() uint64 {
+	if x != nil && x.ExecuteWallMs != nil {
+		return *x.ExecuteWallMs
 	}
 	return 0
 }
@@ -1510,13 +1520,15 @@ const file_reflop_v1_worker_proto_rawDesc = "" +
 	"\x0ehost_rss_bytes\x18\x03 \x01(\x04R\fhostRssBytes\x12\x18\n" +
 	"\ahandles\x18\x04 \x01(\rR\ahandles\x12\x16\n" +
 	"\x06graphs\x18\x05 \x01(\rR\x06graphs\x12\x1a\n" +
-	"\bexecutes\x18\x06 \x01(\x04R\bexecutes\"\xd3\x01\n" +
+	"\bexecutes\x18\x06 \x01(\x04R\bexecutes\"\x94\x02\n" +
 	"\fOwnerAllowed\x12\x18\n" +
 	"\aallowed\x18\x01 \x03(\tR\aallowed\x12>\n" +
 	"\x19device_memory_quota_bytes\x18\x02 \x01(\x04H\x00R\x16deviceMemoryQuotaBytes\x88\x01\x01\x123\n" +
-	"\x13execute_flops_quota\x18\x03 \x01(\x04H\x01R\x11executeFlopsQuota\x88\x01\x01B\x1c\n" +
+	"\x13execute_flops_quota\x18\x03 \x01(\x04H\x01R\x11executeFlopsQuota\x88\x01\x01\x12+\n" +
+	"\x0fexecute_wall_ms\x18\x04 \x01(\x04H\x02R\rexecuteWallMs\x88\x01\x01B\x1c\n" +
 	"\x1a_device_memory_quota_bytesB\x16\n" +
-	"\x14_execute_flops_quota\"\xb2\x06\n" +
+	"\x14_execute_flops_quotaB\x12\n" +
+	"\x10_execute_wall_ms\"\xb2\x06\n" +
 	"\x0eWorkerEnvelope\x12+\n" +
 	"\x04init\x18\x01 \x01(\v2\x15.reflop.v1.WorkerInitH\x00R\x04init\x12-\n" +
 	"\x06client\x18\x02 \x01(\v2\x13.reflop.v1.EnvelopeH\x00R\x06client\x12;\n" +

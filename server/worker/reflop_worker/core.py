@@ -5,6 +5,7 @@ in-process, by the client's test backend."""
 from __future__ import annotations
 
 import collections
+import contextlib
 import os
 import time
 
@@ -21,6 +22,7 @@ from .datasets import open_dataset
 from .errors import FatalError, ReflopError
 from .execute import Executor, graph_hash, oom_message, tensor_from_bytes
 from .generators import Generators
+from .gpuwatch import GpuWatch
 from .graph import Builder
 from .green import GreenContexts, Refused
 from .handles import HandleTable, check_new
@@ -354,7 +356,9 @@ class Session:
             if which == "register_graph":
                 send(cpb.Envelope(request_id=rid, end=True, graph_registered=self.register(env.register_graph.graph)))
             elif which == "execute":
-                send(cpb.Envelope(request_id=rid, end=True, execute_result=self.execute(env.execute, rid, send)))
+                with self._gpu_watched(rid):
+                    result = self.execute(env.execute, rid, send)
+                send(cpb.Envelope(request_id=rid, end=True, execute_result=result))
             elif which == "upload_tensor":
                 done = self.upload(rid, env.upload_tensor)
                 if done is not None:
@@ -1065,6 +1069,32 @@ class Session:
         if self.tuning is not None:
             self.tuning.allowed("tuning" in self.owner_allowed)
 
+    # main sets these: report ERROR_TIMEOUT (or the watch's own failure) to
+    # reflopd and end the worker.
+    on_gpu_over = None
+    on_gpu_error = None
+    gpuwatch = None
+
+    @contextlib.contextmanager
+    def _gpu_watched(self, rid: int):
+        """With the Owner's execute_wall_ms set on a CUDA session, events
+        around the execute let GpuWatch time its GPU work (ADR-184)."""
+        ms = self.limits.quota_execute_wall_ms
+        if not ms or self.device.type != "cuda" or self.on_gpu_over is None:
+            yield
+            return
+        if self.gpuwatch is None:
+            self.gpuwatch = GpuWatch(ms, self.on_gpu_over, self.on_gpu_error)
+        start = torch.cuda.Event(enable_timing=True)
+        began = time.monotonic()
+        start.record()
+        try:
+            yield
+        finally:
+            end = torch.cuda.Event(enable_timing=True)
+            end.record()
+            self.gpuwatch.watch(start, end, f"execute {rid}", began)
+
     def set_quotas(self, msg) -> None:
         """reflopd: the Owner's quotas for this identity now (OwnerAllowed,
         ADR-183). A field reflopd did not send (an older reflopd) keeps the
@@ -1077,6 +1107,10 @@ class Session:
                     prog.charge_version = -1
             self.init.device_memory_quota_bytes = msg.device_memory_quota_bytes
             self.executor.device_memory_quota = msg.device_memory_quota_bytes
+        if msg.HasField("execute_wall_ms"):
+            self.limits.quota_execute_wall_ms = msg.execute_wall_ms
+            if self.gpuwatch is not None:
+                self.gpuwatch.set_limit(msg.execute_wall_ms)
         if msg.HasField("execute_flops_quota"):
             self.init.execute_flops_quota = msg.execute_flops_quota
             self.executor.flops_quota = msg.execute_flops_quota

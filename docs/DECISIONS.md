@@ -9753,3 +9753,81 @@ executes do. Tests: `eviction_test.go` (`TestOOMOnAFreeGPUDoesNotEvict`,
 `TestEvictionsAreRateLimitedPerGuest`, `TestMaxSessionsCountsStartingSessions`),
 `reclaim_test.go`, `TestQuotaChangesReachRunningWorkers`,
 `test_corpus.py::test_quota_change_reaches_a_running_session`.
+
+## ADR-184: the wall-clock quota sees GPU work; ending and stopping cannot be held up
+
+**Context.** Five gaps around ending work:
+
+- reflopd's watchdog timed an execute from dispatch to reply. The worker
+  replies once the kernels are queued, so the GPU work of an execute whose
+  outputs stay on the device was never counted. A Guest the Owner limited
+  with `execute_wall_ms` could keep the GPU busy far past it.
+- Kill, SIGSTOP and the suspend helper addressed a worker by number, which
+  could belong to another process once the worker was reaped.
+- `reflopd stop` ended sessions one at a time. Ending one answers its
+  pending requests on its connection, and a Guest reading a large reply
+  slowly holds that connection's writer, so the shutdown waited on it and
+  the sessions after it never ended.
+- `closeFinal` deleted a session's checkpoint only after the session had
+  left the table, and RecoverSession refused only sessions still in it.
+- `finishRAM` used a pending checkpoint's memfd without the session lock
+  while `lost` could close it.
+
+**Decision.**
+
+- The worker learns the identity's `execute_wall_ms` (`Limits` at start,
+  `OwnerAllowed` when it changes). On a CUDA session with a limit, it records
+  a timing event before and after each execute. `GpuWatch`, a thread, takes
+  them in order. Once an execute has finished, the events' own elapsed time
+  decides, so neither the thread's polling nor a late look counts. While it
+  still runs, the thread counts time from its start event in short steps, and
+  a step longer than 250 ms (the process was stopped: `pause --now`, a frozen
+  cgroup) counts as nothing. A second thread notices when the process was
+  stopped; before judging on event time the watch waits for that thread's
+  next tick (200 ms at most), so a stop that ended just before is seen; with
+  no tick in that time, event time is not trusted. An execute that
+  overlapped a stop is judged on its polled time,
+  with one poll step of slack, or not at all if it was never polled; only
+  the Owner stops a worker. A failure of the thread itself ends the worker
+  too, so the limit never silently stops applying. Past the limit the worker
+  reports `ERROR_TIMEOUT` (from a thread waited on for 2 s at most) and exits
+  with status 7, which stops its kernels. reflopd names the reason from the
+  frame or from the exit status, whichever it sees first. reflopd treats
+  that like its own watchdog: a `watchdog` audit record (`gpu: true`) and the
+  session ended. Without a limit nothing is recorded.
+- Workers are signalled through the pidfd Go keeps for them. The process
+  group is signalled by number only before the waiter has marked the worker
+  exited. The waiter waits with `WNOWAIT`, marks, then reaps, so until the
+  mark the pid cannot be reused. The suspend helper runs inside `WithPID`,
+  which holds off reaping meanwhile and refuses an exited worker.
+- Shutdown ends every session at once (`closeSessionsForShutdown`). After
+  10 s it closes every connection, which ends a write stuck on a slow
+  reader, and then waits for the sessions.
+- `closeFinal` marks the session (`endingFinal`) before it leaves the table,
+  and clears the mark once the checkpoint is deleted. RecoverSession refuses
+  a marked session.
+- `finishRAM` takes the memfd out of the pending write under the session
+  lock, with its RAM reservation, before it seals it. On its own error
+  paths it closes the memfd and gives the reservation back.
+
+**Alternatives.** Chosen without asking under the user's rule for this run
+(2026-12-21); the chosen options rate at least 4 on correctness, security
+and performance.
+- Synchronize the device before answering each execute while a wall limit
+  is set: the simplest exact fix, but limited Guests would lose all overlap
+  of CPU and GPU work. 5/5/3.
+- Time GPU busy time per session instead of per execute: a Guest training
+  steadily keeps the GPU busy for hours, legitimately. 3/4/5.
+
+**Consequences.** A limited CUDA session records two events per execute and
+runs one thread. A worker that has been compromised could stop its own
+watchdog; such a worker already controls its GPU work. Shutdown takes at
+most about 10 s more than its slowest worker to end. Tests:
+`tests/security/corpus/test_gpu_watchdog.py` (fake events: queued executes
+timed from their own start, a suspension not charged, no limit; and a real
+CUDA execute answered long before its GPU work ends, which a 150 ms limit
+ends and a 60 s limit does not), `server/gpuwatch_test.go` (watchdog fatal,
+the limit reaching the worker, kill-then-recover refused, `finishRAM`
+against `clearWrite` under `-race`, shutdown with a slow reader),
+`supervisor/withpid_test.go`. On `main` the race detector reports the
+`finishRAM` race.

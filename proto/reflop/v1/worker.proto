@@ -167,6 +167,9 @@ message OwnerAllowed {
   // a session runs reaches its worker. Absent from older reflopd versions.
   optional uint64 device_memory_quota_bytes = 2;
   optional uint64 execute_flops_quota = 3;
+  // The Owner's execute_wall_ms: the worker times each execute's GPU work
+  // against it (ADR-184).
+  optional uint64 execute_wall_ms = 4;
 }
 
 message WorkerEnvelope {
