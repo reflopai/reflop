@@ -10200,8 +10200,8 @@ so that OOM should not come from the Guest's own estimate.
 
 **Consequences.** Graphs near a device-memory quota with these kernels may
 now be refused (CHANGELOG lists the rates). Tests:
-`tests/security/corpus/test_v5_temporaries_cuda.py` (29 cases, 26 of which
-fail on `main`), `test_tunableop.py` (a 1x1 GEMM with a 1 MiB buffer took
+`tests/security/corpus/test_v5_temporaries_cuda.py` (33 cases; 26 of the
+first 29 fail on 0.9.3), `test_tunableop.py` (a 1x1 GEMM with a 1 MiB buffer took
 164 MiB beyond V5 on `main`).
 
 ## ADR-190: the Owner's operator switches refuse unknown names and reach dtypes
