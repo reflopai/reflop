@@ -38,5 +38,7 @@ def test_worker_capabilities_are_known_to_reflopd():
     m = re.search(r'"efficient": frozenset\(dt for dt in \(([^)]*)\)', src)
     assert m, "the efficient attention probe moved"
     probed = {d.strip().removeprefix("torch.") for d in m.group(1).split(",") if d.strip()}
-    accepted = set(re.findall(r'dt == "([a-z0-9]+)"', CONFIG))
+    m2 = re.search(r'efficientDtypes = \[\]string\{([^}]*)\}', CONFIG)
+    assert m2, "reflopd's efficientDtypes moved"
+    accepted = set(re.findall(r'"([a-z0-9]+)"', m2.group(1)))
     assert probed and probed <= accepted, (probed, accepted)

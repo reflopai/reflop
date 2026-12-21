@@ -469,12 +469,15 @@ var protocolCapabilities = []string{
 	"timed_execute",
 }
 
+// efficientDtypes are the dtypes PyTorch's efficient attention kernel takes,
+// the suffixes of the worker's sdpa_efficient_<dtype> capabilities.
+var efficientDtypes = []string{"float16", "bfloat16", "float32"}
+
 // knownCapability says whether [ops.capabilities] takes the key: a Tier 2
 // switch or a protocol capability.
 func knownCapability(k string) bool {
 	if dt, ok := strings.CutPrefix(k, "sdpa_efficient_"); ok {
-		// The dtypes PyTorch's efficient attention kernel takes.
-		return dt == "float16" || dt == "bfloat16" || dt == "float32"
+		return slices.Contains(efficientDtypes, dt)
 	}
 	return slices.Contains(KnownCapabilities(), k) || slices.Contains(protocolCapabilities, k)
 }
@@ -516,7 +519,11 @@ func checkOps(disabled []string, caps map[string]bool) error {
 			continue
 		}
 		msg := fmt.Sprintf("ops.capabilities: unknown capability %q", k)
-		if m := closest(k, append(slices.Clone(known), protocolCapabilities...)); m != "" {
+		cands := append(slices.Clone(known), protocolCapabilities...)
+		for _, dt := range efficientDtypes {
+			cands = append(cands, "sdpa_efficient_"+dt)
+		}
+		if m := closest(k, cands); m != "" {
 			msg += fmt.Sprintf(" (did you mean %q?)", m)
 		}
 		return errors.New(msg + "; known: " + strings.Join(known, ", "))
