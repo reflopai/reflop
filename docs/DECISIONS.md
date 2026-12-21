@@ -9783,7 +9783,9 @@ executes do. Tests: `eviction_test.go` (`TestOOMOnAFreeGPUDoesNotEvict`,
   still runs, the thread counts time from its start event in short steps, and
   a step longer than 250 ms (the process was stopped: `pause --now`, a frozen
   cgroup) counts as nothing. A second thread notices when the process was
-  stopped. An execute that overlapped a stop is judged on its polled time,
+  stopped; before judging on event time the watch waits for that thread's
+  next tick, so a stop that ended just before is seen. An execute that
+  overlapped a stop is judged on its polled time,
   with one poll step of slack, or not at all if it was never polled; only
   the Owner stops a worker. A failure of the thread itself ends the worker
   too, so the limit never silently stops applying. Past the limit the worker

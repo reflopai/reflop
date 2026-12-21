@@ -47,6 +47,7 @@ class GpuWatch:
         # cgroup): an execute that overlapped it is judged on time that
         # leaves the stop out, or not at all. Only the Owner stops a worker.
         self.last_stop = float("-inf")
+        self.last_tick = float("inf") if not detect_stops else time.monotonic()
         self._thread = threading.Thread(target=self._run, name="reflop-gpuwatch", daemon=True)
         self._thread.start()
         if detect_stops:
@@ -59,7 +60,7 @@ class GpuWatch:
             now = time.monotonic()
             if now - last > STEP_CAP:
                 self.last_stop = now
-            last = now
+            last = self.last_tick = now
 
     def set_limit(self, limit_ms: int) -> None:
         """A new limit (OwnerAllowed); 0 leaves executes unwatched."""
@@ -130,6 +131,13 @@ class GpuWatch:
                 # polled time decides, which leaves the stop out, with one
                 # poll step of slack; an execute never polled is not charged.
                 limit = self.limit
+                # A stop that ended just before this decision is seen only
+                # at the detector's next tick: wait for a tick after now.
+                now = time.monotonic()
+                for _ in range(int(4 * TICK / 0.01)):
+                    if self.last_tick >= now:
+                        break
+                    time.sleep(0.01)
                 if not (stopped or self.last_stop >= began):
                     spent = start.elapsed_time(end) / 1000.0
                     over = bool(limit) and spent > limit

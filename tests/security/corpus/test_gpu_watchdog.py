@@ -223,3 +223,38 @@ def test_a_short_execute_after_a_stop_gets_one_poll_of_slack():
     assert w.wait_checked(1, 5)
     assert not done.is_set(), over
     w.stop()
+
+
+def test_a_stop_just_before_the_decision_is_seen():
+    """The Owner stops the process inside an execute, and the end event is
+    recorded right after resume, before the stop detector's next tick. The
+    decision waits for that tick (simulated here 60 ms later), sees the
+    stop, and does not charge the execute its event time."""
+    class HostEvent:
+        def __init__(self, t):
+            self.t = t
+
+        def synchronize(self):
+            pass
+
+        def query(self):
+            return True
+
+        def elapsed_time(self, end):
+            return (end.t - self.t) * 1000.0
+
+    over = threading.Event()
+    w = GpuWatch(100, lambda *a: over.set(), detect_stops=False)
+    w.last_tick = 0.0  # the detector has not ticked since the stop
+
+    def detector_tick():
+        time.sleep(0.06)
+        w.last_stop = time.monotonic()
+        w.last_tick = time.monotonic()
+
+    began = time.monotonic()
+    threading.Thread(target=detector_tick, daemon=True).start()
+    w.watch(HostEvent(0.0), HostEvent(0.3), "execute 1", began)  # 300 ms of event time, a stop inside
+    assert w.wait_checked(1, 5)
+    assert not over.is_set()
+    w.stop()
