@@ -4,6 +4,14 @@
 
 ### Upgrade notes
 
+- A graph node may return at most `max_list_length` tensors (65,536 by
+  default; `chunk`, `split` and `unbind` were unbounded), and a graph's
+  nodes at most twice `max_nodes`. `matrix_exp` refuses a matrix whose
+  1-norm is not finite, and `multinomial` probabilities whose row sum
+  overflows. V4 now refuses `mode` over an empty dim, `smooth_l1_loss`
+  with a negative beta, `fused_sgd` with momentum and no buffers, and on a
+  GPU the anti-aliased bilinear upsampling of batch 0, as PyTorch's kernels
+  do.
 - The device-memory estimate (V5) now counts kernel temporaries it missed,
   so a graph near a Guest's `--device-memory` quota (or the GPU's size) may
   be refused where it ran before. Per element of the input, about:
@@ -35,6 +43,13 @@
 
 ### Security
 
+- Registration limits and error paths (ADR-191): a node's outputs are
+  counted before they are built; literal operands get the runtime checks
+  before V4 computes on them; `matrix_exp` and `multinomial` check their
+  values; a failed commit changes no handle; donation checks an unread
+  output's layout; an annotation the allocator refuses is a structured
+  error. V4 gives `log_sigmoid_backward` on a CPU session the shape its
+  kernel returns when `buffer` broadcasts the call (GH#372).
 - V5 counts the temporaries of broadcast `index_put` and of losses with a
   reduction, of sort-based and counting kernels, FFTs and TunableOp's
   rotating copies, measured on the GPU (ADR-189); the executor frees a

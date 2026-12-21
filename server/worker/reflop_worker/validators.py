@@ -464,10 +464,26 @@ def multinomial_runtime(node, a):
     # Bounds by one reduction (an infinity or NaN shows in them), not
     # full-size masks (ADR-189).
     lo, hi = torch.aminmax(p)
-    ok = bool(torch.isfinite(lo) & torch.isfinite(hi) & (lo >= 0)) and bool((p.sum(-1) > 0).all())
+    # The row sums in p's dtype, as the kernel normalizes: finite entries
+    # whose sum overflows make the CUDA kernel's device assert fire.
+    s = p.sum(-1)
+    ok = bool(torch.isfinite(lo) & torch.isfinite(hi) & (lo >= 0)) and bool(((s > 0) & torch.isfinite(s)).all())
     if not ok:
         raise ReflopError(cpb.ERROR_RUNTIME_CHECK, f"{node.op.name}: probabilities must be finite, non-negative "
                           "and not all zero", R, node.index, node.op.id)
+
+
+def matrix_exp_runtime(node, a):
+    # Scaling and squaring takes ceil(log2(||A||_1 / theta)) squarings: for
+    # an infinite 1-norm the CUDA kernel's count saturates and its loop of
+    # matmuls never ends (the CPU kernel returns at once). The 1-norm in
+    # the input's dtype, as the kernel computes it: the largest column sum.
+    x = a["self"]
+    if x.numel() == 0:
+        return
+    if not bool(torch.isfinite(x.abs().sum(-2).amax())):
+        raise ReflopError(cpb.ERROR_RUNTIME_CHECK, f"{node.op.name}: the matrix's 1-norm is not finite (an "
+                          "infinite or NaN entry, or columns whose sum overflows)", R, node.index, node.op.id)
 
 
 def _reach(size, stride, offset) -> int:
@@ -1114,7 +1130,7 @@ STATIC = {
     "nll_loss": nll_loss_static, "take": take_static, "multinomial": multinomial_static,
     "as_strided": as_strided_static, "empty_strided": empty_strided_static, "to_copy": to_copy_static,
     "cdist": cdist_static, "reduction": reduction_static, "bce": reduction_static, "attention": attention_static,
-    "int_mm": int_mm_static, "linalg": linalg_static, "lu_solve": lu_solve_static, "scaled_mm": scaled_mm_static,
+    "int_mm": int_mm_static, "linalg": linalg_static, "matrix_exp": linalg_static, "lu_solve": lu_solve_static, "scaled_mm": scaled_mm_static,
     "ctc": ctc_static, "foreach_lengths": foreach_lengths_static,
     "fused_optim": fused_optim_static, "dataset_gather": dataset_gather_static, "alloc": alloc_static,
     "sdpa": sdpa_static, "rnn_sequence": rnn_sequence_static, "rnn_stack": rnn_stack_static,
@@ -1134,6 +1150,7 @@ RUNTIME = {
     "probability": probability_runtime, "normal_std": normal_std_runtime, "guard": guard_runtime,
     "bincount_size": bincount_size_runtime, "bincount": bincount_runtime,
     "grid_sampler_backward": grid_sampler_backward_runtime, "lu_solve": lu_solve_runtime,
+    "matrix_exp": matrix_exp_runtime,
 }
 
 # Runtime validators that guard a CPU kernel only. A CUDA plan leaves them

@@ -10203,3 +10203,70 @@ now be refused (CHANGELOG lists the rates). Tests:
 `tests/security/corpus/test_v5_temporaries_cuda.py` (29 cases, 26 of which
 fail on `main`), `test_tunableop.py` (a 1x1 GEMM with a 1 MiB buffer took
 164 MiB beyond V5 on `main`).
+
+## ADR-191: registration limits and error paths: outputs counted, literal operands checked, an all-or-nothing commit
+
+**Context.** Registration and a few execute paths had gaps that a Guest
+could use against its own worker:
+
+- V4 had no bound on a node's outputs: `chunk(x[2, 0], 2**31, 1)` (53
+  bytes) or `unbind`/`split` of a large input meta made the meta kernel
+  build billions of tensors, growing the worker until its cgroup killed it.
+- When a node's tensor arguments were all literal numbers, V4's call
+  computed on the CPU without the runtime checks E2 gives a kernel:
+  `div(-2**63, -1, rounding_mode="trunc")` raised SIGFPE at register.
+- CUDA `matrix_exp` never returned for a matrix whose 1-norm is infinite
+  (an infinite entry, or finite columns whose sum overflows): its squaring
+  count saturates. The FLOP quota charged it a few thousand FLOPs.
+- CUDA `multinomial` with finite probabilities whose row sum overflows
+  tripped a device assert, ending the worker's CUDA context.
+- The commit stored outputs one by one and allocated on the way (resolving
+  a lazy conjugate or negative bit, copying a returned tensor to the
+  host): an out-of-memory error there left earlier outputs stored and lost
+  a released handle without saying so.
+- Donation compared `self`'s strides with the output's validated layout
+  only for a read output; for an unread one an overlapping `self` (an
+  expand) reached the in-place twin, which refused to write.
+- `OP_ANNOTATE_MEMORY` with the caching allocator off raised a raw error
+  (I11).
+- V4 accepted calls the kernels refuse: `mode` over an empty dim, `roll`
+  of an empty tensor with mismatched lists, `smooth_l1_loss` with a
+  negative beta, `fused_sgd` with momentum and no buffers, and on CUDA the
+  anti-aliased bilinear upsampling of batch 0. `avg_pool3d` lacked
+  `avg_pool2d`'s int32 rule. `log_sigmoid_backward`'s CPU output takes
+  `buffer`'s broadcast too, which V4 did not (GH#372).
+
+**Decision.**
+
+- `chunk`, `split.Tensor` and `unbind(_copy)` have their output count
+  computed from their arguments before the meta call (the same formulas as
+  PyTorch, checked against it): at most `max_list_length` (65,536 by
+  default). A graph's nodes return at most twice `max_nodes` tensors. Ops
+  with list arguments were already bounded by V3's list length.
+- A node with a literal number in a `Tensor` slot, no tensor argument and
+  no scalar graph input runs its runtime validator before V4's call.
+- `matrix_exp` has its own validator: `linalg`'s static rule, and at E2
+  the 1-norm (largest column sum of absolute values, in the input's dtype)
+  must be finite, on every device.
+- `multinomial`'s row sums in the input's dtype must be finite as well as
+  positive.
+- `finish` resolves every output and copies every returned tensor before
+  the first handle changes; an OOM there becomes `ERROR_OUT_OF_MEMORY` with
+  the lost handles named, as for a kernel's.
+- Donation refuses an unread output whose `self` meta has internal
+  overlap.
+- An annotation the allocator refuses is `ERROR_BINDING`.
+- New V4 rules for the calls above; `log_sigmoid_backward`'s CPU output
+  meta is the broadcast of all three arguments.
+- Not done: bounding the program cache by size (65,536 programs, each up to
+  `max_nodes` nodes). The client does not re-register a graph the worker
+  evicted, so any budget tight enough to matter would fail real programs;
+  the worker's cgroup bounds it meanwhile.
+
+**Consequences.** A graph with a node of more than 65,536 outputs is
+refused (the Owner's `max_list_length` raises it). Tests:
+`tests/security/corpus/test_registration_limits.py` (44 cases; on 0.9.3
+the output counts grow the worker past a 3 GiB cap, CUDA `matrix_exp`
+hangs, and 27 of the other 30 fail), the parity seeds that reach each new
+rule (`test_meta_parity.py`).
+

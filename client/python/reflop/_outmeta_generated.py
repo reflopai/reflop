@@ -255,9 +255,14 @@ def _batch_norm_backward(out, a, cuda):
 
 
 def _log_sigmoid_backward(out, a, cuda):
-    # The CUDA kernel ignores buffer, which its forward returns empty.
+    # The CUDA kernel ignores buffer, which its forward returns empty. The
+    # CPU kernel broadcasts buffer with grad_output and self, where the meta
+    # kernel broadcasts only the two (GH#372).
     if not cuda:
-        return out
+        if not all(isinstance(a.get(n), torch.Tensor) for n in ("grad_output", "self", "buffer")):
+            return out
+        full = torch.broadcast_shapes(a["grad_output"].shape, a["self"].shape, a["buffer"].shape)
+        return out if full == out.shape else torch.empty(full, dtype=out.dtype, device="meta")
     shape = torch.broadcast_shapes(a["grad_output"].shape, a["self"].shape)
     return _fix(out, shape, a["self"].dtype)
 

@@ -481,6 +481,58 @@ def _strides(out) -> list:
     return [x.stride() for x in tree_flatten(out)[0] if isinstance(x, torch.Tensor)]
 
 
+
+def _output_count(name: str, a: dict) -> int:
+    """How many tensors a node returns, for the ops whose count follows from
+    their arguments rather than a list's length (which V3 bounds), before
+    the meta kernel builds them: chunk(x[2, 0], 2**31) built 2**31 metas."""
+    x = a.get("self")
+    if not isinstance(x, torch.Tensor) or name not in _COUNTED:
+        return 0
+    d = a.get("dim", 0)
+    if not isinstance(d, int) or not -max(x.dim(), 1) <= d < max(x.dim(), 1):
+        return 0  # the meta kernel refuses the dim
+    n = x.shape[d] if x.dim() else 1
+    if name in ("aten.unbind.int", "aten.unbind_copy.int"):
+        return n
+    if name == "aten.chunk.default":
+        c = a.get("chunks")
+        if not isinstance(c, int) or c <= 0:
+            return 0
+        return c if n == 0 else -(-n // -(-n // c))
+    s_ = a.get("split_size")
+    if not isinstance(s_, int) or s_ < 0 or (s_ == 0 and n):
+        return 0
+    return 1 if n == 0 else -(-n // s_)
+
+
+_COUNTED = frozenset({"aten.unbind.int", "aten.unbind_copy.int", "aten.chunk.default", "aten.split.Tensor"})
+
+
+def _literal_tensor_slot(node) -> bool:
+    """Whether a Tensor argument of node is a wrapped literal number."""
+    return any(spec.type.startswith("Tensor") and isinstance(a, (bool, int, float, complex))
+               for spec, a in zip(node.op.args, node.args))
+
+
+def _has_tensor(x) -> bool:
+    if isinstance(x, torch.Tensor):
+        return True
+    if isinstance(x, (list, tuple)):
+        return any(_has_tensor(v) for v in x)
+    if isinstance(x, dict):
+        return any(_has_tensor(v) for v in x.values())
+    return False
+
+
+def _flat_args(args):
+    for a in args:
+        if isinstance(a, list):
+            yield from _flat_args(a)
+        else:
+            yield a
+
+
 def infer(prog: Program, limits: cpb.Limits, capability_metas: bool = True) -> None:
     """V4. capability_metas: the client said it predicts output layouts from
     the GPU's compute capability (OpenSession.capability_metas); when it did
@@ -499,6 +551,7 @@ def infer(prog: Program, limits: cpb.Limits, capability_metas: bool = True) -> N
             metas[Ref(-1, i)] = DatasetMeta(inp.dtype, inp.shape)
     last_use: dict = {}
     rechecks: list = []
+    total_outputs = 0
 
     for node in prog.nodes:
         def resolve(a, node=node):
@@ -519,6 +572,16 @@ def infer(prog: Program, limits: cpb.Limits, capability_metas: bool = True) -> N
 
         pos, kw = call_args(node, resolve)
         validators.check_static(node, pos, kw)
+        n_out = _output_count(node.op.name, validators._named(node, pos, kw))
+        if n_out > limits.max_list_length:
+            raise limit(f"{node.op.name} would return {n_out} tensors; the limit is {limits.max_list_length}",
+                        S, node.index, node.op.id)
+        if _literal_tensor_slot(node) and not _has_tensor((pos, kw)) \
+                and not any(isinstance(a, ScalarRef) for a in _flat_args(node.args)) and validators.has_runtime(node.op):
+            # Only literal numbers: the call below computes on the CPU, so
+            # first the checks the kernel gets at E2 (div of the int64
+            # minimum by -1 raised SIGFPE here).
+            validators.check_runtime(node, pos, kw)
         wplan = writes.plan(node.op)
         written = writes.shapes(wplan, pos, kw) if wplan is not None else None
         try:
@@ -567,6 +630,10 @@ def infer(prog: Program, limits: cpb.Limits, capability_metas: bool = True) -> N
                                   "negative dimension", S, node.index, node.op.id) from None
             metas[Ref(node.index, k)] = m
         node.outputs = len(flat)
+        total_outputs += len(flat)
+        if total_outputs > 2 * limits.max_nodes:
+            raise limit(f"the graph's nodes return {total_outputs} tensors; the limit is {2 * limits.max_nodes}",
+                        S, node.index, node.op.id)
         if _rechecked(node):
             rechecks.append(node)
 

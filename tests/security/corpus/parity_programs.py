@@ -381,7 +381,11 @@ def DIRECT():
            Call("aten._upsample_nearest_exact1d.vec", [x[0], [6], None]),
            Call("aten.upsample_nearest3d.vec", [x.unsqueeze(2), [2, 4, 6], None]),
            Call("aten._upsample_nearest_exact3d.vec", [x.unsqueeze(2), [2, 3, 3], None]),
-           Call("aten.upsample_trilinear3d.vec", [x.unsqueeze(2), [2, 3, 3], False, None])]
+           Call("aten.upsample_trilinear3d.vec", [x.unsqueeze(2), [2, 3, 3], False, None]),
+           # Refused (G14): the CUDA kernel fails at launch for batch 0;
+           # mode over an empty dim; momentum without buffers.
+           Call("aten._upsample_bilinear2d_aa.vec", [torch.zeros(0, 2, 3, 4), [2, 2], False, None]),
+           Call("aten.mode.default", [torch.zeros(3, 0), 1, True])]
     for amsgrad in (False, True):
         for name in ("reflop.fused_adam.default", "reflop.fused_adamw.default"):
             out.append(Call(name, [p, gr, m, v, mx if amsgrad else [], st, 1e-3, 0.9, 0.999, 0.01, 1e-8, amsgrad,
@@ -400,6 +404,8 @@ def DIRECT():
                                                   True, False, None, None]),
             Call("reflop.fused_sgd.tensor_lr", [p, gr, m, 0.0, 0.9, torch.tensor(0.1), 0.0, True, False, False, None,
                                                 None]),
+            Call("reflop.fused_sgd.tensor_lr", [p, gr, [], 0.0, 0.9, torch.tensor(0.1), 0.0, False, False, False,
+                                                None, None]),
             Call("reflop.fused_adagrad.tensor_lr", [p, gr, m, st, torch.tensor(1e-2), 0.0, 0.0, 1e-10, False, None,
                                                     None]),
             Call("reflop.amp_unscale_and_check.default", [gr, torch.zeros(1), T([0.5])]),

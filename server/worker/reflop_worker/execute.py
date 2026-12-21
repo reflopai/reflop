@@ -751,6 +751,11 @@ def _donation(node, prog: Program, outputs: set, peers: dict, outs, slot):
         stride = tuple(m.stride())
         if lay is not None and tuple(lay[0]) != stride:
             return None
+        if lay is None and torch._debug_has_internal_overlap(m) != 0:
+            # An unread output has no validated layout to compare with: an
+            # overlapping self (an expand) would make the in-place twin
+            # refuse to write (WORKER-EXECUTE-2).
+            return None
         s = slot(r)
         cls = peers.get(s, ())
         if cls is None:
@@ -1589,23 +1594,18 @@ class Executor:
         # same handle replaces the written copy. A kernel that wrote an
         # input bound through a contiguous copy (_contiguous) wrote for the
         # tensor the handles hold.
-        if moved and self._copies:
-            for entry in moved.values():
-                entry[0] = self._copies.get(id(entry[0]), entry[0])
-        old = writes.commit(moved, self.handles)
-        wait, t_wait = self.host_wait, 0.0
-        for spec, v in zip(ex.outputs, outs):
+        # Everything that allocates comes first, so that a failure (an OOM
+        # resolving a lazy conj or neg bit, or copying a returned tensor to
+        # the host) changes no handle; the commit below only rebinds
+        # (WORKER-EXECUTE-1, "a failed execute changes no handle").
+        try:
             # Handles hold plain values: a conj() or _neg_view() output would
             # keep its lazy bit, and later raw copies (reads, snapshots) drop it.
-            t = resolved(v)
-            kind = spec.kind
-            if kind == _OUT_STORE:
-                self.handles.put_new(spec.handle, t)
-            elif kind == _OUT_REBIND:
-                prev = self.handles.replace(spec.handle, t)
-                if prev is not None and prev is not t:  # a donated buffer stays where it is; a released one is gone
-                    old.append(prev)
-            elif kind == _OUT_RETURN:
+            vals = [resolved(v) for v in outs]
+            wait, t_wait = self.host_wait, 0.0
+            for spec, t in zip(ex.outputs, vals):
+                if spec.kind != _OUT_RETURN:
+                    continue
                 from .safetensors import tensor_bytes
 
                 first = wait is not None and t.is_cuda
@@ -1618,6 +1618,23 @@ class Executor:
                 if first:
                     wait.after(time.perf_counter() - t_wait)
                     wait = None
+        except torch.OutOfMemoryError as e:
+            if self.device.type == "cuda":
+                torch.cuda.empty_cache()
+            raise memdebug.caught(ReflopError(cpb.ERROR_OUT_OF_MEMORY, f"out of memory: {oom_message(e)}",
+                                              E3)) from None
+        if moved and self._copies:
+            for entry in moved.values():
+                entry[0] = self._copies.get(id(entry[0]), entry[0])
+        old = writes.commit(moved, self.handles)
+        for spec, t in zip(ex.outputs, vals):
+            kind = spec.kind
+            if kind == _OUT_STORE:
+                self.handles.put_new(spec.handle, t)
+            elif kind == _OUT_REBIND:
+                prev = self.handles.replace(spec.handle, t)
+                if prev is not None and prev is not t:  # a donated buffer stays where it is; a released one is gone
+                    old.append(prev)
         if old and self.graphs is not None:
             # A graph that reads a rebound tensor in place would keep it alive.
             self.graphs.released(old)
