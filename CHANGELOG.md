@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.9.3 (2026-12-21)
+
+### Upgrade notes
+
+- One Guest may hold at most 32 connections at once
+  (`[limits] max_connections_per_identity`), and an authenticated connection
+  with no session and no event subscription closes after 5 minutes without
+  a request. The Python client pings every 30 seconds, so it is not affected.
+- After `reflopd pause --now` (or auto-yield's suspend), new GPU sessions are
+  refused and uploads to GPU sessions wait until `reflopd resume`.
+- Device-memory, FLOP and wall-clock quotas now reach running sessions when
+  reflopd reloads.
+- `execute_wall_ms` counts an execute's GPU work too: an execute near the
+  limit may be ended where it was not before.
 
 ### Security
 
