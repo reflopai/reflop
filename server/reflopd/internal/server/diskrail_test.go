@@ -124,9 +124,14 @@ func TestDiskRailEndsTheScratchFiller(t *testing.T) {
 	run()
 	// The rail removes the scratch itself and ends the session in the
 	// background, so a slow client cannot hold up the next floor reading.
-	for deadline := time.Now().Add(10 * time.Second); !filler.isClosed(); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		_, err := os.Stat(srv.layout.SessionScratch(filler.hex()))
+		if os.IsNotExist(err) && filler.isClosed() && len(srv.allSessions()) == 1 {
+			break
+		}
 		if time.Now().After(deadline) {
-			t.Fatal("the session over its scratch allowance kept running")
+			t.Fatalf("the session over its scratch allowance kept running (closed=%v, sessions=%d, scratch err=%v)",
+				filler.isClosed(), len(srv.allSessions()), err)
 		}
 	}
 	if filler.lostWhy != "disk safety rail" {

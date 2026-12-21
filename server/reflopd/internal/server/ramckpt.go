@@ -328,6 +328,13 @@ func (s *Server) unrefRAM(rc *ramCheckpoint) {
 // session's id is marked as persisting until then (RecoverSession and
 // shutdown wait for it). With drop, the RAM checkpoint is released after.
 func (s *Session) persistInBackground(rc *ramCheckpoint, why string, drop bool) {
+	s.persistAfter(rc, why, drop, nil)
+}
+
+// persistAfter is persistInBackground running first before the write, in
+// the same goroutine: RecoverSession waits for the write (waitPersist) from
+// the moment this returns, first included.
+func (s *Session) persistAfter(rc *ramCheckpoint, why string, drop bool, first func()) {
 	srv := s.srv
 	done := make(chan struct{})
 	srv.ramMu.Lock()
@@ -338,6 +345,9 @@ func (s *Session) persistInBackground(rc *ramCheckpoint, why string, drop bool) 
 	go func() {
 		defer srv.persistWG.Done()
 		defer close(done)
+		if first != nil {
+			first()
+		}
 		if prev != nil {
 			<-prev // one persist of a session at a time, in order
 		}

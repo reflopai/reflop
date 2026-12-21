@@ -686,17 +686,21 @@ func (s *Session) lost(why string) {
 		s.clearWrite(pw)
 	}
 	s.srv.removeSession(s)
-	// The worker has exited: its scratch goes first, so the space it frees
-	// is there for the checkpoint below and no slow client holds it up.
-	removeScratch(s.srv.layout.SessionScratch(s.hex()))
+	// The worker has exited: its scratch goes before the newest checkpoint
+	// is written, so the space it frees is there for it, and before any
+	// client is told, so a slow one cannot hold it up.
+	scratch := s.srv.layout.SessionScratch(s.hex())
 	// The newest checkpoint may be in RAM only (ADR-061): write it to disk
-	// for RecoverSession, unless the session was ended on purpose.
-	if rc != nil {
-		if final {
+	// for RecoverSession, unless the session was ended on purpose. The write
+	// is registered before the scratch removal it waits for, so a
+	// RecoverSession meanwhile waits for it.
+	if rc != nil && !final {
+		s.persistAfter(rc, "worker ended: "+trunc(why, 100), true, func() { removeScratch(scratch) })
+	} else {
+		if rc != nil {
 			s.srv.releaseRAM(rc)
-		} else {
-			s.persistInBackground(rc, "worker ended: "+trunc(why, 100), true)
 		}
+		removeScratch(scratch)
 	}
 	for _, r := range routes {
 		if r.onLost != nil {
