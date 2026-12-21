@@ -54,6 +54,10 @@ message WorkerInit {
   // "complex" or "fp8" off, no tensor of those dtypes is accepted, not only
   // the operators flagged with the capability.
   repeated string capabilities_off = 16;
+  // enabled_op_ids is the whole operator set, even when empty (the Owner
+  // disabled every operator the device offers). Unset (the device probe,
+  // an older reflopd): an empty list means no restriction.
+  bool enabled_ops_restricted = 17;
 }
 
 message SandboxReport {

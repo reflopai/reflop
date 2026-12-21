@@ -109,6 +109,7 @@ type Server struct {
 	lastEviction map[string]time.Time    // identity ID -> its last eviction of a detached session
 	opening      map[string]int          // identity ID -> sessions starting (max_sessions reservations)
 	reclaimed    atomic.Bool             // pause --now or auto-yield suspended GPU work: until resume, no new GPU session, uploads held
+	opsGen       atomic.Uint64           // bumped by a reload that changes [ops]: a worker started before it is not published
 	starting     map[int]bool            // pids of workers still starting, ours for auto-yield
 	endingFinal  map[string]bool         // sessions closeFinal is ending: no RecoverSession until their checkpoint is gone
 	identConns   map[string]int          // authenticated connections per identity ID
@@ -253,7 +254,10 @@ func (s *Server) Reload() error {
 	s.config = cfg
 	s.cfgMu.Unlock()
 	if !slices.Equal(old.Ops.Disabled, cfg.Ops.Disabled) || !maps.Equal(old.Ops.Capabilities, cfg.Ops.Capabilities) {
-		// A worker gets its operator set when it starts (GH#364).
+		// A worker gets its operator set when it starts (GH#364). One that
+		// started with the old set and is not in the table yet is refused
+		// at publication (publishSession); those in it are counted here.
+		s.opsGen.Add(1)
 		s.mu.Lock()
 		n := len(s.sessions)
 		s.mu.Unlock()
@@ -583,8 +587,12 @@ func (s *Server) workerInit(sess *Session, requireSeccomp bool) *pb.WorkerInit {
 		// A session's worker. The probe (Enabled nil) reports what the device
 		// supports, whatever the Owner's switches: a reload that turns a
 		// capability back on must find its operators in the device's table.
+		// The generation before the config: a reload in between makes the
+		// session look older than it is (refused, safe), never newer.
+		sess.opsGen, sess.tookOps = s.opsGen.Load(), true
 		cfg := s.cfg() // one snapshot for both
 		init.EnabledOpIds = filterOps(cfg, slot)
+		init.EnabledOpsRestricted = true // an empty list is no operator, not every one
 		init.CapabilitiesOff = capabilitiesOff(cfg)
 	}
 	init.CudaGraphs = s.cudaGraphs(slot)
@@ -692,6 +700,29 @@ func (s *Server) spawnWorker(ctx context.Context, sess *Session) (*supervisor.Wo
 
 var fusedAttentionOps = map[string]bool{"reflop.sdpa.default": true, "reflop.sdpa_backward.default": true}
 
+// dtypeCapability: the dtypes a Tier 2 switch also gates (the worker's
+// dtypes.CAPABILITY).
+var dtypeCapability = map[pb.DType]string{
+	pb.DType_DTYPE_COMPLEX64: "complex", pb.DType_DTYPE_COMPLEX128: "complex",
+	pb.DType_DTYPE_FLOAT8_E4M3FN: "fp8", pb.DType_DTYPE_FLOAT8_E5M2: "fp8",
+}
+
+// advertisedInfo is the probe's device info as Guests get it: without the
+// dtypes of a capability the Owner turned off, which the worker refuses.
+// The probe's own info stays whole, for a reload that turns one back on.
+func advertisedInfo(info *pb.DeviceInfo, cfg config.Config) *pb.DeviceInfo {
+	off := capabilitiesOff(cfg)
+	if len(off) == 0 {
+		return info
+	}
+	out := proto.CloneOf(info)
+	out.Dtypes = slices.DeleteFunc(out.Dtypes, func(d pb.DType) bool {
+		c, ok := dtypeCapability[d]
+		return ok && slices.Contains(off, c)
+	})
+	return out
+}
+
 // capabilitiesOff lists the Tier 2 capabilities the Owner turned off, sorted:
 // the worker drops them from its own set, dtype gates included (complex,
 // fp8), not only the operators flagged with them. A protocol capability set
@@ -781,7 +812,7 @@ func (s *Server) capabilitiesFor(id *auth.Identity) *pb.ServerCapabilities {
 			}
 		}
 		if slot.Info != nil {
-			c.Devices = append(c.Devices, slot.Info)
+			c.Devices = append(c.Devices, advertisedInfo(slot.Info, s.cfg()))
 		} else {
 			c.Devices = append(c.Devices, &pb.DeviceInfo{Device: slot.PB, Name: slot.Name})
 		}
@@ -893,8 +924,9 @@ func (s *Server) addSession(sess *Session, reserved *bool) bool {
 }
 
 var (
-	errRevoked   = errors.New("identity revoked")
-	errReclaimed = errors.New("the Owner took the GPU back")
+	errRevoked    = errors.New("identity revoked")
+	errReclaimed  = errors.New("the Owner took the GPU back")
+	errOpsChanged = errors.New("the Owner changed the operator settings while the session started")
 )
 
 // publishSession puts sess in the table, or says why not: the identity was
@@ -910,6 +942,11 @@ func (s *Server) publishSession(sess *Session, reserved *bool) error {
 	}
 	if sess.Device != nil && sess.Device.GPU != nil && s.reclaimed.Load() {
 		return errReclaimed
+	}
+	if sess.tookOps && sess.opsGen != s.opsGen.Load() {
+		// Its worker took the [ops] in force before a reload changed them,
+		// and Reload's count and `reflopd kill` would miss it (GH#364).
+		return errOpsChanged
 	}
 	s.sessions[sess.hex()] = sess
 	if reserved != nil && *reserved {

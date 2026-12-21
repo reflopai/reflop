@@ -755,7 +755,8 @@ as in `[allow]`: reflopd does not start, or a reload fails and keeps the
 previous configuration, and the message names the entry and the closest
 known name. Before 0.9.4 such an entry loaded and turned nothing off.
 `complex = false` and `fp8 = false` refuse tensors of those dtypes too
-(uploads, restores, graphs), not only the operators in the group. A key the
+(uploads, restores, graphs), not only the operators in the group, and Guests
+no longer see those dtypes as supported. A key the
 worker reports for a protocol feature (`session_generators`, `sdpa_flash`,
 …) is also taken: `false` hides it from Guests but does not refuse it
 (ADR-171).
@@ -764,7 +765,8 @@ A worker gets its operator set when its session starts. After you change
 `[ops]` and restart reflopd (or send it `SIGHUP`, which reloads its
 configuration), new sessions get the new set. Sessions already running keep
 theirs until they end; the log says how many. `reflopd kill <identity>` ends
-them now.
+them now. A session that was starting during the reload is refused, and its
+Guest is asked to open it again.
 
 ### CUDA graphs
 

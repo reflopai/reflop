@@ -47,7 +47,8 @@
 - The Owner's operator switches (ADR-190): unknown names in `[ops]` are
   refused at load; the dtype capabilities now also apply to tensor dtypes;
   a reload that changes `[ops]` logs that running sessions keep their
-  operator set (GH#364).
+  operator set, and refuses a session that was starting (GH#364); an Owner
+  who disables every operator a device offers now gets none enabled.
 - V5 counts the temporaries of broadcast `index_put` and of losses with a
   reduction, of sort-based and counting kernels, FFTs and TunableOp's
   rotating copies, measured on the GPU (ADR-189); the executor frees a

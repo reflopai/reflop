@@ -71,3 +71,44 @@ def test_other_capabilities_stay():
     g = graph(s, [(F32, (4,))], [("aten.mul.Scalar", [tin(0), F(2.0)]), ("aten.add.Scalar", [tin(0), I(1), I(1)])],
               [(F32, (4,)), (F32, (4,))], outputs=[(0, 0), (1, 0)])
     assert register(s, g).WhichOneof("body") == "graph_registered"
+
+
+# float8 storage needs no float8 compute: a CPU session (no "fp8" capability)
+# still takes float8 uploads and restores unless the Owner turned fp8 off
+# (#390's review: the first version of this gate refused them).
+@pytest.mark.parametrize("off", [(), ("fp8",)])
+def test_fp8_storage_follows_the_owner_not_the_device(off, tmp_path):
+    s = make_session(capabilities_off=off)
+    assert "fp8" not in s.caps  # a CPU session
+    f8 = torch.float8_e4m3fn
+    up = cpb.UploadTensor(handle=H1, meta=meta(f8, (4,)), data=torch.zeros(4, dtype=f8).view(torch.uint8).numpy()
+                          .tobytes(), final=True)
+    r = call(s, cpb.Envelope(request_id=1, upload_tensor=up))[0]
+    assert (r.WhichOneof("body") == "uploaded") == (not off), r
+    p = tmp_path / "snap"
+    hb, _ = st.header([("a", f8, (4,))])
+    p.write_bytes(hb + st.tensor_bytes(torch.zeros(4, dtype=f8)))
+    H2 = b"\x02" * 16
+    fd = os.open(p, os.O_RDONLY)
+    if off:
+        with pytest.raises(ReflopError):
+            s.snapshot_read(wpb.SnapshotRead(request_id=1, keys=["a"], handles=[H2]), fd)
+    else:
+        s.snapshot_read(wpb.SnapshotRead(request_id=1, keys=["a"], handles=[H2]), fd)
+        assert H2 in s.handles.t
+
+
+# An empty operator list is no operator when reflopd says it is the whole
+# set (the Owner disabled every one); unset, it is the probe's "no
+# restriction" (#390's review).
+def test_an_empty_operator_list_restricts_when_reflopd_says_so():
+    from helpers import make_session as ms
+    from reflop_worker.core import Session
+
+    base = ms()
+    init = wpb.WorkerInit()
+    init.CopyFrom(base.init)
+    del init.enabled_op_ids[:]
+    assert Session(init).enabled  # the probe: everything the device has
+    init.enabled_ops_restricted = True
+    assert Session(init).enabled == []

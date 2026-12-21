@@ -10235,9 +10235,20 @@ without saying so.
   arguments already checked that set, and uploads and restores now check it
   too. The device probe gets none: its operator table is what the device
   supports, so a reload that turns a capability back on finds its
-  operators there.
+  operators there. Uploads and restores refuse only what the Owner turned
+  off: float8 storage needs no float8 compute, and a CPU session or a GPU
+  before sm_89 has no `fp8` capability. Guests are not told of the dtypes
+  the worker refuses (the device info they get drops them).
+- `WorkerInit.enabled_ops_restricted` (field 17) says the operator list is
+  the whole set even when it is empty: an Owner who disabled every operator
+  the device offers had none disabled, since an empty list meant "no
+  restriction" (that predates this ADR).
 - A reload that changes `[ops]` logs that the running sessions keep their
-  set until they end; the Owner guide says `reflopd kill` ends them.
+  set until they end; the Owner guide says `reflopd kill` ends them. It also
+  bumps a generation each session worker records when it takes its set: a
+  session whose worker started before the reload, and so is neither counted
+  nor reached by `reflopd kill`, is refused at publication (`ERROR_BUSY`,
+  "open it again").
   Pushing the new set to running workers was not done: a worker's
   registered graphs and captured programs were validated against the old
   set, and a session would need to drop them.

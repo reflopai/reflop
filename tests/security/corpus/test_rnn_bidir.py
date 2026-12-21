@@ -274,5 +274,5 @@ def test_capability_gates_both_devices():
     from reflop_worker.core import enabled_ops
 
     ids = {NAME[n] for n in OPS}
-    assert ids <= set(enabled_ops(torch.device("cpu"), ["rnn_sequence"], []))
-    assert not ids & set(enabled_ops(torch.device("cpu"), [], []))
+    assert ids <= set(enabled_ops(torch.device("cpu"), ["rnn_sequence"], None))
+    assert not ids & set(enabled_ops(torch.device("cpu"), [], None))
