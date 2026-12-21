@@ -1451,7 +1451,9 @@ machine. A save replaces an older snapshot of the same name only once the new
 one is fully written. Snapshots count against your storage quota, if the Owner
 set one. Saves to disk are limited to about one full state of your device
 (its memory size) every 5 minutes, two at once, together with checkpoints;
-a save past that fails with `ERROR_QUOTA` and says how long to wait. This
+a save past that fails with `ERROR_QUOTA` and says how long to wait. A
+state of more than twice your device's memory never fits: that save fails
+without a wait, and must be made smaller or split into several snapshots. This
 needs reflopd 0.2.0 or newer.
 
 ### Automatic checkpoints

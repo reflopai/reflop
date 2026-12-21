@@ -222,3 +222,32 @@ func TestSafetensorsAgreesWithTheWorker(t *testing.T) {
 		}
 	}
 }
+
+// Reserved counts a pending shard at the largest size declared for it or
+// the bytes already in its partial file, and the committed pack records.
+func TestReservedCountsPartialsAndPacks(t *testing.T) {
+	dir := t.TempDir()
+	s := New(dir, 4096, 1<<40, func() config.Rails { return config.Rails{} }, func(string) uint64 { return 0 })
+	sha := strings.Repeat("c", 64)
+	small := ManifestShard{File: "shard-00000.safetensors", SHA256: sha, SizeBytes: 100, NumSamples: 2}
+	big := small
+	big.SizeBytes = 10_000
+	if _, err := s.Begin("id1", &pb.PackBegin{Name: "a", Manifest: manifest(t, small)}, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Begin("id1", &pb.PackBegin{Name: "b", Manifest: manifest(t, big)}, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	r := s.Reserved("id1")
+	if r < 10_000 {
+		t.Fatalf("Reserved %d counts the smaller declared size", r)
+	}
+	os.WriteFile(filepath.Join(dir, "id1", "uploads", sha+".part"), make([]byte, 50_000), 0o600)
+	if got := s.Reserved("id1"); got < r-10_000+50_000 {
+		t.Fatalf("Reserved %d does not count the partial file's 50000 bytes", got)
+	}
+	os.WriteFile(filepath.Join(dir, "id1", "packs", "x.json"), make([]byte, 7000), 0o600)
+	if got := s.Reserved("id1"); got < r-10_000+50_000+7000 {
+		t.Fatalf("Reserved %d does not count a pack record", got)
+	}
+}

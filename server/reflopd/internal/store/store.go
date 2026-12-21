@@ -289,10 +289,13 @@ func (s *Store) reservedLocked(identity, extraID string, extra *Manifest) uint64
 			have[e.Name()] = true
 		}
 	}
+	// A shard not yet stored counts the largest size any pending manifest
+	// declares for it, or the bytes already in its partial file if more:
+	// two manifests may declare it differently and write the same file.
 	shards := map[string]int64{}
 	add := func(m *Manifest) {
 		for _, sh := range m.Shards {
-			if !have[sh.SHA256] {
+			if !have[sh.SHA256] && sh.SizeBytes > shards[sh.SHA256] {
 				shards[sh.SHA256] = sh.SizeBytes
 			}
 		}
@@ -317,8 +320,18 @@ func (s *Store) reservedLocked(identity, extraID string, extra *Manifest) uint64
 			add(m)
 		}
 	}
-	for _, sz := range shards {
+	for sha, sz := range shards {
+		if fi, err := os.Stat(s.dir(identity, "uploads", sha+".part")); err == nil && fi.Size() > sz {
+			sz = fi.Size()
+		}
 		n += uint64(sz)
+	}
+	// Committed pack records, as the files they are.
+	packs, _ := os.ReadDir(s.dir(identity, "packs"))
+	for _, e := range packs {
+		if fi, err := e.Info(); err == nil && fi.Mode().IsRegular() {
+			n += uint64(fi.Size())
+		}
 	}
 	return n
 }

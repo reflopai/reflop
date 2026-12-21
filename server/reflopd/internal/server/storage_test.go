@@ -221,3 +221,51 @@ func TestLeftoverWritesRemoved(t *testing.T) {
 		}
 	}
 }
+
+// Closing the pipe ends a copy whose worker wrote nothing more: the read
+// end stays non-blocking (its size is set through SyscallConn).
+func TestStuckCopyEndsOnClose(t *testing.T) {
+	_, sess, _, _ := snapFixture(t)
+	pw, w := diskWrite(t, 7)
+	defer w.Close()
+	setPipeSize(pw.pipeR) // as startWrite does
+	sess.writing = pw
+	if g := sess.cutVerdict(pw, &pb.SnapshotCut{RequestId: 7, Bytes: 1 << 20}); g == nil || !g.Proceed {
+		t.Fatalf("cut: %v", g)
+	}
+	done := pw.copied
+	sess.clearWrite(pw) // the session ends; the worker never wrote
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the copy stayed blocked after the pipe was closed")
+	}
+}
+
+// An acknowledged RAM checkpoint written out for recovery is checked
+// against the store's bytes on disk, not an upload's declared size.
+func TestRecoveryWriteNotBlockedByAnUpload(t *testing.T) {
+	srv, _, _, _ := snapFixture(t)
+	const q = 1 << 20
+	srv.store = store.New(srv.layout.Store(), 4<<20, 1<<40, func() config.Rails { return srv.cfg().Rails },
+		func(string) uint64 { return q })
+	srv.store.Other = srv.storageOutsideStore
+	m := []byte(`{"format_version":1,"num_samples":1,"tensors":[{"name":"x","dtype":"uint8","shape":[1,921600]}],` +
+		`"shards":[{"file":"shard-00000.safetensors","sha256":"` + string(bytes.Repeat([]byte("e"), 64)) + `","size_bytes":921700,"num_samples":1}]}`)
+	if _, err := srv.store.Begin("aa", &pb.PackBegin{Name: "d", Manifest: m}, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.reserveWriteQuota("aa", q, 200<<10, 0); err == nil {
+		t.Fatal("a snapshot fit beside the upload's reservation")
+	}
+	if _, err := srv.reserveRecoveryWriteQuota("aa", q, 200<<10, 0); err != nil {
+		t.Fatalf("a recovery write was refused for an upload with nothing on disk: %v", err)
+	}
+	srv.releaseWrite("aa", 200<<10)
+	// It is still under the quota: 1.2 MiB of snapshots on disk is not.
+	os.MkdirAll(srv.layout.IdentitySnapshots("aa"), 0o700)
+	os.WriteFile(filepath.Join(srv.layout.IdentitySnapshots("aa"), "s.safetensors"), make([]byte, 1200<<10), 0o600)
+	if _, err := srv.reserveRecoveryWriteQuota("aa", q, 200<<10, 0); err == nil {
+		t.Fatal("a recovery write past the quota of what is on disk was admitted")
+	}
+}

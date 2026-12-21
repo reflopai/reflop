@@ -271,7 +271,10 @@ never into the file: reflopd copies exactly the announced bytes and closes
 it, so nothing more reaches the disk (ADR-188). One shard content has one
 size, and a stored one is checked against it. Snapshots and checkpoints
 written to disk share one budget per identity: about one full state of the
-session's device every 5 minutes, two at once (ADR-188).
+session's device every 5 minutes, two at once (ADR-188). A RAM checkpoint
+reflopd writes out for recovery is charged but never refused, so it may
+reach the disk before that; its quota check counts the store's bytes on
+disk, not uploads' declared sizes, so an upload cannot cost it.
 The FLOP quota counts V5's estimate. It charges each op at least the
 largest tensor it reads, at its expanded size, or what it writes, and more
 for ops that do more work. `matrix_exp` is charged for the largest norm its

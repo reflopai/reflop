@@ -276,7 +276,7 @@ func (s *Session) persistRAM(rc *ramCheckpoint, why string) error {
 		return err
 	}
 	pw := &pendingWrite{final: checkpointPath(dir, s.ID[:]), checkpoint: true, generation: rc.gen, expect: rc.bytes}
-	if _, err := srv.reserveWrite(s.Identity.ID, rc.bytes, fileSize(pw.final)); err != nil {
+	if _, err := srv.reserveRecoveryWrite(s.Identity.ID, rc.bytes, fileSize(pw.final)); err != nil {
 		return err
 	}
 	defer srv.releaseWrite(s.Identity.ID, rc.bytes)

@@ -255,7 +255,7 @@ func (s *Session) startWrite(c *clientConn, env *pb.Envelope, dir string, pw *pe
 			c.sendErr(env.RequestId, pb.ErrorCode_ERROR_INTERNAL, "could not create the snapshot pipe")
 			return nil
 		}
-		unix.FcntlInt(pr.Fd(), unix.F_SETPIPE_SZ, 1<<20) // fewer wakeups; the default works too
+		setPipeSize(pr)
 		s.mu.Lock()
 		pw.file, pw.pipeR = f, pr
 		s.mu.Unlock()
@@ -618,6 +618,15 @@ func (s *Session) publish(pw *pendingWrite) error {
 	return syncDir(filepath.Dir(pw.final))
 }
 
+// setPipeSize enlarges the snapshot pipe (fewer wakeups; the default works
+// too). Through SyscallConn: Fd would make the pipe blocking, and closing it
+// would no longer end a copy stuck in a read (waitCopy, clearWrite).
+func setPipeSize(pr *os.File) {
+	if rc, err := pr.SyscallConn(); err == nil {
+		rc.Control(func(fd uintptr) { unix.FcntlInt(fd, unix.F_SETPIPE_SZ, 1<<20) })
+	}
+}
+
 // waitCopy waits for the copy from the worker's pipe into pw's file.
 func waitCopy(s *Session, pw *pendingWrite, done chan error) error {
 	select {
@@ -653,6 +662,26 @@ func syncDir(dir string) error {
 // every other write in progress). replaced is the file the write replaces.
 func (s *Server) reserveWrite(identity string, n, replaced uint64) (pb.ErrorCode, error) {
 	return s.reserveWriteQuota(identity, uint64(s.quotaByID(identity).StorageBytes), n, replaced)
+}
+
+// reserveRecoveryWrite is reserveWrite for a RAM checkpoint reflopd writes
+// out so a session can be recovered (ADR-152): the store counts by the bytes
+// it has on disk, not by uploads' declared sizes, so an upload admitted
+// before cannot cost an acknowledged checkpoint (ADR-188). The disk floor is
+// checked as for any write.
+func (s *Server) reserveRecoveryWrite(identity string, n, replaced uint64) (pb.ErrorCode, error) {
+	return s.reserveRecoveryWriteQuota(identity, uint64(s.quotaByID(identity).StorageBytes), n, replaced)
+}
+
+func (s *Server) reserveRecoveryWriteQuota(identity string, q, n, replaced uint64) (pb.ErrorCode, error) {
+	if n > maxWriteBytes {
+		return pb.ErrorCode_ERROR_RESOURCE_LIMIT, fmt.Errorf("a write of %d bytes", n)
+	}
+	var onDisk uint64
+	if q > 0 && s.store != nil {
+		onDisk = s.store.Usage(identity)
+	}
+	return s.reserveWriteLocked(identity, q, n, replaced, onDisk)
 }
 
 func (s *Server) reserveWriteQuota(identity string, q, n, replaced uint64) (pb.ErrorCode, error) {
