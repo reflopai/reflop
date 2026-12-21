@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -65,7 +66,24 @@ type pendingWrite struct {
 	ramRes  uint64   // RAM bytes reserved for it
 	inRAM   bool     // SnapshotGo chose the memfd
 	stall   bool     // the worker holds requests while it copies (SnapshotCut.stall)
+
+	// The disk target (ADR-188): the worker gets a pipe's write end, never
+	// the file. reflopd copies exactly the announced bytes from the pipe
+	// into the file, then closes both, so the worker cannot write past its
+	// announcement or after the size check.
+	cut    bool       // the one SnapshotCut was answered
+	file   *os.File   // the temporary file, reflopd's own descriptor
+	pipeR  *os.File   // the pipe's read end
+	copied chan error // the copy's result, once started
 }
+
+// maxWriteBytes bounds a snapshot or checkpoint (1 PiB): far above any
+// state, low enough that sums of reservations cannot wrap.
+const maxWriteBytes = 1 << 50
+
+// copyTimeout bounds how long publish waits for the last bytes after the
+// worker reports the write done.
+const copyTimeout = time.Minute
 
 func (s *Session) snapshotDir() string { return s.srv.layout.IdentitySnapshots(s.Identity.ID) }
 
@@ -137,8 +155,20 @@ func (s *Session) checkpoint(c *clientConn, env *pb.Envelope, req *pb.Checkpoint
 			"the Owner allows one checkpoint every %s; the last one was %s ago", iv, time.Since(last).Truncate(time.Second)))
 		return nil
 	}
+	// The disk interval holds for the identity, not only this session: a
+	// new session's first checkpoint is not due at once (ADR-188).
+	if id := s.srv.identityLastDisk(s.Identity.ID); id.After(lastDisk) {
+		lastDisk = id
+	}
 	diskDue := lastDisk.IsZero() || time.Since(lastDisk) >= disk
 	ram := cfg.RAMOn()
+	if !ram && !diskDue {
+		// Every checkpoint goes to disk: not before the identity's interval,
+		// whichever of its sessions asks (ADR-188).
+		c.sendErr(env.RequestId, pb.ErrorCode_ERROR_RESOURCE_LIMIT, fmt.Sprintf(
+			"the Owner allows one checkpoint every %s; this Guest's last one went to disk %s ago", disk, time.Since(lastDisk).Truncate(time.Second)))
+		return nil
+	}
 	if ram && refused > 0 && !diskDue {
 		// The last one did not fit in RAM: this session gets disk
 		// checkpoints only, until its state fits again.
@@ -180,6 +210,12 @@ func (s *Session) startWrite(c *clientConn, env *pb.Envelope, dir string, pw *pe
 		mf, err := newMemfd("reflop-checkpoint")
 		if err != nil {
 			s.srv.logf("session %s: no RAM checkpoint: memfd: %v", s.hex()[:8], err)
+			if !pw.diskDue {
+				// Not to disk before its interval either (ADR-188).
+				s.clearWrite(pw)
+				c.sendErr(env.RequestId, pb.ErrorCode_ERROR_RESOURCE_LIMIT, "no RAM checkpoint can be made now, and the Owner's disk interval has not passed")
+				return nil
+			}
 			pw.ram = false
 		} else {
 			pw.memfd = mf
@@ -201,27 +237,38 @@ func (s *Session) startWrite(c *clientConn, env *pb.Envelope, dir string, pw *pe
 			return nil
 		}
 	}
-	var f *os.File
+	var pipeW *os.File
 	if wantDisk {
 		pw.tmp = filepath.Join(dir, "."+filepath.Base(pw.final)+".tmp-"+s.hex()[:8])
 		pw.replaced = fileSize(pw.final)
-		var err error
-		f, err = os.OpenFile(pw.tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY|unix.O_CLOEXEC, 0o600)
+		f, err := os.OpenFile(pw.tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY|unix.O_CLOEXEC, 0o600)
 		if err != nil {
 			pw.tmp = ""
 			s.clearWrite(pw)
 			c.sendErr(env.RequestId, pb.ErrorCode_ERROR_INTERNAL, "could not create the snapshot file")
 			return nil
 		}
-		fds = append(fds, int(f.Fd()))
+		pr, pwr, err := os.Pipe()
+		if err != nil {
+			f.Close()
+			s.clearWrite(pw)
+			c.sendErr(env.RequestId, pb.ErrorCode_ERROR_INTERNAL, "could not create the snapshot pipe")
+			return nil
+		}
+		setPipeSize(pr)
+		s.mu.Lock()
+		pw.file, pw.pipeR = f, pr
+		s.mu.Unlock()
+		pipeW = pwr
+		fds = append(fds, int(pwr.Fd()))
 	}
 	pw.rid = s.newRoute(c, env.RequestId, map[bool]string{true: "checkpoint", false: "snapshot"}[pw.checkpoint],
 		func(resp *pb.Envelope) { s.finishWrite(c, env.RequestId, pw, name, resp) })
 	msg.RequestId = pw.rid
 	msg.Targets = uint32(len(fds))
 	err := s.worker.SendFDs([]byte("snapshot"), fds)
-	if f != nil {
-		f.Close() // the worker has its own descriptor; publish opens the path again
+	if pipeW != nil {
+		pipeW.Close() // the worker has its own; the copy ends when it closes it
 	}
 	if err == nil {
 		err = s.worker.Send(&pb.WorkerEnvelope{Body: &pb.WorkerEnvelope_SnapshotWrite{SnapshotWrite: msg}})
@@ -242,13 +289,31 @@ func (s *Session) onCut(cut *pb.SnapshotCut) {
 	if pw == nil || pw.rid != cut.RequestId {
 		return
 	}
-	_ = s.worker.Send(&pb.WorkerEnvelope{Body: &pb.WorkerEnvelope_SnapshotGo{SnapshotGo: s.cutVerdict(pw, cut)}})
+	if g := s.cutVerdict(pw, cut); g != nil {
+		_ = s.worker.Send(&pb.WorkerEnvelope{Body: &pb.WorkerEnvelope_SnapshotGo{SnapshotGo: g}})
+	}
 }
 
 // cutVerdict reserves the cut's bytes where the write goes, the memfd when
 // it fits in RAM, else the disk file, and says which (SnapshotGo.target).
+// A write has one cut: a second gets no answer (nil), since it would
+// reserve again (ADR-188).
 func (s *Session) cutVerdict(pw *pendingWrite, cut *pb.SnapshotCut) *pb.SnapshotGo {
+	s.mu.Lock()
+	second := pw.cut
+	pw.cut = true
+	s.mu.Unlock()
+	if second {
+		s.srv.logf("session %s: the worker sent a second snapshot cut; ignored", s.hex()[:8])
+		return nil
+	}
 	g := &pb.SnapshotGo{RequestId: cut.RequestId, Proceed: true}
+	// The worker's announcement is a number it chose: keep the sums below
+	// from wrapping (ADR-188).
+	if cut.Bytes == 0 || cut.Bytes > maxWriteBytes {
+		g.Proceed, g.Code, g.Reason = false, pb.ErrorCode_ERROR_RESOURCE_LIMIT, fmt.Sprintf("a state of %d bytes", cut.Bytes)
+		return g
+	}
 	var ramWhy string
 	chosen := false
 	if pw.memfd != nil {
@@ -269,12 +334,46 @@ func (s *Session) cutVerdict(pw *pendingWrite, cut *pb.SnapshotCut) *pb.Snapshot
 	switch {
 	case chosen:
 	case pw.tmp != "":
+		wait, ok := s.srv.takeDiskWrite(s.Identity.ID, cut.Bytes, s.stateBytes())
+		if !ok {
+			g.Proceed, g.Code = false, pb.ErrorCode_ERROR_QUOTA
+			if wait < 0 {
+				g.Reason = fmt.Sprintf("this state (%s) is more than twice this device's memory (%s), the most snapshots and checkpoints may write to disk at once",
+					byteStr(cut.Bytes), byteStr(s.stateBytes()))
+			} else {
+				g.Reason = fmt.Sprintf("snapshots and checkpoints may write about one full state of this device to disk every %s; this one (%s) can be written in %s",
+					config.MinCheckpointInterval, byteStr(cut.Bytes), wait.Round(time.Second))
+			}
+			break
+		}
 		if code, err := s.srv.reserveWrite(s.Identity.ID, cut.Bytes, pw.replaced); err != nil {
+			s.srv.giveDiskWrite(s.Identity.ID, cut.Bytes)
 			g.Proceed, g.Code, g.Reason = false, code, err.Error()
 		} else {
 			s.mu.Lock()
 			pw.reserved, pw.expect = cut.Bytes, cut.Bytes
+			f, pr := pw.file, pw.pipeR
+			var done chan error
+			if f != nil && pr != nil {
+				pw.copied = make(chan error, 1)
+				done = pw.copied
+			}
 			s.mu.Unlock()
+			// Exactly the announced bytes reach the file (splice on Linux);
+			// then the pipe closes, and further writes fail in the worker.
+			if done != nil {
+				go func() {
+					n, err := io.CopyN(f, pr, int64(cut.Bytes))
+					pr.Close()
+					if cerr := f.Close(); err == nil {
+						err = cerr
+					}
+					if err == nil && uint64(n) != cut.Bytes {
+						err = fmt.Errorf("copied %d of %d bytes", n, cut.Bytes)
+					}
+					done <- err
+				}()
+			}
 			if pw.memfd != nil {
 				g.Target = 1
 			}
@@ -300,6 +399,18 @@ func (s *Session) clearWrite(pw *pendingWrite) {
 	}
 	n, r, mf := pw.reserved, pw.ramRes, pw.memfd
 	pw.reserved, pw.ramRes, pw.memfd = 0, 0, nil
+	if pw.copied == nil {
+		// No copy started (RAM target, refused): the descriptors are ours.
+		if pw.pipeR != nil {
+			pw.pipeR.Close()
+		}
+		if pw.file != nil {
+			pw.file.Close()
+		}
+	} else if pw.pipeR != nil {
+		pw.pipeR.Close() // ends a copy still running
+	}
+	pw.pipeR, pw.file = nil, nil
 	if pw.stall {
 		pw.stall, s.stalled = false, false
 		now := time.Now()
@@ -342,7 +453,14 @@ func (s *Session) finishWrite(c *clientConn, rid uint64, pw *pendingWrite, name 
 		s.finishRAM(c, rid, pw, resp)
 		return
 	}
-	if err := s.publish(pw); err != nil {
+	err := errors.New("no snapshot cut was answered for this write")
+	s.mu.Lock()
+	cutAnswered := pw.copied != nil
+	s.mu.Unlock()
+	if cutAnswered {
+		err = s.publish(pw)
+	}
+	if err != nil {
 		s.srv.logf("session %s: %s not saved: %v", s.hex()[:8], what, err)
 		code := pb.ErrorCode_ERROR_INTERNAL
 		if errors.Is(err, errSessionFinal) {
@@ -446,7 +564,18 @@ func auditWriteFields(pw *pendingWrite, name string) map[string]any {
 // publish makes a finished temporary file the snapshot: sync, size check,
 // rename, directory sync. The previous file stays until the rename.
 func (s *Session) publish(pw *pendingWrite) error {
+	s.mu.Lock()
+	done := pw.copied
+	s.mu.Unlock()
+	// A worker's write waits for reflopd's copy from the pipe; reflopd's own
+	// (a RAM checkpoint written out) has none.
+	if done != nil {
+		if err := waitCopy(s, pw, done); err != nil {
+			return err
+		}
+	}
 	f, err := os.Open(pw.tmp)
+
 	if err != nil {
 		return err
 	}
@@ -480,10 +609,40 @@ func (s *Session) publish(pw *pendingWrite) error {
 		s.diskGen, s.lastDisk = pw.generation, time.Now()
 	}
 	s.mu.Unlock()
+	if err == nil && pw.checkpoint {
+		s.srv.noteDiskCheckpoint(s.Identity.ID, time.Now())
+	}
 	if err != nil {
 		return fmt.Errorf("rename: %w", err)
 	}
 	return syncDir(filepath.Dir(pw.final))
+}
+
+// setPipeSize enlarges the snapshot pipe (fewer wakeups; the default works
+// too). Through SyscallConn: Fd would make the pipe blocking, and closing it
+// would no longer end a copy stuck in a read (waitCopy, clearWrite).
+func setPipeSize(pr *os.File) {
+	if rc, err := pr.SyscallConn(); err == nil {
+		rc.Control(func(fd uintptr) { unix.FcntlInt(fd, unix.F_SETPIPE_SZ, 1<<20) })
+	}
+}
+
+// waitCopy waits for the copy from the worker's pipe into pw's file.
+func waitCopy(s *Session, pw *pendingWrite, done chan error) error {
+	select {
+	case err := <-done:
+		if err != nil {
+			return fmt.Errorf("copying the worker's bytes: %w", err)
+		}
+		return nil
+	case <-time.After(copyTimeout):
+		s.mu.Lock()
+		if pw.pipeR != nil {
+			pw.pipeR.Close()
+		}
+		s.mu.Unlock()
+		return fmt.Errorf("the worker did not write the %d bytes it announced within %s", pw.expect, copyTimeout)
+	}
 }
 
 func syncDir(dir string) error {
@@ -505,14 +664,52 @@ func (s *Server) reserveWrite(identity string, n, replaced uint64) (pb.ErrorCode
 	return s.reserveWriteQuota(identity, uint64(s.quotaByID(identity).StorageBytes), n, replaced)
 }
 
+// reserveRecoveryWrite is reserveWrite for a RAM checkpoint reflopd writes
+// out so a session can be recovered (ADR-152): the store counts by the bytes
+// it has on disk, not by uploads' declared sizes, so an upload admitted
+// before cannot cost an acknowledged checkpoint (ADR-188). The disk floor is
+// checked as for any write.
+func (s *Server) reserveRecoveryWrite(identity string, n, replaced uint64) (pb.ErrorCode, error) {
+	return s.reserveRecoveryWriteQuota(identity, uint64(s.quotaByID(identity).StorageBytes), n, replaced)
+}
+
+func (s *Server) reserveRecoveryWriteQuota(identity string, q, n, replaced uint64) (pb.ErrorCode, error) {
+	if n > maxWriteBytes {
+		return pb.ErrorCode_ERROR_RESOURCE_LIMIT, fmt.Errorf("a write of %d bytes", n)
+	}
+	var onDisk uint64
+	if q > 0 && s.store != nil {
+		onDisk = s.store.Usage(identity)
+	}
+	return s.reserveWriteLocked(identity, q, n, replaced, onDisk)
+}
+
 func (s *Server) reserveWriteQuota(identity string, q, n, replaced uint64) (pb.ErrorCode, error) {
+	if n > maxWriteBytes {
+		return pb.ErrorCode_ERROR_RESOURCE_LIMIT, fmt.Errorf("a write of %d bytes", n)
+	}
+	// Under the store's lock for the identity, so a dataset upload cannot be
+	// admitted between the two checks; the store takes its lock before
+	// diskMu (Store.Other), and so does this (ADR-188).
+	if q > 0 && s.store != nil {
+		var code pb.ErrorCode
+		var err error
+		s.store.WithReserved(identity, func(inStore uint64) {
+			code, err = s.reserveWriteLocked(identity, q, n, replaced, inStore)
+		})
+		return code, err
+	}
+	return s.reserveWriteLocked(identity, q, n, replaced, 0)
+}
+
+func (s *Server) reserveWriteLocked(identity string, q, n, replaced, inStore uint64) (pb.ErrorCode, error) {
 	s.diskMu.Lock()
 	defer s.diskMu.Unlock()
 	if err := rails.CheckDiskWrite(s.cfg().Rails, s.layout.State, n+s.diskReserved); err != nil {
 		return pb.ErrorCode_ERROR_SAFETY_RAIL, err
 	}
 	if q > 0 {
-		used := s.store.Usage(identity) + dirUsage(s.layout.IdentitySnapshots(identity)) + s.idReserved[identity]
+		used := inStore + dirUsage(s.layout.IdentitySnapshots(identity)) + s.idReserved[identity]
 		if used >= replaced {
 			used -= replaced
 		}
@@ -524,6 +721,118 @@ func (s *Server) reserveWriteQuota(identity string, q, n, replaced uint64) (pb.E
 	s.diskReserved += n
 	s.idReserved[identity] += n
 	return 0, nil
+}
+
+// writeBudget is one identity's allowance of snapshot and checkpoint bytes
+// written to disk: about one full state of its device every
+// MinCheckpointInterval, two at once (ADR-188). Checkpoints are opt-in and
+// at least that far apart; snapshots had no bound, and every write of a
+// full state wears the Owner's disk.
+type writeBudget struct {
+	tokens   float64
+	at       time.Time
+	lastDisk time.Time // the identity's last checkpoint on disk, any session
+}
+
+// stateBytes is the most state a session of this device can hold: the
+// GPU's memory, or for a CPU session the host's RAM.
+func (s *Session) stateBytes() uint64 {
+	if s.Device != nil && s.Device.GPU != nil && s.Device.GPU.MemoryMiB > 0 {
+		return s.Device.GPU.MemoryMiB << 20
+	}
+	if m, err := rails.Memory(); err == nil && m.Total > 0 {
+		return m.Total
+	}
+	return 16 << 30
+}
+
+// takeDiskWrite takes n bytes from the identity's disk-write budget, or
+// says how long until they are there; a negative wait means never (n is
+// more than the budget holds at all).
+func (s *Server) takeDiskWrite(identity string, n, state uint64) (time.Duration, bool) {
+	rate := float64(state) / config.MinCheckpointInterval.Seconds()
+	burst := 2 * float64(state)
+	now := time.Now()
+	s.diskMu.Lock()
+	defer s.diskMu.Unlock()
+	if s.writeBudgets == nil {
+		s.writeBudgets = map[string]*writeBudget{}
+	}
+	b := s.writeBudgets[identity]
+	if b == nil {
+		b = &writeBudget{}
+		s.writeBudgets[identity] = b
+	}
+	if b.at.IsZero() {
+		b.tokens, b.at = burst, now // a new budget starts full
+	}
+	b.tokens = min(burst, b.tokens+now.Sub(b.at).Seconds()*rate)
+	b.at = now
+	if float64(n) > burst {
+		return -1, false // never fits: waiting does not help
+	}
+	if float64(n) > b.tokens {
+		return time.Duration((float64(n) - b.tokens) / rate * float64(time.Second)), false
+	}
+	b.tokens -= float64(n)
+	return 0, true
+}
+
+// chargeDiskWrite takes n bytes from the identity's budget whatever is
+// left, for a write reflopd makes itself and must not refuse: a RAM
+// checkpoint written out for recovery (ADR-152). The budget may go into
+// debt, down to one burst, which later snapshots wait out.
+func (s *Server) chargeDiskWrite(identity string, n, state uint64) {
+	s.takeDiskWrite(identity, 0, state) // refill
+	s.diskMu.Lock()
+	if b := s.writeBudgets[identity]; b != nil {
+		b.tokens = max(b.tokens-float64(n), -2*float64(state))
+	}
+	s.diskMu.Unlock()
+}
+
+// giveDiskWrite returns bytes taken for a write that did not happen.
+func (s *Server) giveDiskWrite(identity string, n uint64) {
+	s.diskMu.Lock()
+	if b := s.writeBudgets[identity]; b != nil {
+		b.tokens += float64(n)
+	}
+	s.diskMu.Unlock()
+}
+
+// identityLastDisk is when the identity last had a checkpoint written to
+// disk, by any of its sessions.
+func (s *Server) identityLastDisk(identity string) time.Time {
+	s.diskMu.Lock()
+	defer s.diskMu.Unlock()
+	if b := s.writeBudgets[identity]; b != nil {
+		return b.lastDisk
+	}
+	return time.Time{}
+}
+
+func (s *Server) noteDiskCheckpoint(identity string, at time.Time) {
+	s.diskMu.Lock()
+	defer s.diskMu.Unlock()
+	if s.writeBudgets == nil {
+		s.writeBudgets = map[string]*writeBudget{}
+	}
+	b := s.writeBudgets[identity]
+	if b == nil {
+		b = &writeBudget{} // its tokens start full at the first write
+		s.writeBudgets[identity] = b
+	}
+	b.lastDisk = at
+}
+
+// storageOutsideStore is what an identity's storage quota holds outside the
+// dataset store: snapshots and checkpoints on disk and writes of them in
+// progress. The store calls it with its own lock held; it takes diskMu.
+func (s *Server) storageOutsideStore(identity string) uint64 {
+	// The scan and the reservations are read together, under diskMu.
+	s.diskMu.Lock()
+	defer s.diskMu.Unlock()
+	return dirUsage(s.layout.IdentitySnapshots(identity)) + s.idReserved[identity]
 }
 
 func (s *Server) releaseWrite(identity string, n uint64) {
@@ -539,10 +848,12 @@ func (s *Server) releaseWrite(identity string, n uint64) {
 	}
 }
 
+// dirUsage sums the files under dir, leaving out writes in progress
+// (".<name>.tmp-…"): their reservation counts them (ADR-188).
 func dirUsage(dir string) uint64 {
 	var n uint64
 	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
-		if err == nil && d.Type().IsRegular() {
+		if err == nil && d.Type().IsRegular() && !(strings.HasPrefix(d.Name(), ".") && strings.Contains(d.Name(), ".tmp-")) {
 			if fi, err := d.Info(); err == nil {
 				n += uint64(fi.Size())
 			}
@@ -759,6 +1070,24 @@ func (s *Session) closeFinal(why string) {
 
 // sweepCheckpoints deletes checkpoints of ended sessions after
 // checkpointKeep, and temporary files left by a crash.
+// removeLeftoverWrites deletes snapshot and checkpoint writes a previous
+// run left unfinished (".<name>.tmp-…"). The quota counts a write in
+// progress by its reservation, not its file (dirUsage), so at start, before
+// any write is admitted, such a file belongs to nothing (ADR-188).
+func removeLeftoverWrites(snapshots string) {
+	ids, _ := os.ReadDir(snapshots)
+	for _, id := range ids {
+		for _, dir := range []string{filepath.Join(snapshots, id.Name()), filepath.Join(snapshots, id.Name(), checkpointsDir)} {
+			ents, _ := os.ReadDir(dir)
+			for _, e := range ents {
+				if n := e.Name(); e.Type().IsRegular() && strings.HasPrefix(n, ".") && strings.Contains(n, ".tmp-") {
+					os.Remove(filepath.Join(dir, n))
+				}
+			}
+		}
+	}
+}
+
 func (s *Server) sweepCheckpoints() {
 	live := map[string]bool{}
 	for _, sess := range s.allSessions() {

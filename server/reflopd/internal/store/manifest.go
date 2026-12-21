@@ -98,6 +98,7 @@ func ParseManifest(b []byte, maxNumel uint64) (*Manifest, error) {
 		}
 	}
 	files := map[string]bool{}
+	sizes := map[string]int64{} // sha256 -> size: one content, one size (ADR-188)
 	var total uint64
 	for i, s := range m.Shards {
 		if !shardFileRe.MatchString(s.File) || s.File != fmt.Sprintf("shard-%05d.safetensors", i) {
@@ -113,6 +114,10 @@ func ParseManifest(b []byte, maxNumel uint64) (*Manifest, error) {
 		if s.SizeBytes <= 8 || s.SizeBytes > 1<<40 {
 			return nil, fmt.Errorf("manifest: shard %d: bad size", i)
 		}
+		if sz, ok := sizes[s.SHA256]; ok && sz != s.SizeBytes {
+			return nil, fmt.Errorf("manifest: shard %d has the sha256 of an earlier shard but another size", i)
+		}
+		sizes[s.SHA256] = s.SizeBytes
 		if s.NumSamples > m.NumSamples-total {
 			return nil, errors.New("manifest: shard num_samples add up to more than num_samples")
 		}

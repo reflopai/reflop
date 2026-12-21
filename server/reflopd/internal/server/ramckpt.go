@@ -128,6 +128,9 @@ func (s *Server) ramFits(n uint64) string {
 
 // reserveRAM accounts n bytes of a RAM checkpoint being written.
 func (s *Server) reserveRAM(n uint64) error {
+	if n > maxWriteBytes {
+		return fmt.Errorf("a state of %d bytes", n)
+	}
 	if why := s.ramFits(n); why != "" {
 		return errors.New(why)
 	}
@@ -273,7 +276,7 @@ func (s *Session) persistRAM(rc *ramCheckpoint, why string) error {
 		return err
 	}
 	pw := &pendingWrite{final: checkpointPath(dir, s.ID[:]), checkpoint: true, generation: rc.gen, expect: rc.bytes}
-	if _, err := srv.reserveWrite(s.Identity.ID, rc.bytes, fileSize(pw.final)); err != nil {
+	if _, err := srv.reserveRecoveryWrite(s.Identity.ID, rc.bytes, fileSize(pw.final)); err != nil {
 		return err
 	}
 	defer srv.releaseWrite(s.Identity.ID, rc.bytes)
@@ -282,6 +285,9 @@ func (s *Session) persistRAM(rc *ramCheckpoint, why string) error {
 	if err != nil {
 		return err
 	}
+	// It wears the disk like any write, but is never refused for the budget:
+	// recovery needs it (ADR-152, ADR-188). Charged once the write starts.
+	srv.chargeDiskWrite(s.Identity.ID, rc.bytes, s.stateBytes())
 	var off int64
 	for err == nil && uint64(off) < rc.bytes {
 		var n int

@@ -49,8 +49,13 @@ type Store struct {
 	MaxNumel uint64
 	Rails    func() config.Rails
 	Quota    func(identity string) uint64 // storage quota in bytes, 0 = none
-	mu       sync.Mutex
-	locks    map[string]*sync.Mutex
+	// Other is what the identity's storage quota already holds outside the
+	// store (snapshots, checkpoints, writes in progress), so both halves
+	// count against one quota (ADR-188). It may take the server's locks:
+	// the server never holds them while it calls into the store.
+	Other func(identity string) uint64
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex
 }
 
 // New returns a store rooted at root.
@@ -84,6 +89,17 @@ type PackRecord struct {
 
 func (s *Store) chunks(size int64) int { return int((size + s.Chunk - 1) / s.Chunk) }
 
+// Bounds on uploads in progress (ADR-188).
+const (
+	// MaxPendingUploads is how many uploads one identity may have begun and
+	// not committed; each holds a .begin file until it is committed or
+	// expires.
+	MaxPendingUploads = 16
+	// MaxBeginChunks bounds the chunks one PackBegin may still need, so the
+	// missing-chunk lists it builds stay small.
+	MaxBeginChunks = 1 << 22
+)
+
 func (s *Store) ensure(identity string) error {
 	for _, d := range []string{"blobs", "packs", "uploads"} {
 		if err := os.MkdirAll(s.dir(identity, d), 0o700); err != nil {
@@ -113,6 +129,35 @@ func (s *Store) Begin(identity string, req *pb.PackBegin, maxManifest int) (*pb.
 	sum := sha256.Sum256(req.Manifest)
 	id := hex.EncodeToString(sum[:])
 	st := &pb.PackStatus{PackId: sum[:], ChunkBytes: uint64(s.Chunk)}
+	rec := struct {
+		Name     string `json:"name"`
+		Manifest []byte `json:"manifest"`
+	}{req.Name, req.Manifest}
+	b, _ := json.Marshal(rec)
+	beginPath := s.dir(identity, "uploads", id+".begin")
+	if _, err := os.Stat(beginPath); err != nil {
+		if n := s.pendingCount(identity); n >= MaxPendingUploads {
+			return nil, errf(pb.ErrorCode_ERROR_RESOURCE_LIMIT, "%d uploads are in progress; commit or let one expire (%s without progress) first",
+				n, UploadTTL)
+		}
+	}
+	// Bound the lists below by the declared sizes before building them. A
+	// stored blob must have the size declared for it (Commit checks it
+	// too): refused here, it takes no pending slot.
+	// Every shard's list counts, a repeated content's too: the loop below
+	// builds one list per shard.
+	var chunks uint64
+	for i, sh := range m.Shards {
+		if fi, err := os.Stat(s.dir(identity, "blobs", sh.SHA256)); err != nil {
+			chunks += uint64(s.chunks(sh.SizeBytes))
+		} else if fi.Size() != sh.SizeBytes {
+			return nil, errf(pb.ErrorCode_ERROR_DATASET, "shard %d: %d bytes declared, the stored content has %d", i, sh.SizeBytes, fi.Size())
+		}
+	}
+	if chunks > MaxBeginChunks {
+		return nil, errf(pb.ErrorCode_ERROR_RESOURCE_LIMIT, "the upload needs %d chunks of %s; at most %d", chunks,
+			config.Bytes(s.Chunk), MaxBeginChunks)
+	}
 	var missing uint64
 	for i, sh := range m.Shards {
 		if _, err := os.Stat(s.dir(identity, "blobs", sh.SHA256)); err == nil {
@@ -130,26 +175,22 @@ func (s *Store) Begin(identity string, req *pb.PackBegin, maxManifest int) (*pb.
 			st.Shards = append(st.Shards, ss)
 		}
 	}
-	if missing > 0 {
-		if err := rails.CheckDiskWrite(s.Rails(), s.Root, missing); err != nil {
-			return nil, errf(pb.ErrorCode_ERROR_SAFETY_RAIL, "%v", err)
-		}
+	// The .begin file this writes counts too, even when every shard is
+	// already a blob.
+	if err := rails.CheckDiskWrite(s.Rails(), s.Root, missing+uint64(len(b))); err != nil {
+		return nil, errf(pb.ErrorCode_ERROR_SAFETY_RAIL, "%v", err)
 	}
 	// The quota covers committed blobs plus the full size of every pending
 	// upload, this one included, so parallel uploads cannot each fit and
-	// together exceed it (SEC_SWEEP L4).
+	// together exceed it (SEC_SWEEP L4), plus .begin files and what the
+	// identity holds outside the store.
 	if q := s.Quota(identity); q > 0 {
-		if need := s.reservedLocked(identity, id, m); need > q {
-			return nil, errf(pb.ErrorCode_ERROR_QUOTA, "storage quota of %s would be exceeded (%s committed or reserved by uploads in progress)",
+		if need := s.reservedLocked(identity, id, m) + uint64(len(b)) + s.other(identity); need > q {
+			return nil, errf(pb.ErrorCode_ERROR_QUOTA, "storage quota of %s would be exceeded (%s committed or reserved by uploads in progress, snapshots and checkpoints)",
 				config.Bytes(q), config.Bytes(need))
 		}
 	}
-	rec := struct {
-		Name     string `json:"name"`
-		Manifest []byte `json:"manifest"`
-	}{req.Name, req.Manifest}
-	b, _ := json.Marshal(rec)
-	if err := config.WriteFileAtomic(s.dir(identity, "uploads", id+".begin"), b, 0o600); err != nil {
+	if err := config.WriteFileAtomic(beginPath, b, 0o600); err != nil {
 		return nil, err
 	}
 	return st, nil
@@ -195,9 +236,46 @@ func (s *Store) pending(identity string, packID []byte) (string, *Manifest, erro
 	return rec.Name, m, nil
 }
 
+func (s *Store) other(identity string) uint64 {
+	if s.Other == nil {
+		return 0
+	}
+	return s.Other(identity)
+}
+
+// pendingCount is how many uploads the identity has begun and not committed.
+func (s *Store) pendingCount(identity string) int {
+	ups, _ := os.ReadDir(s.dir(identity, "uploads"))
+	n := 0
+	for _, e := range ups {
+		if strings.HasSuffix(e.Name(), ".begin") {
+			n++
+		}
+	}
+	return n
+}
+
+// Reserved is what the identity holds or has reserved in the store: blobs,
+// pending uploads' shards and their .begin files (ADR-188).
+func (s *Store) Reserved(identity string) uint64 {
+	unlock := s.lock(identity)
+	defer unlock()
+	return s.reservedLocked(identity, "", nil)
+}
+
+// WithReserved runs fn with Reserved, holding the identity's store lock, so
+// no upload is admitted until fn returns. fn may take the server's locks
+// (the order Store.Other uses too) but must not call into the store.
+func (s *Store) WithReserved(identity string, fn func(reserved uint64)) {
+	unlock := s.lock(identity)
+	defer unlock()
+	fn(s.reservedLocked(identity, "", nil))
+}
+
 // reservedLocked is the storage an identity holds or has reserved: its
 // blobs plus every distinct shard of every pending upload (with extra, the
-// upload being begun, counted once) that is not yet a blob.
+// upload being begun, counted once) that is not yet a blob, plus the
+// pending uploads' .begin files.
 func (s *Store) reservedLocked(identity, extraID string, extra *Manifest) uint64 {
 	var n uint64
 	ents, _ := os.ReadDir(s.dir(identity, "blobs"))
@@ -208,10 +286,13 @@ func (s *Store) reservedLocked(identity, extraID string, extra *Manifest) uint64
 			have[e.Name()] = true
 		}
 	}
+	// A shard not yet stored counts the largest size any pending manifest
+	// declares for it, or the bytes already in its partial file if more:
+	// two manifests may declare it differently and write the same file.
 	shards := map[string]int64{}
 	add := func(m *Manifest) {
 		for _, sh := range m.Shards {
-			if !have[sh.SHA256] {
+			if !have[sh.SHA256] && sh.SizeBytes > shards[sh.SHA256] {
 				shards[sh.SHA256] = sh.SizeBytes
 			}
 		}
@@ -225,6 +306,9 @@ func (s *Store) reservedLocked(identity, extraID string, extra *Manifest) uint64
 		if !ok || id == extraID {
 			continue
 		}
+		if fi, err := e.Info(); err == nil {
+			n += uint64(fi.Size())
+		}
 		raw, err := hex.DecodeString(id)
 		if err != nil {
 			continue
@@ -233,8 +317,18 @@ func (s *Store) reservedLocked(identity, extraID string, extra *Manifest) uint64
 			add(m)
 		}
 	}
-	for _, sz := range shards {
+	for sha, sz := range shards {
+		if fi, err := os.Stat(s.dir(identity, "uploads", sha+".part")); err == nil && fi.Size() > sz {
+			sz = fi.Size()
+		}
 		n += uint64(sz)
+	}
+	// Committed pack records, as the files they are.
+	packs, _ := os.ReadDir(s.dir(identity, "packs"))
+	for _, e := range packs {
+		if fi, err := e.Info(); err == nil && fi.Mode().IsRegular() {
+			n += uint64(fi.Size())
+		}
 	}
 	return n
 }
@@ -302,9 +396,6 @@ func (s *Store) PutChunk(identity string, c *pb.PackChunk) error {
 	if err != nil {
 		return err
 	}
-	// Progress keeps an upload alive for SweepStale.
-	now := time.Now()
-	os.Chtimes(s.dir(identity, "uploads", hex.EncodeToString(c.PackId)+".begin"), now, now)
 	if int(c.Shard) >= len(m.Shards) {
 		return errf(pb.ErrorCode_ERROR_DATASET, "shard index out of range")
 	}
@@ -320,6 +411,10 @@ func (s *Store) PutChunk(identity string, c *pb.PackChunk) error {
 	if len(c.Sha256) != 32 || string(sum[:]) != string(c.Sha256) {
 		return errf(pb.ErrorCode_ERROR_DATASET, "chunk checksum mismatch")
 	}
+	// Progress keeps an upload alive for SweepStale; only a valid chunk is
+	// progress.
+	now := time.Now()
+	os.Chtimes(s.dir(identity, "uploads", hex.EncodeToString(c.PackId)+".begin"), now, now)
 	if _, err := os.Stat(s.dir(identity, "blobs", sh.SHA256)); err == nil {
 		return nil // already have it
 	}
@@ -372,7 +467,11 @@ func (s *Store) Commit(identity string, packID []byte) (*pb.DatasetInfo, error) 
 	}
 	for i, sh := range m.Shards {
 		blob := s.dir(identity, "blobs", sh.SHA256)
-		if _, err := os.Stat(blob); err == nil {
+		if fi, err := os.Stat(blob); err == nil {
+			// A blob is the shard's content, so it has the shard's size.
+			if fi.Size() != sh.SizeBytes {
+				return nil, errf(pb.ErrorCode_ERROR_DATASET, "shard %d: %d bytes declared, the stored content has %d", i, sh.SizeBytes, fi.Size())
+			}
 			if err := s.validateShard(blob, m, i); err != nil {
 				return nil, err
 			}

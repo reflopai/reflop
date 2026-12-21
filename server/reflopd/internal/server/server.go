@@ -60,6 +60,9 @@ type Options struct {
 	GPUs                []string // physical indexes or UUIDs, overrides config
 	RuntimeVariant      string
 	SkipProbe           bool // tests: do not spawn probe workers
+	// SkipLeftoverCleanup leaves unfinished snapshot writes alone: a
+	// self-test may run beside a daemon that is writing one.
+	SkipLeftoverCleanup bool
 }
 
 // Server is the reflopd daemon.
@@ -134,6 +137,9 @@ type Server struct {
 	diskMu       sync.Mutex
 	diskReserved uint64
 	idReserved   map[string]uint64
+	// writeBudgets limit each identity's snapshot and checkpoint disk
+	// writes (snapshots.go, ADR-188); under diskMu.
+	writeBudgets map[string]*writeBudget
 
 	// RAM checkpoints (ramckpt.go): bytes held by complete ones and
 	// reserved by writes in progress; sessions whose RAM checkpoint is
@@ -201,6 +207,11 @@ func New(opts Options) (*Server, error) {
 		below, err := rails.BelowFloor(s.cfg().Rails, l.Audit())
 		return err != nil || below
 	})
+	// Datasets and snapshots count against one storage quota (ADR-188).
+	s.store.Other = s.storageOutsideStore
+	if !opts.SkipLeftoverCleanup {
+		removeLeftoverWrites(l.Snapshots())
+	}
 	return s, nil
 }
 

@@ -4,6 +4,13 @@
 
 ### Upgrade notes
 
+- Snapshots and checkpoints written to disk share a budget per Guest of
+  about one full state of the session's device every 5 minutes (two at
+  once); a `reflop.save` past it fails with `ERROR_QUOTA` and says how long
+  to wait. A session's first checkpoint keeps the disk interval of the
+  Guest's other sessions.
+- A Guest may have at most 16 dataset uploads in progress, and a manifest
+  that gives one shard content two sizes is refused.
 - `reflopd up` and `reflopd serve` refuse to run as root outside Level 1:
   workers would run as root. Run reflopd as a normal user, or install the
   system service (`sudo reflopd install --system`).
@@ -16,6 +23,15 @@
 
 ### Security
 
+- Storage accounting (ADR-188): the worker writes snapshots and checkpoints
+  through a pipe, and reflopd copies exactly the announced bytes into the
+  file; one cut per write, and announced sizes are bounded; datasets and
+  snapshots count against one storage quota; upload `.begin` files count
+  against the quota and the disk floor, at most 16 per Guest, and a rejected
+  chunk no longer keeps an upload alive; `PackBegin` bounds the chunks it
+  lists (4M) before building the lists; a stored shard's size is checked
+  against the manifest; reflopd's safetensors parser refuses what the
+  worker's refuses.
 - The worker's seccomp filter checks the arguments of `fcntl`, `ioctl` and
   `fallocate` (ADR-185). `fcntl` takes only listed commands: no SIGIO owner
   or signal (`F_SETOWN`, `F_SETOWN_EX`, `F_SETSIG`), no leases, no

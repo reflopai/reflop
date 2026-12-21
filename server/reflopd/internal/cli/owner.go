@@ -1293,6 +1293,7 @@ func selftestCmd() *cobra.Command {
 // full (see Server.SelfTest).
 func runSelftest(ctx context.Context, out io.Writer, opts server.Options, security bool) ([]string, error) {
 	opts.SkipProbe = true
+	opts.SkipLeftoverCleanup = true // a running daemon may be writing
 	srv, err := server.New(opts)
 	if err != nil {
 		return nil, err
