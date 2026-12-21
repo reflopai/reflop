@@ -3,13 +3,16 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -52,17 +55,47 @@ func landlockCheck(r *report, abi int) {
 	}
 }
 
+// unitCommand is the command line reflopd.service starts with: systemd's
+// effective ExecStart (drop-ins included), or, without systemctl, the unit
+// file's ExecStart= lines (comments ignored). Empty if there is no unit.
+func unitCommand(user bool, file string) string {
+	args := []string{"show", "-p", "ExecStart", "--value", unitName}
+	if user {
+		args = append([]string{"--user"}, args...)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, "systemctl", args...).Output(); err == nil && len(out) > 0 {
+		// { path=… ; argv[]=/…/reflopd serve --listen=… ; … }
+		if _, argv, ok := strings.Cut(string(out), "argv[]="); ok {
+			argv, _, _ = strings.Cut(argv, " ;")
+			return argv
+		}
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return ""
+	}
+	var cmd []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "ExecStart="); ok {
+			cmd = append(cmd, v)
+		}
+	}
+	return strings.Join(cmd, "\n")
+}
+
 // weakIsolationCheck shows that the Owner accepted weak isolation, in the
-// config or in a service unit's command line (the flag stays there once
-// `up` writes it). It waives only the layers this kernel lacks (ADR-186).
+// config or in a service's command line (the flag stays there once `up`
+// writes it). It waives only the layers this kernel lacks (ADR-186).
 func weakIsolationCheck(r *report, inConfig bool, units map[string]string, missing []string) {
 	var where []string
 	if inConfig {
 		where = append(where, "accept_weak_isolation in reflopd.toml")
 	}
-	for path, text := range units {
-		if strings.Contains(text, "--accept-weak-isolation") {
-			where = append(where, "--accept-weak-isolation in "+path)
+	for unit, cmd := range units {
+		if slices.Contains(strings.Fields(cmd), "--accept-weak-isolation") {
+			where = append(where, "--accept-weak-isolation in "+unit)
 		}
 	}
 	if len(where) == 0 {
@@ -124,10 +157,9 @@ func runDoctor(out io.Writer) error {
 
 	fmt.Fprintf(out, "sandbox layers (workers)\n")
 	landlockCheck(r, sandbox.LandlockABI())
-	unit, _ := os.ReadFile(filepath.Join(userUnitDir(), unitName))
-	sysUnit, _ := os.ReadFile(systemUnit)
 	weakIsolationCheck(r, cfg.Sandbox.AcceptWeakIsolation, map[string]string{
-		filepath.Join(userUnitDir(), unitName): string(unit), systemUnit: string(sysUnit)}, sandbox.MissingLayers())
+		"the user service":   unitCommand(true, filepath.Join(userUnitDir(), unitName)),
+		"the system service": unitCommand(false, systemUnit)}, sandbox.MissingLayers())
 	if sandbox.SeccompAvailable() {
 		r.ok("seccomp-BPF: no exec, no fork, no new sockets, no ptrace/mount/bpf after warm-up")
 	} else {

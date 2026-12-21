@@ -3,6 +3,8 @@
 package cli
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -49,7 +51,7 @@ func TestDoctorLandlockABI(t *testing.T) {
 // doctor shows weak isolation wherever it is set, config or service unit
 // (GH#367): a warning while a layer is missing, a note otherwise.
 func TestDoctorWeakIsolation(t *testing.T) {
-	unit := map[string]string{"/u/reflopd.service": "ExecStart=/bin/reflopd serve --accept-weak-isolation\n"}
+	unit := map[string]string{"the user service": "/bin/reflopd serve --accept-weak-isolation"}
 	for _, c := range []struct {
 		config  bool
 		units   map[string]string
@@ -58,9 +60,9 @@ func TestDoctorWeakIsolation(t *testing.T) {
 		want    string
 	}{
 		{false, nil, nil, 0, ""},
-		{false, map[string]string{"/u/reflopd.service": "ExecStart=/bin/reflopd serve\n"}, []string{"Landlock"}, 0, ""},
+		{false, map[string]string{"the user service": "/bin/reflopd serve --accept-weak-isolation-not"}, []string{"Landlock"}, 0, ""},
 		{true, nil, []string{"Landlock"}, 1, "served without Landlock"},
-		{false, unit, []string{"seccomp"}, 1, "--accept-weak-isolation in /u/reflopd.service"},
+		{false, unit, []string{"seccomp"}, 1, "--accept-weak-isolation in the user service"},
 		{true, unit, nil, 0, "no effect"},
 	} {
 		var b strings.Builder
@@ -79,5 +81,19 @@ func TestRefuseRoot(t *testing.T) {
 	}
 	if err := refuseRoot(1000); err != nil {
 		t.Fatalf("a normal user: %v", err)
+	}
+}
+
+// Without systemctl, only the unit file's ExecStart= lines count: a flag in
+// a comment does not.
+func TestUnitCommandFromFile(t *testing.T) {
+	t.Setenv("PATH", t.TempDir()) // no systemctl
+	f := filepath.Join(t.TempDir(), "reflopd.service")
+	os.WriteFile(f, []byte("[Service]\n# ExecStart=/bin/reflopd serve --accept-weak-isolation\nExecStart=/bin/reflopd serve --listen=127.0.0.1:7460\n"), 0o600)
+	if got := unitCommand(true, f); got != "/bin/reflopd serve --listen=127.0.0.1:7460" {
+		t.Fatalf("unitCommand = %q", got)
+	}
+	if got := unitCommand(true, filepath.Join(t.TempDir(), "missing")); got != "" {
+		t.Fatalf("no unit: %q", got)
 	}
 }
