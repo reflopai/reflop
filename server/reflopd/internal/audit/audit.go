@@ -46,7 +46,12 @@ type Log struct {
 	buckets    map[string]*bucket
 	dropped    map[string]*drops
 	now        func() time.Time
+	flushMu    sync.Mutex // one Flush at a time, so shutdown's waits for the monitor's
+	closed     bool
 }
+
+// errClosed is Write's error after Close: nothing is written then.
+var errClosed = errors.New("audit log closed")
 
 // Limits on what one identity's records may take (ADR-187).
 const (
@@ -175,21 +180,46 @@ func (l *Log) Flush(all bool) {
 	if l == nil {
 		return
 	}
+	l.flushMu.Lock()
+	defer l.flushMu.Unlock()
 	l.mu.Lock()
 	now := l.now()
-	var out []Record
+	taken := map[string]*drops{}
 	for id, d := range l.dropped {
-		if !all && now.Sub(d.since) < DropSummaryEvery {
-			continue
+		if all || now.Sub(d.since) >= DropSummaryEvery {
+			taken[id] = d
+			delete(l.dropped, id)
 		}
-		out = append(out, Record{Time: now.UTC(), Identity: d.name, ID: id, Event: "audit_dropped",
-			Fields: map[string]any{"count": d.count, "under_disk_floor": d.floor, "events": d.events,
-				"since": d.since.UTC()}})
-		delete(l.dropped, id)
 	}
 	l.mu.Unlock()
-	for _, r := range out {
-		l.Write(r)
+	for id, d := range taken {
+		err := l.Write(Record{Time: now.UTC(), Identity: d.name, ID: id, Event: "audit_dropped",
+			Fields: map[string]any{"count": d.count, "under_disk_floor": d.floor, "events": d.events,
+				"since": d.since.UTC()}})
+		if err != nil {
+			l.mu.Lock()
+			l.restore(id, d) // counted again in the next summary
+			l.mu.Unlock()
+		}
+	}
+}
+
+// restore merges counts whose summary was not written back into l.dropped.
+func (l *Log) restore(id string, d *drops) {
+	cur := l.dropped[id]
+	if cur == nil {
+		l.dropped[id] = d
+		return
+	}
+	if d.since.Before(cur.since) {
+		cur.since = d.since
+	}
+	cur.count += d.count
+	cur.floor += d.floor
+	for ev, n := range d.events {
+		if len(cur.events) < 64 || cur.events[ev] > 0 {
+			cur.events[ev] += n
+		}
 	}
 }
 
@@ -233,6 +263,9 @@ func (l *Log) Write(r Record) error {
 	b = bound(r, b)
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.closed {
+		return errClosed
+	}
 	if !l.admit(r) {
 		return nil
 	}
@@ -252,10 +285,14 @@ func (l *Log) Write(r Record) error {
 	return err
 }
 
-// Close closes the current file.
+// Close closes the current file; later writes are refused. Call
+// Flush(true) first to write what is still counted.
 func (l *Log) Close() {
+	l.flushMu.Lock() // a Flush in progress finishes first
+	defer l.flushMu.Unlock()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.closed = true
 	if l.f != nil {
 		l.f.Close()
 		l.f = nil

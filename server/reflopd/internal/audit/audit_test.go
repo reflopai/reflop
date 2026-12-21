@@ -137,3 +137,26 @@ func TestScanSkipsAnOverlongLine(t *testing.T) {
 		t.Fatalf("records around a long line: %v", e)
 	}
 }
+
+// A summary that cannot be written keeps its counts for the next one, and
+// nothing is written after Close.
+func TestDropCountsSurviveAFailedSummary(t *testing.T) {
+	dir := t.TempDir()
+	l, err := Open(dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.SetFloor(func() bool { return true })
+	l.Write(Record{Identity: "g", ID: "g", Event: "request_failed"})
+	l.Close()
+	if err := l.Write(Record{Event: "pause"}); err == nil {
+		t.Fatal("a write after Close succeeded")
+	}
+	l.Flush(true) // fails: closed
+	l.mu.Lock()
+	d := l.dropped["g"]
+	l.mu.Unlock()
+	if d == nil || d.count != 1 {
+		t.Fatalf("counts after a failed summary: %+v", d)
+	}
+}

@@ -132,3 +132,14 @@ func TestReadStderrBounds(t *testing.T) {
 		t.Fatalf("logged %d lines", logged)
 	}
 }
+
+// Empty lines cost their newline: a flood of them cannot grow the tail.
+func TestKeepTailEmptyLines(t *testing.T) {
+	var lines []string
+	for i := 0; i < 1_000_000; i++ {
+		lines = keepTail(append(lines, ""), maxStderrTail)
+	}
+	if len(lines) > maxStderrTailLines {
+		t.Fatalf("kept %d empty lines", len(lines))
+	}
+}

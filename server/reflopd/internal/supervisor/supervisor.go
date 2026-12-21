@@ -428,7 +428,8 @@ const (
 	maxStderrLine = 4 << 10
 	// maxStderrTail is how many bytes of the latest lines are kept for
 	// error reports (OutputTail).
-	maxStderrTail = 64 << 10
+	maxStderrTail      = 64 << 10
+	maxStderrTailLines = 200
 	// stderrLogLines lines are logged per stderrLogWindow; the rest are
 	// counted, and the count is logged when the window ends.
 	stderrLogLines  = 200
@@ -753,11 +754,13 @@ func UserNSAvailable() bool {
 	return cmd.Run() == nil
 }
 
-// keepTail drops the oldest lines until the rest hold at most max bytes.
+// keepTail drops the oldest lines until the rest hold at most max bytes,
+// each line counted with its newline (so empty lines cost too) and with at
+// most maxStderrTailLines lines.
 func keepTail(lines []string, max int) []string {
 	n := 0
 	for i := len(lines) - 1; i >= 0; i-- {
-		if n += len(lines[i]); n > max {
+		if n += len(lines[i]) + 1; n > max || len(lines)-i > maxStderrTailLines {
 			return append([]string(nil), lines[i+1:]...)
 		}
 	}

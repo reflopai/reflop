@@ -30,7 +30,8 @@
 - The audit log is bounded (ADR-187): a record holds at most 16 KiB (longer
   texts are cut), each Guest's records are limited to 200 a second (2000 at
   once) apart from executes and the Owner's and rails' records, and while
-  the disk is under its free floor only those are written. What is left out
+  the disk is under its free floor only the Owner's and rails' records are
+  written (not executes). What is left out
   is counted in an `audit_dropped` record once a minute. The audit reader
   skips a line too long to read instead of stopping. reflopd keeps the last
   64 KiB of a worker's error output, logs at most 200 of its lines every
