@@ -10011,8 +10011,9 @@ held, logged and audited as sent.
 - A record holds at most 16 KiB: string fields over 2000 bytes are cut, and
   a record still too large keeps only its event and the size it had.
 - Records with an identity id are limited per identity to 200 a second,
-  2000 at once (a token bucket). Not limited: `execute` (each costs worker
-  time, and the usage ledger is rebuilt from them), the rails', the Owner's
+  2000 at once (a token bucket). Not limited: `execute` and `disconnect`
+  (the usage ledger is rebuilt from them; an execute costs worker time, and
+  connections are limited per Guest), the rails', the Owner's
   actions, session ends and checkpoints, and records without an identity
   (the Owner's, before authentication).
 - While the audit directory's filesystem is under the disk floor (read at

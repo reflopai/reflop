@@ -75,8 +75,9 @@ const (
 
 // unlimited are the events written whatever the rate: the Owner's own
 // actions, the rails', and session ends and checkpoints, which are bounded
-// by sessions. execute records are bounded by the worker's time and keep
-// the usage ledger rebuildable; they stop only under the disk floor.
+// by sessions. usageEvents are not rate-limited either, so the usage ledger
+// stays rebuildable (executes cost worker time; disconnects are bounded by
+// connections); they stop only under the disk floor.
 var unlimited = map[string]bool{
 	"rail_hit": true, "killed": true, "watchdog": true, "session_end": true, "session_evicted": true,
 	"paired": true, "guest_unpaired": true, "allowances_changed": true, "pause": true, "resume": true,
@@ -85,6 +86,10 @@ var unlimited = map[string]bool{
 	"checkpoint_deleted": true, "checkpoint_skipped": true, "checkpoint_ram_dropped": true,
 	"audit_dropped": true,
 }
+
+// usageEvents are the records the usage ledger is rebuilt from, besides
+// session_end.
+var usageEvents = map[string]bool{"execute": true, "disconnect": true}
 
 // underFloorKept are the events still written while the disk is under its
 // floor: what the Owner must be able to see then.
@@ -141,7 +146,7 @@ func (l *Log) admit(r Record) bool {
 		l.drop(r, now, true)
 		return false
 	}
-	if unlimited[r.Event] || r.Event == "execute" {
+	if unlimited[r.Event] || usageEvents[r.Event] {
 		return true
 	}
 	b := l.buckets[r.ID]

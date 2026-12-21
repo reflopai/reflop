@@ -68,13 +68,14 @@ func TestRateLimitAndDropSummary(t *testing.T) {
 	for i := 0; i < RecordBurst+1000; i++ {
 		l.Write(Record{Time: now, Identity: "mallory", ID: "m", Event: "request_failed"})
 		l.Write(Record{Time: now, Identity: "mallory", ID: "m", Event: "execute"})
+		l.Write(Record{Time: now, Identity: "mallory", ID: "m", Event: "disconnect"})
 	}
 	l.Write(Record{Time: now, Identity: "mallory", ID: "m", Event: "rail_hit"})
 	l.Write(Record{Time: now, Identity: "alice", ID: "a", Event: "request_failed"})
 	l.Write(Record{Time: now, Event: "connect"}) // before authentication: no id
 	l.Flush(false)                               // too early for a summary
 	e := events(t, dir)
-	if e["request_failed"] != RecordBurst+1 || e["execute"] != RecordBurst+1000 || e["rail_hit"] != 1 ||
+	if e["request_failed"] != RecordBurst+1 || e["execute"] != RecordBurst+1000 || e["disconnect"] != RecordBurst+1000 || e["rail_hit"] != 1 ||
 		e["connect"] != 1 || e["audit_dropped"] != 0 {
 		t.Fatalf("written: %v", e)
 	}

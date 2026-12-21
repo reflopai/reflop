@@ -216,7 +216,7 @@ event and the current PR head before it applies the CodeRabbit review label.
 Rails protect the machine, not fairness, and are always on: disk free floor
 max(10%, 20 GiB) (uploads and snapshots that would cross it are refused; the
 audit log keeps records of at most 16 KiB, at most 200 a second per Guest
-apart from executes and the Owner's and rails' records, and under the floor
+apart from executes, disconnects and the Owner's and rails' records, and under the floor
 only the Owner's and rails' records, with `audit_dropped` counting the rest,
 ADR-187;
 while the scratch filesystem is under it, a session whose worker's scratch
