@@ -612,8 +612,9 @@ cut. Each Guest's records come from a bucket that holds 2000 and refills at
 200 a second, except session opens and ends, executes, disconnects,
 checkpoints, and your own and the rails' records. While the disk is under
 its free floor, only your own and the rails' records, kills, the watchdog's,
-session ends and evictions, pairing and allowance changes, and pause and
-resume are written. What is left out is
+session ends and evictions, pairing and allowance changes, pause and resume,
+and records with no Guest identity (before authentication) are written.
+What is left out is
 counted: an `audit_dropped` record (how many, of which events) once a
 minute while it lasts. reflopd keeps the last 64 KiB of each worker's error
 output and logs at most 200 of its lines every 10 seconds.

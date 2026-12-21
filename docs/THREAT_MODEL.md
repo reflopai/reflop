@@ -219,8 +219,9 @@ audit log keeps records of at most 16 KiB; a Guest's records come from a
 bucket of 2000 refilled at 200 a second, apart from session opens and ends,
 executes, disconnects, checkpoints and the Owner's and rails' records; under
 the floor only the Owner's and rails' records, kills, the watchdog's,
-session ends and evictions, pairing and allowance changes and pause and
-resume are written; `audit_dropped` counts the rest, ADR-187;
+session ends and evictions, pairing and allowance changes, pause and resume,
+and records with no Guest identity are written; `audit_dropped` counts the
+rest, ADR-187;
 while the scratch filesystem is under it, a session whose worker's scratch
 holds more than 1 GiB or 100,000 files ends, checked twice a second,
 ADR-185), host RAM floor 4 GiB, 4096 processes/threads per worker,
