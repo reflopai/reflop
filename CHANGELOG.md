@@ -13,9 +13,9 @@
 - `complex = false` and `fp8 = false` in `[ops.capabilities]` now also
   refuse tensors of those dtypes (uploads, restores, graph inputs, outputs
   and dtype arguments), not only the operators in the group.
-- A graph node may return at most `max_list_length` tensors (65,536 by
-  default; `chunk`, `split` and `unbind` were unbounded), and a graph's
-  nodes at most twice `max_nodes`. `matrix_exp` refuses a matrix whose
+- `chunk`, `split` and `unbind` may return at most `max_list_length`
+  tensors (65,536 by default; they were unbounded), and a graph's nodes at
+  most twice `max_nodes`. `matrix_exp` refuses a matrix whose
   1-norm is not finite, and `multinomial` probabilities whose row sum
   overflows. V4 now refuses `mode` over an empty dim, `smooth_l1_loss`
   with a negative beta, `fused_sgd` with momentum and no buffers, and on a

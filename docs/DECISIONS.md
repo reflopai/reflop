@@ -10300,7 +10300,9 @@ could use against its own worker:
   computed from their arguments before the meta call (the same formulas as
   PyTorch, checked against it): at most `max_list_length` (65,536 by
   default). A graph's nodes return at most twice `max_nodes` tensors. Ops
-  with list arguments were already bounded by V3's list length.
+  with list arguments return a few tensors per list entry, each list within
+  V3's `max_list_length`, so they are bounded per node by their lists (and
+  per graph by the count above), not by this cap.
 - A node with a literal number in a `Tensor` slot, no tensor argument and
   no scalar graph input runs its runtime validator before V4's call.
 - `matrix_exp` has its own validator: `linalg`'s static rule, and at E2

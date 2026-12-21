@@ -1609,10 +1609,9 @@ class Executor:
         try:
             # Handles hold plain values: a conj() or _neg_view() output would
             # keep its lazy bit, and later raw copies (reads, snapshots) drop it.
-            # Resolved only where kept; a returned one is serialized and let
-            # go of in the same pass.
-            vals = [resolved(v) if spec.kind in (_OUT_STORE, _OUT_REBIND) else None
-                    for spec, v in zip(ex.outputs, outs)]
+            # Returned outputs first, each serialized and let go of (with any
+            # temporary copy) before the next; then the kept ones resolved,
+            # so the two never add up (V5 counts each, not their sum).
             wait, t_wait = self.host_wait, 0.0
             for spec, v in zip(ex.outputs, outs):
                 if spec.kind != _OUT_RETURN:
@@ -1630,6 +1629,9 @@ class Executor:
                 if first:
                     wait.after(time.perf_counter() - t_wait)
                     wait = None
+            t = None
+            vals = [resolved(v) if spec.kind in (_OUT_STORE, _OUT_REBIND) else None
+                    for spec, v in zip(ex.outputs, outs)]
         except torch.OutOfMemoryError as e:
             if self.device.type == "cuda":
                 torch.cuda.empty_cache()

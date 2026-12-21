@@ -481,7 +481,9 @@ def matrix_exp_runtime(node, a):
     x = a["self"]
     if x.numel() == 0:
         return
-    if not bool(torch.isfinite(x.abs().sum(-2).amax())):
+    # vector_norm fuses the abs into the reduction: its only temporary is
+    # the column sums, within the output V5 already counts.
+    if not bool(torch.isfinite(torch.linalg.vector_norm(x, 1, dim=-2).amax())):
         raise ReflopError(cpb.ERROR_RUNTIME_CHECK, f"{node.op.name}: the matrix's 1-norm is not finite (an "
                           "infinite or NaN entry, or columns whose sum overflows)", R, node.index, node.op.id)
 
