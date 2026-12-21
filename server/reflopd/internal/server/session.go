@@ -686,6 +686,9 @@ func (s *Session) lost(why string) {
 		s.clearWrite(pw)
 	}
 	s.srv.removeSession(s)
+	// The worker has exited: its scratch goes first, so the space it frees
+	// is there for the checkpoint below and no slow client holds it up.
+	removeScratch(s.srv.layout.SessionScratch(s.hex()))
 	// The newest checkpoint may be in RAM only (ADR-061): write it to disk
 	// for RecoverSession, unless the session was ended on purpose.
 	if rc != nil {
@@ -712,7 +715,6 @@ func (s *Session) lost(why string) {
 	for _, h := range held {
 		h.conn.sendErr(h.req.rid, pb.ErrorCode_ERROR_SESSION_LOST, "session lost: "+why)
 	}
-	removeScratch(s.srv.layout.SessionScratch(s.hex()))
 	s.srv.usage.SessionEnd(s.Identity.ID, s.Identity.Name, time.Since(s.created))
 	s.srv.audit.Write(audit.Record{Identity: s.Identity.Name, ID: s.Identity.ID, Session: s.hex(), Event: "session_end",
 		Fields: map[string]any{"reason": why, "executes": s.executes, "flops": s.flops}})

@@ -9872,14 +9872,20 @@ here:
   scratch filesystem. Under the floor (space, or free inodes under the
   same percentage), each session whose scratch holds more than 1 GiB of
   allocated blocks or 100,000 entries ends (audit `rail_hit`, rail
-  `disk`), and its scratch is removed; the floor is read again before each
-  one, so the rail stops once space is back. Scratch counts the directory
-  and the files on its filesystem the worker holds open after unlinking
-  them (`/proc/<pid>/fd`). An entry the walk cannot read, a deleted file
-  there the worker still maps, or an fd table reflopd cannot read counts
-  as over. A failed `statfs` counts as under the floor. Scratch removal
-  makes each directory usable first (a worker may `mkdir` one without
-  read permission), after the worker has exited.
+  `disk`). The rail kills the worker, waits for it to exit and removes its
+  scratch itself, then ends the session in the background, so a client
+  that reads its error slowly holds up neither the space nor the next
+  session; the floor is read again before each one, so the rail stops once
+  space is back. Scratch counts the directory (allocated blocks, once per
+  inode however many links; every entry) and the files from it the worker
+  holds open after unlinking them (`/proc/<pid>/fd`, by their last path,
+  so a store file the worker was passed does not count). An entry the walk
+  cannot read, a deleted file from scratch the worker still maps, or an fd
+  table reflopd cannot read counts as over. A failed `statfs` counts as
+  under the floor. Directories are read 256 entries at a time. Scratch
+  removal makes each directory usable first (a worker may `mkdir` one
+  without read permission), after the worker has exited. A lost session's
+  scratch is removed before its newest RAM checkpoint is written to disk.
 - Below Landlock ABI 6, `reflopd doctor` warns and `reflopd up` prints a
   note; Guests are still served.
 - NVML in a CUDA worker, and `/proc/self/net` when user namespaces are
@@ -9909,9 +9915,13 @@ under the allowance, and what workers write within one tick, can take the
 disk below the floor by that much, so the floor (20 GiB by default, at
 least 1 GiB) is headroom against those, not a guarantee. Writes to
 descriptors reflopd passes (snapshots, checkpoints) are bounded by
-reflopd's size checks, not by this rail. Tests: `TestWorkerSeccompFilter`
+reflopd's size checks, not by this rail. A session the rail ends keeps its
+newest RAM checkpoint only if the disk is above the floor once its scratch
+is gone; otherwise that write is refused like any other under the floor,
+and RecoverSession finds the last checkpoint on disk. Tests: `TestWorkerSeccompFilter`
 (new cases), six probes in `server/worker/testprobes/_probes.py`
 (`sigio_owner_pipe`, `sigio_owner_socket`, `lease_runtime`, `ifconf`,
 `setflags`, `fallocate_keep_size`), `server/diskrail_test.go` (held
-unlinked and mapped files, unreadable directories),
+unlinked and mapped files, store files outside scratch, unreadable
+directories, hard links, batched reads),
 `cli/doctor_test.go`. On `main` every new probe reports a hole.

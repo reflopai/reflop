@@ -122,7 +122,14 @@ func TestDiskRailEndsTheScratchFiller(t *testing.T) {
 
 	srv.config.Rails.DiskFreeFloorBytes = 1 << 62
 	run()
-	if !filler.isClosed() || filler.lostWhy != "disk safety rail" {
+	// The rail removes the scratch itself and ends the session in the
+	// background, so a slow client cannot hold up the next floor reading.
+	for deadline := time.Now().Add(10 * time.Second); !filler.isClosed(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the session over its scratch allowance kept running")
+		}
+	}
+	if filler.lostWhy != "disk safety rail" {
 		t.Fatalf("the session over its scratch allowance kept running (closed=%v, why=%q)", filler.isClosed(), filler.lostWhy)
 	}
 	if _, err := os.Stat(srv.layout.SessionScratch(filler.hex())); !os.IsNotExist(err) {
@@ -230,5 +237,70 @@ func TestHeldUsage(t *testing.T) {
 	}
 	if _, over, err := heldUsage("/proc/self", filepath.Join(dir, "missing")); err != nil || over {
 		t.Fatalf("a missing scratch directory: over=%v err=%v", over, err)
+	}
+}
+
+// A directory read in batches still counts every entry; a file with two
+// links costs its blocks once, each entry still counts.
+func TestScratchUsageBatchesAndLinks(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < 3*scratchBatch+7; i++ {
+		f, err := os.Create(filepath.Join(dir, fmt.Sprint(i)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+	}
+	if u, over := scratchUsage(dir, scratchUse{bytes: 1 << 30, files: 1 << 20}); over || u.files != 3*scratchBatch+8 {
+		t.Fatalf("batched walk: %+v over=%v, want %d entries", u, over, 3*scratchBatch+8)
+	}
+	linked := t.TempDir()
+	writeReal(t, filepath.Join(linked, "a"), 600<<10)
+	if err := os.Link(filepath.Join(linked, "a"), filepath.Join(linked, "b")); err != nil {
+		t.Fatal(err)
+	}
+	u, over := scratchUsage(linked, scratchUse{bytes: 1 << 20, files: 100})
+	if over || u.files != 3 || u.bytes > 700<<10 {
+		t.Fatalf("a 600 KiB file with two links: %+v over=%v (charged twice?)", u, over)
+	}
+}
+
+// Only files from the session's scratch count: a store file the worker was
+// passed, deleted while it holds or maps it, is not its scratch.
+func TestHeldUsageOutsideScratch(t *testing.T) {
+	scratch, store := t.TempDir(), t.TempDir()
+	p := filepath.Join(store, "blob")
+	writeReal(t, p, 64<<10)
+	f, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	m, err := syscall.Mmap(int(f.Fd()), 0, 4096, syscall.PROT_READ, syscall.MAP_SHARED)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Munmap(m)
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if u, over, err := heldUsage("/proc/self", scratch); err != nil || over || u.files != 0 {
+		t.Fatalf("a deleted store file: %+v over=%v err=%v", u, over, err)
+	}
+	// A live mapped file whose name holds a newline (printed as \012).
+	nl := filepath.Join(scratch, "x\n (deleted)")
+	writeReal(t, nl, 4096)
+	g, err := os.Open(nl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gm, err := syscall.Mmap(int(g.Fd()), 0, 4096, syscall.PROT_READ, syscall.MAP_SHARED)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Munmap(gm)
+	g.Close()
+	if _, over, err := heldUsage("/proc/self", scratch); err != nil || over {
+		t.Fatalf("a mapped live file with a newline in its name: over=%v err=%v", over, err)
 	}
 }
