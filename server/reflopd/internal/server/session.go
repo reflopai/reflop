@@ -584,9 +584,12 @@ func (s *Session) onFatal(e *pb.Error) {
 		go s.close(why)
 		return
 	}
-	s.srv.logf("session %s worker fatal: %s", s.hex()[:8], e.Message)
+	// The worker cuts its message to 2000 characters; a worker that does
+	// not is not believed further (ADR-187).
+	msg := trunc(e.Message, 2000)
+	s.srv.logf("session %s worker fatal: %s", s.hex()[:8], msg)
 	s.srv.audit.Write(audit.Record{Identity: s.Identity.Name, ID: s.Identity.ID, Session: s.hex(),
-		Event: "worker_fatal", Fields: map[string]any{"message": e.Message, "bug": true}})
+		Event: "worker_fatal", Fields: map[string]any{"message": msg, "bug": true}})
 }
 
 func (s *Session) deliver(env *pb.Envelope) {
@@ -893,7 +896,7 @@ func (c *clientConn) dataFailed(rid uint64, err error, code pb.ErrorCode) {
 		c.sendErr(rid, code, err.Error())
 	}
 	c.srv.audit.Write(audit.Record{Identity: c.identity.Name, ID: c.identity.ID, Event: "data_failed",
-		Fields: map[string]any{"error": err.Error()}})
+		Fields: map[string]any{"error": trunc(err.Error(), 500)}})
 }
 
 func (c *clientConn) dataRequest(env *pb.Envelope) error {

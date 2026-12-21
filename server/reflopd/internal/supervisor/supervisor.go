@@ -420,8 +420,20 @@ func bootCode(workerDir string) string {
 		"from reflop_worker.main import main; main()", hex.EncodeToString([]byte(workerDir)))
 }
 
-// maxStderrLine caps one stderr line; the rest of a longer line is dropped.
-const maxStderrLine = 1 << 20
+// What reflopd keeps and logs of a worker's stderr (ADR-187): a worker is
+// not trusted to keep it small. The honest worker cuts its messages to
+// 2000 characters.
+const (
+	// maxStderrLine caps one stderr line; the rest of a longer line is dropped.
+	maxStderrLine = 4 << 10
+	// maxStderrTail is how many bytes of the latest lines are kept for
+	// error reports (OutputTail).
+	maxStderrTail = 64 << 10
+	// stderrLogLines lines are logged per stderrLogWindow; the rest are
+	// counted, and the count is logged when the window ends.
+	stderrLogLines  = 200
+	stderrLogWindow = 10 * time.Second
+)
 
 // readStderr logs the worker's stderr. Only the first sandbox report counts:
 // the helper writes it before it executes the worker, so a later line that
@@ -430,6 +442,8 @@ func (w *Worker) readStderr(r *os.File, report chan<- sandbox.HelperReport) {
 	defer r.Close()
 	br := bufio.NewReaderSize(r, 64<<10)
 	seen := false
+	var logged, skipped int
+	window := time.Now()
 	for {
 		line, err := readLine(br, maxStderrLine)
 		if err != nil && line == "" {
@@ -449,12 +463,20 @@ func (w *Worker) readStderr(r *os.File, report chan<- sandbox.HelperReport) {
 			}
 		} else {
 			w.mu.Lock()
-			w.stderr = append(w.stderr, line)
-			if len(w.stderr) > 200 {
-				w.stderr = w.stderr[100:]
-			}
+			w.stderr = keepTail(append(w.stderr, line), maxStderrTail)
 			w.mu.Unlock()
-			w.Spec.Log("worker %s: %s", w.Spec.Name, line)
+			if time.Since(window) >= stderrLogWindow {
+				if skipped > 0 {
+					w.Spec.Log("worker %s: %d stderr lines not logged (over %d per %s)", w.Spec.Name, skipped, stderrLogLines, stderrLogWindow)
+				}
+				logged, skipped, window = 0, 0, time.Now()
+			}
+			if logged < stderrLogLines {
+				logged++
+				w.Spec.Log("worker %s: %s", w.Spec.Name, line)
+			} else {
+				skipped++
+			}
 		}
 		if err != nil {
 			return
@@ -729,4 +751,15 @@ func UserNSAvailable() bool {
 		GidMappingsEnableSetgroups: false,
 	}
 	return cmd.Run() == nil
+}
+
+// keepTail drops the oldest lines until the rest hold at most max bytes.
+func keepTail(lines []string, max int) []string {
+	n := 0
+	for i := len(lines) - 1; i >= 0; i-- {
+		if n += len(lines[i]); n > max {
+			return append([]string(nil), lines[i+1:]...)
+		}
+	}
+	return lines
 }

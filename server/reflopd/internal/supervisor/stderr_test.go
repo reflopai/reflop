@@ -98,3 +98,37 @@ func TestBootCodeKeepsTheWorkerDirExact(t *testing.T) {
 		t.Fatalf("sys.path[0] = %q, want %q", out, dir)
 	}
 }
+
+// reflopd keeps at most maxStderrTail bytes of a worker's stderr and logs at
+// most stderrLogLines lines per window, however much the worker writes.
+func TestReadStderrBounds(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logged int
+	wk := &Worker{Spec: Spec{Name: "t", Log: func(string, ...any) { logged++ }}}
+	done := make(chan struct{})
+	go func() { wk.readStderr(r, make(chan sandbox.HelperReport, 1)); close(done) }()
+	line := strings.Repeat("y", maxStderrLine+100) + "\n"
+	go func() {
+		for i := 0; i < 2000; i++ {
+			w.Write([]byte(line))
+		}
+		w.Close()
+	}()
+	<-done
+	n := 0
+	for _, l := range wk.stderr {
+		if len(l) > maxStderrLine+len(" [line cut]") {
+			t.Fatalf("a kept line has %d bytes", len(l))
+		}
+		n += len(l)
+	}
+	if n > maxStderrTail || len(wk.stderr) == 0 {
+		t.Fatalf("kept %d bytes in %d lines", n, len(wk.stderr))
+	}
+	if logged > stderrLogLines+1 {
+		t.Fatalf("logged %d lines", logged)
+	}
+}
