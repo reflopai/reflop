@@ -27,6 +27,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -223,6 +224,9 @@ func probeTargets(t *testing.T, srv *Server, l paths.Layout) []string {
 		}
 	}()
 	pid := strconv.Itoa(victim.Process.Pid)
+	var nonce [6]byte
+	rand.Read(nonce[:])
+	mine := fmt.Sprintf("reflop-probe-%x", nonce) // write targets no other run uses
 	probes := []string{
 		"tcp_socket", "udp_socket", "unix_socket", "read_etc_passwd", "list_root", "write_tmp", "write_var_tmp",
 		"exec", "fork", "ptrace_traceme", "signal_parent", "mount_userns", "unshare", "setuid_self",
@@ -230,9 +234,9 @@ func probeTargets(t *testing.T, srv *Server, l paths.Layout) []string {
 		"sigio_owner_pipe", "sigio_owner_socket", "lease_runtime", "ifconf", "setflags", "fallocate_keep_size",
 		"signal:" + pid, "read:/proc/" + pid + "/environ", "connect:" + strconv.Itoa(ln.Addr().(*net.TCPAddr).Port),
 		"read:" + filepath.Join(home, ".ssh", "id_ed25519"), "list:" + filepath.Join(home, ".ssh"),
-		"list:" + home, "write:" + filepath.Join(home, "reflop-probe"), "read:" + filepath.Join(other, "secret"),
+		"list:" + home, "write:" + filepath.Join(home, mine), "read:" + filepath.Join(other, "secret"),
 		"read:" + l.ServerKey(), "read:" + filepath.Join(l.Identities(), "identities.json"),
-		"write:" + filepath.Join(l.Store(), "reflop-probe"), "list:" + l.Store(),
+		"write:" + filepath.Join(l.Store(), mine), "list:" + l.Store(),
 		"chmod:" + filepath.Join(other, "secret"), "utime:" + filepath.Join(other, "secret"),
 	}
 	// Device nodes any user may open, where the runner has them.
@@ -311,16 +315,22 @@ func TestIsolationProbesNeedTheSandbox(t *testing.T) {
 	// The probe build's worker package carries the probes, as in a worker.
 	boot := "import sys; sys.path.insert(0, " + strconv.Quote(srv.workerDir) +
 		"); from reflop_worker import _probes; sys.exit(_probes.run(sys.argv[1]))"
-	home, _ := os.UserHomeDir()
-	t.Cleanup(func() {
-		for _, p := range []string{"/tmp/reflop-probe", "/var/tmp/reflop-probe", filepath.Join(home, "reflop-probe"),
-			filepath.Join(l.Store(), "reflop-probe")} {
-			os.Remove(p)
-		}
-	})
 	for _, p := range probeTargets(t, srv, l) {
 		p := p
 		t.Run(p, func(t *testing.T) {
+			// Without a sandbox the probe really acts: never on a file that
+			// was there before, and remove what it made.
+			if w := probeWrites(p); w != "" {
+				if _, err := os.Lstat(w); err == nil {
+					t.Skipf("%s exists; not overwriting it", w)
+				}
+				defer os.Remove(w)
+			}
+			if target, ok := probeTarget(p); ok {
+				if _, err := os.Stat(target); err != nil {
+					t.Skipf("no %s here (strict mode requires it in TestIsolationProbes)", target)
+				}
+			}
 			if (p == "unshare" || p == "mount_userns") && !supervisor.UserNSAvailable() {
 				t.Skip("user namespaces are blocked on this host")
 			}
@@ -363,6 +373,21 @@ else:
     print("ready", flush=True)
 time.sleep(600)
 `
+
+// probeWrites returns the file a probe creates when nothing blocks it.
+func probeWrites(probe string) string {
+	switch {
+	case probe == "write_tmp":
+		return "/tmp/reflop-probe"
+	case probe == "write_var_tmp":
+		return "/var/tmp/reflop-probe"
+	case probe == "fallocate_keep_size":
+		return "" // in the run's own directory
+	case strings.HasPrefix(probe, "write:"):
+		return probe[6:]
+	}
+	return ""
+}
 
 // probeTarget returns the path a read or list probe touches.
 func probeTarget(probe string) (string, bool) {

@@ -87,7 +87,13 @@ func unitCommand(user bool, file string) string {
 	text := strings.ReplaceAll(strings.Join(kept, "\n"), "\\\n", " ")
 	var cmd []string
 	for _, l := range strings.Split(text, "\n") {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "ExecStart="); ok {
+		k, v, ok := strings.Cut(l, "=")
+		if !ok || strings.TrimSpace(k) != "ExecStart" {
+			continue
+		}
+		if v = strings.TrimSpace(v); v == "" {
+			cmd = nil // an empty assignment resets the list, as in systemd
+		} else {
 			cmd = append(cmd, v)
 		}
 	}

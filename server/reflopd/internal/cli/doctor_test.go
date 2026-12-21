@@ -123,4 +123,8 @@ func TestWeakFlagSet(t *testing.T) {
 	if got := unitCommand(true, f); got != "/bin/reflopd serve" {
 		t.Fatalf("comments: %q", got)
 	}
+	os.WriteFile(f, []byte("[Service]\nExecStart = /x --accept-weak-isolation\nExecStart=\nExecStart = /bin/reflopd serve\n"), 0o600)
+	if got := unitCommand(true, f); got != "/bin/reflopd serve" {
+		t.Fatalf("spaces around = and an empty reset: %q", got)
+	}
 }

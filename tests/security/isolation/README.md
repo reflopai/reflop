@@ -19,6 +19,11 @@ REFLOP_HOME=/tmp/rf ./bin/reflopd runtime install --variant cpu
 REFLOP_TEST_HOME=/tmp/rf make test-isolation
 ```
 
+`TestIsolationProbesNeedTheSandbox` really does what each probe tries, as
+your user: it writes files with fresh names in your home and in the test
+home's store and removes them, never overwrites a file that exists, and
+skips a probe whose target (for example `~/.ssh/id_ed25519`) is missing.
+
 `REFLOP_TEST_STRICT=1` turns every skip into a failure: no runtime, no
 Landlock, no seccomp, a probe target that does not exist, or a user namespace
 mode other than `REFLOP_TEST_USERNS` (`0` off, `1` on). CI always sets it.
