@@ -309,3 +309,12 @@ func TestHeldUsageOutsideScratch(t *testing.T) {
 		t.Fatalf("a mapped live file with a newline in its name: over=%v err=%v", over, err)
 	}
 }
+
+func TestTruncAtACharacterBoundary(t *testing.T) {
+	if got := trunc("aé", 2); got != "a" {
+		t.Fatalf("trunc cut inside a character: %q", got)
+	}
+	if got := trunc("abc", 5); got != "abc" {
+		t.Fatalf("%q", got)
+	}
+}

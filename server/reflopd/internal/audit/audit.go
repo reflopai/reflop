@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Record is one audit entry.
@@ -234,7 +235,11 @@ func bound(r Record, b []byte) []byte {
 	f := map[string]any{}
 	for k, v := range r.Fields {
 		if s, ok := v.(string); ok && len(s) > maxField {
-			v = s[:maxField] + "…(cut)"
+			n := maxField
+			for n > 0 && !utf8.RuneStart(s[n]) {
+				n-- // a UTF-8 character boundary
+			}
+			v = s[:n] + "…(cut)"
 		}
 		f[k] = v
 	}
