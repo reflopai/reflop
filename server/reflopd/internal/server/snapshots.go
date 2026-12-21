@@ -647,12 +647,21 @@ func (s *Server) reserveWriteQuota(identity string, q, n, replaced uint64) (pb.E
 	if n > maxWriteBytes {
 		return pb.ErrorCode_ERROR_RESOURCE_LIMIT, fmt.Errorf("a write of %d bytes", n)
 	}
-	// The store's part is read before diskMu: the store may call back into
-	// the server (Store.Other), which takes diskMu (ADR-188).
-	var inStore uint64
+	// Under the store's lock for the identity, so a dataset upload cannot be
+	// admitted between the two checks; the store takes its lock before
+	// diskMu (Store.Other), and so does this (ADR-188).
 	if q > 0 && s.store != nil {
-		inStore = s.store.Reserved(identity)
+		var code pb.ErrorCode
+		var err error
+		s.store.WithReserved(identity, func(inStore uint64) {
+			code, err = s.reserveWriteLocked(identity, q, n, replaced, inStore)
+		})
+		return code, err
 	}
+	return s.reserveWriteLocked(identity, q, n, replaced, 0)
+}
+
+func (s *Server) reserveWriteLocked(identity string, q, n, replaced, inStore uint64) (pb.ErrorCode, error) {
 	s.diskMu.Lock()
 	defer s.diskMu.Unlock()
 	if err := rails.CheckDiskWrite(s.cfg().Rails, s.layout.State, n+s.diskReserved); err != nil {
@@ -728,6 +737,19 @@ func (s *Server) takeDiskWrite(identity string, n, state uint64) (time.Duration,
 	return 0, true
 }
 
+// chargeDiskWrite takes n bytes from the identity's budget whatever is
+// left, for a write reflopd makes itself and must not refuse: a RAM
+// checkpoint written out for recovery (ADR-152). The budget may go into
+// debt, down to one burst, which later snapshots wait out.
+func (s *Server) chargeDiskWrite(identity string, n, state uint64) {
+	s.takeDiskWrite(identity, 0, state) // refill
+	s.diskMu.Lock()
+	if b := s.writeBudgets[identity]; b != nil {
+		b.tokens = max(b.tokens-float64(n), -2*float64(state))
+	}
+	s.diskMu.Unlock()
+}
+
 // giveDiskWrite returns bytes taken for a write that did not happen.
 func (s *Server) giveDiskWrite(identity string, n uint64) {
 	s.diskMu.Lock()
@@ -786,10 +808,12 @@ func (s *Server) releaseWrite(identity string, n uint64) {
 	}
 }
 
+// dirUsage sums the files under dir, leaving out writes in progress
+// (".<name>.tmp-…"): their reservation counts them (ADR-188).
 func dirUsage(dir string) uint64 {
 	var n uint64
 	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
-		if err == nil && d.Type().IsRegular() {
+		if err == nil && d.Type().IsRegular() && !(strings.HasPrefix(d.Name(), ".") && strings.Contains(d.Name(), ".tmp-")) {
 			if fi, err := d.Info(); err == nil {
 				n += uint64(fi.Size())
 			}

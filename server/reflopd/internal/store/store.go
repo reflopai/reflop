@@ -262,6 +262,15 @@ func (s *Store) Reserved(identity string) uint64 {
 	return s.reservedLocked(identity, "", nil)
 }
 
+// WithReserved runs fn with Reserved, holding the identity's store lock, so
+// no upload is admitted until fn returns. fn may take the server's locks
+// (the order Store.Other uses too) but must not call into the store.
+func (s *Store) WithReserved(identity string, fn func(reserved uint64)) {
+	unlock := s.lock(identity)
+	defer unlock()
+	fn(s.reservedLocked(identity, "", nil))
+}
+
 // reservedLocked is the storage an identity holds or has reserved: its
 // blobs plus every distinct shard of every pending upload (with extra, the
 // upload being begun, counted once) that is not yet a blob, plus the

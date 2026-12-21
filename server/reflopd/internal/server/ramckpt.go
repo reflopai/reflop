@@ -276,6 +276,9 @@ func (s *Session) persistRAM(rc *ramCheckpoint, why string) error {
 		return err
 	}
 	pw := &pendingWrite{final: checkpointPath(dir, s.ID[:]), checkpoint: true, generation: rc.gen, expect: rc.bytes}
+	// It wears the disk like any write, but is never refused for the budget:
+	// recovery needs it (ADR-152, ADR-188).
+	srv.chargeDiskWrite(s.Identity.ID, rc.bytes, s.stateBytes())
 	if _, err := srv.reserveWrite(s.Identity.ID, rc.bytes, fileSize(pw.final)); err != nil {
 		return err
 	}

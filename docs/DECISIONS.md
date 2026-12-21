@@ -10080,10 +10080,12 @@ file. Tests: `audit/audit_test.go`, `supervisor/stderr_test.go`
 - `PackBegin` bounds the chunks it may still need (4M) from the declared
   sizes before building any list.
 - One quota: the store's check adds what the identity holds outside it
-  (snapshots, checkpoints, writes in progress, `Store.Other`), and
-  snapshot reservations add what the store holds and has reserved
-  (`Store.Reserved`, read before the server's lock, which the store's
-  callback takes).
+  (snapshots, checkpoints, writes in progress, `Store.Other`), and a
+  snapshot reservation adds what the store holds and has reserved, under
+  the store's lock for the identity (`Store.WithReserved`), so neither side
+  admits a write between the other's check and its own. The store's lock is
+  always taken before the server's. A write in progress counts by its
+  reservation only, not also by its temporary file.
 - One cut per write; announcements over 1 PiB, or zero, are refused.
 - The worker's disk target is a pipe's write end. On the cut, reflopd copies
   exactly the announced bytes from the pipe into its own descriptor of the
@@ -10094,6 +10096,11 @@ file. Tests: `audit/audit_test.go`, `supervisor/stderr_test.go`
   `MinCheckpointInterval`, two at once; past it, `ERROR_QUOTA` with the wait.
   The checkpoint disk interval holds across the identity's sessions, and a
   failed memfd refuses a checkpoint whose disk interval has not passed.
+  A RAM checkpoint reflopd writes out itself is charged to the budget but
+  never refused (recovery needs it, ADR-152); the budget may go into debt
+  of one burst, which later snapshots wait out. Two sessions of one
+  identity that both start a disk checkpoint at once may both write: the
+  budget, not the interval, bounds the bytes.
 - The Go parser refuses invalid UTF-8, unpaired surrogate escapes, null or
   non-integer shape and offset elements, duplicate keys inside an entry,
   a second or non-string-map `__metadata__`, names over 256 bytes and huge

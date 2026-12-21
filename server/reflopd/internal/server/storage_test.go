@@ -148,3 +148,33 @@ func TestDiskWriteBudget(t *testing.T) {
 		t.Fatal("the identity's last disk checkpoint was not kept")
 	}
 }
+
+// A write in progress counts once: by its reservation, not also by the
+// temporary file it is filling.
+func TestDirUsageLeavesOutWritesInProgress(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "s.safetensors"), make([]byte, 100), 0o600)
+	os.WriteFile(filepath.Join(dir, ".s.safetensors.tmp-a1b2c3d4"), make([]byte, 1000), 0o600)
+	if got := dirUsage(dir); got != 100 {
+		t.Fatalf("dirUsage = %d, want 100", got)
+	}
+}
+
+// reflopd's own disk writes (a RAM checkpoint written out for recovery) are
+// never refused, but they are charged: later snapshots wait for them.
+func TestChargedWritesAreNeverRefusedButCount(t *testing.T) {
+	srv, _, _, _ := snapFixture(t)
+	const state = 1 << 30
+	for i := 0; i < 5; i++ {
+		srv.chargeDiskWrite("aa", state, state)
+	}
+	if _, ok := srv.takeDiskWrite("aa", 1, state); ok {
+		t.Fatal("a snapshot fit right after five charged full states")
+	}
+	srv.diskMu.Lock()
+	tok := srv.writeBudgets["aa"].tokens
+	srv.diskMu.Unlock()
+	if tok < -2*float64(state)-1 {
+		t.Fatalf("debt %v past one burst", tok)
+	}
+}
