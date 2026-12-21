@@ -444,7 +444,12 @@ func (w *Worker) readStderr(r *os.File, report chan<- sandbox.HelperReport) {
 	br := bufio.NewReaderSize(r, 64<<10)
 	seen := false
 	var logged, skipped int
-	window := time.Now()
+	window := stderrNow()
+	defer func() {
+		if skipped > 0 {
+			w.Spec.Log("worker %s: %d stderr lines not logged (over %d per %s)", w.Spec.Name, skipped, stderrLogLines, stderrLogWindow)
+		}
+	}()
 	for {
 		line, err := readLine(br, maxStderrLine)
 		if err != nil && line == "" {
@@ -466,11 +471,11 @@ func (w *Worker) readStderr(r *os.File, report chan<- sandbox.HelperReport) {
 			w.mu.Lock()
 			w.stderr = keepTail(append(w.stderr, line), maxStderrTail)
 			w.mu.Unlock()
-			if time.Since(window) >= stderrLogWindow {
+			if now := stderrNow(); now.Sub(window) >= stderrLogWindow {
 				if skipped > 0 {
 					w.Spec.Log("worker %s: %d stderr lines not logged (over %d per %s)", w.Spec.Name, skipped, stderrLogLines, stderrLogWindow)
 				}
-				logged, skipped, window = 0, 0, time.Now()
+				logged, skipped, window = 0, 0, now
 			}
 			if logged < stderrLogLines {
 				logged++
@@ -753,6 +758,9 @@ func UserNSAvailable() bool {
 	}
 	return cmd.Run() == nil
 }
+
+// stderrNow is the stderr reader's clock (tests set it).
+var stderrNow = time.Now
 
 // keepTail drops the oldest lines until the rest hold at most max bytes,
 // each line counted with its newline (so empty lines cost too) and with at

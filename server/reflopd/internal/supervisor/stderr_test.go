@@ -5,10 +5,12 @@ package supervisor
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/reflopai/reflop/server/reflopd/internal/sandbox"
 )
@@ -106,8 +108,18 @@ func TestReadStderrBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// One window: the clock stands still.
+	t0 := time.Now()
+	stderrNow = func() time.Time { return t0 }
+	defer func() { stderrNow = time.Now }()
 	var logged int
-	wk := &Worker{Spec: Spec{Name: "t", Log: func(string, ...any) { logged++ }}}
+	var summary string
+	wk := &Worker{Spec: Spec{Name: "t", Log: func(f string, a ...any) {
+		logged++
+		if strings.Contains(f, "not logged") {
+			summary = fmt.Sprintf(f, a...)
+		}
+	}}}
 	done := make(chan struct{})
 	go func() { wk.readStderr(r, make(chan sandbox.HelperReport, 1)); close(done) }()
 	line := strings.Repeat("y", maxStderrLine+100) + "\n"
@@ -128,8 +140,9 @@ func TestReadStderrBounds(t *testing.T) {
 	if n > maxStderrTail || len(wk.stderr) == 0 {
 		t.Fatalf("kept %d bytes in %d lines", n, len(wk.stderr))
 	}
-	if logged > stderrLogLines+1 {
-		t.Fatalf("logged %d lines", logged)
+	// stderrLogLines lines, then one count of the rest when stderr ends.
+	if logged != stderrLogLines+1 || !strings.Contains(summary, fmt.Sprint(2000-stderrLogLines)) {
+		t.Fatalf("logged %d lines; summary %q", logged, summary)
 	}
 }
 
