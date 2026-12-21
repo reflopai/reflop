@@ -16,6 +16,7 @@ import (
 	"github.com/reflopai/reflop/pkg/opset"
 	pb "github.com/reflopai/reflop/pkg/reflopv1"
 	"github.com/reflopai/reflop/server/reflopd/internal/gpu"
+	"github.com/reflopai/reflop/server/reflopd/internal/sandbox"
 	"github.com/reflopai/reflop/server/reflopd/internal/supervisor"
 )
 
@@ -144,6 +145,18 @@ func (s *Server) matmulCheck(w *supervisor.Worker, slot *DeviceSlot) error {
 	return nil
 }
 
+// landlockApplied is the self-test's Landlock check: a domain applied, on a
+// kernel that has Landlock. ABI 0 is a failure, not a pass (ADR-186).
+func landlockApplied(r sandbox.HelperReport) bool { return r.Landlock && r.LandlockABI > 0 }
+
+// sameNS reports whether the worker (pid) shares reflopd's namespace of a
+// kind; an unreadable one counts as shared, so the check fails closed.
+func sameNS(pid, kind string) bool {
+	own, err1 := os.Readlink("/proc/self/ns/" + kind)
+	its, err2 := os.Readlink("/proc/" + pid + "/ns/" + kind)
+	return err1 != nil || err2 != nil || own == its
+}
+
 // isolationChecks verifies the sandbox from the outside (release builds
 // carry no probe code inside the worker; tests/security/isolation runs the
 // in-worker probes in test builds).
@@ -196,7 +209,19 @@ func isolationChecks(out io.Writer, w *supervisor.Worker) error {
 			fmt.Fprintf(out, "           extra socket: %s\n", l)
 		}
 	}
-	check(w.Report.Landlock || w.Report.LandlockABI == 0, fmt.Sprintf("landlock domain applied (abi %d)", w.Report.LandlockABI))
+	check(landlockApplied(w.Report), fmt.Sprintf("landlock domain applied (abi %d)", w.Report.LandlockABI))
+	if w.Report.Landlock && !w.Report.Scoped {
+		fmt.Fprintf(out, "    [note] signals not scoped by Landlock (abi %d < 6): seccomp alone keeps the worker's signals to itself\n", w.Report.LandlockABI)
+	}
+	// What reflopd set up for the worker, checked on the running process.
+	if w.Spec.UserNS {
+		check(!sameNS(pid, "user") && !sameNS(pid, "net"), "own user and network namespaces")
+	}
+	if w.Spec.CG != nil {
+		self, _ := os.ReadFile("/proc/self/cgroup")
+		cg, err := os.ReadFile("/proc/" + pid + "/cgroup")
+		check(err == nil && string(cg) != string(self), "own cgroup")
+	}
 	if len(fails) > 0 {
 		return fmt.Errorf("isolation checks failed: %s", strings.Join(fails, "; "))
 	}

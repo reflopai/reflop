@@ -3,11 +3,16 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -47,6 +52,94 @@ func landlockCheck(r *report, abi int) {
 		r.w("Landlock ABI %d: filesystem confined; no network rules (kernel < 6.7); %s", abi, unscoped)
 	default:
 		r.bad("Landlock unavailable (kernel < 5.13, or disabled: add landlock to the lsm= boot parameter); reflopd refuses Guest sessions unless started with --accept-weak-isolation")
+	}
+}
+
+// unitCommand is the command line reflopd.service starts with: systemd's
+// effective ExecStart (drop-ins included), or, without systemctl, the unit
+// file's ExecStart= lines (comments ignored). Empty if there is no unit.
+func unitCommand(user bool, file string) string {
+	args := []string{"show", "-p", "ExecStart", "--value", unitName}
+	if user {
+		args = append([]string{"--user"}, args...)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, "systemctl", args...).Output(); err == nil && len(out) > 0 {
+		// { path=… ; argv[]=/…/reflopd serve --listen=… ; … }
+		if _, argv, ok := strings.Cut(string(out), "argv[]="); ok {
+			argv, _, _ = strings.Cut(argv, " ;")
+			return argv
+		}
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return ""
+	}
+	// Comments go first (a comment ending in a backslash does not continue);
+	// then a line ending in a backslash continues on the next one.
+	var kept []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if t := strings.TrimSpace(l); !strings.HasPrefix(t, "#") && !strings.HasPrefix(t, ";") {
+			kept = append(kept, l)
+		}
+	}
+	text := strings.ReplaceAll(strings.Join(kept, "\n"), "\\\n", " ")
+	var cmd []string
+	for _, l := range strings.Split(text, "\n") {
+		k, v, ok := strings.Cut(l, "=")
+		if !ok || strings.TrimSpace(k) != "ExecStart" {
+			continue
+		}
+		if v = strings.TrimSpace(v); v == "" {
+			cmd = nil // an empty assignment resets the list, as in systemd
+		} else {
+			cmd = append(cmd, v)
+		}
+	}
+	return strings.Join(cmd, "\n")
+}
+
+// weakFlagSet reports whether a command line sets --accept-weak-isolation:
+// bare, or =value in any form pflag accepts, the last one deciding as in
+// pflag. Quotes around an argument are systemd's, not part of it.
+func weakFlagSet(cmd string) bool {
+	const flag = "--accept-weak-isolation"
+	set := false
+	for _, a := range strings.Fields(cmd) {
+		a = strings.Trim(a, `"'`)
+		if a == flag {
+			set = true
+		} else if v, ok := strings.CutPrefix(a, flag+"="); ok {
+			if on, err := strconv.ParseBool(v); err == nil {
+				set = on
+			}
+		}
+	}
+	return set
+}
+
+// weakIsolationCheck shows that the Owner accepted weak isolation, in the
+// config or in a service's command line (the flag stays there once `up`
+// writes it). It waives only the layers this kernel lacks (ADR-186).
+func weakIsolationCheck(r *report, inConfig bool, units map[string]string, missing []string) {
+	var where []string
+	if inConfig {
+		where = append(where, "accept_weak_isolation in reflopd.toml")
+	}
+	for unit, cmd := range units {
+		if weakFlagSet(cmd) {
+			where = append(where, "--accept-weak-isolation in "+unit)
+		}
+	}
+	if len(where) == 0 {
+		return
+	}
+	sort.Strings(where)
+	if len(missing) > 0 {
+		r.w("weak isolation accepted (%s): Guests are served without %s", strings.Join(where, ", "), strings.Join(missing, " and "))
+	} else {
+		r.info("weak isolation accepted (%s); it has no effect while this kernel has every layer", strings.Join(where, ", "))
 	}
 }
 
@@ -98,6 +191,9 @@ func runDoctor(out io.Writer) error {
 
 	fmt.Fprintf(out, "sandbox layers (workers)\n")
 	landlockCheck(r, sandbox.LandlockABI())
+	weakIsolationCheck(r, cfg.Sandbox.AcceptWeakIsolation, map[string]string{
+		"the user service":   unitCommand(true, filepath.Join(userUnitDir(), unitName)),
+		"the system service": unitCommand(false, systemUnit)}, sandbox.MissingLayers())
 	if sandbox.SeccompAvailable() {
 		r.ok("seccomp-BPF: no exec, no fork, no new sockets, no ptrace/mount/bpf after warm-up")
 	} else {

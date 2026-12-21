@@ -569,16 +569,24 @@ func (s *Server) workerInit(sess *Session, requireSeccomp bool) *pb.WorkerInit {
 	return init
 }
 
+// workerLayers says which sandbox layers a worker must have, or fail to
+// start (ADR-082, ADR-186): every layer the kernel has, for every worker,
+// whatever --accept-weak-isolation says; a Guest's worker also the layers the
+// kernel lacks, unless the Owner accepted weak isolation, so it fails
+// instead of running without one even if the session gate were bypassed.
+// The flag only lets Guests be served on a kernel that lacks a layer.
+func workerLayers(guest, weak bool, landlockABI int, seccomp bool) (needLandlock, needSeccomp bool) {
+	strictGuest := guest && !weak
+	return landlockABI > 0 || strictGuest, seccomp || strictGuest
+}
+
 // spawnWorker starts a sandboxed worker for a session.
 func (s *Server) spawnWorker(ctx context.Context, sess *Session) (*supervisor.Worker, error) {
 	cfg := s.cfg()
 	slot := sess.Device
-	// A Guest's worker never starts without a layer (ADR-082), even if the
-	// session gate were bypassed. The Owner's own probe and self-test
-	// workers run no Guest input and use every layer the kernel has.
-	strict := !cfg.Sandbox.AcceptWeakIsolation
-	guest := strict && sess.Identity.ID != ""
-	init := s.workerInit(sess, guest || strict && sandbox.SeccompAvailable())
+	needLandlock, needSeccomp := workerLayers(sess.Identity.ID != "", cfg.Sandbox.AcceptWeakIsolation,
+		sandbox.LandlockABI(), sandbox.SeccompAvailable())
+	init := s.workerInit(sess, needSeccomp)
 	m, err := rails.Memory()
 	if err != nil {
 		return nil, fmt.Errorf("the host RAM safety rail cannot read memory use (%v); not starting a worker", err)
@@ -600,7 +608,7 @@ func (s *Server) spawnWorker(ctx context.Context, sess *Session) (*supervisor.Wo
 		Name: name, Python: s.runtime.PythonBin(), RuntimeDir: s.runtime.Dir, WorkerDir: s.workerDir, Scratch: scratch,
 		GPUUUIDs: uuids, DeviceNodes: slot.Nodes, WSL: s.gpuInfo.WSL, Init: init,
 		UserNS: s.userNS, CG: s.cg, MaxPIDs: cfg.Rails.MaxPIDs, MemoryMax: max(headroom, minWorkerMemory),
-		RequireLandlock: guest || strict && sandbox.LandlockABI() > 0,
+		RequireLandlock: needLandlock,
 		FSize:           rails.DiskBudget(cfg.Rails, s.layout.State),
 		MaxFrame:        uint32(cfg.Limits.MaxFrameBytes) + 1<<20,
 		Log:             s.workerLog(sess),
@@ -621,12 +629,9 @@ func (s *Server) spawnWorker(ctx context.Context, sess *Session) (*supervisor.Wo
 		}
 		f, err := sandbox.Policy{SelfPID: pid}.Filter()
 		if err != nil {
-			if init.RequireSeccomp {
-				// Fail closed (SEC_SWEEP M2): never start a worker without the filter.
-				return nil, fmt.Errorf("seccomp filter: %w", err)
-			}
-			s.logf("seccomp filter: %v (accept_weak_isolation is set; starting without it)", err)
-			return nil, nil
+			// Fail closed (SEC_SWEEP M2): the kernel has seccomp, so the
+			// filter is required (workerLayers); never start without it.
+			return nil, fmt.Errorf("seccomp filter: %w", err)
 		}
 		return sandbox.Encode(f), nil
 	})

@@ -3,6 +3,8 @@
 package cli
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -43,5 +45,86 @@ func TestDoctorLandlockABI(t *testing.T) {
 		if r.warn != c.warn || r.critical != c.critical || !strings.Contains(b.String(), c.want) {
 			t.Errorf("ABI %d: warn %d critical %d %q", c.abi, r.warn, r.critical, b.String())
 		}
+	}
+}
+
+// doctor shows weak isolation wherever it is set, config or service unit
+// (GH#367): a warning while a layer is missing, a note otherwise.
+func TestDoctorWeakIsolation(t *testing.T) {
+	unit := map[string]string{"the user service": "/bin/reflopd serve --accept-weak-isolation"}
+	for _, c := range []struct {
+		config  bool
+		units   map[string]string
+		missing []string
+		warn    int
+		want    string
+	}{
+		{false, nil, nil, 0, ""},
+		{false, map[string]string{"the user service": "/bin/reflopd serve --accept-weak-isolation-not"}, []string{"Landlock"}, 0, ""},
+		{true, nil, []string{"Landlock"}, 1, "served without Landlock"},
+		{false, unit, []string{"seccomp"}, 1, "--accept-weak-isolation in the user service"},
+		{true, unit, nil, 0, "no effect"},
+	} {
+		var b strings.Builder
+		r := &report{out: &b}
+		weakIsolationCheck(r, c.config, c.units, c.missing)
+		if r.warn != c.warn || !strings.Contains(b.String(), c.want) || c.want == "" && b.Len() != 0 {
+			t.Errorf("%+v: warn %d %q", c, r.warn, b.String())
+		}
+	}
+}
+
+// reflopd does not serve as root (GH#367): its workers would run as uid 0.
+func TestRefuseRoot(t *testing.T) {
+	if err := refuseRoot(0); err == nil || !strings.Contains(err.Error(), "install --system") {
+		t.Fatalf("root: %v", err)
+	}
+	if err := refuseRoot(1000); err != nil {
+		t.Fatalf("a normal user: %v", err)
+	}
+}
+
+// Without systemctl, only the unit file's ExecStart= lines count: a flag in
+// a comment does not.
+func TestUnitCommandFromFile(t *testing.T) {
+	t.Setenv("PATH", t.TempDir()) // no systemctl
+	f := filepath.Join(t.TempDir(), "reflopd.service")
+	os.WriteFile(f, []byte("[Service]\n# ExecStart=/bin/reflopd serve --accept-weak-isolation\nExecStart=/bin/reflopd serve --listen=127.0.0.1:7460\n"), 0o600)
+	if got := unitCommand(true, f); got != "/bin/reflopd serve --listen=127.0.0.1:7460" {
+		t.Fatalf("unitCommand = %q", got)
+	}
+	if got := unitCommand(true, filepath.Join(t.TempDir(), "missing")); got != "" {
+		t.Fatalf("no unit: %q", got)
+	}
+}
+
+func TestWeakFlagSet(t *testing.T) {
+	for cmd, want := range map[string]bool{
+		"/bin/reflopd serve --accept-weak-isolation":                               true,
+		"/bin/reflopd serve --accept-weak-isolation=true":                          true,
+		"/bin/reflopd serve \"--accept-weak-isolation=1\"":                         true,
+		"/bin/reflopd serve --accept-weak-isolation=false":                         false,
+		"/bin/reflopd serve --accept-weak-isolation-not":                           false,
+		"/bin/reflopd serve --listen=127.0.0.1:7460":                               false,
+		"/bin/reflopd serve --accept-weak-isolation --accept-weak-isolation=false": false,
+		"/bin/reflopd serve --accept-weak-isolation=false --accept-weak-isolation": true,
+	} {
+		if got := weakFlagSet(cmd); got != want {
+			t.Errorf("weakFlagSet(%q) = %v", cmd, got)
+		}
+	}
+	t.Setenv("PATH", t.TempDir()) // no systemctl
+	f := filepath.Join(t.TempDir(), "reflopd.service")
+	os.WriteFile(f, []byte("[Service]\nExecStart=/bin/reflopd serve \\\n  --accept-weak-isolation\n"), 0o600)
+	if !weakFlagSet(unitCommand(true, f)) {
+		t.Fatalf("a flag on a continuation line was missed: %q", unitCommand(true, f))
+	}
+	os.WriteFile(f, []byte("[Service]\n# a comment \\\nExecStart=/bin/reflopd serve\n; ExecStart=/x --accept-weak-isolation\n"), 0o600)
+	if got := unitCommand(true, f); got != "/bin/reflopd serve" {
+		t.Fatalf("comments: %q", got)
+	}
+	os.WriteFile(f, []byte("[Service]\nExecStart = /x --accept-weak-isolation\nExecStart=\nExecStart = /bin/reflopd serve\n"), 0o600)
+	if got := unitCommand(true, f); got != "/bin/reflopd serve" {
+		t.Fatalf("spaces around = and an empty reset: %q", got)
 	}
 }

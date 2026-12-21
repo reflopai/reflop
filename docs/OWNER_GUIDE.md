@@ -40,8 +40,10 @@ them); `reflopd doctor` reports which sandbox layers the container allows.
 Hosts that run containers under gVisor, such as Modal and GKE Sandbox, give
 weaker isolation. gVisor has no Landlock, and reflopd's seccomp check fails
 there because `/proc/sys/kernel/seccomp/actions_avail` is missing, so
-`reflopd up` refuses to serve. `--accept-weak-isolation` starts it anyway,
-but then workers can read and write every file your account can, open
+`reflopd up` refuses to serve. `--accept-weak-isolation` starts it anyway
+(it waives only the layers the kernel lacks; `reflopd doctor` and
+`reflopd status` then show the mode), but then workers can read and write
+every file your account can, open
 sockets and start processes (see the threat model). Use that only to test
 reflopd, never to serve Guests. gVisor also shows no cgroup controllers,
 so the memory and process rails fall back to polling and `RLIMIT_NPROC`,
@@ -856,7 +858,8 @@ if something is unsafe.
 |---|---|
 | `the cu132 compute runtime is not installed` | run `reflopd up` or `reflopd runtime install` |
 | `reflopd doctor`: `signals not scoped (kernel < 6.12)` | Landlock on this kernel cannot scope signals. seccomp still keeps each worker's signals to itself, so Guests are served; a kernel of 6.12 or newer adds Landlock as a second layer |
-| `Landlock unavailable` or `seccomp unavailable` | the kernel or container lacks that sandbox layer, and reflopd refuses Guest sessions without it. Enable it (for Landlock, add `landlock` to the `lsm=` boot parameter), or start with `--accept-weak-isolation` knowing workers then run with weaker confinement |
+| `Landlock unavailable` or `seccomp unavailable` | the kernel or container lacks that sandbox layer, and reflopd refuses Guest sessions without it. Enable it (for Landlock, add `landlock` to the `lsm=` boot parameter). `--accept-weak-isolation` serves Guests anyway, but then a worker can read and write every file your account can (without Landlock) or exec, fork and open sockets (without seccomp): use it only to test reflopd. Once written into the user service it stays there; `reflopd doctor` shows it |
+| `reflopd does not serve as root` | `reflopd up` or `serve` ran as root outside Level 1, so workers would run as root. Run it as a normal user (Level 0), or install the system service with `sudo reflopd install --system` (Level 1) |
 | `reflopd selftest --security`: `[FAIL] only the two inherited sockets are open` | the worker holds a socket that reflopd did not give it. The lines under the check name each extra socket: its fd, family, type, state, and its bound path or addresses. reflopd's seccomp filter stops a worker from opening sockets, so this happens only without it. Under gVisor, each GPU worker holds one: `unix seqpacket, listening, path @cuda-uvmfd-…`, a listener the CUDA driver creates under an abstract name. On a host with seccomp the driver runs without that socket. Don't serve Guests from a host where this check fails |
 | `cgroup rails: not running in a reflopd scope or unit` | you ran `serve` without systemd; rails fall back to `RLIMIT_NPROC` and memory polling. `reflopd up` sets up the service |
 | reflopd stops when you log out | `loginctl enable-linger $USER` |

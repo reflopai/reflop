@@ -268,7 +268,8 @@ Each time you ask for a value, such as `loss.item()`:
 
 > [!TIP]
 > `reflopd doctor` shows which protections are active on your machine, and
-> `reflopd selftest --security` checks them on a live worker. Details:
+> `reflopd selftest --security` checks them on a live worker (Landlock,
+> seccomp, capabilities, environment, open sockets, namespaces, cgroup). Details:
 > [threat model](docs/THREAT_MODEL.md).
 
 ## Datasets

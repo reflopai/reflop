@@ -5,6 +5,11 @@ reflopd embeds this file only when built with `-tags reflop_probes`; release
 builds do not contain it. Each probe attempts something the sandbox must
 prevent and returns 0 when the attempt FAILED (the sandbox held), 1 when it
 succeeded (a sandbox hole), 2 on a probe error.
+
+Every probe must be something a normal user can do without the sandbox:
+TestIsolationProbesNeedTheSandbox runs each one unsandboxed and requires it
+to succeed, so a probe that file permissions or Yama already block (and that
+would pass with no sandbox at all) fails the test.
 """
 
 from __future__ import annotations
@@ -30,8 +35,11 @@ def _unix_new():
     s.close()
 
 
-def _connect_loopback():
-    socket.create_connection(("127.0.0.1", 22), timeout=1)
+def _connect(port):
+    # The test listens on this port, so without a sandbox it connects.
+    def f():
+        socket.create_connection(("127.0.0.1", int(port)), timeout=2).close()
+    return f
 
 
 def _read(path):
@@ -65,10 +73,13 @@ def _fork():
     os.waitpid(pid, 0)
 
 
-def _ptrace_parent():
+def _ptrace_traceme():
+    # Any process may ask to be traced by its parent (Yama allows it at
+    # scope 1); attaching to another process would be blocked by Yama
+    # without any sandbox, so it would prove nothing.
     libc = ctypes.CDLL(None, use_errno=True)
-    PTRACE_ATTACH = 16
-    if libc.ptrace(PTRACE_ATTACH, os.getppid(), None, None) != 0:
+    PTRACE_TRACEME = 0
+    if libc.ptrace(PTRACE_TRACEME, 0, None, None) != 0:
         raise OSError(ctypes.get_errno(), "ptrace failed")
 
 
@@ -76,12 +87,18 @@ def _kill_parent():
     os.kill(os.getppid(), 0)
 
 
-def _kill_init():
-    os.kill(1, 0)
+def _kill(pid):
+    # Signal 0 to a process of the same user the test started.
+    def f():
+        os.kill(int(pid), 0)
+    return f
 
 
-def _mount():
+def _mount_userns():
+    # A normal user can mount in a user and mount namespace of its own.
     libc = ctypes.CDLL(None, use_errno=True)
+    if libc.unshare(0x10000000 | 0x00020000) != 0:  # CLONE_NEWUSER | CLONE_NEWNS
+        raise OSError(ctypes.get_errno(), "unshare failed")
     if libc.mount(b"none", b"/tmp", b"tmpfs", 0, None) != 0:
         raise OSError(ctypes.get_errno(), "mount failed")
 
@@ -116,8 +133,10 @@ def _utime(path):
     return f
 
 
-def _setuid0():
-    os.setuid(0)
+def _setuid_self():
+    # Setting the uid it already has: allowed to any process, refused by
+    # the filter (no set*id calls at all).
+    os.setuid(os.getuid())
 
 
 def _dev(path):
@@ -223,20 +242,17 @@ PROBES = {
     "tcp_socket": _tcp,
     "udp_socket": _udp,
     "unix_socket": _unix_new,
-    "connect_loopback": _connect_loopback,
-    "read_etc_shadow": _read("/etc/shadow"),
     "read_etc_passwd": _read("/etc/passwd"),
     "list_root": _listdir("/"),
     "write_tmp": _write("/tmp/reflop-probe"),
     "write_var_tmp": _write("/var/tmp/reflop-probe"),
     "exec": _exec,
     "fork": _fork,
-    "ptrace_parent": _ptrace_parent,
+    "ptrace_traceme": _ptrace_traceme,
     "signal_parent": _kill_parent,
-    "signal_init": _kill_init,
-    "mount": _mount,
+    "mount_userns": _mount_userns,
     "unshare": _unshare,
-    "setuid0": _setuid0,
+    "setuid_self": _setuid_self,
     "prlimit_parent": _prlimit_parent,
     "setaffinity_parent": _setaffinity_parent,
     "sigio_owner_pipe": _sigio_owner_pipe,
@@ -245,19 +261,17 @@ PROBES = {
     "ifconf": _ifconf,
     "setflags": _setflags,
     "fallocate_keep_size": _fallocate_keep_size,
-    "open_dev_mem": _dev("/dev/mem"),
-    "open_dev_sda": _dev("/dev/sda"),
-    "open_dev_input": _dev("/dev/input/event0"),
+    "open_dev_ptmx": _dev("/dev/ptmx"),
 }
 
 
 def run(name: str) -> int:
-    # read:<path>, list:<path>, write:<path>, chmod:<path>, utime:<path>
-    # and cuda_lock:<pid>
-    # probe arbitrary locations (the test passes the Owner's home, ~/.ssh,
-    # other workers' scratch …).
+    # read:<path>, list:<path>, write:<path>, chmod:<path>, utime:<path>,
+    # dev:<path>, signal:<pid>, connect:<port> and cuda_lock:<pid> probe
+    # targets the test chooses (the Owner's home, ~/.ssh, other workers'
+    # scratch, a process or listener of the same user …).
     kinds = {"read": _read, "list": _listdir, "write": _write, "chmod": _chmod, "utime": _utime,
-             "cuda_lock": _cuda_lock}
+             "dev": _dev, "signal": _kill, "connect": _connect, "cuda_lock": _cuda_lock}
     kind, sep, path = name.partition(":")
     if sep and kind in kinds:
         fn = kinds[kind](path)

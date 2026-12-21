@@ -384,9 +384,16 @@ func SpawnWithFilter(ctx context.Context, spec Spec, filter func(pid int) ([]byt
 		w.Kill("cancelled")
 		return nil, ctx.Err()
 	}
+	// The helper wrote its report before it executed the worker, so it is in
+	// the pipe by now: wait for the stderr reader to deliver it rather than
+	// return a zero report (the self-test checks it at once, GH#367).
 	select {
-	case w.Report = <-reportCh:
-	default:
+	case rep := <-reportCh:
+		w.mu.Lock()
+		w.Report = rep
+		w.mu.Unlock()
+	case <-time.After(5 * time.Second):
+		w.Spec.Log("worker %s: no sandbox report from the helper", w.Spec.Name)
 	}
 	return w, nil
 }

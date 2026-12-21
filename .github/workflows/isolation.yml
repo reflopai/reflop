@@ -1,8 +1,11 @@
 name: Isolation
 
 # Runs the sandbox isolation probes (PLAN.md §17.5) inside real sandboxed
-# workers: each one tries to open a socket, read the Owner's files, exec,
-# fork, ptrace, mount and so on, and must be blocked. Issue #3.
+# workers, started by reflopd's own spawnWorker as a Guest's: each one tries
+# to open a socket, read the Owner's files, exec, fork, signal or ptrace,
+# mount and so on, and must be blocked. The same probes also run with no
+# sandbox, where each must succeed, so none passes for another reason
+# (file permissions, Yama). Issue #3, GH#367.
 #
 # REFLOP_TEST_STRICT=1 makes the job fail, not skip, when the runner cannot
 # run them under the full sandbox (no Landlock, no seccomp, the wrong user
@@ -11,13 +14,15 @@ name: Isolation
 
 on:
   pull_request:
+    # Anything in reflopd can change how a worker is confined (spawnWorker's
+    # layers, the file-size limit, device nodes, cgroups, config defaults,
+    # the daemon's own rules), and so can the worker and x/sys.
     paths:
-      - server/reflopd/internal/sandbox/**
-      - server/reflopd/internal/supervisor/**
-      - server/reflopd/internal/runtime/**
-      - server/reflopd/internal/server/isolation_test.go
+      - server/reflopd/**
       - server/worker/**
       - server/bundle*.go
+      - go.mod
+      - go.sum
       - .github/workflows/isolation.yml
   push:
     branches: [main]
@@ -81,12 +86,12 @@ jobs:
 
       # Probes that read a file count ENOENT as "blocked", which proves
       # nothing. Give them real targets; strict mode fails if one is missing.
+      # The test starts reflopd itself, which makes its server key.
       - name: probe targets
         run: |
           umask 077
-          mkdir -p ~/.ssh "$REFLOP_TEST_HOME/config" "$REFLOP_TEST_HOME/state/identities"
+          mkdir -p ~/.ssh "$REFLOP_TEST_HOME/state/identities"
           test -e ~/.ssh/id_ed25519 || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519
-          echo "probe target, not a key" > "$REFLOP_TEST_HOME/config/server.key"
           echo '{}' > "$REFLOP_TEST_HOME/state/identities/identities.json"
 
       - name: isolation probes (strict)
