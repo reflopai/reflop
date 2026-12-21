@@ -97,3 +97,24 @@ func TestUnitCommandFromFile(t *testing.T) {
 		t.Fatalf("no unit: %q", got)
 	}
 }
+
+func TestWeakFlagSet(t *testing.T) {
+	for cmd, want := range map[string]bool{
+		"/bin/reflopd serve --accept-weak-isolation":       true,
+		"/bin/reflopd serve --accept-weak-isolation=true":  true,
+		"/bin/reflopd serve \"--accept-weak-isolation=1\"": true,
+		"/bin/reflopd serve --accept-weak-isolation=false": false,
+		"/bin/reflopd serve --accept-weak-isolation-not":   false,
+		"/bin/reflopd serve --listen=127.0.0.1:7460":       false,
+	} {
+		if got := weakFlagSet(cmd); got != want {
+			t.Errorf("weakFlagSet(%q) = %v", cmd, got)
+		}
+	}
+	t.Setenv("PATH", t.TempDir()) // no systemctl
+	f := filepath.Join(t.TempDir(), "reflopd.service")
+	os.WriteFile(f, []byte("[Service]\nExecStart=/bin/reflopd serve \\\n  --accept-weak-isolation\n"), 0o600)
+	if !weakFlagSet(unitCommand(true, f)) {
+		t.Fatalf("a flag on a continuation line was missed: %q", unitCommand(true, f))
+	}
+}

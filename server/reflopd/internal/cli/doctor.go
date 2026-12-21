@@ -9,8 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -76,13 +76,34 @@ func unitCommand(user bool, file string) string {
 	if err != nil {
 		return ""
 	}
+	// A line ending in a backslash continues on the next one.
+	text := strings.ReplaceAll(string(b), "\\\n", " ")
 	var cmd []string
-	for _, l := range strings.Split(string(b), "\n") {
+	for _, l := range strings.Split(text, "\n") {
 		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "ExecStart="); ok {
 			cmd = append(cmd, v)
 		}
 	}
 	return strings.Join(cmd, "\n")
+}
+
+// weakFlagSet reports whether a command line sets --accept-weak-isolation
+// (bare, or =true in any form pflag accepts; quotes around an argument are
+// systemd's and not part of it).
+func weakFlagSet(cmd string) bool {
+	const flag = "--accept-weak-isolation"
+	for _, a := range strings.Fields(cmd) {
+		a = strings.Trim(a, `"'`)
+		if a == flag {
+			return true
+		}
+		if v, ok := strings.CutPrefix(a, flag+"="); ok {
+			if on, err := strconv.ParseBool(v); err == nil && on {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // weakIsolationCheck shows that the Owner accepted weak isolation, in the
@@ -94,7 +115,7 @@ func weakIsolationCheck(r *report, inConfig bool, units map[string]string, missi
 		where = append(where, "accept_weak_isolation in reflopd.toml")
 	}
 	for unit, cmd := range units {
-		if slices.Contains(strings.Fields(cmd), "--accept-weak-isolation") {
+		if weakFlagSet(cmd) {
 			where = append(where, "--accept-weak-isolation in "+unit)
 		}
 	}
