@@ -10265,7 +10265,7 @@ could use against its own worker:
 
 **Consequences.** A graph with a node of more than 65,536 outputs is
 refused (the Owner's `max_list_length` raises it). Tests:
-`tests/security/corpus/test_registration_limits.py` (44 cases; on 0.9.3
+`tests/security/corpus/test_registration_limits.py` (46 cases; on 0.9.3
 the output counts grow the worker past a 3 GiB cap, CUDA `matrix_exp`
 hangs, and 27 of the other 30 fail), the parity seeds that reach each new
 rule (`test_meta_parity.py`).
