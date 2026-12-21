@@ -608,9 +608,12 @@ rejections with their validation stage, rail hits and kills. It never records
 tensor contents. Logs are kept 30 days in `~/.local/share/reflop/audit/`.
 
 The log is bounded. A record holds at most 16 KiB; longer texts in it are
-cut. Each Guest's records are limited to 200 a second (2000 at once), except
-executes, disconnects and your own and the rails' records. While the disk is under its
-free floor, only your own and the rails' records are written, not executes. What is left out is
+cut. Each Guest's records come from a bucket that holds 2000 and refills at
+200 a second, except session opens and ends, executes, disconnects,
+checkpoints, and your own and the rails' records. While the disk is under
+its free floor, only your own and the rails' records, kills, the watchdog's,
+session ends and evictions, pairing and allowance changes, and pause and
+resume are written. What is left out is
 counted: an `audit_dropped` record (how many, of which events) once a
 minute while it lasts. reflopd keeps the last 64 KiB of each worker's error
 output and logs at most 200 of its lines every 10 seconds.

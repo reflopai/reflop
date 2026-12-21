@@ -318,3 +318,37 @@ func TestTruncAtACharacterBoundary(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+// The first use of an allowance is audited once per session; a record the
+// audit bounds dropped is tried again at the next use.
+func TestAllowanceUseRetriedAfterADrop(t *testing.T) {
+	srv := testServer(8)
+	dir := t.TempDir()
+	lg, err := audit.Open(dir, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.audit = lg
+	below := true
+	lg.SetFloor(func() bool { return below })
+	sess := &Session{ID: [16]byte{9}, Identity: auth.Identity{Name: "g", ID: "g"}, srv: srv}
+	sess.used("gpu-info")
+	if sess.allowUsed["gpu-info"] {
+		t.Fatal("a dropped allowance_used record counted as written")
+	}
+	below = false
+	lg.SetFloor(func() bool { return below }) // read again now
+	sess.used("gpu-info")
+	if !sess.allowUsed["gpu-info"] {
+		t.Fatal("the record was not written on the next use")
+	}
+	n := 0
+	audit.Scan(dir, time.Time{}, func(r audit.Record) {
+		if r.Event == "allowance_used" {
+			n++
+		}
+	})
+	if n != 1 {
+		t.Fatalf("%d allowance_used records", n)
+	}
+}

@@ -3,10 +3,14 @@
 package audit
 
 import (
+	"bufio"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -159,5 +163,36 @@ func TestDropCountsSurviveAFailedSummary(t *testing.T) {
 	l.mu.Unlock()
 	if d == nil || d.count != 1 {
 		t.Fatalf("counts after a failed summary: %+v", d)
+	}
+}
+
+// A dropped record is ErrDropped, not success, so a caller that must log
+// once can try again; session_open is kept like the other usage records.
+func TestDroppedIsAnError(t *testing.T) {
+	l, err := Open(t.TempDir(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	now := time.Now()
+	l.now = func() time.Time { return now }
+	for i := 0; i < RecordBurst; i++ {
+		l.Write(Record{Time: now, Identity: "g", ID: "g", Event: "request_failed"})
+	}
+	if err := l.Write(Record{Time: now, Identity: "g", ID: "g", Event: "allowance_used"}); !errors.Is(err, ErrDropped) {
+		t.Fatalf("an over-the-rate record: %v, want ErrDropped", err)
+	}
+	if err := l.Write(Record{Time: now, Identity: "g", ID: "g", Event: "session_open"}); err != nil {
+		t.Fatalf("session_open over the rate: %v (the usage rebuild needs it)", err)
+	}
+}
+
+// A read error in the middle of a line reaches the scan's caller.
+func TestReadLineKeepsTheError(t *testing.T) {
+	boom := errors.New("boom")
+	br := bufio.NewReader(io.MultiReader(strings.NewReader(`{"partial`), iotest.ErrReader(boom)))
+	line, long, err := readLine(br, maxLine)
+	if !errors.Is(err, boom) || long || string(line) != `{"partial` {
+		t.Fatalf("readLine = %q %v %v", line, long, err)
 	}
 }

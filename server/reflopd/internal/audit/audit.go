@@ -7,6 +7,7 @@ package audit
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,6 +55,11 @@ type Log struct {
 // errClosed is Write's error after Close: nothing is written then.
 var errClosed = errors.New("audit log closed")
 
+// ErrDropped is Write's error for a record the bounds left out (counted in
+// audit_dropped): a caller that must see its record written, once, tries
+// again later.
+var ErrDropped = errors.New("audit record dropped: over the identity's rate or under the disk floor")
+
 // Limits on what one identity's records may take (ADR-187).
 const (
 	// MaxRecordBytes is the largest record written: longer string fields
@@ -88,8 +94,9 @@ var unlimited = map[string]bool{
 }
 
 // usageEvents are the records the usage ledger is rebuilt from, besides
-// session_end.
-var usageEvents = map[string]bool{"execute": true, "disconnect": true}
+// session_end: session_open (sessions, their device, their start), execute
+// and disconnect.
+var usageEvents = map[string]bool{"execute": true, "disconnect": true, "session_open": true}
 
 // underFloorKept are the events still written while the disk is under its
 // floor: what the Owner must be able to see then.
@@ -277,7 +284,7 @@ func (l *Log) Write(r Record) error {
 		return errClosed
 	}
 	if !l.admit(r) {
-		return nil
+		return ErrDropped
 	}
 	day := r.Time.Format("2006-01-02")
 	if l.f == nil || day != l.day {
@@ -399,18 +406,21 @@ func Scan(dir string, since time.Time, fn func(Record)) error {
 
 // readLine reads one line without its newline. A line longer than max is
 // read to its end and dropped (long is set); the bytes kept never pass max.
+// A read error comes back with whatever part of the line was read
+// (bufio.Reader.ReadLine would drop it).
 func readLine(br *bufio.Reader, max int) (line []byte, long bool, err error) {
 	for {
-		chunk, isPrefix, err := br.ReadLine()
+		frag, err := br.ReadSlice('\n')
 		if !long {
-			if len(line)+len(chunk) > max {
+			if len(line)+len(frag) > max+1 { // +1: the newline
 				long, line = true, nil
 			} else {
-				line = append(line, chunk...)
+				line = append(line, frag...)
 			}
 		}
-		if err != nil || !isPrefix {
-			return line, long, err
+		if err == bufio.ErrBufferFull {
+			continue
 		}
+		return bytes.TrimRight(line, "\r\n"), long, err
 	}
 }

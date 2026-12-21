@@ -28,11 +28,13 @@
   than 1 GiB or 100,000 files ends, and its scratch is removed (audit
   `rail_hit`, rail `disk`). reflopd checks the floor twice a second.
 - The audit log is bounded (ADR-187): a record holds at most 16 KiB (longer
-  texts are cut), each Guest's records are limited to 200 a second (2000 at
-  once) apart from executes, disconnects and the Owner's and rails' records, and while
-  the disk is under its free floor only the Owner's and rails' records are
-  written (not executes or disconnects). What is left out
-  is counted in an `audit_dropped` record once a minute. The audit reader
+  texts are cut); each Guest's records come from a bucket that holds 2000
+  and refills at 200 a second, apart from session opens and ends, executes,
+  disconnects, checkpoints, and the Owner's and rails' records; and while
+  the disk is under its free floor only the Owner's and rails' records,
+  kills, the watchdog's, session ends and evictions, pairing and allowance
+  changes, and pause and resume are written (ADR-187 lists them). What is
+  left out is counted in an `audit_dropped` record once a minute. The audit reader
   skips a line too long to read instead of stopping. reflopd keeps the last
   64 KiB of a worker's error output, logs at most 200 of its lines every
   10 seconds, and cuts a worker's fatal message to 2000 characters.
