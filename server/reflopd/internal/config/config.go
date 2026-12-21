@@ -472,8 +472,11 @@ var protocolCapabilities = []string{
 // knownCapability says whether [ops.capabilities] takes the key: a Tier 2
 // switch or a protocol capability.
 func knownCapability(k string) bool {
-	return slices.Contains(KnownCapabilities(), k) || slices.Contains(protocolCapabilities, k) ||
-		strings.HasPrefix(k, "sdpa_efficient_")
+	if dt, ok := strings.CutPrefix(k, "sdpa_efficient_"); ok {
+		// The dtypes PyTorch's efficient attention kernel takes.
+		return dt == "float16" || dt == "bfloat16" || dt == "float32"
+	}
+	return slices.Contains(KnownCapabilities(), k) || slices.Contains(protocolCapabilities, k)
 }
 
 // KnownCapabilities are the Tier 2 switches [ops.capabilities] takes: the

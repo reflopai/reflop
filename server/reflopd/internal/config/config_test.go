@@ -306,6 +306,7 @@ func TestOpsNamesMustBeKnown(t *testing.T) {
 		// Protocol capabilities may be hidden (ADR-171).
 		{"capabilities = { session_generators = false, sdpa_efficient_bfloat16 = false }", ""},
 		{"capabilities = { session_generator = false }", `did you mean "session_generators"?`},
+		{"capabilities = { sdpa_efficient_bfloat61 = false }", `unknown capability "sdpa_efficient_bfloat61"`},
 		{"disabled = [\"aten.no_such_op.default\"]", `unknown operator "aten.no_such_op.default"`},
 		{"disabled = [\"aten.mm\"]", `names carry their overload: "aten.mm.default"`},
 		{"disabled = [\"aten.mm.defualt\"]", `did you mean "aten.mm.default"?`},

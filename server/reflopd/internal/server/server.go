@@ -583,8 +583,9 @@ func (s *Server) workerInit(sess *Session, requireSeccomp bool) *pb.WorkerInit {
 		// A session's worker. The probe (Enabled nil) reports what the device
 		// supports, whatever the Owner's switches: a reload that turns a
 		// capability back on must find its operators in the device's table.
-		init.EnabledOpIds = s.filterOps(slot)
-		init.CapabilitiesOff = capabilitiesOff(s.cfg())
+		cfg := s.cfg() // one snapshot for both
+		init.EnabledOpIds = filterOps(cfg, slot)
+		init.CapabilitiesOff = capabilitiesOff(cfg)
 	}
 	init.CudaGraphs = s.cudaGraphs(slot)
 	init.TuningKey = s.tuningKey(sess.Identity.ID)
@@ -707,8 +708,9 @@ func capabilitiesOff(cfg config.Config) []string {
 	return off
 }
 
-func (s *Server) filterOps(slot *DeviceSlot) []uint32 {
-	cfg := s.cfg()
+func (s *Server) filterOps(slot *DeviceSlot) []uint32 { return filterOps(s.cfg(), slot) }
+
+func filterOps(cfg config.Config, slot *DeviceSlot) []uint32 {
 	disabled := map[string]bool{}
 	for _, n := range cfg.Ops.Disabled {
 		disabled[n] = true
