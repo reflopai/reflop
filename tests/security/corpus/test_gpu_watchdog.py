@@ -258,3 +258,29 @@ def test_a_stop_just_before_the_decision_is_seen():
     assert w.wait_checked(1, 5)
     assert not over.is_set()
     w.stop()
+
+
+def test_no_detector_tick_means_no_event_time():
+    """The stop detector does not tick at all within the bound: a stop
+    cannot be ruled out, so an execute never polled is not charged its
+    event time."""
+    class HostEvent:
+        def __init__(self, t):
+            self.t = t
+
+        def synchronize(self):
+            pass
+
+        def query(self):
+            return True
+
+        def elapsed_time(self, end):
+            return (end.t - self.t) * 1000.0
+
+    over = threading.Event()
+    w = GpuWatch(100, lambda *a: over.set(), detect_stops=False)
+    w.last_tick = 0.0  # and it never ticks again
+    w.watch(HostEvent(0.0), HostEvent(0.3), "execute 1", time.monotonic())
+    assert w.wait_checked(1, 5)
+    assert not over.is_set()
+    w.stop()

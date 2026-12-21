@@ -138,7 +138,10 @@ class GpuWatch:
                     if self.last_tick >= now:
                         break
                     time.sleep(0.01)
-                if not (stopped or self.last_stop >= began):
+                # No tick within the bound: a stop cannot be ruled out, so
+                # the event time is not trusted either.
+                unsure = self.last_tick < now
+                if not (stopped or unsure or self.last_stop >= began):
                     spent = start.elapsed_time(end) / 1000.0
                     over = bool(limit) and spent > limit
                 else:
