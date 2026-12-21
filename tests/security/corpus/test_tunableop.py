@@ -295,7 +295,8 @@ def test_a_refused_tolerance_changes_nothing_and_a_valid_one_is_charged():
     assert _execute(sess, reg.graph_hash, 64).WhichOneof("body") == "execute_result"
     bad.tunableop_atol = 1e-3
     _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=bad))
-    assert cost.tuning_bytes(2, 1) == (512 << 20) + 3 + cost.NUMERICAL_CHECK_COPIES
+    # 3 bytes a GEMM: buffer / 3 + 1 copies of three 512-byte blocks (ADR-189).
+    assert cost.tuning_bytes(2, 1) == ((512 << 20) // 3 + 1) * 3 * 512 + cost.NUMERICAL_CHECK_COPIES
     assert _execute(sess, reg.graph_hash, 64).error.code == cpb.ERROR_QUOTA
 
 
@@ -343,6 +344,8 @@ def _tuning_memory(case: str) -> int:
     t = cpb.TuningSettings(tunableop_enabled=True, tunableop_max_tuning_iterations=3)
     if case == "rotating":
         t.tunableop_rotating_buffer_mb = 512
+    elif case == "tiny":  # a 1x1 GEMM: 1 MiB of buffer is 87382 copies of 3 blocks
+        t.tunableop_rotating_buffer_mb = 1
     elif case == "check":
         t.tunableop_rotating_buffer_mb = 0
         t.tunableop_numerical_check, t.tunableop_atol, t.tunableop_rtol = True, 1e-1, 1e-1
@@ -358,6 +361,9 @@ def _tuning_memory(case: str) -> int:
         r = register(sess, g)
         assert r.WhichOneof("body") == "graph_registered", r
         reg = r.graph_registered
+    elif case == "tiny":
+        m = k = 1
+        reg = _mm_shaped(sess, m, k)
     else:
         reg = _mm_shaped(sess, m, k)
     torch.cuda.synchronize()
@@ -394,8 +400,10 @@ def test_v5_charges_the_rotating_buffer_while_tuning():
     base = reg.peak_memory_bytes
     _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=cpb.TuningSettings(tunableop_enabled=True,
                                                                  tunableop_rotating_buffer_mb=100)))
-    # The buffer, and copies of the operands and the result (3 x 4 KiB).
-    assert _mm(sess, 32).peak_memory_bytes == base + (100 << 20) + 3 * 4096
+    # rotating / (A + B + C) + 1 copies of A, B and C (4 KiB each), each
+    # tensor rounded to the allocator's 512 bytes, A and B within one block.
+    copies = (100 << 20) // (3 * 4096) + 1
+    assert _mm(sess, 32).peak_memory_bytes == base + copies * (2 * 4096 + 512 + 4096)
     # 2048 MiB overflows PyTorch's int: it uses the L2 cache's size, as reported.
     _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=cpb.TuningSettings(tunableop_rotating_buffer_mb=2048)))
     assert cost.tuning_bytes(0, 0) == torch.cuda.tunable.get_rotating_buffer_size()
@@ -416,7 +424,7 @@ def test_tuning_allocates_little_beyond_v5():
     env = dict(os.environ, CUBLAS_WORKSPACE_CONFIG=":4096:8",
                PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
     extra = {}
-    for case in ("untuned", "rotating", "check", "cdist"):
+    for case in ("untuned", "rotating", "check", "cdist", "tiny"):
         with tempfile.TemporaryDirectory() as d:
             p = subprocess.run([sys.executable, __file__, case], env=env, capture_output=True, text=True,
                                timeout=300, cwd=d)
@@ -430,6 +438,9 @@ def test_tuning_allocates_little_beyond_v5():
     # writes its output.
     for case in ("rotating", "check", "cdist"):
         assert extra[case] - extra["untuned"] < 64, f"tuning used {extra} MiB beyond V5's count"
+    # A tiny GEMM's copies are mostly the allocator's 512-byte blocks: 128 MiB
+    # for a 1 MiB buffer, which V5 charged as 1 MiB before (ADR-189).
+    assert extra["tiny"] - extra["untuned"] < 8, f"tuning used {extra} MiB beyond V5's count"
 
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

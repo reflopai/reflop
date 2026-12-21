@@ -1415,7 +1415,7 @@ bytes only when the program read a non-contiguous view, which makes that
 copy. The alias term corrected an undercount: the transformer's training
 step was estimated at 1128 MiB beside inputs and measured 1789 MiB; the new
 estimate is 1808 MiB. ResNet-18, the LSTM and the MLP changed by at most
-32 MiB; cuDNN workspaces, which neither rule counts, keep ResNet and the
+32 MiB; cuDNN workspaces, which neither rule counts (still so, ADR-189), keep ResNet and the
 LSTM above both estimates.
 
 **Alternatives.** Hypothesis or atheris: Hypothesis shrinks failures, but
@@ -10128,3 +10128,65 @@ the state off the GPU. A Guest that saved full states back to back is
 refused past the budget. Tests: `store/accounting_test.go`,
 `server/storage_test.go`, `tests/security/corpus/test_safetensors_parity.py`,
 `store/store_test.go` (quota test now counts `.begin` files).
+
+## ADR-189: V5 counts measured kernel temporaries; unused outputs freed in time
+
+**Context.** V5 (the peak device-memory estimate, ADR-044) counted inputs,
+outputs, written copies, input copies and the workspaces of ADR-113, but not
+what many kernels allocate inside: broadcast index tensors in `index_put`
+(an (N,1) and a (1,N) index walk N*N positions), the elementwise loss of
+`mse_loss`, `smooth_l1_loss` and `huber_loss` with a reduction, the sort
+scratch of `median`, `mode`, `sort` and `randperm`, the int64 casts of the
+counting natives and integer `cumsum`, FFT plans of awkward lengths, and
+TunableOp's rotating copies of a small GEMM (each operand a separate,
+512-byte-rounded allocation). The executor's loop locals kept a node's
+unused output alive through the next kernel, though V5 counts it freed. The
+runtime checks of `binary_cross_entropy`, `bernoulli`, `normal`,
+`multinomial` and the sentinel index path built full-size masks.
+
+**Decision.**
+
+- `KERNEL_TEMPORARIES` in `cost.py`: a rule per kernel from GPU
+  measurements (RTX 5070, torch 2.15, every dtype class at 4M and 16M
+  elements), each the largest bytes per element measured, rounded up, plus
+  1 MiB; the CPU kernels take less and are charged the same.
+  `index_put`/`_unsafe_index_put` over the indices' broadcast size (52 bytes
+  with accumulate plus the expanded values; 8 per index to expand without);
+  the three losses over the broadcast shape (2, 2 and 1 element sizes);
+  `median`/`nanmedian` 25 + 2 element sizes; `mode` 17 + 2 (1-D) or 8 + 1
+  (along a dim); `sort` 17 + 1; `randperm`(`_seeded`) 25 + 2; `nonzero_count`
+  and `mask_count` 9; `cumsum` of integers below int64 8; `masked_scatter` 9
+  per mask element; `multinomial` 4 + 1; `embedding_renorm` 49 and
+  `embedding_dense_backward` 41 per index; `scatter_reduce` mean one count
+  per source element; FFTs 2 input sizes, 5 for an odd real length or a
+  complex length with a prime factor over 7, 11 for a real one.
+- `tuning_bytes`: rotating / (A + B + C) + 1 copies, each rounded to 512-byte
+  blocks (A and B within one more block).
+- The executor clears its loop locals (`out`, `flat`, `t`, `kw`, `v`, and on
+  the full path `r`, `wr`) after each node, as the donation path did.
+  Shuffled A/B, 10 rounds, a 2000-node CPU graph: 1029 ns a node against
+  995/1019 for `main` against `main`, inside the noise.
+- The runtime checks use `aminmax`/`amin` (a NaN or infinity shows in the
+  bounds); the sentinel index check counts values under `lo` or from `hi`
+  up against the sentinel's count, one mask at a time.
+
+**Alternatives.** A generic "broadcast shape of all tensor arguments" rule
+for every op: it would charge ops that never materialize the broadcast.
+Charging only on CUDA: the CPU budget is host RAM and the CPU kernels also
+allocate, less.
+
+**Deferred (no option reached 4 on correctness, security and
+performance).** cuDNN convolution workspaces: with
+the Guest's `cudnn_benchmark` the search takes most of the free memory
+(8.6 GiB for one convolution on a 12 GiB card, measured), and
+`CUDNN_CONV_WSCAP_DBG` does not cap it in this PyTorch. Requiring an Owner
+allowance costs Guests the speed (performance 3); charging the free memory
+refuses every convolution under a quota (correctness 2). TunableOp's copies
+are still leaked by PyTorch after an OOM mid-tuning; V5 now charges them,
+so that OOM should not come from the Guest's own estimate.
+
+**Consequences.** Graphs near a device-memory quota with these kernels may
+now be refused (CHANGELOG lists the rates). Tests:
+`tests/security/corpus/test_v5_temporaries_cuda.py` (29 cases, 26 of which
+fail on `main`), `test_tunableop.py` (a 1x1 GEMM with a 1 MiB buffer took
+164 MiB beyond V5 on `main`).
