@@ -14,7 +14,8 @@
   `sort` 17 + 1; `randperm` 25 + 2; the counting natives 9; integer
   `cumsum` 8; `masked_scatter` 9 per mask element; `embedding_renorm` 49 and
   `embedding_dense_backward` 41 per index; FFTs 2 to 11 input sizes; and
-  TunableOp's rotating copies by their real count.
+  TunableOp's rotating copies by their real count, also for the GEMMs
+  inside attention, RNN and `cdist` operations.
 - Snapshots and checkpoints written to disk share a budget per Guest of
   about one full state of the session's device every 5 minutes (two at
   once); a `reflop.save` past it fails with `ERROR_QUOTA` and says how long

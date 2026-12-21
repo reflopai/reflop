@@ -324,14 +324,19 @@ def gemm_workspace() -> int:
     return _gemm_workspace
 
 
-def tuning_bytes(operands: int, result: int) -> int:
+def tuning_bytes(operands: int, result: int, smallest: int = 0) -> int:
     """What tuning a GEMM with these operand and result bytes allocates
     besides its workspace, while TunableOp tunes (0 otherwise).
 
     With a rotating buffer TunableOp makes rotating / (A + B + C) + 1 copies
     of the operands and the result, each tensor allocated on its own and so
     rounded up to the caching allocator's 512 bytes: a tiny GEMM's copies
-    take far more than the buffer (ADR-189)."""
+    take far more than the buffer (ADR-189).
+
+    For the GEMMs inside an op (attention, RNNs, cdist) the sizes given are
+    an upper bound, and smallest is a lower bound on A + B + C. The copies'
+    bytes, (rotating / p + 1) * (p + 3 blocks), are convex in p, so the
+    larger of the two ends bounds every GEMM in between."""
     if _tuning is None:
         return 0
     rotating, check = _tuning
@@ -342,6 +347,8 @@ def tuning_bytes(operands: int, result: int) -> int:
         # A and B rounded up each: at most their sum's rounding plus one block.
         per_copy = _up(operands, _ALLOC_ROUND) + _ALLOC_ROUND + _up(result, _ALLOC_ROUND)
         extra = (rotating // param + 1) * per_copy
+        if 0 < smallest < param:
+            extra = max(extra, (rotating // smallest + 1) * (smallest + 3 * _ALLOC_ROUND))
     else:
         extra = result
     return extra + (NUMERICAL_CHECK_COPIES * result if check else 0)
@@ -864,7 +871,7 @@ def _loss_workspace(per_elem_copies):
         t = _tensors(ins)
         if len(t) < 2 or node.args[2] == 0:
             return 0
-        return per_elem_copies * _bcast(t[0], t[1]) * t[0].element_size()
+        return per_elem_copies * _bcast(t[0], t[1]) * torch.promote_types(t[0].dtype, t[1].dtype).itemsize
     return ws
 
 
@@ -1101,9 +1108,13 @@ def analyze(prog: Program, input_bytes: int = 0) -> None:
             # and temporaries (affine_grid's base grid, cdist's padded copies
             # and its output, an RNN backward's weight gradients): charge as
             # if all of them were one GEMM's.
+            # Every GEMM inside such an op holds a tensor at least as large
+            # as one of the op's own inputs or outputs (a weight, q, k or v,
+            # cdist's padded inputs): the smallest of those bounds it below.
+            own = [b for b in (_bytes(t) for t in (*ins, *outs) if isinstance(t, torch.Tensor)) if b]
             ws += (gemm if cublas else 0) + tuning_bytes(
                 temps + sum(_bytes(t) for t in ins if isinstance(t, torch.Tensor)),
-                temps + sum(_bytes(m) for m in outs))
+                temps + sum(_bytes(m) for m in outs), 0 if cublas else min(own, default=0))
         if relayouts(node, metas):
             # The executor's copies of outputs laid out other than V4 says,
             # made after the kernel has freed its workspace but while the

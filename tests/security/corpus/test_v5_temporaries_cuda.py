@@ -61,6 +61,8 @@ CASES = {
     "mse_loss broadcast mean": lambda: ("aten.mse_loss.default", [_rn(2048, 1), _rn(1, 2048), 1]),
     "mse_loss same sum": lambda: ("aten.mse_loss.default", [_rn(2048, 2048), _rn(2048, 2048), 2]),
     "smooth_l1 broadcast": lambda: ("aten.smooth_l1_loss.default", [_rn(2048, 1), _rn(1, 2048), 1, 1.0]),
+    "smooth_l1 f16 and f64": lambda: ("aten.smooth_l1_loss.default",  # the temporary is float64
+                                      [_rn(4096, 1, dt=F16), _rn(1, 4096, dt=torch.float64), 1, 1.0]),
     "huber broadcast f16": lambda: ("aten.huber_loss.default", [_rn(2048, 1, dt=F16), _rn(1, 2048, dt=F16), 1, 1.0]),
     "median int8": lambda: ("aten.median.default", [_ri(-100, 100, M, dt=I8)]),
     "median f16": lambda: ("aten.median.default", [_rn(M, dt=F16)]),

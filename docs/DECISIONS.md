@@ -10161,7 +10161,15 @@ runtime checks of `binary_cross_entropy`, `bernoulli`, `normal`,
   per source element; FFTs 2 input sizes, 5 for an odd real length or a
   complex length with a prime factor over 7, 11 for a real one.
 - `tuning_bytes`: rotating / (A + B + C) + 1 copies, each rounded to 512-byte
-  blocks (A and B within one more block).
+  blocks (A and B within one more block). For the GEMMs inside attention,
+  the RNN ops and `cdist`, whose sizes V5 knows only as an upper bound, the
+  smallest nonzero input or output of the op bounds A + B + C below (each
+  such GEMM holds a weight, q, k, v or a padded input); the copies' bytes are
+  convex in A + B + C, so the larger of the two ends is charged. A `cdist`
+  of a (26, 1) and a (7, 1) input under a 60 MiB buffer took 77 MiB beyond
+  V5 before (#388's review).
+- The losses' temporaries are sized in the promoted dtype of input and
+  target (a float16 input with a float64 target keeps float64).
 - The executor clears its loop locals (`out`, `flat`, `t`, `kw`, `v`, and on
   the full path `r`, `wr`) after each node, as the donation path did.
   Shuffled A/B, 10 rounds, a 2000-node CPU graph: 1029 ns a node against
