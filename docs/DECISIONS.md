@@ -9925,3 +9925,72 @@ and RecoverSession finds the last checkpoint on disk. Tests: `TestWorkerSeccompF
 unlinked and mapped files, store files outside scratch, unreadable
 directories, hard links, batched reads),
 `cli/doctor_test.go`. On `main` every new probe reports a hole.
+
+## ADR-186: weak isolation waives only missing layers; no serving as root; probes through spawnWorker
+
+**Context.** GH#367:
+
+- `--accept-weak-isolation` is documented as "serve Guests even if Landlock
+  or seccomp is unavailable". In the code it also stopped requiring the
+  layers the kernel has, so with the flag a layer that failed to build or
+  apply started the worker without it (logged only). `up` writes the flag
+  into the user service, where it stays, and neither `doctor` nor `status`
+  showed it.
+- `reflopd up` and `serve` ran as root outside Level 1. Workers then ran as
+  uid 0 in their user namespace, with every capability there and root's
+  standing toward the GPU driver and toward signalling other processes.
+- `selftest --security` passed its Landlock check at ABI 0
+  (`Landlock || ABI == 0`) and checked no namespaces or cgroup.
+- The sandbox helper closed every descriptor above 6 before `exec` with
+  `close_range`. The Go runtime's netpoller has its epoll descriptor in that
+  range; if the runtime polled before `exec`, the helper died
+  (`epollwait on fd N failed with 9`) and the worker did not start.
+- The isolation probes built their own `supervisor.Spec` with both layers
+  forced on, so they never tested `spawnWorker`; their PR path filter left
+  out most of reflopd; seven probes were blocked by file permissions or
+  Yama with no sandbox at all; and the documented count did not match CI.
+
+**Decision.**
+
+- `workerLayers`: a worker requires every layer the kernel has, whatever
+  the flag says; a Guest's worker also requires the missing ones unless
+  weak isolation is accepted (so it fails instead of running without
+  them). The seccomp filter's build failure always stops the worker.
+- `doctor` shows weak isolation from the config or a service unit's command
+  line, as a warning while a layer is missing; `status` lists it with the
+  sandbox layers.
+- `up` and `serve` refuse euid 0 (Level 1 drops to the `reflop` user
+  before). The user chose this (2026-12-21). Rejected: run workers as an
+  unprivileged uid when reflopd is root (file ownership, devices and uid
+  mapping all change); warn only.
+- The self-test fails Landlock at ABI 0, notes an unscoped Landlock (ABI
+  below 6), and checks the worker's own user and network namespaces and
+  cgroup when reflopd gives it them.
+- The helper uses `CLOSE_RANGE_CLOEXEC` (fallback: `FD_CLOEXEC` one by one):
+  the descriptors go at `exec`, and the Go runtime keeps its own until then.
+- The probe test builds reflopd as `serve` does (`New`, `Prepare`) and
+  starts each probe worker through `spawnWorker` as a Guest's.
+  `TestIsolationProbesNeedTheSandbox` runs every probe with no sandbox and
+  requires it to succeed. Replaced: `read_etc_shadow`, `signal_init`,
+  `mount`, `setuid0`, `ptrace_parent`, `open_dev_mem`, `open_dev_sda`,
+  `open_dev_input`, `connect_loopback` (blocked without a sandbox, or by a
+  refused connection) by a signal to and `/proc/<pid>/environ` of a process
+  of the same user, `setuid` to the own uid, a mount in a fresh user
+  namespace, `PTRACE_TRACEME`, `/dev/ptmx` and other nodes any user may
+  open, and a connection to a listener the test starts. The workflow runs
+  for any PR that touches `server/reflopd`, the worker or `go.mod`.
+
+**Alternatives.** Keep a test-only spawn path and add a separate wiring
+test: two paths to keep in step. Run the probes on every PR: most PRs do not
+touch the sandbox, and the job installs a runtime.
+
+**Consequences.** An Owner who ran reflopd as root at Level 0 must run it as
+a normal user or install Level 1. On a kernel with both layers the flag
+changes nothing. Making the isolation job a required check is a repository
+setting, left to the Owner. With NVIDIA driver 595 the CUDA driver opens a
+listening `@cuda-uvmfd` socket in every GPU worker, which fails the
+self-test's socket check on `main` too: GH#382. Tests:
+`server/selftest_test.go` (`TestWorkerLayers`, `TestSelftestLandlockCheck`),
+`cli/doctor_test.go` (`TestDoctorWeakIsolation`, `TestRefuseRoot`),
+`sandbox/sandbox_test.go` (`TestHelperPassesOnlyTheWorkerFDs`), the probe
+tests.

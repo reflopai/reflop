@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -47,6 +49,30 @@ func landlockCheck(r *report, abi int) {
 		r.w("Landlock ABI %d: filesystem confined; no network rules (kernel < 6.7); %s", abi, unscoped)
 	default:
 		r.bad("Landlock unavailable (kernel < 5.13, or disabled: add landlock to the lsm= boot parameter); reflopd refuses Guest sessions unless started with --accept-weak-isolation")
+	}
+}
+
+// weakIsolationCheck shows that the Owner accepted weak isolation, in the
+// config or in a service unit's command line (the flag stays there once
+// `up` writes it). It waives only the layers this kernel lacks (ADR-186).
+func weakIsolationCheck(r *report, inConfig bool, units map[string]string, missing []string) {
+	var where []string
+	if inConfig {
+		where = append(where, "accept_weak_isolation in reflopd.toml")
+	}
+	for path, text := range units {
+		if strings.Contains(text, "--accept-weak-isolation") {
+			where = append(where, "--accept-weak-isolation in "+path)
+		}
+	}
+	if len(where) == 0 {
+		return
+	}
+	sort.Strings(where)
+	if len(missing) > 0 {
+		r.w("weak isolation accepted (%s): Guests are served without %s", strings.Join(where, ", "), strings.Join(missing, " and "))
+	} else {
+		r.info("weak isolation accepted (%s); it has no effect while this kernel has every layer", strings.Join(where, ", "))
 	}
 }
 
@@ -98,6 +124,10 @@ func runDoctor(out io.Writer) error {
 
 	fmt.Fprintf(out, "sandbox layers (workers)\n")
 	landlockCheck(r, sandbox.LandlockABI())
+	unit, _ := os.ReadFile(filepath.Join(userUnitDir(), unitName))
+	sysUnit, _ := os.ReadFile(systemUnit)
+	weakIsolationCheck(r, cfg.Sandbox.AcceptWeakIsolation, map[string]string{
+		filepath.Join(userUnitDir(), unitName): string(unit), systemUnit: string(sysUnit)}, sandbox.MissingLayers())
 	if sandbox.SeccompAvailable() {
 		r.ok("seccomp-BPF: no exec, no fork, no new sockets, no ptrace/mount/bpf after warm-up")
 	} else {

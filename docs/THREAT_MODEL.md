@@ -67,7 +67,7 @@ by accepting only validated opset graphs and tensor data.
 | I2 | dispatch is integer id → static table | `ops_generated.py` is generated from `opset.yaml`, and the frame checks (`wire_generated.py`) from the protobuf schema; no `getattr` with a runtime name | the same static check |
 | I3 | full validation before any device allocation | V1 strict decode, V2 structure (DAG order, whitelist, capability, arity), V3 schema (types, enums, dim ranges, sizes with checked arithmetic), V4 meta inference, V5 peak memory vs device size and quotas; a node with a scalar graph input repeats its value checks at E2, before any kernel (ADR-095) | the corpus tests in `tests/security/corpus` (about 8,300 with their parameters), the meta/kernel parity test (about 97,000 calls over 570 ops on CPU and 99,000 over 576 on CUDA, ADR-042/043/049), the structure-aware graph fuzzer (5,000 cases per CI run, 200,000 nightly, ADR-044) and the request-sequence fuzzer (400 per CI run, 10,000 nightly, ADR-049); both fuzzers and the parity test also run on CUDA on an Owner machine |
 | I4 | data-dependent indices are bounds-checked before the kernel | per-op validators (`validators.py`) run before each IDX op, on every device, including `linalg_lu_solve`'s pivots, which only PyTorch's CPU kernel checks (ADR-178); value ranges of integer server tensors, which are never changed in place (buffer donation writes floating-point tensors only, ADR-120), are proven on the host where possible, otherwise measured on the device; a stored range stays true only while no kernel writes outside its outputs, so every op that takes an integer tensor has a runtime validator or a reviewed reason why its integers are not positions (`REVIEWED`, ADR-178); a range is exact bounds or, to keep a sentinel such as `ignore_index` apart, a minimum plus bounds for every other value (ADR-125), and it carries through pads with an integer value and adds of a Python int only where nothing can wrap; a CUDA graph's cut group gets the ranges of the integer tensors it reads set again from the current execute, or cleared, before it runs (ADR-125); an index argument that a kernel reads as if it were contiguous is passed as a contiguous copy, so the kernel reads the values that were checked (`execute.CONTIGUOUS`, ADR-095); `histc` computes its bin from the value, so the worker bins float16 and bfloat16 in float32 and refuses a range or bin count it cannot bin exactly in the arithmetic used, and CUDA `bincount` past 2^31 bins, whose kernel overflows its bin arithmetic, counts with `scatter_add_` instead (ADR-135) | an out-of-bounds case (−1, size, INT64_MAX, INT64_MIN) per IDX op in the corpus; every parity seed's integer tensors set to out-of-range values on CPU and CUDA, and the review of integer inputs (`test_integer_ranges.py`); pivots out of `[1, n]` for both CUDA paths (`test_lu_solve_pivots.py`); sentinel rules (`ignore_index`, `padding_idx`); sentinel, pad and shift ranges and a stale range in a graph replay (`test_executor_plans.py`, `test_cuda_graphs.py`); `test_integer_tensors_are_never_written` (`test_donation.py`); `test_strided_inputs.py` and `test_contiguous_reads.py` for arguments read as contiguous; `test_histc_bincount.py` |
-| I5 | one sandboxed worker per (identity, session), no network | Landlock applied by `reflopd __sandbox-exec` before `exec`; seccomp allowlist installed after warm-up on all threads; user+network namespaces when allowed; cgroup per worker | 42 probes inside real workers (`server/worker/testprobes/`, run by `.github/workflows/isolation.yml`; see `tests/security/isolation/README.md`) and `TestWorkerSeccompFilter` |
+| I5 | one sandboxed worker per (identity, session), no network | Landlock applied by `reflopd __sandbox-exec` before `exec`; seccomp allowlist installed after warm-up on all threads; user+network namespaces when allowed; cgroup per worker | 37 probes (40 where the runner has `/dev/net/tun`, `/dev/fuse` and `XDG_RUNTIME_DIR`) inside Guest workers that reflopd's own `spawnWorker` starts, and 3 more on a host with a GPU (`server/worker/testprobes/`, run by `.github/workflows/isolation.yml` for every PR that touches reflopd or the worker; see `tests/security/isolation/README.md`). Each probe also runs with no sandbox and must succeed there, so none passes for another reason. `TestWorkerSeccompFilter` |
 | I6 | client formats are data only | strict protobuf (unknown fields and enum values rejected), raw bytes with checked sizes, our own safetensors parsers in Go and Python, schema-checked JSON manifests | corpus decode and data cases; Go fuzzing of framing, safetensors and manifests; the worker's request-sequence fuzzer, which damages uploads, dataset shards, manifests, snapshots and checkpoints (ADR-049) |
 | I7 | no shell, no OS accounts per Guest, no Guest-chosen paths | daemon mode has no shell at all; SSH mode uses `restrict,command=…`; storage paths are content hashes under reflopd's directories | `reflopd doctor` scan of `authorized_keys`; manifest path-traversal cases |
 | I8 | handles and datasets are per identity | a worker serves one session, so other sessions' handles do not exist in it; datasets live under the identity's id and are opened by reflopd, which passes file descriptors | cross-session and cross-identity tests (corpus, store tests) |
@@ -112,7 +112,12 @@ refused too: a worker could otherwise hold up other workers' opens of the
 shared runtime (ADR-185).
 
 If Landlock or seccomp is unavailable, reflopd refuses Guest sessions unless
-the Owner passes `--accept-weak-isolation` (ADR-082). One layer does not
+the Owner passes `--accept-weak-isolation` (ADR-082). The flag waives only
+the layers the kernel lacks: every layer the kernel has is required for every
+worker, and a worker whose layer fails to apply does not start (ADR-186).
+`reflopd doctor` and `reflopd status` show the mode, also when the flag sits
+in a service unit. reflopd does not serve as root outside Level 1: its
+workers would run as uid 0 in their user namespace (ADR-186). One layer does not
 cover for the other: without Landlock a worker can read and write every
 file the Owner's account can, and without seccomp it can exec, fork and
 open sockets. Without Landlock and without user namespaces, a worker can
@@ -121,7 +126,10 @@ Owner's account: lock it, which stops its GPU work, or move its GPU memory
 to host memory (ADR-096). gVisor-based hosts (Modal, GKE Sandbox) have
 neither Landlock nor a seccomp check reflopd accepts, so they run only in
 this weak mode. `reflopd selftest --security` fails there and names the
-extra socket each worker holds (ADR-150).
+extra socket each worker holds (ADR-150). It checks a live worker from the
+outside: no_new_privs, seccomp, no capabilities, the environment, its open
+sockets, a Landlock domain (failing on a kernel without Landlock), and its
+own user, network namespaces and cgroup when reflopd gives it them.
 
 ## Repository automation
 

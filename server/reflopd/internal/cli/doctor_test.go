@@ -45,3 +45,39 @@ func TestDoctorLandlockABI(t *testing.T) {
 		}
 	}
 }
+
+// doctor shows weak isolation wherever it is set, config or service unit
+// (GH#367): a warning while a layer is missing, a note otherwise.
+func TestDoctorWeakIsolation(t *testing.T) {
+	unit := map[string]string{"/u/reflopd.service": "ExecStart=/bin/reflopd serve --accept-weak-isolation\n"}
+	for _, c := range []struct {
+		config  bool
+		units   map[string]string
+		missing []string
+		warn    int
+		want    string
+	}{
+		{false, nil, nil, 0, ""},
+		{false, map[string]string{"/u/reflopd.service": "ExecStart=/bin/reflopd serve\n"}, []string{"Landlock"}, 0, ""},
+		{true, nil, []string{"Landlock"}, 1, "served without Landlock"},
+		{false, unit, []string{"seccomp"}, 1, "--accept-weak-isolation in /u/reflopd.service"},
+		{true, unit, nil, 0, "no effect"},
+	} {
+		var b strings.Builder
+		r := &report{out: &b}
+		weakIsolationCheck(r, c.config, c.units, c.missing)
+		if r.warn != c.warn || !strings.Contains(b.String(), c.want) || c.want == "" && b.Len() != 0 {
+			t.Errorf("%+v: warn %d %q", c, r.warn, b.String())
+		}
+	}
+}
+
+// reflopd does not serve as root (GH#367): its workers would run as uid 0.
+func TestRefuseRoot(t *testing.T) {
+	if err := refuseRoot(0); err == nil || !strings.Contains(err.Error(), "install --system") {
+		t.Fatalf("root: %v", err)
+	}
+	if err := refuseRoot(1000); err != nil {
+		t.Fatalf("a normal user: %v", err)
+	}
+}

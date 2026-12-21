@@ -91,7 +91,22 @@ func serveArgv(f serveFlags) []string {
 	return argv
 }
 
+// refuseRoot stops reflopd from serving as root (ADR-186): its workers would
+// run as uid 0 in their user namespace, with every capability there and
+// root's standing toward the GPU driver and other processes. Level 1 drops to
+// the reflop user before it gets here (main.go), so euid 0 means level 0.
+func refuseRoot(euid int) error {
+	if euid != 0 {
+		return nil
+	}
+	return exitWith(ExitUnsafe, errors.New("reflopd does not serve as root: its workers would run as root. "+
+		"Run it as a normal user (level 0), or install the system service with `sudo reflopd install --system` (level 1)"))
+}
+
 func runServe(f serveFlags) error {
+	if err := refuseRoot(os.Geteuid()); err != nil {
+		return err
+	}
 	l, err := layout()
 	if err != nil {
 		return err
@@ -318,6 +333,9 @@ Everything lives under your user (~/.local/share/reflop, ~/.config/reflop).`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			out := cmd.OutOrStdout()
+			if err := refuseRoot(os.Geteuid()); err != nil {
+				return err
+			}
 			l, err := layout()
 			if err != nil {
 				return err

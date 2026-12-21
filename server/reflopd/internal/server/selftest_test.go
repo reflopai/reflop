@@ -12,6 +12,7 @@ import (
 	pb "github.com/reflopai/reflop/pkg/reflopv1"
 	"github.com/reflopai/reflop/server/reflopd/internal/auth"
 	"github.com/reflopai/reflop/server/reflopd/internal/gpu"
+	"github.com/reflopai/reflop/server/reflopd/internal/sandbox"
 )
 
 // The worker error from `reflopd up` on 0.1.9 when the desktop held 11.4 GiB
@@ -95,5 +96,44 @@ func TestPendingGPUIsNotServed(t *testing.T) {
 	s.publishSlots()
 	if d := s.devices(); len(d) != 2 || d[0] != g || s.slotFor(nil) != g {
 		t.Fatalf("after the probe: %v", d)
+	}
+}
+
+// Every layer the kernel has is required for every worker; weak isolation
+// waives only the layers it lacks, and only lets Guests be served then
+// (GH#367, ADR-186).
+func TestWorkerLayers(t *testing.T) {
+	for _, c := range []struct {
+		guest, weak bool
+		abi         int
+		seccomp     bool
+		ll, sc      bool
+	}{
+		{true, false, 8, true, true, true},
+		{true, true, 8, true, true, true}, // the flag no longer waives present layers
+		{false, true, 8, true, true, true},
+		{false, false, 8, true, true, true},
+		{true, true, 0, false, false, false}, // weak: run without the missing ones
+		{true, false, 0, false, true, true},  // a Guest without the flag: fail to start
+		{false, false, 0, true, false, true}, // the Owner's own workers: what the kernel has
+		{true, true, 0, true, false, true},
+	} {
+		ll, sc := workerLayers(c.guest, c.weak, c.abi, c.seccomp)
+		if ll != c.ll || sc != c.sc {
+			t.Errorf("%+v: landlock %v seccomp %v", c, ll, sc)
+		}
+	}
+}
+
+// selftest --security fails its Landlock check without Landlock (GH#367).
+func TestSelftestLandlockCheck(t *testing.T) {
+	if landlockApplied(sandbox.HelperReport{LandlockABI: 0}) {
+		t.Fatal("ABI 0 passed the Landlock check")
+	}
+	if landlockApplied(sandbox.HelperReport{LandlockABI: 8}) {
+		t.Fatal("a domain that was not applied passed")
+	}
+	if !landlockApplied(sandbox.HelperReport{LandlockABI: 8, Landlock: true}) {
+		t.Fatal("an applied domain failed")
 	}
 }

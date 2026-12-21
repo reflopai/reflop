@@ -4,6 +4,12 @@
 
 ### Upgrade notes
 
+- `reflopd up` and `reflopd serve` refuse to run as root outside Level 1:
+  workers would run as root. Run reflopd as a normal user, or install the
+  system service (`sudo reflopd install --system`).
+- `--accept-weak-isolation` (and `accept_weak_isolation`) now waives only
+  the sandbox layers the kernel lacks. A layer the kernel has is required
+  for every worker, and a worker whose layer fails to apply does not start.
 - On kernels before 6.12 (Landlock ABI below 6), `reflopd doctor` now warns
   that Landlock does not scope signals there, and `reflopd up` says so.
   Guests are still served: seccomp keeps a worker's signals to itself.
@@ -21,6 +27,18 @@
   disk free floor (space or inodes), a session whose scratch holds more
   than 1 GiB or 100,000 files ends, and its scratch is removed (audit
   `rail_hit`, rail `disk`). reflopd checks the floor twice a second.
+- `reflopd doctor` and `reflopd status` show when weak isolation is
+  accepted, in the config or in the service unit (GH#367, ADR-186).
+- `reflopd selftest --security` fails its Landlock check on a kernel
+  without Landlock (it printed `ok … (abi 0)`), and checks the worker's own
+  user and network namespaces and cgroup (GH#367).
+- The sandbox helper marks inherited descriptors close-on-exec instead of
+  closing them before `exec`: closing the Go runtime's own epoll descriptor
+  could kill the helper, and the worker did not start (GH#367).
+- The isolation probes start their workers through reflopd's own
+  `spawnWorker` as a Guest's, run for every PR that touches reflopd or the
+  worker, and each must succeed with no sandbox: probes that file
+  permissions or Yama blocked anyway were replaced (GH#367).
 
 ## 0.9.3 (2026-12-21)
 

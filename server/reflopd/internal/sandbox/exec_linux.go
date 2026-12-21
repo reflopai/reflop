@@ -83,12 +83,14 @@ func RunHelper() {
 	if len(cfg.Argv) == 0 {
 		fail(errors.New("empty argv"))
 	}
-	// Close every inherited descriptor except stdio, control, fd-pass and
-	// the tuning file.
+	// Every inherited descriptor except stdio, control, fd-pass and the
+	// tuning file goes at exec. They are marked close-on-exec, not closed:
+	// this Go process's runtime has its own descriptors in that range (the
+	// netpoller's epoll), and closing them under it kills the helper.
 	unix.Close(FDConfig)
-	if err := unix.CloseRange(FDTuning+1, ^uint(0), 0); err != nil {
+	if err := unix.CloseRange(FDTuning+1, ^uint(0), unix.CLOSE_RANGE_CLOEXEC); err != nil {
 		for fd := FDTuning + 1; fd < 4096; fd++ {
-			unix.Close(fd)
+			unix.FcntlInt(uintptr(fd), unix.F_SETFD, unix.FD_CLOEXEC)
 		}
 	}
 	setLimit := func(res int, v uint64) {

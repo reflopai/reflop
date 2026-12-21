@@ -51,7 +51,10 @@ practice": the main agent must stop and ask the user.
       by argument, as `fcntl`, `ioctl` and `fallocate` are (ADR-185); a new
       `fcntl` command joins `fcntlAllowed` only if it does none of that. A
       worker writing more than a few files to scratch must stay under the
-      disk rail's allowance (1 GiB, 100,000 files). The worker's environment
+      disk rail's allowance (1 GiB, 100,000 files). A new isolation probe
+      must succeed with no sandbox (`TestIsolationProbesNeedTheSandbox`), and
+      `--accept-weak-isolation` may waive only layers the kernel lacks
+      (`workerLayers`, ADR-186). The worker's environment
       must not inherit the Owner's variables. The sandbox helper keeps only
       stdio, fds 3 and 4 and fd 6 (the TunableOp load file in the worker's
       own scratch directory, ADR-168); any other descriptor reaching the

@@ -8,8 +8,8 @@ directory:
 |---|---|
 | `server/worker/testprobes/_probes.py` | the probes: each tries something the sandbox must block (sockets, reading the Owner's files, exec, fork, ptrace, mount, unshare, setuid, SIGIO owners, file leases, inode flags, `fallocate` past the size limit, …) |
 | `server/bundle_probes.go` | embeds them, only with `-tags reflop_probes`; release builds never contain them |
-| `server/reflopd/internal/server/isolation_test.go` | starts one fully sandboxed worker per probe and checks it was blocked |
-| `.github/workflows/isolation.yml` | runs them in CI (sandbox PRs, pushes to `main`, nightly) |
+| `server/reflopd/internal/server/isolation_test.go` | builds reflopd as `serve` does and starts one Guest worker per probe through `spawnWorker`, so the server's own choice of layers is tested; checks each probe was blocked. `TestIsolationProbesNeedTheSandbox` runs every probe with no sandbox and requires it to succeed there: a probe that file permissions or Yama already block proves nothing |
+| `.github/workflows/isolation.yml` | runs them in CI (PRs touching reflopd, the worker or `go.mod`, pushes to `main`, nightly), with user namespaces on and off. The three CUDA probes run only on a host with a GPU |
 
 Run them by hand:
 

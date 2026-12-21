@@ -3,6 +3,7 @@
 package sandbox
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -22,6 +23,10 @@ const (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == HelperArg {
+		RunHelper()
+		return
+	}
 	if os.Getenv(childEnv) == "1" {
 		os.Exit(seccompChild())
 	}
@@ -333,6 +338,60 @@ func TestMissingLayers(t *testing.T) {
 	} {
 		if got := strings.Join(missingLayers(c.abi, c.seccomp), ","); got != c.want {
 			t.Errorf("missingLayers(%d, %v) = %q, want %q", c.abi, c.seccomp, got, c.want)
+		}
+	}
+}
+
+// The helper hands the worker stdio, fds 3, 4 and 6 and nothing else. It
+// marks the rest close-on-exec rather than closing them (the Go runtime's
+// own descriptors live in that range, GH#367), so an inherited fd 7 must
+// still be gone in the program it execs.
+func TestHelperPassesOnlyTheWorkerFDs(t *testing.T) {
+	cfg, err := json.Marshal(ExecConfig{
+		Argv:  []string{"/bin/sh", "-c", "ls /proc/self/fd"},
+		Rules: []PathRule{{Path: "/", Access: AccessRead | AccessExec}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgR, cfgW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfgW.Write(cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfgW.Close()
+	null := func() *os.File {
+		f, err := os.Open(os.DevNull)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	leak, err := os.Open(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], HelperArg)
+	cmd.ExtraFiles = []*os.File{null(), null(), cfgR, null(), leak} // fds 3, 4, 5, 6, 7
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("helper: %v\n%s", err, stderr.String())
+	}
+	// ls lists its own directory descriptor too (fd 5, the config pipe's
+	// freed number).
+	have := map[string]bool{}
+	for _, fd := range strings.Fields(stdout.String()) {
+		have[fd] = true
+	}
+	if have["7"] {
+		t.Fatalf("an inherited fd 7 reached the exec'd program: %s", stdout.String())
+	}
+	for _, want := range []string{"0", "1", "2", "3", "4", "6"} {
+		if !have[want] {
+			t.Fatalf("fd %s missing in the exec'd program: %s", want, stdout.String())
 		}
 	}
 }

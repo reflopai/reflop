@@ -302,6 +302,13 @@ func (s *Server) sandboxLayers() []string {
 	} else {
 		out = append(out, "RLIMIT_NPROC + memory polling (no delegated cgroup)")
 	}
+	if s.AcceptsWeakIsolation() {
+		if m := sandbox.MissingLayers(); len(m) > 0 {
+			out = append(out, "WEAK ISOLATION: Guests served without "+strings.Join(m, " and "))
+		} else {
+			out = append(out, "weak isolation accepted (no effect: every layer present)")
+		}
+	}
 	return out
 }
 
