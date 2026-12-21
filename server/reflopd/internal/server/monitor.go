@@ -228,6 +228,12 @@ func removeScratch(dir string) {
 	os.RemoveAll(dir)
 }
 
+// namesInode reports whether path names the inode numbered ino (decimal).
+func namesInode(path, ino string) bool {
+	var st syscall.Stat_t
+	return syscall.Lstat(path, &st) == nil && strconv.FormatUint(st.Ino, 10) == ino
+}
+
 type scratchHit struct {
 	sess *Session
 	use  scratchUse
@@ -314,12 +320,14 @@ func heldUsage(procDir, dir string) (u scratchUse, over bool, err error) {
 	if err != nil {
 		return u, false, err
 	}
+	seen := map[uint64]bool{} // inodes: several descriptors may share one file
 	for _, e := range entries {
 		var st syscall.Stat_t
 		if syscall.Stat(filepath.Join(procDir, "fd", e.Name()), &st) != nil {
 			continue // closed meanwhile
 		}
-		if st.Dev == dst.Dev && st.Nlink == 0 && st.Mode&syscall.S_IFMT == syscall.S_IFREG {
+		if st.Dev == dst.Dev && st.Nlink == 0 && st.Mode&syscall.S_IFMT == syscall.S_IFREG && !seen[st.Ino] {
+			seen[st.Ino] = true
 			u.bytes += uint64(st.Blocks) * 512
 			u.files++
 		}
@@ -332,7 +340,15 @@ func heldUsage(procDir, dir string) (u scratchUse, over bool, err error) {
 	for _, line := range strings.Split(string(maps), "\n") {
 		// address perms offset dev inode path
 		f := strings.Fields(line)
-		if len(f) >= 7 && f[3] == devField && f[len(f)-1] == "(deleted)" {
+		if len(f) < 7 || f[3] != devField || f[len(f)-1] != "(deleted)" {
+			continue
+		}
+		// The path is the rest of the line from its first "/" (the fields
+		// before it hold none). A live file may be named "x (deleted)": the
+		// mapping is of a deleted file only if neither that path nor the one
+		// without the suffix still names its inode.
+		i := strings.IndexByte(line, '/')
+		if i < 0 || !namesInode(line[i:], f[4]) && !namesInode(strings.TrimSuffix(line[i:], " (deleted)"), f[4]) {
 			return u, true, nil
 		}
 	}

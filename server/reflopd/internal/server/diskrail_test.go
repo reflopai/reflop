@@ -4,6 +4,7 @@ package server
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -193,6 +194,31 @@ func TestHeldUsage(t *testing.T) {
 	if err != nil || over || u.files != base.files+1 || u.bytes < base.bytes+256<<10 {
 		t.Fatalf("an open unlinked file: %+v (before %+v) over=%v err=%v", u, base, over, err)
 	}
+	// A second descriptor to the same file counts once.
+	g, err := os.Open(fmt.Sprintf("/proc/self/fd/%d", f.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u2, _, err := heldUsage("/proc/self", dir); err != nil || u2 != u {
+		t.Fatalf("two descriptors to one unlinked file: %+v, want %+v (err %v)", u2, u, err)
+	}
+	g.Close()
+	// A live file whose name ends in " (deleted)" is not deleted.
+	named := filepath.Join(dir, "x (deleted)")
+	writeReal(t, named, 4096)
+	nf, err := os.Open(named)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nm, err := syscall.Mmap(int(nf.Fd()), 0, 4096, syscall.PROT_READ, syscall.MAP_SHARED)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nf.Close()
+	if _, over, err := heldUsage("/proc/self", dir); err != nil || over {
+		t.Fatalf("a mapped live file named like a deleted one: over=%v err=%v", over, err)
+	}
+	syscall.Munmap(nm)
 	m, err := syscall.Mmap(int(f.Fd()), 0, 4096, syscall.PROT_READ, syscall.MAP_SHARED)
 	if err != nil {
 		t.Fatal(err)
