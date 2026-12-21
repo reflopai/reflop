@@ -141,16 +141,20 @@ func (s *Store) Begin(identity string, req *pb.PackBegin, maxManifest int) (*pb.
 				n, UploadTTL)
 		}
 	}
-	// Bound the lists below by the declared sizes before building them.
+	// Bound the lists below by the declared sizes before building them. A
+	// stored blob must have the size declared for it (Commit checks it
+	// too): refused here, it takes no pending slot.
 	var chunks uint64
 	seen := map[string]bool{}
-	for _, sh := range m.Shards {
+	for i, sh := range m.Shards {
 		if seen[sh.SHA256] {
 			continue
 		}
 		seen[sh.SHA256] = true
-		if _, err := os.Stat(s.dir(identity, "blobs", sh.SHA256)); err != nil {
+		if fi, err := os.Stat(s.dir(identity, "blobs", sh.SHA256)); err != nil {
 			chunks += uint64(s.chunks(sh.SizeBytes))
+		} else if fi.Size() != sh.SizeBytes {
+			return nil, errf(pb.ErrorCode_ERROR_DATASET, "shard %d: %d bytes declared, the stored content has %d", i, sh.SizeBytes, fi.Size())
 		}
 	}
 	if chunks > MaxBeginChunks {

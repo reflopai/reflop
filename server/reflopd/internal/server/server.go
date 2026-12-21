@@ -206,6 +206,7 @@ func New(opts Options) (*Server, error) {
 	})
 	// Datasets and snapshots count against one storage quota (ADR-188).
 	s.store.Other = s.storageOutsideStore
+	removeLeftoverWrites(l.Snapshots())
 	return s, nil
 }
 

@@ -194,3 +194,27 @@ func TestCheckpointIntervalAcrossSessions(t *testing.T) {
 		t.Fatalf("a disk checkpoint inside the identity's interval: %v", e)
 	}
 }
+
+// Writes a previous run left unfinished are removed at start: the quota
+// counts writes in progress by their reservations, not their files.
+func TestLeftoverWritesRemoved(t *testing.T) {
+	root := t.TempDir()
+	ck := filepath.Join(root, "aa", checkpointsDir)
+	os.MkdirAll(ck, 0o700)
+	keep := []string{filepath.Join(root, "aa", "s.safetensors"), filepath.Join(ck, "a1.safetensors")}
+	gone := []string{filepath.Join(root, "aa", ".s.safetensors.tmp-a1b2c3d4"), filepath.Join(ck, ".a1.safetensors.tmp-a1b2c3d4-ram")}
+	for _, p := range append(append([]string{}, keep...), gone...) {
+		os.WriteFile(p, []byte("x"), 0o600)
+	}
+	removeLeftoverWrites(root)
+	for _, p := range keep {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s removed", p)
+		}
+	}
+	for _, p := range gone {
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("%s kept", p)
+		}
+	}
+}

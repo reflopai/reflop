@@ -75,12 +75,12 @@ func TestCommitChecksAnExistingBlobsSize(t *testing.T) {
 	other := sh
 	other.SizeBytes = 9
 	m2 := manifest(t, other)
-	st2, err := s.Begin("id1", &pb.PackBegin{Name: "e", Manifest: m2}, 1<<20)
-	if err != nil {
-		t.Fatal(err)
+	// Refused at Begin, before it takes a pending slot.
+	if _, err := s.Begin("id1", &pb.PackBegin{Name: "e", Manifest: m2}, 1<<20); err == nil || !strings.Contains(err.Error(), "declared") {
+		t.Fatalf("a wrong size for a stored blob: %v", err)
 	}
-	if _, err := s.Commit("id1", st2.PackId); err == nil || !strings.Contains(err.Error(), "declared") {
-		t.Fatalf("commit with a wrong size for a stored blob: %v", err)
+	if n := s.pendingCount("id1"); n != 0 {
+		t.Fatalf("%d pending uploads after a refused Begin", n)
 	}
 }
 

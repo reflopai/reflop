@@ -1036,6 +1036,24 @@ func (s *Session) closeFinal(why string) {
 
 // sweepCheckpoints deletes checkpoints of ended sessions after
 // checkpointKeep, and temporary files left by a crash.
+// removeLeftoverWrites deletes snapshot and checkpoint writes a previous
+// run left unfinished (".<name>.tmp-…"). The quota counts a write in
+// progress by its reservation, not its file (dirUsage), so at start, before
+// any write is admitted, such a file belongs to nothing (ADR-188).
+func removeLeftoverWrites(snapshots string) {
+	ids, _ := os.ReadDir(snapshots)
+	for _, id := range ids {
+		for _, dir := range []string{filepath.Join(snapshots, id.Name()), filepath.Join(snapshots, id.Name(), checkpointsDir)} {
+			ents, _ := os.ReadDir(dir)
+			for _, e := range ents {
+				if n := e.Name(); e.Type().IsRegular() && strings.HasPrefix(n, ".") && strings.Contains(n, ".tmp-") {
+					os.Remove(filepath.Join(dir, n))
+				}
+			}
+		}
+	}
+}
+
 func (s *Server) sweepCheckpoints() {
 	live := map[string]bool{}
 	for _, sess := range s.allSessions() {
