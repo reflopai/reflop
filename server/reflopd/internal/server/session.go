@@ -42,6 +42,8 @@ type Session struct {
 	srv      *Server
 	worker   *supervisor.Worker
 	numerics *pb.Numerics
+	opsGen   uint64 // Server.opsGen when its worker took the [ops] in force (workerInit)
+	tookOps  bool   // workerInit gave its worker an operator set (not the probe)
 	seed     uint64
 	// The client predicts output layouts from the GPU's compute capability
 	// (OpenSession.capability_metas, GH#237); passed to the worker.
@@ -166,6 +168,9 @@ func (s *Server) openSession(c *clientConn, req *pb.OpenSession) (*Session, erro
 	case errors.Is(err, errReclaimed):
 		sess.closeFinal("the Owner took the GPU back while the session started")
 		return nil, statusf(pb.ErrorCode_ERROR_PAUSED, "the Owner has taken the GPU back (pause --now, or their own GPU work); open the session after GPU sharing resumes")
+	case errors.Is(err, errOpsChanged):
+		sess.closeFinal("the operator settings changed while the session started")
+		return nil, statusf(pb.ErrorCode_ERROR_BUSY, "the Owner changed the server's operator settings while the session started; open it again")
 	case err != nil:
 		sess.closeFinal("identity revoked")
 		return nil, statusf(pb.ErrorCode_ERROR_UNAUTHENTICATED, revokedMessage)

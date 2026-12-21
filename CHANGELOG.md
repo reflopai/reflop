@@ -4,6 +4,15 @@
 
 ### Upgrade notes
 
+- **A `reflopd.toml` whose `[ops] disabled` or `[ops.capabilities]` names an
+  operator or capability reflopd does not know is now refused**: reflopd
+  does not start (and a reload keeps the previous configuration) until the
+  name is fixed. Such an entry loaded before and turned nothing off. The
+  error names the entry and the closest known name; operator names carry
+  their overload (`aten.mm.default`).
+- `complex = false` and `fp8 = false` in `[ops.capabilities]` now also
+  refuse tensors of those dtypes (uploads, restores, graph inputs, outputs
+  and dtype arguments), not only the operators in the group.
 - A graph node may return at most `max_list_length` tensors (65,536 by
   default; `chunk`, `split` and `unbind` were unbounded), and a graph's
   nodes at most twice `max_nodes`. `matrix_exp` refuses a matrix whose
@@ -43,6 +52,11 @@
 
 ### Security
 
+- The Owner's operator switches (ADR-190): unknown names in `[ops]` are
+  refused at load; the dtype capabilities now also apply to tensor dtypes;
+  a reload that changes `[ops]` logs that running sessions keep their
+  operator set, and refuses a session that was starting (GH#364); an Owner
+  who disables every operator a device offers now gets none enabled.
 - Registration limits and error paths (ADR-191): a node's outputs are
   counted before they are built; literal operands get the runtime checks
   before V4 computes on them; `matrix_exp` and `multinomial` check their

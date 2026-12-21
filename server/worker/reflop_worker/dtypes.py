@@ -20,6 +20,10 @@ CAPABILITY = {
     gpb.DTYPE_COMPLEX64: "complex", gpb.DTYPE_COMPLEX128: "complex",
     gpb.DTYPE_FLOAT8_E4M3FN: "fp8", gpb.DTYPE_FLOAT8_E5M2: "fp8",
 }
+TORCH_CAPABILITY = {
+    torch.complex64: "complex", torch.complex128: "complex",
+    torch.float8_e4m3fn: "fp8", torch.float8_e5m2: "fp8",
+}
 INT64_MAX = (1 << 63) - 1
 
 
