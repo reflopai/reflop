@@ -163,8 +163,17 @@ def bounds(node, idx: torch.Tensor, lo: int, hi: int, sentinel: int | None = Non
         if mn < lo or mx >= hi:
             raise _oob(node, f"{what} out of range: values span [{mn}, {mx}], valid range is [{lo}, {hi})")
         return
-    ok = (idx == sentinel) | ((idx >= lo) & (idx < hi))
-    if not bool(ok.all()):
+    # Every value under lo, or from hi up, must be the sentinel: from the
+    # bounds, and if needed one bool test for a value between the sentinel
+    # and the range (two masks and their conjunction at most, fewer than
+    # before, no int64 copy; ADR-189).
+    mn, mx = measure(idx)
+    bad = False
+    if mn < lo:
+        bad = sentinel >= lo or mn < sentinel or bool(((idx > sentinel) & (idx < lo)).any())
+    if not bad and mx >= hi:
+        bad = sentinel < hi or mx > sentinel or bool(((idx >= hi) & (idx < sentinel)).any())
+    if bad:
         raise _oob(node, f"{what} out of range: valid range is [{lo}, {hi}) or {sentinel}")
 
 
@@ -452,7 +461,10 @@ def multinomial_runtime(node, a):
     p = a["self"]
     if p.numel() == 0:
         return
-    ok = bool(torch.isfinite(p).all()) and bool((p >= 0).all()) and bool((p.sum(-1) > 0).all())
+    # Bounds by one reduction (an infinity or NaN shows in them), not
+    # full-size masks (ADR-189).
+    lo, hi = torch.aminmax(p)
+    ok = bool(torch.isfinite(lo) & torch.isfinite(hi) & (lo >= 0)) and bool((p.sum(-1) > 0).all())
     if not ok:
         raise ReflopError(cpb.ERROR_RUNTIME_CHECK, f"{node.op.name}: probabilities must be finite, non-negative "
                           "and not all zero", R, node.index, node.op.id)
@@ -543,7 +555,7 @@ def bce_runtime(node, a):
     # session. The CPU kernel raises for the same values (ADR-043).
     for name in ("self", "target"):
         x = a[name]
-        if x.numel() and not bool(((x >= 0) & (x <= 1)).all()):
+        if x.numel() and not _in_unit(x):
             raise ReflopError(cpb.ERROR_RUNTIME_CHECK, f"{node.op.name}: every {name} value must be in [0, 1]", R,
                               node.index, node.op.id)
 
@@ -553,14 +565,22 @@ def _comparable(x):
     return x.float() if x.dtype in (torch.float8_e4m3fn, torch.float8_e5m2) else x
 
 
+def _in_unit(x) -> bool:
+    """Every value of x is in [0, 1]. One reduction (aminmax), no full-size
+    temporaries, which V5 would not count (ADR-189); a NaN makes the bounds
+    NaN and fails."""
+    lo, hi = torch.aminmax(_comparable(x))
+    return bool((lo >= 0) & (hi <= 1))
+
+
 def probability_runtime(node, a):
     # bernoulli draws with probabilities self (default) or p (Tensor). The
     # CUDA kernel asserts 0 <= p <= 1 on the device, which ends the CUDA
     # context; the CPU kernel raises after allocating. Neither reads p for an
     # empty self. V4 has refused complex p (prechecks._bernoulli).
     name = "p" if "p" in a else "self"
-    p = _comparable(a[name])
-    if a["self"].numel() and not bool(((p >= 0) & (p <= 1)).all()):
+    p = a[name]
+    if a["self"].numel() and p.numel() and not _in_unit(p):
         raise ReflopError(cpb.ERROR_RUNTIME_CHECK, f"{node.op.name}: every {name} value must be in [0, 1]", R,
                           node.index, node.op.id)
 
@@ -569,7 +589,7 @@ def normal_std_runtime(node, a):
     # CHECK_NORMAL_TENSOR_STD: std.min() >= 0. The CUDA kernels check it with
     # _assert_async, which ends the CUDA context. NaN fails it too.
     std = _comparable(a["std"])
-    if std.numel() and not bool((std >= 0).all()):
+    if std.numel() and not bool(std.amin() >= 0):  # NaN fails too
         raise ReflopError(cpb.ERROR_RUNTIME_CHECK, f"{node.op.name}: every std value must be >= 0", R,
                           node.index, node.op.id)
 

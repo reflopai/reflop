@@ -295,7 +295,8 @@ def test_a_refused_tolerance_changes_nothing_and_a_valid_one_is_charged():
     assert _execute(sess, reg.graph_hash, 64).WhichOneof("body") == "execute_result"
     bad.tunableop_atol = 1e-3
     _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=bad))
-    assert cost.tuning_bytes(2, 1) == (512 << 20) + 3 + cost.NUMERICAL_CHECK_COPIES
+    # 3 bytes a GEMM: buffer / 3 + 1 copies of three 512-byte blocks (ADR-189).
+    assert cost.tuning_bytes(2, 1) == ((512 << 20) // 3 + 1) * 3 * 512 + cost.NUMERICAL_CHECK_COPIES
     assert _execute(sess, reg.graph_hash, 64).error.code == cpb.ERROR_QUOTA
 
 
@@ -343,21 +344,33 @@ def _tuning_memory(case: str) -> int:
     t = cpb.TuningSettings(tunableop_enabled=True, tunableop_max_tuning_iterations=3)
     if case == "rotating":
         t.tunableop_rotating_buffer_mb = 512
+    elif case == "tiny":  # a 1x1 GEMM: 1 MiB of buffer is 87382 copies of 3 blocks
+        t.tunableop_rotating_buffer_mb = 1
     elif case == "check":
         t.tunableop_rotating_buffer_mb = 0
         t.tunableop_numerical_check, t.tunableop_atol, t.tunableop_rtol = True, 1e-1, 1e-1
+    elif case == "cdist_small":  # a GEMM inside an op, of 1 KiB tensors, with a buffer
+        t.tunableop_rotating_buffer_mb = 60
     if case == "cdist":  # an op with a GEMM inside, whose result is the op's output
         t.tunableop_rotating_buffer_mb = 0
         t.tunableop_numerical_check, t.tunableop_atol, t.tunableop_rtol = True, 1e-1, 1e-1
     if case != "untuned":
         _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=t))
-    if case == "cdist":
+    shapes = [(m, k), (k, m)]
+    if case in ("cdist", "cdist_small"):
         f32 = torch.float32
-        g = graph(sess, [(f32, (m, k)), (f32, (m, k))],
-                  [("aten._cdist_forward.default", [tin(0), tin(1), F(2.0), NONE])], [(f32, (m, m))])
+        # 26 rows: over 25, so the p = 2 distance is a GEMM of padded copies.
+        shapes = [(m, k), (m, k)] if case == "cdist" else [(26, 1), (7, 1)]
+        g = graph(sess, [(f32, shapes[0]), (f32, shapes[1])],
+                  [("aten._cdist_forward.default", [tin(0), tin(1), F(2.0), NONE])],
+                  [(f32, (shapes[0][0], shapes[1][0]))])
         r = register(sess, g)
         assert r.WhichOneof("body") == "graph_registered", r
         reg = r.graph_registered
+    elif case == "tiny":
+        m = k = 1
+        shapes = [(m, k), (k, m)]
+        reg = _mm_shaped(sess, m, k)
     else:
         reg = _mm_shaped(sess, m, k)
     torch.cuda.synchronize()
@@ -374,8 +387,8 @@ def _tuning_memory(case: str) -> int:
     th.start()
     try:
         ex = cpb.Execute(graph_hash=reg.graph_hash)
-        ex.bindings.append(tensor_binding(torch.ones(m, k)))
-        ex.bindings.append(tensor_binding(torch.ones(m, k) if case == "cdist" else torch.ones(k, m)))
+        ex.bindings.append(tensor_binding(torch.ones(*shapes[0])))
+        ex.bindings.append(tensor_binding(torch.ones(*shapes[1])))
         ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_DISCARD))
         r = call(sess, cpb.Envelope(request_id=2, execute=ex))[0]
         assert r.WhichOneof("body") == "execute_result", r.error
@@ -384,7 +397,10 @@ def _tuning_memory(case: str) -> int:
         stop.set()
         th.join()
     assert bool(torch.cuda.tunable.get_results()) == (case != "untuned")
-    return max(0, free0 - low[0] - reg.peak_memory_bytes) >> 20
+    used = free0 - low[0]
+    if case == "cdist_small":  # how far above the use V5's charge is, too
+        print("over", max(0, reg.peak_memory_bytes - used) >> 20)
+    return max(0, used - reg.peak_memory_bytes) >> 20
 
 
 @cuda
@@ -394,8 +410,10 @@ def test_v5_charges_the_rotating_buffer_while_tuning():
     base = reg.peak_memory_bytes
     _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=cpb.TuningSettings(tunableop_enabled=True,
                                                                  tunableop_rotating_buffer_mb=100)))
-    # The buffer, and copies of the operands and the result (3 x 4 KiB).
-    assert _mm(sess, 32).peak_memory_bytes == base + (100 << 20) + 3 * 4096
+    # rotating / (A + B + C) + 1 copies of A, B and C (4 KiB each), each
+    # tensor rounded to the allocator's 512 bytes, A and B within one block.
+    copies = (100 << 20) // (3 * 4096) + 1
+    assert _mm(sess, 32).peak_memory_bytes == base + copies * (2 * 4096 + 512 + 4096)
     # 2048 MiB overflows PyTorch's int: it uses the L2 cache's size, as reported.
     _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=cpb.TuningSettings(tunableop_rotating_buffer_mb=2048)))
     assert cost.tuning_bytes(0, 0) == torch.cuda.tunable.get_rotating_buffer_size()
@@ -416,12 +434,15 @@ def test_tuning_allocates_little_beyond_v5():
     env = dict(os.environ, CUBLAS_WORKSPACE_CONFIG=":4096:8",
                PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
     extra = {}
-    for case in ("untuned", "rotating", "check", "cdist"):
+    for case in ("untuned", "rotating", "check", "cdist", "tiny", "cdist_small"):
         with tempfile.TemporaryDirectory() as d:
             p = subprocess.run([sys.executable, __file__, case], env=env, capture_output=True, text=True,
                                timeout=300, cwd=d)
         assert p.returncode == 0, p.stdout + p.stderr
-        extra[case] = int(p.stdout.strip().splitlines()[-1])
+        lines = p.stdout.strip().splitlines()
+        extra[case] = int(lines[-1])
+        if case == "cdist_small":
+            over = int(next(x for x in lines if x.startswith("over ")).split()[1])
     # Beyond what an untuned first GEMM costs (the cuBLAS handle, which V5
     # does not count, 36 MiB): measured 0 for both on an RTX 5070 (torch
     # 2.15). Without V5's tuning charge, the rotating buffer's copies (over
@@ -430,6 +451,17 @@ def test_tuning_allocates_little_beyond_v5():
     # writes its output.
     for case in ("rotating", "check", "cdist"):
         assert extra[case] - extra["untuned"] < 64, f"tuning used {extra} MiB beyond V5's count"
+    # A tiny GEMM's copies are mostly the allocator's 512-byte blocks: 128 MiB
+    # for a 1 MiB buffer, which V5 charged as 1 MiB before (ADR-189).
+    assert extra["tiny"] - extra["untuned"] < 8, f"tuning used {extra} MiB beyond V5's count"
+    # The same inside an op: cdist's inner GEMM of 312, 84 and 728 bytes
+    # makes about 56,000 sets of 2 KiB from a 60 MiB buffer, while V5 saw
+    # only the op's inflated sizes (found in #388's review).
+    assert extra["cdist_small"] - extra["untuned"] < 8, f"tuning used {extra} MiB beyond V5's count"
+    # ...and not far above it: the floor is that GEMM's own size, not the op's
+    # smallest tensor (#388's review). Measured: 0 (the use includes the
+    # cuBLAS handle, 36 MiB, which V5 does not count).
+    assert over < 64, f"V5 charged {over} MiB more than the cdist used"
 
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

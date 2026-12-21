@@ -4,6 +4,18 @@
 
 ### Upgrade notes
 
+- The device-memory estimate (V5) now counts kernel temporaries it missed,
+  so a graph near a Guest's `--device-memory` quota (or the GPU's size) may
+  be refused where it ran before. Per element of the input, about:
+  `index_put` with accumulate 52 bytes and without it 8 per index it must
+  expand (over the indices' broadcast size); `mse_loss` and `smooth_l1_loss`
+  with a reduction 2 element sizes, `huber_loss` 1 (over the broadcast
+  shape); `median`/`nanmedian` 25 + 2 element sizes; 1-D `mode` 17 + 2;
+  `sort` 17 + 1; `randperm` 25 + 2; the counting natives 9; integer
+  `cumsum` 8; `masked_scatter` 9 per mask element; `embedding_renorm` 49 and
+  `embedding_dense_backward` 41 per index; FFTs 2 to 11 input sizes; and
+  TunableOp's rotating copies by their real count, also for the GEMMs
+  inside attention, RNN and `cdist` operations.
 - Snapshots and checkpoints written to disk share a budget per Guest of
   about one full state of the session's device every 5 minutes (two at
   once); a `reflop.save` past it fails with `ERROR_QUOTA` and says how long
@@ -23,6 +35,12 @@
 
 ### Security
 
+- V5 counts the temporaries of broadcast `index_put` and of losses with a
+  reduction, of sort-based and counting kernels, FFTs and TunableOp's
+  rotating copies, measured on the GPU (ADR-189); the executor frees a
+  node's unused output before the next kernel; the runtime checks of
+  `binary_cross_entropy`, `bernoulli`, `normal` and `multinomial` reduce
+  without full-size temporaries.
 - Storage accounting (ADR-188): the worker writes snapshots and checkpoints
   through a pipe, and reflopd copies exactly the announced bytes into the
   file; one cut per write, and announced sizes are bounded; datasets and

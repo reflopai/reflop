@@ -235,9 +235,18 @@ non-contiguous input, at the input's full size, so an expanded one-element
 tensor is charged as the copy `mm` or `convolution` makes of it, and the
 buffers the CUDA `cdist` and `pdist` backwards fill, and on CUDA what the
 math libraries take besides the outputs: cuBLAS's 32 MiB workspace per
-matrix multiply and cuSOLVER's linalg workspaces (ADR-113). The graph fuzzer checks
-that no execute holds more; on CUDA it also reads the allocator's peak, which
-counts what a kernel allocates inside (ADR-112). No setting turns a rail off: the minimums are 1% and 1 GiB of disk,
+matrix multiply and cuSOLVER's linalg workspaces (ADR-113), and the
+temporaries measured for broadcast `index_put` and losses with a reduction,
+the sort-based kernels, the counting natives, integer `cumsum`,
+`masked_scatter`, `embedding_renorm` and its backward, `scatter_reduce`'s
+mean, FFTs of awkward lengths and TunableOp's rotating copies (ADR-189).
+The executor frees an unused output before the next kernel, as V5 counts
+it, and the runtime checks reduce without full-size temporaries. The graph
+fuzzer checks that no execute holds more; on CUDA it also reads the
+allocator's peak, which counts what a kernel allocates inside (ADR-112).
+cuDNN's convolution workspaces are not counted: with the Guest's
+`cudnn_benchmark` on, one convolution's search can take most of the GPU's
+free memory for a moment (deferred, ADR-189). No setting turns a rail off: the minimums are 1% and 1 GiB of disk,
 512 MiB of RAM and 64 processes, going below the defaults needs `--force`,
 and every protocol limit has a range that excludes 0. If host memory cannot
 be read, worker memory is frozen and no new worker starts.

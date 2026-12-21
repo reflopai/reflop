@@ -1486,6 +1486,10 @@ class Executor:
                                 env[s] = t
                         for f in free:
                             env[f] = None
+                        # V5 counts an unused output as freed here; locals
+                        # must not keep it (or an older node's arguments in
+                        # kw) alive through the next kernel (ADR-189).
+                        out = flat = t = kw = v = None
                         continue
                     (_, node, fn, native, ptmpl, ktmpl, dyn, outs, check, uninit, free, pre, post, wplan,
                      ranged, don, att) = plan
@@ -1556,6 +1560,7 @@ class Executor:
                         writes.adopt(node, wr, env, moved, E3)
                     for s in free:
                         env[s] = None
+                    out = flat = t = r = kw = v = wr = None  # as in the simple path
                 # No device sync here: the next execute's Python dispatch overlaps
                 # with this one's kernels. RETURN outputs sync when copied out;
                 # asynchronous kernel faults surface on the next sync and are
