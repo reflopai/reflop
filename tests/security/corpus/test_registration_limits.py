@@ -262,3 +262,37 @@ def test_a_failed_commit_changes_no_handle():
 @cuda
 def test_annotate_without_the_caching_allocator_is_a_structured_error():
     assert _child(_ANNOTATE) == ["error", "ERROR_BINDING"]
+
+
+def test_fused_sgd_momentum_from_a_scalar_input_is_checked_when_bound():
+    # V4 sees a scalar input's placeholder (1.0), not its value: with no
+    # momentum buffers the rule waits for E2, which checks the bound value.
+    from helpers import meta
+
+    s = make_session()
+    g = gpb.Graph(opset_version=1, device=s.gdevice)
+    for m in (meta(F32, (4,)), meta(F32, (4,))):
+        g.inputs.append(gpb.GraphInput(kind=gpb.GraphInput.KIND_TENSOR, meta=m))
+    g.inputs.append(gpb.GraphInput(kind=gpb.GraphInput.KIND_SCALAR, meta=meta(torch.float64, ())))
+    lst = [gpb.Arg(tensors=gpb.TensorList(items=[tin(i).tensor])) for i in (0, 1)]
+    from helpers import NAME
+
+    g.nodes.append(gpb.Node(op_id=NAME["reflop.fused_sgd.default"], args=[
+        *lst, gpb.Arg(tensors=gpb.TensorList()), F(0.0), tin(2), F(0.1), F(0.0), B(False), B(False), B(False),
+        NONE, NONE]))
+    g.outputs.append(gpb.ValueRef(node_output=gpb.NodeOutput(node=0, output=0)))
+    g.output_meta.append(meta(F32, (4,)))
+    r = register(s, g)
+    assert r.WhichOneof("body") == "graph_registered", r
+
+    def run(momentum):
+        ex = cpb.Execute(graph_hash=r.graph_registered.graph_hash)
+        ex.bindings.append(tensor_binding(torch.ones(4)))
+        ex.bindings.append(tensor_binding(torch.ones(4)))
+        ex.bindings.append(cpb.Binding(scalar=cpb.InlineScalar(f=momentum)))
+        ex.outputs.append(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_RETURN))
+        return call(s, cpb.Envelope(request_id=2, execute=ex))[0]
+
+    assert run(0.0).WhichOneof("body") == "execute_result"
+    e = _err(run(0.9))
+    assert e.code == cpb.ERROR_RUNTIME_CHECK and e.stage == cpb.STAGE_E2_RUNTIME and "momentum_buffer" in e.message

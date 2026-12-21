@@ -1352,11 +1352,13 @@ class Executor:
         written: list = []  # graph inputs whose buffers a donated node wrote
         try:
             self.nodes(plans, env, scalars, moved, self.donatable(prog, ex, env), written)
+            # In the try: finish fails (out of memory) before it changes any
+            # handle, and the handles a donated node wrote are lost then too.
+            return self.finish(prog, ex, [env[s] for s in out_slots], moved, t0)
         except ReflopError as e:
             if written:
                 self.lose(ex, written, e)
             raise
-        return self.finish(prog, ex, [env[s] for s in out_slots], moved, t0)
 
     def run_plan_tagged(self, prog: Program, ex: cpb.Execute, env: list, scalars: list,
                         tags: tuple) -> cpb.ExecuteResult:
@@ -1377,14 +1379,20 @@ class Executor:
         try:
             try:
                 self.nodes(gen, env, scalars, moved, None if pools else self.donatable(prog, ex, env), written)
-            except ReflopError as e:
-                if written:
-                    self.lose(ex, written, e)
-                raise
-        finally:
-            gen.close()  # the thread's pool and metadata end here, also on an error
-        outs = self.memory.resolve_outputs(prog, [env[s] for s in out_slots], sites, pools)
-        return self.finish(prog, ex, outs, moved, t0)
+            finally:
+                gen.close()  # the thread's pool and metadata end here, also on an error
+            try:
+                outs = self.memory.resolve_outputs(prog, [env[s] for s in out_slots], sites, pools)
+            except torch.OutOfMemoryError as e:
+                if self.device.type == "cuda":
+                    torch.cuda.empty_cache()
+                raise memdebug.caught(ReflopError(cpb.ERROR_OUT_OF_MEMORY, f"out of memory: {oom_message(e)}",
+                                                  E3)) from None
+            return self.finish(prog, ex, outs, moved, t0)
+        except ReflopError as e:
+            if written:
+                self.lose(ex, written, e)
+            raise
 
     def lose(self, ex: cpb.Execute, written: list, e: ReflopError) -> None:
         """The execute failed after writing these inputs' buffers in place: their
@@ -1601,13 +1609,17 @@ class Executor:
         try:
             # Handles hold plain values: a conj() or _neg_view() output would
             # keep its lazy bit, and later raw copies (reads, snapshots) drop it.
-            vals = [resolved(v) for v in outs]
+            # Resolved only where kept; a returned one is serialized and let
+            # go of in the same pass.
+            vals = [resolved(v) if spec.kind in (_OUT_STORE, _OUT_REBIND) else None
+                    for spec, v in zip(ex.outputs, outs)]
             wait, t_wait = self.host_wait, 0.0
-            for spec, t in zip(ex.outputs, vals):
+            for spec, v in zip(ex.outputs, outs):
                 if spec.kind != _OUT_RETURN:
                     continue
                 from .safetensors import tensor_bytes
 
+                t = resolved(v)
                 first = wait is not None and t.is_cuda
                 if first:
                     t_wait = time.perf_counter()

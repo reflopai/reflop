@@ -1334,6 +1334,8 @@ def _smooth_l1(a, cuda):
 
 def _fused_sgd(a, cuda):
     m, bufs = a.get("momentum", 0.0), a.get("momentum_buffers") or []
+    if "momentum" in _unbound:
+        return  # its placeholder is not its value: E2 checks the bound one
     if isinstance(m, (int, float)) and m != 0 and len(bufs) != len(a.get("params") or []):
         _fail("Expected momentum_buffer_list.size() == n_tensors to be true, but got false.")
 
@@ -1366,11 +1368,23 @@ _extend("aten.avg_pool3d.default", _int32(*_POOL3))
 _extend("aten.avg_pool3d_backward.default", _int32(*_POOL3))
 
 
-def check(name: str, flags: int, a: dict, cuda: bool) -> None:
+# The arguments of the node being checked that are scalar graph inputs not
+# bound yet (V4 passes their placeholder). A rule on such a value leaves it
+# to E2, which checks again with the bound value (meta.recheck_scalars).
+_unbound: frozenset = frozenset()
+
+
+def check(name: str, flags: int, a: dict, cuda: bool, unbound: frozenset = frozenset()) -> None:
     """Reject what the kernel on the session's device would for op `name`
-    (with opset `flags`) and arguments `a` (by schema name)."""
+    (with opset `flags`) and arguments `a` (by schema name). unbound: the
+    names whose values are placeholders (V4)."""
+    global _unbound
     pin_memory(a)
     float8(name, flags, a)
     c = CHECKS.get(name)
     if c is not None:
-        c(a, cuda)
+        _unbound = unbound
+        try:
+            c(a, cuda)
+        finally:
+            _unbound = frozenset()

@@ -587,7 +587,8 @@ def infer(prog: Program, limits: cpb.Limits, capability_metas: bool = True) -> N
         try:
             with torch.inference_mode():
                 a = validators._named(node, pos, kw)
-                prechecks.check(node.op.name, node.op.flags, a, cuda)
+                prechecks.check(node.op.name, node.op.flags, a, cuda, frozenset(
+                    spec.name for spec, x in zip(node.op.args, node.args) if isinstance(x, ScalarRef)))
                 if natives.is_native(node.op):
                     out = natives.meta(node.op.name, pos, kw)
                 elif node.op.name in OVERRIDES:
