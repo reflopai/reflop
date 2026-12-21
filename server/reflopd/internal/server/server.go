@@ -580,10 +580,13 @@ func (s *Server) workerInit(sess *Session, requireSeccomp bool) *pb.WorkerInit {
 		Limits: s.limits(), RequireSeccomp: requireSeccomp, CapabilityMetas: sess.capabilityMetas,
 	}
 	if slot.Enabled != nil {
+		// A session's worker. The probe (Enabled nil) reports what the device
+		// supports, whatever the Owner's switches: a reload that turns a
+		// capability back on must find its operators in the device's table.
 		init.EnabledOpIds = s.filterOps(slot)
+		init.CapabilitiesOff = capabilitiesOff(s.cfg())
 	}
 	init.CudaGraphs = s.cudaGraphs(slot)
-	init.CapabilitiesOff = capabilitiesOff(s.cfg())
 	init.TuningKey = s.tuningKey(sess.Identity.ID)
 	if sess.Identity.Name != "" {
 		init.OwnerAllowed = s.allowances(sess.Identity.Name)

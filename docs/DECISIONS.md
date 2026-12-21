@@ -10230,9 +10230,12 @@ without saying so.
   off when it is not; the cost is a daemon that stops at an update until a
   name that never took effect is fixed, which the CHANGELOG puts first.
 - `WorkerInit.capabilities_off` (field 16) carries the Tier 2 switches the
-  Owner turned off. The worker drops them from its capability set, so the
-  dtype gates follow: graph metas and dtype arguments already checked that
-  set, and uploads and restores now check it too.
+  Owner turned off, to session workers only. The worker drops them from its
+  capability set, so the dtype gates follow: graph metas and dtype
+  arguments already checked that set, and uploads and restores now check it
+  too. The device probe gets none: its operator table is what the device
+  supports, so a reload that turns a capability back on finds its
+  operators there.
 - A reload that changes `[ops]` logs that the running sessions keep their
   set until they end; the Owner guide says `reflopd kill` ends them.
   Pushing the new set to running workers was not done: a worker's

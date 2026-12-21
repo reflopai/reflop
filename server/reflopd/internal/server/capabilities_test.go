@@ -189,6 +189,18 @@ func TestCapabilitiesOffReachTheWorker(t *testing.T) {
 	if got := capabilitiesOff(cfg); !slices.Equal(got, []string{"complex", "fp8"}) {
 		t.Fatalf("got %v", got)
 	}
+	// A session's worker gets them; the device probe does not, so the
+	// device's table keeps the operators a later reload may turn back on.
+	s := testServer(8)
+	s.config = cfg
+	abs, _ := opset.ByName("aten.abs.default")
+	for _, enabled := range [][]uint32{nil, {abs.ID}} {
+		slot := &DeviceSlot{PB: &pb.Device{Kind: pb.DeviceKind_DEVICE_CPU}, Enabled: enabled}
+		got := s.workerInit(&Session{Device: slot}, false).CapabilitiesOff
+		if want := enabled != nil; (len(got) > 0) != want {
+			t.Errorf("enabled %v: capabilities_off %v", enabled, got)
+		}
+	}
 }
 
 // GH#364: a reload that changes [ops] says the running sessions keep their
