@@ -76,8 +76,15 @@ func unitCommand(user bool, file string) string {
 	if err != nil {
 		return ""
 	}
-	// A line ending in a backslash continues on the next one.
-	text := strings.ReplaceAll(string(b), "\\\n", " ")
+	// Comments go first (a comment ending in a backslash does not continue);
+	// then a line ending in a backslash continues on the next one.
+	var kept []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if t := strings.TrimSpace(l); !strings.HasPrefix(t, "#") && !strings.HasPrefix(t, ";") {
+			kept = append(kept, l)
+		}
+	}
+	text := strings.ReplaceAll(strings.Join(kept, "\n"), "\\\n", " ")
 	var cmd []string
 	for _, l := range strings.Split(text, "\n") {
 		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "ExecStart="); ok {
@@ -87,23 +94,23 @@ func unitCommand(user bool, file string) string {
 	return strings.Join(cmd, "\n")
 }
 
-// weakFlagSet reports whether a command line sets --accept-weak-isolation
-// (bare, or =true in any form pflag accepts; quotes around an argument are
-// systemd's and not part of it).
+// weakFlagSet reports whether a command line sets --accept-weak-isolation:
+// bare, or =value in any form pflag accepts, the last one deciding as in
+// pflag. Quotes around an argument are systemd's, not part of it.
 func weakFlagSet(cmd string) bool {
 	const flag = "--accept-weak-isolation"
+	set := false
 	for _, a := range strings.Fields(cmd) {
 		a = strings.Trim(a, `"'`)
 		if a == flag {
-			return true
-		}
-		if v, ok := strings.CutPrefix(a, flag+"="); ok {
-			if on, err := strconv.ParseBool(v); err == nil && on {
-				return true
+			set = true
+		} else if v, ok := strings.CutPrefix(a, flag+"="); ok {
+			if on, err := strconv.ParseBool(v); err == nil {
+				set = on
 			}
 		}
 	}
-	return false
+	return set
 }
 
 // weakIsolationCheck shows that the Owner accepted weak isolation, in the
