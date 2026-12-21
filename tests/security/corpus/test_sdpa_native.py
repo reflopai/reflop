@@ -254,6 +254,6 @@ def test_cuda_workers_enable_it_only_with_fused_attention():
     from reflop_worker.core import enabled_ops
 
     ids = {NAME[FWD], NAME[BWD]}
-    assert ids <= set(enabled_ops(torch.device("cpu"), [], []))
-    assert not ids & set(enabled_ops(torch.device("cuda"), [], []))
-    assert ids <= set(enabled_ops(torch.device("cuda"), ["fused_attention"], []))
+    assert ids <= set(enabled_ops(torch.device("cpu"), [], None))
+    assert not ids & set(enabled_ops(torch.device("cuda"), [], None))
+    assert ids <= set(enabled_ops(torch.device("cuda"), ["fused_attention"], None))

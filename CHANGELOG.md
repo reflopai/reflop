@@ -4,6 +4,15 @@
 
 ### Upgrade notes
 
+- **A `reflopd.toml` whose `[ops] disabled` or `[ops.capabilities]` names an
+  operator or capability reflopd does not know is now refused**: reflopd
+  does not start (and a reload keeps the previous configuration) until the
+  name is fixed. Such an entry loaded before and turned nothing off. The
+  error names the entry and the closest known name; operator names carry
+  their overload (`aten.mm.default`).
+- `complex = false` and `fp8 = false` in `[ops.capabilities]` now also
+  refuse tensors of those dtypes (uploads, restores, graph inputs, outputs
+  and dtype arguments), not only the operators in the group.
 - The device-memory estimate (V5) now counts kernel temporaries it missed,
   so a graph near a Guest's `--device-memory` quota (or the GPU's size) may
   be refused where it ran before. Per element of the input, about:
@@ -35,6 +44,11 @@
 
 ### Security
 
+- The Owner's operator switches (ADR-190): unknown names in `[ops]` are
+  refused at load; the dtype capabilities now also apply to tensor dtypes;
+  a reload that changes `[ops]` logs that running sessions keep their
+  operator set, and refuses a session that was starting (GH#364); an Owner
+  who disables every operator a device offers now gets none enabled.
 - V5 counts the temporaries of broadcast `index_put` and of losses with a
   reduction, of sort-based and counting kernels, FFTs and TunableOp's
   rotating copies, measured on the GPU (ADR-189); the executor frees a

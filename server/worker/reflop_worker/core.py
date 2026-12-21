@@ -144,9 +144,11 @@ def has_kernel(op, device: torch.device) -> bool:
     return op.fn.has_kernel_for_dispatch_key(key) or any(op.fn.has_kernel_for_dispatch_key(k) for k in _COMPOSITE_KEYS)
 
 
-def enabled_ops(device: torch.device, caps: list[str], requested: list[int]) -> list[int]:
+def enabled_ops(device: torch.device, caps: list[str], requested: list[int] | None) -> list[int]:
+    """requested: the operators reflopd allows, or None for no restriction
+    (the device probe). An empty list allows none."""
     dev = device.type
-    req = set(requested) if requested else None
+    req = None if requested is None else set(requested)
     out = []
     for i, op in OPS.items():
         if op.fn is None or dev not in op.devices or not has_kernel(op, device):
@@ -260,8 +262,19 @@ class Session:
         self.gdevice = init.device
         self.device = device if device is not None else torch_device(init.device)
         allowed = None  # reflopd already filtered Tier 2 capabilities in enabled_op_ids
-        self.caps = detect_capabilities(self.device, allowed)
-        self.enabled = enabled_ops(self.device, self.caps, list(init.enabled_op_ids))
+        # ...but not dtypes: the capabilities the Owner turned off go from the
+        # worker's own set, so complex and fp8 tensors are refused with them
+        # (graph metas, dtype arguments, uploads, restores).
+        off = set(init.capabilities_off)
+        self.caps = [c for c in detect_capabilities(self.device, allowed) if c not in off]
+        # What the Owner turned off, as opposed to what the device lacks:
+        # uploads and restores refuse only these dtypes (float8 storage needs
+        # no float8 compute, and a CPU session or an older GPU has none).
+        self.caps_off = frozenset(off)
+        # An empty list restricts too when reflopd says so (the Owner disabled
+        # every operator); unset and empty is the probe: no restriction.
+        req = list(init.enabled_op_ids)
+        self.enabled = enabled_ops(self.device, self.caps, req if req or init.enabled_ops_restricted else None)
         self.enabled_set = frozenset(self.enabled)
         if self.device.type == "cuda":
             # reflop.lstm/gru (ADR-077) run the fused cell kernels only where
@@ -591,6 +604,10 @@ class Session:
                 raise ReflopError(cpb.ERROR_HANDLE_EXISTS, "handle already exists", cpb.STAGE_E1_BINDINGS)
             if u.meta.dtype not in dtypes.PB_TO_TORCH or len(u.meta.shape) > self.limits.max_dims:
                 raise ReflopError(cpb.ERROR_BINDING, "invalid tensor meta", cpb.STAGE_E1_BINDINGS)
+            cap = dtypes.CAPABILITY.get(u.meta.dtype)
+            if cap is not None and cap in self.caps_off:
+                raise ReflopError(cpb.ERROR_BINDING, f"dtype requires capability {cap!r}, which the Owner turned off",
+                                  cpb.STAGE_E1_BINDINGS)
             dt = dtypes.PB_TO_TORCH[u.meta.dtype]
             try:
                 n = dtypes.nbytes_checked(u.meta.shape, dt, self.limits.max_tensor_numel)
@@ -811,6 +828,10 @@ class Session:
         for k in msg.keys:
             if k not in hdr or k.startswith(RESERVED):
                 raise ReflopError(cpb.ERROR_PROTOCOL, f"snapshot has no tensor {k[:64]!r}")
+            cap = dtypes.TORCH_CAPABILITY.get(hdr[k][0])
+            if cap is not None and cap in self.caps_off:
+                raise ReflopError(cpb.ERROR_BINDING, f"snapshot tensor {k[:64]!r}: dtype requires "
+                                  f"capability {cap!r}, which the Owner turned off")
             if len(hdr[k][1]) > self.limits.max_dims:
                 # The same limit as an upload: every handle can be bound.
                 raise ReflopError(cpb.ERROR_RESOURCE_LIMIT, f"snapshot tensor {k[:64]!r} has {len(hdr[k][1])} "

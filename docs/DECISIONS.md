@@ -10200,6 +10200,64 @@ so that OOM should not come from the Guest's own estimate.
 
 **Consequences.** Graphs near a device-memory quota with these kernels may
 now be refused (CHANGELOG lists the rates). Tests:
-`tests/security/corpus/test_v5_temporaries_cuda.py` (29 cases, 26 of which
-fail on `main`), `test_tunableop.py` (a 1x1 GEMM with a 1 MiB buffer took
+`tests/security/corpus/test_v5_temporaries_cuda.py` (33 cases; 26 of the
+first 29 fail on 0.9.3), `test_tunableop.py` (a 1x1 GEMM with a 1 MiB buffer took
 164 MiB beyond V5 on `main`).
+
+## ADR-190: the Owner's operator switches refuse unknown names and reach dtypes
+
+**Context.** `[ops] disabled` took any string and `[ops.capabilities]` any
+key, and reflopd ignored a name it did not know: a misspelt entry, or an
+operator without its overload (`aten.mm`), loaded and turned nothing off
+(GH#364). `complex = false` and `fp8 = false` removed the operators flagged
+with the group, but the worker's own capability set, which gates dtypes,
+still held them: tensors of those dtypes were accepted. And a reload did not
+reach running sessions, which get their operator set when the worker starts,
+without saying so.
+
+**Decision.**
+
+- At load, `[ops] disabled` names must be in the opset and
+  `[ops.capabilities]` keys must be a Tier 2 switch (the default keys) or a
+  protocol capability a worker reports (`session_*`, `timed_execute`,
+  `guarded_capture`, `sdpa_flash`, `sdpa_efficient_*`), which `false` only
+  hides from Guests, as before (ADR-171). Anything else is an error, as for
+  `[allow]`: reflopd does not start, and a reload fails and keeps the
+  previous configuration. The message names the entry, the overload when the
+  name lacks one, and the closest known name within a quarter of its length.
+  Refusing (rather than warning) was chosen 4/5/5 against 5/3/5: an Owner
+  who disabled an operator in response to an advisory must not believe it
+  off when it is not; the cost is a daemon that stops at an update until a
+  name that never took effect is fixed, which the CHANGELOG puts first.
+- `WorkerInit.capabilities_off` (field 16) carries the Tier 2 switches the
+  Owner turned off, to session workers only. The worker drops them from its
+  capability set, so the dtype gates follow: graph metas and dtype
+  arguments already checked that set, and uploads and restores now check it
+  too. The device probe gets none: its operator table is what the device
+  supports, so a reload that turns a capability back on finds its
+  operators there. Uploads and restores refuse only what the Owner turned
+  off: float8 storage needs no float8 compute, and a CPU session or a GPU
+  before sm_89 has no `fp8` capability. Guests are not told of the dtypes
+  the worker refuses (the device info they get drops them).
+- `WorkerInit.enabled_ops_restricted` (field 17) says the operator list is
+  the whole set even when it is empty: an Owner who disabled every operator
+  the device offers had none disabled, since an empty list meant "no
+  restriction" (that predates this ADR).
+- A reload that changes `[ops]` logs that the running sessions keep their
+  set until they end; the Owner guide says `reflopd kill` ends them. It also
+  bumps a generation each session worker records when it takes its set: a
+  session whose worker started before the reload, and so is neither counted
+  nor reached by `reflopd kill`, is refused at publication (`ERROR_BUSY`,
+  "open it again").
+  Pushing the new set to running workers was not done: a worker's
+  registered graphs and captured programs were validated against the old
+  set, and a session would need to drop them.
+
+**Consequences.** A configuration that loaded before may be refused: the
+CHANGELOG's first upgrade note. `reflopd doctor` does not list the switched
+off operators yet. Tests: `config/config_test.go`
+(`TestOpsNamesMustBeKnown`, `TestKnownCapabilitiesCoverTheOpset`),
+`server/capabilities_test.go` (`TestCapabilitiesOffReachTheWorker`,
+`TestOpsReload`), `tests/security/corpus/test_capabilities_off.py` (4 of 6
+fail without the worker change), `test_capability_names.py` (reflopd's
+lists cover every capability the worker reports).

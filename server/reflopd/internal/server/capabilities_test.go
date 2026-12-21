@@ -3,6 +3,11 @@
 package server
 
 import (
+	"bytes"
+	"errors"
+	"log"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +15,9 @@ import (
 	"github.com/reflopai/reflop/pkg/opset"
 	pb "github.com/reflopai/reflop/pkg/reflopv1"
 	"github.com/reflopai/reflop/server/reflopd/internal/auth"
+	"github.com/reflopai/reflop/server/reflopd/internal/config"
+	"github.com/reflopai/reflop/server/reflopd/internal/paths"
+	"github.com/reflopai/reflop/server/reflopd/internal/usage"
 )
 
 // A Tier 2 capability the Owner turns off is neither offered as a capability
@@ -166,5 +174,118 @@ func TestSdpaCapabilitiesAreThoseOfEveryGPU(t *testing.T) {
 	s.slots.Store(&one)
 	if c := s.capabilitiesFor(&auth.Identity{Name: "alice"}).Capabilities; !slices.Contains(c, "sdpa_flash") {
 		t.Fatalf("one GPU: %v", c)
+	}
+}
+
+// The capabilities the Owner turned off reach the worker by name, so its
+// dtype gates (complex, fp8) hold as well as the operators (GH#364).
+func TestCapabilitiesOffReachTheWorker(t *testing.T) {
+	cfg := config.Defaults()
+	if got := capabilitiesOff(cfg); len(got) != 0 {
+		t.Fatalf("defaults: %v", got)
+	}
+	cfg.Ops.Capabilities["fp8"] = false
+	cfg.Ops.Capabilities["complex"] = false
+	cfg.Ops.Capabilities["session_profiler"] = false // hidden only (ADR-171)
+	if got := capabilitiesOff(cfg); !slices.Equal(got, []string{"complex", "fp8"}) {
+		t.Fatalf("got %v", got)
+	}
+	// A session's worker gets them; the device probe does not, so the
+	// device's table keeps the operators a later reload may turn back on.
+	s := testServer(8)
+	s.config = cfg
+	abs, _ := opset.ByName("aten.abs.default")
+	for _, enabled := range [][]uint32{nil, {abs.ID}} {
+		slot := &DeviceSlot{PB: &pb.Device{Kind: pb.DeviceKind_DEVICE_CPU}, Enabled: enabled}
+		init := s.workerInit(&Session{Device: slot}, false)
+		if want := enabled != nil; (len(init.CapabilitiesOff) > 0) != want || init.EnabledOpsRestricted != want {
+			t.Errorf("enabled %v: capabilities_off %v, restricted %v", enabled, init.CapabilitiesOff,
+				init.EnabledOpsRestricted)
+		}
+	}
+}
+
+// GH#364: a reload that changes [ops] says the running sessions keep their
+// operator set; a reload with a misspelt name fails and keeps the old config.
+func TestOpsReload(t *testing.T) {
+	dir := t.TempDir()
+	s := testServer(8)
+	var logged strings.Builder
+	s.logger = log.New(&logged, "", 0)
+	s.layout = paths.Layout{Config: dir, State: dir}
+	ids, err := auth.Open(filepath.Join(dir, "identities"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ids = ids
+	if s.usage, err = usage.Open(filepath.Join(dir, "usage.json"), filepath.Join(dir, "audit"), ids.All); err != nil {
+		t.Fatal(err)
+	}
+	alice, err := ids.AddKey("alice", bytes.Repeat([]byte{1}, 32), "ssh", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.sessions["x"] = &Session{Identity: auth.Identity{ID: alice.ID}} // counted; no worker to push to
+	write := func(body string) {
+		if err := os.WriteFile(s.layout.ConfigFile(), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("[ops]\ndisabled = [\"aten.mm.default\"]\n")
+	if err := s.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logged.String(), "the 1 running session(s) keep theirs") {
+		t.Fatalf("log: %q", logged.String())
+	}
+	if s.opsGen.Load() != 1 {
+		t.Fatalf("ops generation %d after one change", s.opsGen.Load())
+	}
+	logged.Reset()
+	if err := s.Reload(); err != nil || logged.Len() != 0 || s.opsGen.Load() != 1 {
+		t.Fatalf("unchanged [ops]: %v %q, generation %d", err, logged.String(), s.opsGen.Load())
+	}
+	write("[ops]\ndisabled = [\"aten.mm\"]\n")
+	if err := s.Reload(); err == nil || !strings.Contains(err.Error(), "aten.mm.default") {
+		t.Fatalf("misspelt name: %v", err)
+	}
+	if got := s.cfg().Ops.Disabled; !slices.Equal(got, []string{"aten.mm.default"}) {
+		t.Fatalf("config after a failed reload: %v", got)
+	}
+}
+
+// Guests are not told of dtypes the worker refuses; the probe's info stays
+// whole (#390's review).
+func TestAdvertisedDtypesFollowTheSwitches(t *testing.T) {
+	info := &pb.DeviceInfo{Dtypes: []pb.DType{pb.DType_DTYPE_FLOAT32, pb.DType_DTYPE_COMPLEX64,
+		pb.DType_DTYPE_COMPLEX128, pb.DType_DTYPE_FLOAT8_E4M3FN}}
+	cfg := config.Defaults()
+	if got := advertisedInfo(info, cfg); got != info {
+		t.Fatal("copied with every switch on")
+	}
+	cfg.Ops.Capabilities["complex"] = false
+	got := advertisedInfo(info, cfg).Dtypes
+	if !slices.Equal(got, []pb.DType{pb.DType_DTYPE_FLOAT32, pb.DType_DTYPE_FLOAT8_E4M3FN}) {
+		t.Fatalf("advertised %v", got)
+	}
+	if len(info.Dtypes) != 4 {
+		t.Fatalf("the probe's info changed: %v", info.Dtypes)
+	}
+}
+
+// A worker that took [ops] before a reload changed them is not published:
+// the reload's count and reflopd kill would miss it (#390's review).
+func TestSessionStartedBeforeAnOpsReloadIsRefused(t *testing.T) {
+	s := testServer(8)
+	slot := &DeviceSlot{PB: &pb.Device{Kind: pb.DeviceKind_DEVICE_CPU}, Enabled: []uint32{1}}
+	sess := &Session{ID: [16]byte{9}, Device: slot}
+	s.workerInit(sess, false)
+	s.opsGen.Add(1) // a reload that changed [ops]
+	if err := s.publishSession(sess, nil); !errors.Is(err, errOpsChanged) {
+		t.Fatalf("published a stale worker: %v", err)
+	}
+	s.workerInit(sess, false)
+	if err := s.publishSession(sess, nil); err != nil {
+		t.Fatal(err)
 	}
 }

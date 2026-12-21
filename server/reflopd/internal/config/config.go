@@ -13,12 +13,15 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/BurntSushi/toml"
 	"golang.org/x/sys/unix"
+
+	"github.com/reflopai/reflop/pkg/opset"
 )
 
 // DefaultPort is reflopd's TCP port.
@@ -455,8 +458,135 @@ func checkAllow(allow map[string][]string) error {
 	return nil
 }
 
+// protocolCapabilities are the capabilities a worker reports that are
+// protocol features, not Tier 2 switches. [ops.capabilities] takes them too:
+// false hides one from Guests without refusing it on the worker (ADR-171).
+// tests/security/conformance/test_capability_names.py keeps the list in step
+// with the worker.
+var protocolCapabilities = []string{
+	"guarded_capture", "sdpa_flash", "session_allocator", "session_events", "session_generators",
+	"session_green_contexts", "session_memory", "session_profiler", "session_runtime", "session_tuning",
+	"timed_execute",
+}
+
+// efficientDtypes are the dtypes PyTorch's efficient attention kernel takes,
+// the suffixes of the worker's sdpa_efficient_<dtype> capabilities.
+var efficientDtypes = []string{"float16", "bfloat16", "float32"}
+
+// knownCapability says whether [ops.capabilities] takes the key: a Tier 2
+// switch or a protocol capability.
+func knownCapability(k string) bool {
+	if dt, ok := strings.CutPrefix(k, "sdpa_efficient_"); ok {
+		return slices.Contains(efficientDtypes, dt)
+	}
+	return slices.Contains(KnownCapabilities(), k) || slices.Contains(protocolCapabilities, k)
+}
+
+// KnownCapabilities are the Tier 2 switches [ops.capabilities] takes: the
+// keys of the default config.
+func KnownCapabilities() []string {
+	var out []string
+	for c := range Defaults().Ops.Capabilities {
+		out = append(out, c)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// checkOps refuses an [ops] name reflopd does not know, as checkAllow does for
+// allowances: a misspelt entry would load and turn nothing off (GH#364).
+func checkOps(disabled []string, caps map[string]bool) error {
+	for _, n := range disabled {
+		if _, ok := opset.ByName(n); ok {
+			continue
+		}
+		msg := fmt.Sprintf("ops.disabled: unknown operator %q", n)
+		if _, ok := opset.ByName(n + ".default"); ok {
+			msg += fmt.Sprintf(" (names carry their overload: %q)", n+".default")
+		} else if m := closest(n, opNames()); m != "" {
+			msg += fmt.Sprintf(" (did you mean %q?)", m)
+		}
+		return errors.New(msg)
+	}
+	known := KnownCapabilities()
+	keys := make([]string, 0, len(caps))
+	for k := range caps {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		if knownCapability(k) {
+			continue
+		}
+		msg := fmt.Sprintf("ops.capabilities: unknown capability %q", k)
+		cands := append(slices.Clone(known), protocolCapabilities...)
+		for _, dt := range efficientDtypes {
+			cands = append(cands, "sdpa_efficient_"+dt)
+		}
+		if m := closest(k, cands); m != "" {
+			msg += fmt.Sprintf(" (did you mean %q?)", m)
+		}
+		return errors.New(msg + "; known: " + strings.Join(known, ", "))
+	}
+	return nil
+}
+
+func opNames() []string {
+	all := opset.All()
+	out := make([]string, len(all))
+	for i, o := range all {
+		out[i] = o.Name
+	}
+	return out
+}
+
+// closest returns the candidate nearest to s by edit distance, if it is near
+// enough to be a likely typo (a quarter of s's length, at least 1).
+func closest(s string, candidates []string) string {
+	best, bestD := "", max(1, len(s)/4)+1
+	for _, c := range candidates {
+		if d := editDistance(s, c, bestD); d < bestD {
+			best, bestD = c, d
+		}
+	}
+	return best
+}
+
+// editDistance is the Levenshtein distance of a and b, or limit when it is
+// at least limit.
+func editDistance(a, b string, limit int) int {
+	if d := len(a) - len(b); d >= limit || -d >= limit {
+		return limit
+	}
+	prev := make([]int, len(b)+1)
+	cur := make([]int, len(b)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		cur[0] = i
+		low := cur[0]
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+			low = min(low, cur[j])
+		}
+		if low >= limit {
+			return limit
+		}
+		prev, cur = cur, prev
+	}
+	return min(prev[len(b)], limit)
+}
+
 func (c Config) Validate() error {
 	if err := checkAllow(c.Allow); err != nil {
+		return err
+	}
+	if err := checkOps(c.Ops.Disabled, c.Ops.Capabilities); err != nil {
 		return err
 	}
 	r := c.Rails

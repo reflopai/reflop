@@ -49,6 +49,15 @@ message WorkerInit {
   // reflopd derives it from its server key and the identity, so a results
   // file written for this identity loads in its later sessions.
   bytes tuning_key = 15;
+  // The Tier 2 capabilities the Owner turned off ([ops.capabilities]). The
+  // worker drops them from its own set, so their dtype gates hold too: with
+  // "complex" or "fp8" off, no tensor of those dtypes is accepted, not only
+  // the operators flagged with the capability.
+  repeated string capabilities_off = 16;
+  // enabled_op_ids is the whole operator set, even when empty (the Owner
+  // disabled every operator the device offers). Unset (the device probe,
+  // an older reflopd): an empty list means no restriction.
+  bool enabled_ops_restricted = 17;
 }
 
 message SandboxReport {
