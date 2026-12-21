@@ -53,6 +53,8 @@ CASES = {
                                            torch.ones(1, dtype=I8), True]),
     "index_put plain accumulate": lambda: ("aten.index_put.default", [torch.zeros(1 << 16), [_ri(0, 1 << 16, M)],
                                                                       _rn(M), True]),
+    "index_put accumulate dim 1": lambda: ("aten.index_put.default",  # x[:, idx] += v
+                                           [torch.zeros(8, 4096), [None, _ri(0, 4096, 1 << 18)], _rn(8, 1 << 18), True]),
     "unsafe_index_put accumulate": lambda: ("aten._unsafe_index_put.default",
                                             [torch.zeros(16, 16), [_ri(0, 16, 2048, 1), _ri(0, 16, 1, 2048)],
                                              torch.ones(1), True]),

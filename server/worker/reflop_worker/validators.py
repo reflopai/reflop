@@ -163,15 +163,16 @@ def bounds(node, idx: torch.Tensor, lo: int, hi: int, sentinel: int | None = Non
         if mn < lo or mx >= hi:
             raise _oob(node, f"{what} out of range: values span [{mn}, {mx}], valid range is [{lo}, {hi})")
         return
-    # One bool mask at a time rather than four (ADR-189): every value under
-    # lo is the sentinel, every value from hi up too, and they are counted.
-    r = measure(idx)
-    mn, mx = r
+    # Every value under lo, or from hi up, must be the sentinel: from the
+    # bounds, and if needed one bool test for a value between the sentinel
+    # and the range (two masks and their conjunction at most, fewer than
+    # before, no int64 copy; ADR-189).
+    mn, mx = measure(idx)
     bad = False
     if mn < lo:
-        bad = sentinel >= lo or int((idx < lo).sum()) != int((idx == sentinel).sum())
+        bad = sentinel >= lo or mn < sentinel or bool(((idx > sentinel) & (idx < lo)).any())
     if not bad and mx >= hi:
-        bad = sentinel < hi or int((idx >= hi).sum()) != int((idx == sentinel).sum())
+        bad = sentinel < hi or mx > sentinel or bool(((idx >= hi) & (idx < sentinel)).any())
     if bad:
         raise _oob(node, f"{what} out of range: valid range is [{lo}, {hi}) or {sentinel}")
 

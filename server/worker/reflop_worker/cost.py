@@ -839,9 +839,19 @@ def _index_put_workspace(node, ins, outs, device_type) -> int:
     except RuntimeError:  # masks (one index per true element), refused later
         n = max(i.numel() for i in idx)
     if node.args[3] is True:
-        # Each indexed position takes a slice of the dims self has past the
-        # indices; the values are expanded to all of them.
-        rest = math.prod(self_.shape[len(idx):])
+        # Each indexed position takes a slice of the dims no index covers
+        # (a None leaves its dim; a mask covers as many as it has); the
+        # values are expanded to all of them.
+        indexed, pos, it = set(), 0, iter(idx)
+        for a in node.args[1] if isinstance(node.args[1], list) else ():
+            if isinstance(a, Ref):
+                t = next(it, None)
+                d = t.dim() if t is not None and t.dtype in (torch.bool, torch.uint8) else 1
+                indexed.update(range(pos, pos + d))
+                pos += d
+            else:
+                pos += 1
+        rest = math.prod(n_ for k, n_ in enumerate(self_.shape) if k not in indexed)
         return 52 * n + n * rest * values.element_size() + _SLACK
     return sum(8 * n for i in idx if i.numel() != n or i.dtype != torch.int64)
 
