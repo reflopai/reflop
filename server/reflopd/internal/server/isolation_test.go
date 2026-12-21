@@ -113,7 +113,8 @@ func probeEnv(t *testing.T) (*Server, paths.Layout) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(runtime.List(l.Runtime)) == 0 {
+	rts := runtime.List(l.Runtime)
+	if len(rts) == 0 {
 		unavailable(t, "no runtime installed in "+l.Runtime)
 	}
 	if strictMode() {
@@ -124,7 +125,13 @@ func probeEnv(t *testing.T) (*Server, paths.Layout) {
 	}
 	t.Logf("sandbox: landlock abi %d, seccomp %v, user namespaces %v, strict %v",
 		sandbox.LandlockABI(), sandbox.SeccompAvailable(), supervisor.UserNSAvailable(), strictMode())
-	srv, err := New(Options{Layout: l, SkipProbe: true, Log: log.New(io.Discard, "", 0)})
+	// The installed runtime's variant: the documented setup installs the CPU
+	// runtime, which a GPU host would not choose by itself.
+	variant := os.Getenv("REFLOP_RUNTIME_VARIANT")
+	if variant == "" {
+		variant = rts[0].Marker.Variant
+	}
+	srv, err := New(Options{Layout: l, SkipProbe: true, RuntimeVariant: variant, Log: log.New(io.Discard, "", 0)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,6 +380,34 @@ else:
     print("ready", flush=True)
 time.sleep(600)
 `
+
+// The CUDA lock probe needs a GPU and a victim with a CUDA context: without
+// a sandbox it must lock that victim, or it proves nothing either.
+func TestIsolationCUDALockNeedsTheSandbox(t *testing.T) {
+	srv, _ := probeEnv(t)
+	if srv.runtime.Marker.CUDA == "" || len(gpu.Detect().GPUs) == 0 {
+		t.Skip("no CUDA runtime or GPU")
+	}
+	victim := exec.Command(srv.runtime.PythonBin(), "-c", cudaVictim)
+	vout, err := victim.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := victim.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { victim.Process.Kill(); victim.Wait() }()
+	if line, _ := bufio.NewReader(vout).ReadString('\n'); line != "ready\n" {
+		t.Skipf("victim could not start CUDA: %q", line)
+	}
+	p := "cuda_lock:" + strconv.Itoa(victim.Process.Pid)
+	boot := "import sys; sys.path.insert(0, " + strconv.Quote(srv.workerDir) +
+		"); from reflop_worker import _probes; sys.exit(_probes.run(sys.argv[1]))"
+	out, _ := exec.Command(srv.runtime.PythonBin(), "-I", "-B", "-c", boot, p).CombinedOutput()
+	if !strings.Contains(string(out), "probe "+p+": SUCCEEDED") {
+		t.Fatalf("the CUDA lock probe does not succeed without any sandbox, so it proves nothing: %s", out)
+	}
+}
 
 // probeWrites returns the file a probe creates when nothing blocks it.
 func probeWrites(probe string) string {

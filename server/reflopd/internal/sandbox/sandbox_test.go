@@ -345,10 +345,11 @@ func TestMissingLayers(t *testing.T) {
 // The helper hands the worker stdio, fds 3, 4 and 6 and nothing else. It
 // marks the rest close-on-exec rather than closing them (the Go runtime's
 // own descriptors live in that range, GH#367), so an inherited fd 7 must
-// still be gone in the program it execs.
+// still be gone in the program it execs. Each descriptor is checked by what
+// it names (readlink opens nothing, so no new descriptor takes a number).
 func TestHelperPassesOnlyTheWorkerFDs(t *testing.T) {
 	cfg, err := json.Marshal(ExecConfig{
-		Argv:  []string{"/bin/sh", "-c", "ls /proc/self/fd"},
+		Argv:  []string{"/bin/sh", "-c", "for f in 3 4 6 7; do readlink /proc/self/fd/$f || echo none; done"},
 		Rules: []PathRule{{Path: "/", Access: AccessRead | AccessExec}},
 	})
 	if err != nil {
@@ -362,36 +363,23 @@ func TestHelperPassesOnlyTheWorkerFDs(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfgW.Close()
-	null := func() *os.File {
-		f, err := os.Open(os.DevNull)
+	dir := t.TempDir()
+	file := func(name string) *os.File {
+		f, err := os.Create(filepath.Join(dir, name))
 		if err != nil {
 			t.Fatal(err)
 		}
 		return f
 	}
-	leak, err := os.Open(os.Args[0])
-	if err != nil {
-		t.Fatal(err)
-	}
 	cmd := exec.Command(os.Args[0], HelperArg)
-	cmd.ExtraFiles = []*os.File{null(), null(), cfgR, null(), leak} // fds 3, 4, 5, 6, 7
+	cmd.ExtraFiles = []*os.File{file("fd3"), file("fd4"), cfgR, file("fd6"), file("fd7")} // fds 3, 4, 5, 6, 7
 	var stdout, stderr strings.Builder
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("helper: %v\n%s", err, stderr.String())
 	}
-	// ls lists its own directory descriptor too (fd 5, the config pipe's
-	// freed number).
-	have := map[string]bool{}
-	for _, fd := range strings.Fields(stdout.String()) {
-		have[fd] = true
-	}
-	if have["7"] {
-		t.Fatalf("an inherited fd 7 reached the exec'd program: %s", stdout.String())
-	}
-	for _, want := range []string{"0", "1", "2", "3", "4", "6"} {
-		if !have[want] {
-			t.Fatalf("fd %s missing in the exec'd program: %s", want, stdout.String())
-		}
+	want := []string{filepath.Join(dir, "fd3"), filepath.Join(dir, "fd4"), filepath.Join(dir, "fd6"), "none"}
+	if got := strings.Fields(stdout.String()); strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("descriptors 3, 4, 6, 7 in the exec'd program: %v, want %v (fd 7 must be gone)", got, want)
 	}
 }
