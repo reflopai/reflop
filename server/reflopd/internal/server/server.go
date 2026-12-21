@@ -60,6 +60,9 @@ type Options struct {
 	GPUs                []string // physical indexes or UUIDs, overrides config
 	RuntimeVariant      string
 	SkipProbe           bool // tests: do not spawn probe workers
+	// SkipLeftoverCleanup leaves unfinished snapshot writes alone: a
+	// self-test may run beside a daemon that is writing one.
+	SkipLeftoverCleanup bool
 }
 
 // Server is the reflopd daemon.
@@ -206,7 +209,9 @@ func New(opts Options) (*Server, error) {
 	})
 	// Datasets and snapshots count against one storage quota (ADR-188).
 	s.store.Other = s.storageOutsideStore
-	removeLeftoverWrites(l.Snapshots())
+	if !opts.SkipLeftoverCleanup {
+		removeLeftoverWrites(l.Snapshots())
+	}
 	return s, nil
 }
 

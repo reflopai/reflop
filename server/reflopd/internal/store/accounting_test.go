@@ -213,9 +213,10 @@ func TestSafetensorsAgreesWithTheWorker(t *testing.T) {
 		t.Error("invalid UTF-8: accepted")
 	}
 	for name, hdr := range map[string]string{
-		"paired surrogates":   `{"x\ud83d\ude00":{"dtype":"U8","shape":[2],"data_offsets":[0,2]}}`,
-		"tab and newline":     `{` + ok + "}\t\n\r ",
-		"escaped backslash u": `{"x\\ud800":{"dtype":"U8","shape":[2],"data_offsets":[0,2]}}`,
+		"paired surrogates":     `{"x\ud83d\ude00":{"dtype":"U8","shape":[2],"data_offsets":[0,2]}}`,
+		"tab and newline":       `{` + ok + "}\t\n\r ",
+		"escaped backslash u":   `{"x\\ud800":{"dtype":"U8","shape":[2],"data_offsets":[0,2]}}`,
+		"surrogate in metadata": `{"__metadata__":{"note\ud800":"\udc00"},` + ok + `}`,
 	} {
 		if err := parse(t, stFile(hdr, make([]byte, 2))); err != nil {
 			t.Errorf("%s: refused: %v", name, err)
@@ -249,5 +250,22 @@ func TestReservedCountsPartialsAndPacks(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "id1", "packs", "x.json"), make([]byte, 7000), 0o600)
 	if got := s.Reserved("id1"); got < r-10_000+50_000+7000 {
 		t.Fatalf("Reserved %d does not count a pack record", got)
+	}
+}
+
+// The chunk bound counts every shard's list, a repeated content's too.
+func TestBeginBoundsRepeatedShards(t *testing.T) {
+	s := New(t.TempDir(), 4<<20, 1<<40, func() config.Rails { return config.Rails{} }, func(string) uint64 { return 0 })
+	var sb strings.Builder
+	sb.WriteString(`{"format_version":1,"num_samples":0,"tensors":[{"name":"x","dtype":"uint8","shape":[0]}],"shards":[`)
+	for i := 0; i < 64; i++ { // one 1 TiB content, 64 times: 16M chunks in lists
+		if i > 0 {
+			sb.WriteByte(',')
+		}
+		fmt.Fprintf(&sb, `{"file":"shard-%05d.safetensors","sha256":"%s","size_bytes":1099511627776,"num_samples":0}`, i, strings.Repeat("d", 64))
+	}
+	sb.WriteString(`]}`)
+	if _, err := s.Begin("id1", &pb.PackBegin{Name: "rep", Manifest: []byte(sb.String())}, 1<<20); err == nil || !strings.Contains(err.Error(), "chunks") {
+		t.Fatalf("64 lists of one 1 TiB content: %v", err)
 	}
 }

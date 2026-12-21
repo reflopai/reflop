@@ -10077,15 +10077,21 @@ file. Tests: `audit/audit_test.go`, `supervisor/stderr_test.go`
 - At most 16 uploads in progress per identity; `.begin` files count against
   the quota and the disk floor (always checked, also when every shard is
   stored); only a chunk that validates refreshes an upload's age.
-- `PackBegin` bounds the chunks it may still need (4M) from the declared
-  sizes before building any list.
+- `PackBegin` bounds the chunks its lists will hold (4M, one list per
+  shard, a repeated content counted each time) from the declared sizes
+  before building any list.
 - One quota: the store's check adds what the identity holds outside it
   (snapshots, checkpoints, writes in progress, `Store.Other`), and a
   snapshot reservation adds what the store holds and has reserved, under
   the store's lock for the identity (`Store.WithReserved`), so neither side
   admits a write between the other's check and its own. The store's lock is
   always taken before the server's. A write in progress counts by its
-  reservation only, not also by its temporary file.
+  reservation only, not also by its temporary file; a pending shard counts
+  the largest size declared for it or its partial file's bytes, and pack
+  records count. Unfinished write files a previous run left are removed at
+  start (not by `reflopd selftest`, which may run beside a daemon). A RAM
+  checkpoint written out for recovery counts the store by its bytes on disk,
+  not uploads' declared sizes, so an upload cannot cost it.
 - One cut per write; announcements over 1 PiB, or zero, are refused.
 - The worker's disk target is a pipe's write end. On the cut, reflopd copies
   exactly the announced bytes from the pipe into its own descriptor of the
@@ -10104,8 +10110,8 @@ file. Tests: `audit/audit_test.go`, `supervisor/stderr_test.go`
 - The Go parser refuses invalid UTF-8, unpaired surrogate escapes, null or
   non-integer shape and offset elements, duplicate keys inside an entry,
   a second or non-string-map `__metadata__`, names over 256 bytes and huge
-  dims beside a zero one; it accepts JSON whitespace after the object, as
-  the worker's does.
+  dims beside a zero one; it accepts JSON whitespace after the object, and
+  lone surrogates inside `__metadata__`, as the worker's does.
 
 **Alternatives.** Asked the user (2026-12-21). For the descriptor: a sealed
 memfd the worker fills and reflopd copies (RAM equal to the state for each

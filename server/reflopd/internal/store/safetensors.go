@@ -83,9 +83,6 @@ func parseST(r io.ReaderAt, size int64, maxNumel uint64, dtypes map[string]int) 
 	if !utf8.Valid(hdr) {
 		return nil, errors.New("safetensors: header is not valid UTF-8")
 	}
-	if loneSurrogate(hdr) {
-		return nil, errors.New("safetensors: header has an unpaired surrogate escape")
-	}
 	dec := json.NewDecoder(bytes.NewReader(hdr))
 	dec.UseNumber()
 	tok, err := dec.Token()
@@ -94,6 +91,7 @@ func parseST(r io.ReaderAt, size int64, maxNumel uint64, dtypes map[string]int) 
 	}
 	out := map[string]STTensor{}
 	seen := map[string]bool{}
+	var metaSpan [2]int64 // __metadata__'s value, which may hold lone surrogates
 	dataLen := size - 8 - int64(n)
 	for dec.More() {
 		kt, err := dec.Token()
@@ -110,10 +108,12 @@ func parseST(r io.ReaderAt, size int64, maxNumel uint64, dtypes map[string]int) 
 		seen[key] = true
 		if key == "__metadata__" {
 			// Ignored, but only in its standard form: strings to strings.
+			start := dec.InputOffset()
 			var raw json.RawMessage
 			if err := dec.Decode(&raw); err != nil {
 				return nil, err
 			}
+			metaSpan = [2]int64{start, dec.InputOffset()}
 			m, err := objectNoDup(raw)
 			if err != nil {
 				return nil, fmt.Errorf("safetensors: __metadata__: %w", err)
@@ -181,6 +181,18 @@ func parseST(r io.ReaderAt, size int64, maxNumel uint64, dtypes map[string]int) 
 	}
 	if _, err := dec.Token(); err != nil {
 		return nil, errors.New("safetensors: malformed header")
+	}
+	// The worker refuses a lone surrogate in a tensor name (it encodes
+	// names), not in __metadata__, which it only type-checks.
+	scan := hdr
+	if metaSpan[1] > metaSpan[0] {
+		scan = append([]byte(nil), hdr...)
+		for i := metaSpan[0]; i < metaSpan[1]; i++ {
+			scan[i] = ' '
+		}
+	}
+	if loneSurrogate(scan) {
+		return nil, errors.New("safetensors: header has an unpaired surrogate escape")
 	}
 	// JSON whitespace may follow the object, as the worker's parser allows.
 	rest := bytes.TrimRight(hdr[dec.InputOffset():], " \t\n\r")

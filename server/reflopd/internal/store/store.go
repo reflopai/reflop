@@ -144,13 +144,10 @@ func (s *Store) Begin(identity string, req *pb.PackBegin, maxManifest int) (*pb.
 	// Bound the lists below by the declared sizes before building them. A
 	// stored blob must have the size declared for it (Commit checks it
 	// too): refused here, it takes no pending slot.
+	// Every shard's list counts, a repeated content's too: the loop below
+	// builds one list per shard.
 	var chunks uint64
-	seen := map[string]bool{}
 	for i, sh := range m.Shards {
-		if seen[sh.SHA256] {
-			continue
-		}
-		seen[sh.SHA256] = true
 		if fi, err := os.Stat(s.dir(identity, "blobs", sh.SHA256)); err != nil {
 			chunks += uint64(s.chunks(sh.SizeBytes))
 		} else if fi.Size() != sh.SizeBytes {

@@ -33,6 +33,7 @@ ACCEPT = {
     "paired surrogates": '{"x\\ud83d\\ude00":{"dtype":"U8","shape":[2],"data_offsets":[0,2]}}',
     "tab and newline": "{" + OK + "}\t\n\r ",
     "escaped backslash u": '{"x\\\\ud800":{"dtype":"U8","shape":[2],"data_offsets":[0,2]}}',
+    "surrogate in metadata": '{"__metadata__":{"note\\ud800":"\\udc00"},' + OK + "}",
 }
 
 
