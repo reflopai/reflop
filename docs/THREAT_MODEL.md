@@ -278,8 +278,10 @@ for ops that do more work. `matrix_exp` is charged for the largest norm its
 dtype can hold, since its cost depends on the values (ADR-084).
 
 Checkpoints are off unless the Owner turns them on, and then at most one per
-session per interval: on disk never more often than every 5 minutes, for the
-identity's sessions together (ADR-029, ADR-188), in RAM never more often than
+session per interval: on disk never more often than every 5 minutes, also
+across the identity's sessions (two sessions that start a checkpoint at the
+same moment can both pass; the disk-write budget bounds their bytes)
+(ADR-029, ADR-188), in RAM never more often than
 every 30 seconds (ADR-061). A RAM checkpoint that cannot be made does not go
 to disk before that interval.
 

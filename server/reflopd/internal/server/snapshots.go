@@ -337,8 +337,13 @@ func (s *Session) cutVerdict(pw *pendingWrite, cut *pb.SnapshotCut) *pb.Snapshot
 		wait, ok := s.srv.takeDiskWrite(s.Identity.ID, cut.Bytes, s.stateBytes())
 		if !ok {
 			g.Proceed, g.Code = false, pb.ErrorCode_ERROR_QUOTA
-			g.Reason = fmt.Sprintf("snapshots and checkpoints may write about one full state of this device to disk every %s; this one (%s) can be written in %s",
-				config.MinCheckpointInterval, byteStr(cut.Bytes), wait.Round(time.Second))
+			if wait < 0 {
+				g.Reason = fmt.Sprintf("this state (%s) is more than twice this device's memory (%s), the most snapshots and checkpoints may write to disk at once",
+					byteStr(cut.Bytes), byteStr(s.stateBytes()))
+			} else {
+				g.Reason = fmt.Sprintf("snapshots and checkpoints may write about one full state of this device to disk every %s; this one (%s) can be written in %s",
+					config.MinCheckpointInterval, byteStr(cut.Bytes), wait.Round(time.Second))
+			}
 			break
 		}
 		if code, err := s.srv.reserveWrite(s.Identity.ID, cut.Bytes, pw.replaced); err != nil {
@@ -713,7 +718,8 @@ func (s *Session) stateBytes() uint64 {
 }
 
 // takeDiskWrite takes n bytes from the identity's disk-write budget, or
-// says how long until they are there.
+// says how long until they are there; a negative wait means never (n is
+// more than the budget holds at all).
 func (s *Server) takeDiskWrite(identity string, n, state uint64) (time.Duration, bool) {
 	rate := float64(state) / config.MinCheckpointInterval.Seconds()
 	burst := 2 * float64(state)
@@ -733,12 +739,11 @@ func (s *Server) takeDiskWrite(identity string, n, state uint64) (time.Duration,
 	}
 	b.tokens = min(burst, b.tokens+now.Sub(b.at).Seconds()*rate)
 	b.at = now
+	if float64(n) > burst {
+		return -1, false // never fits: waiting does not help
+	}
 	if float64(n) > b.tokens {
-		need := float64(n) - b.tokens
-		if float64(n) > burst {
-			need = float64(n) // never fits: report the full wait
-		}
-		return time.Duration(need / rate * float64(time.Second)), false
+		return time.Duration((float64(n) - b.tokens) / rate * float64(time.Second)), false
 	}
 	b.tokens -= float64(n)
 	return 0, true

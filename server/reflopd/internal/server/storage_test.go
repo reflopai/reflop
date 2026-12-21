@@ -135,6 +135,9 @@ func TestDiskWriteBudget(t *testing.T) {
 	if _, ok := srv.takeDiskWrite("bb", state, state); !ok {
 		t.Fatal("another identity's budget was used")
 	}
+	if wait, ok := srv.takeDiskWrite("dd", 3*state, state); ok || wait >= 0 {
+		t.Fatalf("more than the budget holds: ok=%v wait=%v, want never", ok, wait)
+	}
 	srv.giveDiskWrite("aa", state)
 	if _, ok := srv.takeDiskWrite("aa", state, state); !ok {
 		t.Fatal("bytes given back were not available")
