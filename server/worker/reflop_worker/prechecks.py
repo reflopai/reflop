@@ -130,7 +130,7 @@ def _int32(*names):
         for n in names:
             v = a.get(n)
             for x in v if isinstance(v, (list, tuple)) else [v]:
-                if isinstance(x, int) and abs(x) > INT32_MAX:
+                if isinstance(x, int) and not -INT32_MAX - 1 <= x <= INT32_MAX:
                     _fail(f"{n} {v} does not fit in int32")
 
     return check
@@ -1311,11 +1311,80 @@ CHECKS = {
 }
 
 
-def check(name: str, flags: int, a: dict, cuda: bool) -> None:
+# Combined-argument rules the kernels check and the meta kernels skip (G14).
+
+def _mode(a, cuda):
+    x, d = a["self"], a.get("dim", -1)
+    if _dim(x) and isinstance(d, int) and -_dim(x) <= d < _dim(x) and _shape(x)[d] == 0:
+        _fail(f"mode(): Expected reduction dim {d % _dim(x)} to have non-zero size.")
+
+
+def _roll(a, cuda):
+    # The meta kernel returns an empty self before it compares the lists.
+    shifts, dims = list(a.get("shifts") or ()), list(a.get("dims") or ())
+    if (dims and len(shifts) != len(dims)) or (not dims and len(shifts) != 1):
+        _fail(f"shifts and dimensions must align. shifts: {len(shifts)}, dims:{len(dims)}")
+
+
+def _smooth_l1(a, cuda):
+    b = a.get("beta", 1.0)
+    if isinstance(b, (int, float)) and b < 0:
+        _fail("smooth_l1_loss does not support negative values for beta.")
+
+
+def _fused_sgd(a, cuda):
+    m, bufs = a.get("momentum", 0.0), a.get("momentum_buffers") or []
+    if "momentum" in _unbound:
+        return  # its placeholder is not its value: E2 checks the bound one
+    if isinstance(m, (int, float)) and m != 0 and len(bufs) != len(a.get("params") or []):
+        _fail("Expected momentum_buffer_list.size() == n_tensors to be true, but got false.")
+
+
+def _aa_batch(name):
+    # The CUDA kernels launch an empty grid for batch 0: "invalid argument".
+    def check(a, cuda):
+        x = a.get(name)
+        n = (x[0] if x else 1) if isinstance(x, (list, tuple)) else (_shape(x)[0] if _dim(x) else 1)
+        if cuda and n == 0:
+            _fail("CUDA error: invalid argument (an anti-aliased upsampling of batch 0)")
+
+    return check
+
+
+def _extend(name, *checks):
+    old = CHECKS.get(name)
+    CHECKS[name] = _all(*((old,) if old else ()), *checks)
+
+
+_extend("aten.mode.default", _mode)
+_extend("aten.roll.default", _roll)
+_extend("aten.smooth_l1_loss.default", _smooth_l1)
+_extend("reflop.fused_sgd.default", _fused_sgd)
+_extend("reflop.fused_sgd.tensor_lr", _fused_sgd)
+_extend("aten._upsample_bilinear2d_aa.default", _aa_batch("self"))
+_extend("aten._upsample_bilinear2d_aa.vec", _aa_batch("input"))
+_extend("aten._upsample_bilinear2d_aa_backward.default", _aa_batch("input_size"))
+_extend("aten.avg_pool3d.default", _int32(*_POOL3))
+_extend("aten.avg_pool3d_backward.default", _int32(*_POOL3))
+
+
+# The arguments of the node being checked that are scalar graph inputs not
+# bound yet (V4 passes their placeholder). A rule on such a value leaves it
+# to E2, which checks again with the bound value (meta.recheck_scalars).
+_unbound: frozenset = frozenset()
+
+
+def check(name: str, flags: int, a: dict, cuda: bool, unbound: frozenset = frozenset()) -> None:
     """Reject what the kernel on the session's device would for op `name`
-    (with opset `flags`) and arguments `a` (by schema name)."""
+    (with opset `flags`) and arguments `a` (by schema name). unbound: the
+    names whose values are placeholders (V4)."""
+    global _unbound
     pin_memory(a)
     float8(name, flags, a)
     c = CHECKS.get(name)
     if c is not None:
-        c(a, cuda)
+        _unbound = unbound
+        try:
+            c(a, cuda)
+        finally:
+            _unbound = frozenset()

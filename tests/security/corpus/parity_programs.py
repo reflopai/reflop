@@ -597,4 +597,11 @@ def REFUSED():
                                                                    False, 2, False, None, -1]),
                      Call("aten._embedding_bag_dense_backward.default", [torch.ones_like(eb), ib, o2b, per_offset, mi, 6,
                                                                          False, 2, None, -1]),
-                     Call("aten.affine_grid_generator.default", [_g(2, 2, 3).half(), [2, 1, 1, 4], False])]
+                     Call("aten.affine_grid_generator.default", [_g(2, 2, 3).half(), [2, 1, 1, 4], False]),
+                     # The CUDA kernel fails at launch for batch 0 (a CPU
+                     # session runs it); mode over an empty dim; momentum
+                     # without buffers.
+                     Call("aten._upsample_bilinear2d_aa.vec", [torch.zeros(0, 2, 3, 4), [2, 2], False, None]),
+                     Call("aten.mode.default", [torch.zeros(3, 0), 1, True]),
+                     Call("reflop.fused_sgd.tensor_lr", [[_g(4)], [_g(4, seed=1)], [], 0.0, 0.9, torch.tensor(0.1),
+                                                         0.0, False, False, False, None, None])]

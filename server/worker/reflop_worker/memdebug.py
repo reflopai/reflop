@@ -400,7 +400,15 @@ class MemoryDebug:
         if not site:
             raise ReflopError(cpb.ERROR_BINDING, "an annotation needs a site")
         t = self.s.handles.get(h)
-        torch._C._cuda_annotateMemory(t.untyped_storage().data_ptr(), _tag(site))
+        try:
+            torch._C._cuda_annotateMemory(t.untyped_storage().data_ptr(), _tag(site))
+        except RuntimeError:
+            # No live block at that address: the caching allocator is off
+            # (OP_SET_CACHING_ALLOCATOR), or the tensor is not the
+            # allocator's (I11: a structured error, not a raw one). PyTorch's
+            # message holds the device address: not passed on.
+            raise ReflopError(cpb.ERROR_BINDING, "cannot annotate this tensor: the allocator has no block for it "
+                              "(is the caching allocator off?)") from None
 
     def _block_sites(self) -> dict[int, int]:
         """Real address -> site of the call that made the stored handle

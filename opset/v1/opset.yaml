@@ -13611,7 +13611,7 @@ ops:
   category: linalg
   flags:
   - RESTRICTED
-  validator: linalg
+  validator: matrix_exp
   capability: linalg
   cost: cubic
   devices:

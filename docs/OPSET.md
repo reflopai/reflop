@@ -598,7 +598,7 @@ Pinned PyTorch: 2.15.0. 607 operators. Flags are explained in [PLAN.md §8.3](PL
 | 554 | `aten.cholesky_solve.default` | RESTRICTED | linalg | linalg |  |
 | 555 | `aten.triangular_solve.default` | RESTRICTED | linalg | linalg |  |
 | 556 | `aten.linalg_pinv.atol_rtol_tensor` | RESTRICTED | linalg | linalg |  |
-| 557 | `aten.linalg_matrix_exp.default` | RESTRICTED | linalg | linalg |  |
+| 557 | `aten.linalg_matrix_exp.default` | RESTRICTED | matrix_exp | linalg |  |
 | 558 | `aten._fft_c2c.default` |  |  | complex |  |
 | 559 | `aten._scaled_mm.default` | RESTRICTED FP8 | scaled_mm | fp8 |  |
 | 560 | `aten._thnn_fused_lstm_cell.default` |  |  | rnn_fused |  |

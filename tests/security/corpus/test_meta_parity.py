@@ -145,6 +145,7 @@ ONE_DEVICE = {
     "aten._embedding_bag_backward.default": "cpu",
     "aten._embedding_bag_dense_backward.default": "cpu",
     "aten.nansum.default": "cpu",
+    "aten._upsample_bilinear2d_aa.vec": "cuda",  # batch 0: the CUDA kernel's launch fails
 }
 # A CUDA session does not enable the CPU flash attention ops, so their rule
 # (which also refuses them on CUDA) is reached on the CPU only.
