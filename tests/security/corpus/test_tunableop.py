@@ -397,7 +397,10 @@ def _tuning_memory(case: str) -> int:
         stop.set()
         th.join()
     assert bool(torch.cuda.tunable.get_results()) == (case != "untuned")
-    return max(0, free0 - low[0] - reg.peak_memory_bytes) >> 20
+    used = free0 - low[0]
+    if case == "cdist_small":  # how far above the use V5's charge is, too
+        print("over", max(0, reg.peak_memory_bytes - used) >> 20)
+    return max(0, used - reg.peak_memory_bytes) >> 20
 
 
 @cuda
@@ -436,7 +439,10 @@ def test_tuning_allocates_little_beyond_v5():
             p = subprocess.run([sys.executable, __file__, case], env=env, capture_output=True, text=True,
                                timeout=300, cwd=d)
         assert p.returncode == 0, p.stdout + p.stderr
-        extra[case] = int(p.stdout.strip().splitlines()[-1])
+        lines = p.stdout.strip().splitlines()
+        extra[case] = int(lines[-1])
+        if case == "cdist_small":
+            over = int(next(x for x in lines if x.startswith("over ")).split()[1])
     # Beyond what an untuned first GEMM costs (the cuBLAS handle, which V5
     # does not count, 36 MiB): measured 0 for both on an RTX 5070 (torch
     # 2.15). Without V5's tuning charge, the rotating buffer's copies (over
@@ -452,6 +458,10 @@ def test_tuning_allocates_little_beyond_v5():
     # makes about 56,000 sets of 2 KiB from a 60 MiB buffer, while V5 saw
     # only the op's inflated sizes (found in #388's review).
     assert extra["cdist_small"] - extra["untuned"] < 8, f"tuning used {extra} MiB beyond V5's count"
+    # ...and not far above it: the floor is that GEMM's own size, not the op's
+    # smallest tensor (#388's review). Measured: 0 (the use includes the
+    # cuBLAS handle, 36 MiB, which V5 does not count).
+    assert over < 64, f"V5 charged {over} MiB more than the cdist used"
 
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

@@ -293,6 +293,19 @@ def _sdpa_workspace(backward):
                 + tensors * ea * (3 if backward else 2) + sum(_numel(t) for t in outs) * ea
                 + (gemm_workspace() if device_type == "cuda" else 0))
     ws.inner_gemm = True  # tuning_bytes: TunableOp tunes the GEMMs inside
+
+    def floor(node, ins, outs, device_type) -> int:
+        # Every math-path GEMM (q k^T, P v and the backward's four) holds a
+        # tensor in the scores' shape; the fused kernels run no GEMM.
+        from . import natives
+
+        ts = [t for t in ins if isinstance(t, torch.Tensor)]
+        q, k, v = ts[-3], ts[-2], ts[-1]
+        causal = ins[len(ts)] if len(ins) > len(ts) and isinstance(ins[len(ts)], bool) else True
+        if natives.kernel(q, k, v, causal, device_type) in ("flash", "efficient"):
+            return 0
+        return math.prod(q.shape[:-1]) * k.shape[-2] * q.element_size()
+    ws.gemm_floor = floor
     return ws
 
 
@@ -815,6 +828,30 @@ def _bincount_workspace(node, ins, outs, device_type) -> int:
 # where they are not bounded by the outputs' size.
 _rnn_workspace.inner_gemm = True
 _cdist_workspace.inner_gemm = True
+
+
+def _rnn_gemm_floor(node, ins, outs, device_type) -> int:
+    # Each GEMM of the loop holds a weight-shaped tensor (G x I or G x H: a
+    # weight, its gradient, or the gates against a layer's input) and a
+    # gate-shaped one of at least one step (B x G).
+    _b, _l, _t, B, i, H, G, _n, _d = rnn_dims(node.op.name, ins)
+    el = next(t for t in ins if isinstance(t, torch.Tensor)).element_size()
+    return G * (min(i, H) + B) * el
+
+
+def _cdist_gemm_floor(node, ins, outs, device_type) -> int:
+    # The one GEMM: the padded inputs and the distances' squares (0 when the
+    # call takes no GEMM: then only the op's own sizes bound it).
+    x1, x2, p = ins[0], ins[1], ins[2]
+    mode = ins[3] if len(ins) > 3 and ins[3] is not None else 0
+    bt, r1, r2, m, _ = _cdist_sizes(x1, x2)
+    if p == 2 and (mode == 1 or (mode == 0 and (r1 > 25 or r2 > 25))):
+        return bt * (r1 * (m + 2) + r2 * (m + 2) + r1 * r2) * x1.element_size()
+    return 0
+
+
+_rnn_workspace.gemm_floor = _rnn_gemm_floor
+_cdist_workspace.gemm_floor = _cdist_gemm_floor
 # Kernel temporaries measured on an RTX 5070 (torch 2.15, CUDA 13.2) at 4M
 # and 16M elements for every dtype class (G13, ADR-189). Each rule is the
 # largest bytes per element measured, rounded up, plus _SLACK for the
@@ -927,7 +964,7 @@ def _smooth(n: int) -> bool:
     return n == 1
 
 
-def _fft_workspace(real_input):
+def _fft_workspace(real_input, c2r=False):
     # cuFFT's plan workspace is about the input; an odd length takes 4 times
     # it for a real input, and a length with a prime factor over 7 (a
     # Bluestein transform) 10 times a real input or 4 times a complex one.
@@ -938,6 +975,11 @@ def _fft_workspace(real_input):
         x = t[0]
         dims = [d % max(x.dim(), 1) for d in node.args[1]] if isinstance(node.args[1], list) else []
         sizes = [x.shape[d] for d in dims] or [x.numel()]
+        if c2r and sizes and isinstance(node.args[3], int):
+            # The last dim's transform has the real output's length, not the
+            # half spectrum's: measured as a real one, 11 input sizes for a
+            # prime length, 5 for an odd smooth one.
+            sizes[-1] = node.args[3]
         if not all(_smooth(n) for n in sizes):
             factor = 11 if real_input else 5
         elif real_input and any(n % 2 for n in sizes):
@@ -965,7 +1007,7 @@ KERNEL_TEMPORARIES = {
     "aten.embedding_dense_backward.default": _per_elem(41, 0, 1),
     "aten.scatter_reduce.two": _scatter_reduce_workspace,
     "aten._fft_r2c.default": _fft_workspace(True), "aten._fft_c2c.default": _fft_workspace(False),
-    "aten._fft_c2r.default": _fft_workspace(False),
+    "aten._fft_c2r.default": _fft_workspace(True, c2r=True),
 }
 
 WORKSPACE = {**KERNEL_TEMPORARIES,
@@ -1108,13 +1150,13 @@ def analyze(prog: Program, input_bytes: int = 0) -> None:
             # and temporaries (affine_grid's base grid, cdist's padded copies
             # and its output, an RNN backward's weight gradients): charge as
             # if all of them were one GEMM's.
-            # Every GEMM inside such an op holds a tensor at least as large
-            # as one of the op's own inputs or outputs (a weight, q, k or v,
-            # cdist's padded inputs): the smallest of those bounds it below.
-            own = [b for b in (_bytes(t) for t in (*ins, *outs) if isinstance(t, torch.Tensor)) if b]
+            # Inside such an op the sizes above bound its GEMMs from above;
+            # the op's gemm_floor (what every one of its GEMMs holds) from
+            # below.
+            floor = getattr(w, "gemm_floor", None)
             ws += (gemm if cublas else 0) + tuning_bytes(
                 temps + sum(_bytes(t) for t in ins if isinstance(t, torch.Tensor)),
-                temps + sum(_bytes(m) for m in outs), 0 if cublas else min(own, default=0))
+                temps + sum(_bytes(m) for m in outs), floor(node, ins, outs, device_type) if floor and not cublas else 0)
         if relayouts(node, metas):
             # The executor's copies of outputs laid out other than V4 says,
             # made after the kernel has freed its workspace but while the

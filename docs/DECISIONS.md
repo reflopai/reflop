@@ -10162,12 +10162,17 @@ runtime checks of `binary_cross_entropy`, `bernoulli`, `normal`,
   complex length with a prime factor over 7, 11 for a real one.
 - `tuning_bytes`: rotating / (A + B + C) + 1 copies, each rounded to 512-byte
   blocks (A and B within one more block). For the GEMMs inside attention,
-  the RNN ops and `cdist`, whose sizes V5 knows only as an upper bound, the
-  smallest nonzero input or output of the op bounds A + B + C below (each
-  such GEMM holds a weight, q, k, v or a padded input); the copies' bytes are
-  convex in A + B + C, so the larger of the two ends is charged. A `cdist`
-  of a (26, 1) and a (7, 1) input under a 60 MiB buffer took 77 MiB beyond
-  V5 before (#388's review).
+  the RNN ops and `cdist`, whose sizes V5 knows only as an upper bound, each
+  op bounds A + B + C below (`gemm_floor`): attention's math path a
+  scores-shaped tensor (every one of its GEMMs holds one), an RNN G x
+  (min(I, H) + B) elements (a weight-shaped and a gate-shaped tensor),
+  `cdist` its one GEMM's exact sizes; the fused attention kernels run no
+  GEMM. The copies' bytes are convex in A + B + C, so the larger of the two
+  ends is charged. A `cdist` of a (26, 1) and a (7, 1) input under a 60 MiB
+  buffer took 77 MiB beyond V5 before, and V5 now charges no more than it
+  uses (#388's review).
+- `_fft_c2r` is judged by the real output's length (its last argument), as
+  a real transform: 11 input sizes for a prime length, 5 for an odd one.
 - The losses' temporaries are sized in the promoted dtype of input and
   target (a float16 input with a float64 target keeps float64).
 - The executor clears its loop locals (`out`, `flat`, `t`, `kw`, `v`, and on

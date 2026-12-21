@@ -83,6 +83,10 @@ CASES = {
     "fft_r2c prime-ish": lambda: ("aten._fft_r2c.default", [_rn(4194301), [0], 0, True]),
     "fft_r2c odd smooth": lambda: ("aten._fft_r2c.default", [_rn(3 ** 13 * 5), [0], 0, True]),
     "fft_c2c prime-ish": lambda: ("aten._fft_c2c.default", [_rn(4194301).to(torch.complex64), [0], 0, True]),
+    "fft_c2r prime-ish": lambda: ("aten._fft_c2r.default",  # judged by the output's length
+                                  [_rn(2097151).to(torch.complex64), [0], 0, 4194301]),
+    "fft_c2r odd smooth": lambda: ("aten._fft_c2r.default", [_rn(3 ** 13 * 5 // 2 + 1).to(torch.complex64), [0], 0,
+                                                             3 ** 13 * 5]),
     "fft_r2c power of two": lambda: ("aten._fft_r2c.default", [_rn(M), [0], 0, True]),
 }
 
