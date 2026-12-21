@@ -27,6 +27,18 @@
   disk free floor (space or inodes), a session whose scratch holds more
   than 1 GiB or 100,000 files ends, and its scratch is removed (audit
   `rail_hit`, rail `disk`). reflopd checks the floor twice a second.
+- The audit log is bounded (ADR-187): a record holds at most 16 KiB (longer
+  texts are cut); each Guest's records come from a bucket that holds 2000
+  and refills at 200 a second, apart from session opens and ends, executes,
+  disconnects, checkpoints, and the Owner's and rails' records; and while
+  the disk is under its free floor only the Owner's and rails' records,
+  kills, the watchdog's, session ends and evictions, pairing and allowance
+  changes, pause and resume, and records with no Guest identity (before
+  authentication) are written (ADR-187 lists them). What is
+  left out is counted in an `audit_dropped` record once a minute. The audit reader
+  skips a line too long to read instead of stopping. reflopd keeps the last
+  64 KiB of a worker's error output, logs at most 200 of its lines every
+  10 seconds, and cuts a worker's fatal message to 2000 characters.
 - `reflopd doctor` and `reflopd status` show when weak isolation is
   accepted, in the config or in the service unit (GH#367, ADR-186).
 - `reflopd selftest --security` fails its Landlock check on a kernel

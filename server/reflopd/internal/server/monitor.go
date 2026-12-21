@@ -45,6 +45,7 @@ func (s *Server) monitor(ctx context.Context) {
 		}
 		s.ramRail()
 		s.diskRail()
+		s.audit.Flush(false)
 		s.retryPending(ctx)
 		s.reapDetached()
 		s.watchdog()

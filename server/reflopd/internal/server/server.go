@@ -173,6 +173,7 @@ func New(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	ul, err := usage.Open(filepath.Join(l.State, "usage.json"), l.Audit(), ids.All)
 	if err != nil {
 		return nil, err
@@ -194,6 +195,12 @@ func New(opts Options) (*Server, error) {
 	s.store = store.New(l.Store(), int64(cfg.Limits.UploadChunkBytes), cfg.Limits.MaxTensorNumel,
 		func() config.Rails { return s.cfg().Rails },
 		func(name string) uint64 { return uint64(s.quotaByID(name).StorageBytes) })
+	// Guest records stop under the disk floor (ADR-187); without a reading,
+	// as under it.
+	al.SetFloor(func() bool {
+		below, err := rails.BelowFloor(s.cfg().Rails, l.Audit())
+		return err != nil || below
+	})
 	return s, nil
 }
 
@@ -1054,6 +1061,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	wg.Wait()
 	stopUsage()
 	<-usageDone
+	s.audit.Flush(true)
 	s.audit.Close()
 	return nil
 }

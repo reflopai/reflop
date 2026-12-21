@@ -9994,3 +9994,55 @@ self-test's socket check on `main` too: GH#382. Tests:
 `cli/doctor_test.go` (`TestDoctorWeakIsolation`, `TestRefuseRoot`),
 `sandbox/sandbox_test.go` (`TestHelperPassesOnlyTheWorkerFDs`), the probe
 tests.
+
+## ADR-187: the audit log is bounded per record, per Guest and by the disk floor
+
+**Context.** Every Guest request reflopd refuses, or the worker answers with
+an error, writes audit records. The records had no size bound, no rate
+limit and no disk floor, and were kept 30 days, so a Guest's requests could
+grow the log much faster than they themselves took bandwidth. The reader
+stopped a day file at the first line over 4 MiB, which hid the rest of the
+day from `reflopd audit` and stopped a usage-ledger rebuild. A worker's
+stderr lines (1 MiB each, 200 kept) and its fatal message (any length) were
+held, logged and audited as sent.
+
+**Decision.**
+
+- A record holds at most 16 KiB: string fields over 2000 bytes are cut, and
+  a record still too large keeps only its event and the size it had.
+- Records with an identity id are limited per identity to 200 a second,
+  2000 at once (a token bucket). Not limited: `session_open`, `execute`
+  and `disconnect` (the usage ledger is rebuilt from them; an execute costs
+  worker time, and sessions and connections are limited per Guest), the rails', the Owner's
+  actions, session ends and checkpoints, and records without an identity
+  (the Owner's, before authentication).
+- While the audit directory's filesystem is under the disk floor (read at
+  most once a second; an error counts as under it), only the rails', kills,
+  the watchdog, session ends, pairing and allowance changes, pause and
+  resume, and records without an identity are written.
+- A dropped record is `audit.ErrDropped` to the caller, not success: the
+  first use of an allowance (ADR-167) is audited at a later use instead.
+- What is left out is counted per identity: one `audit_dropped` record
+  (count, of which events, how many under the floor, since when) once a
+  minute while it lasts, and for every identity at shutdown. The monitor
+  flushes them each tick.
+- The reader skips a line longer than 1 MiB instead of failing.
+- reflopd keeps at most 64 KiB of a worker's latest stderr lines, cuts a
+  line at 4 KiB, logs at most 200 lines every 10 s (the rest counted), and
+  cuts a worker's fatal message to 2000 characters before logging and
+  auditing it.
+
+**Alternatives.** Asked the user (2026-12-21). Rejected: merge identical
+records per minute into one with a count (keeps more, but holds state per
+kind of record and is harder to read back); refuse a Guest's requests once
+its records pass a limit (keeps the log complete, but slows a legitimate
+program that makes many errors). Limiting `execute` records too was
+rejected here: a fast training loop can pass 200 executes a second, and
+usage would be undercounted on a rebuild.
+
+**Consequences.** Under a flood of refused requests the log keeps the first
+2000 records and then 200 a second, plus a count. `execute` records still
+grow with the work a Guest does; the disk floor stops them. A test that
+forced a partial scan with an over-long line now uses an unreadable day
+file. Tests: `audit/audit_test.go`, `supervisor/stderr_test.go`
+(`TestReadStderrBounds`), `usage/usage_test.go`.

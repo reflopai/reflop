@@ -5,10 +5,12 @@ package supervisor
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/reflopai/reflop/server/reflopd/internal/sandbox"
 )
@@ -96,5 +98,61 @@ func TestBootCodeKeepsTheWorkerDirExact(t *testing.T) {
 	}
 	if string(out) != dir {
 		t.Fatalf("sys.path[0] = %q, want %q", out, dir)
+	}
+}
+
+// reflopd keeps at most maxStderrTail bytes of a worker's stderr and logs at
+// most stderrLogLines lines per window, however much the worker writes.
+func TestReadStderrBounds(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One window: the clock stands still.
+	t0 := time.Now()
+	stderrNow = func() time.Time { return t0 }
+	defer func() { stderrNow = time.Now }()
+	var logged int
+	var summary string
+	wk := &Worker{Spec: Spec{Name: "t", Log: func(f string, a ...any) {
+		logged++
+		if strings.Contains(f, "not logged") {
+			summary = fmt.Sprintf(f, a...)
+		}
+	}}}
+	done := make(chan struct{})
+	go func() { wk.readStderr(r, make(chan sandbox.HelperReport, 1)); close(done) }()
+	line := strings.Repeat("y", maxStderrLine+100) + "\n"
+	go func() {
+		for i := 0; i < 2000; i++ {
+			w.Write([]byte(line))
+		}
+		w.Close()
+	}()
+	<-done
+	n := 0
+	for _, l := range wk.stderr {
+		if len(l) > maxStderrLine+len(" [line cut]") {
+			t.Fatalf("a kept line has %d bytes", len(l))
+		}
+		n += len(l)
+	}
+	if n > maxStderrTail || len(wk.stderr) == 0 {
+		t.Fatalf("kept %d bytes in %d lines", n, len(wk.stderr))
+	}
+	// stderrLogLines lines, then one count of the rest when stderr ends.
+	if logged != stderrLogLines+1 || !strings.Contains(summary, fmt.Sprint(2000-stderrLogLines)) {
+		t.Fatalf("logged %d lines; summary %q", logged, summary)
+	}
+}
+
+// Empty lines cost their newline: a flood of them cannot grow the tail.
+func TestKeepTailEmptyLines(t *testing.T) {
+	var lines []string
+	for i := 0; i < 1_000_000; i++ {
+		lines = keepTail(append(lines, ""), maxStderrTail)
+	}
+	if len(lines) > maxStderrTailLines {
+		t.Fatalf("kept %d empty lines", len(lines))
 	}
 }

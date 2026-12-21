@@ -378,11 +378,12 @@ func TestOpenRefusesAPartialAuditRebuild(t *testing.T) {
 	dir := t.TempDir()
 	audit := filepath.Join(dir, "audit")
 	writeLog(t, audit, time.Now().UTC().Add(-time.Hour).Truncate(time.Second))
-	long := make([]byte, 5<<20)
-	for i := range long {
-		long[i] = 'x'
+	// A day file that cannot be read. (A line too long to read no longer
+	// makes a scan partial: it is skipped, ADR-187.)
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file of mode 0")
 	}
-	if err := os.WriteFile(filepath.Join(audit, "2000-01-01.jsonl"), long, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(audit, "2000-01-01.jsonl"), []byte("{}\n"), 0o000); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "usage.json")
