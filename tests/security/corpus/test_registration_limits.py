@@ -192,6 +192,9 @@ def test_avg_pool3d_divisor_fits_int32(name):
     with pytest.raises(RuntimeError, match="does not fit in int32"):
         prechecks.CHECKS[name](a, True)
     prechecks.CHECKS[name]({**a, "divisor_override": 3}, True)
+    prechecks.CHECKS[name]({**a, "divisor_override": -(1 << 31)}, True)  # fits; the kernel decides
+    with pytest.raises(RuntimeError, match="does not fit in int32"):
+        prechecks.CHECKS[name]({**a, "divisor_override": -(1 << 31) - 1}, True)
 
 
 # L-40: an OOM in the commit (resolving a conj view's lazy bit) stored H5,
@@ -239,7 +242,7 @@ u = cpb.UploadTensor(handle=b"\\x0e" * 16, offset=0, data=torch.ones(4).numpy().
 u.meta.CopyFrom(meta(torch.float32, (4,)))
 assert call(sess, cpb.Envelope(request_id=2, upload_tensor=u))[0].WhichOneof("body") == "uploaded"
 r = rt(op=S.OP_ANNOTATE_MEMORY, annotate_handle=b"\\x0e" * 16, annotate_site=7)
-print(r.WhichOneof("body"), cpb.ErrorCode.Name(r.error.code))
+print(r.WhichOneof("body"), cpb.ErrorCode.Name(r.error.code), "0x" in r.error.message)  # no device address
 """
 
 
@@ -261,7 +264,7 @@ def test_a_failed_commit_changes_no_handle():
 
 @cuda
 def test_annotate_without_the_caching_allocator_is_a_structured_error():
-    assert _child(_ANNOTATE) == ["error", "ERROR_BINDING"]
+    assert _child(_ANNOTATE) == ["error", "ERROR_BINDING", "False"]
 
 
 def test_fused_sgd_momentum_from_a_scalar_input_is_checked_when_bound():

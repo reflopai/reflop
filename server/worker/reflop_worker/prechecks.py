@@ -130,7 +130,7 @@ def _int32(*names):
         for n in names:
             v = a.get(n)
             for x in v if isinstance(v, (list, tuple)) else [v]:
-                if isinstance(x, int) and abs(x) > INT32_MAX:
+                if isinstance(x, int) and not -INT32_MAX - 1 <= x <= INT32_MAX:
                     _fail(f"{n} {v} does not fit in int32")
 
     return check
