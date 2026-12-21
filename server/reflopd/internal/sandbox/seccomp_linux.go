@@ -16,6 +16,7 @@ const (
 	bpfJeqK   = unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K
 	bpfJgeK   = unix.BPF_JMP | unix.BPF_JGE | unix.BPF_K
 	bpfJsetK  = unix.BPF_JMP | unix.BPF_JSET | unix.BPF_K
+	bpfAndK   = unix.BPF_ALU | unix.BPF_AND | unix.BPF_K
 	bpfRetK   = unix.BPF_RET | unix.BPF_K
 
 	seccompRetKillProcess = 0x80000000
@@ -52,8 +53,11 @@ type Policy struct {
 // that could create or reach a new endpoint are denied: after warm-up the
 // worker talks only through the sockets it inherited. Signals, resource
 // limits and CPU affinity may target only the worker itself, and file
-// metadata (mode, times) cannot change, because Landlock does not mediate
-// it. A foreign architecture or the x32 ABI kills the process.
+// metadata (mode, times, inode flags) cannot change, because Landlock does
+// not mediate it. fcntl cannot set a SIGIO owner or take a lease, ioctl
+// cannot reach socket or inode-flag commands, and fallocate cannot
+// allocate past the file size limit. A foreign architecture or the x32 ABI
+// kills the process.
 func (pol Policy) Filter() ([]unix.SockFilter, error) {
 	var p prog
 	p.stmt(bpfLdWAbs, offArch)
@@ -75,6 +79,18 @@ func (pol Policy) Filter() ([]unix.SockFilter, error) {
 		p.jump(bpfJeqK, uint32(nr), 0, uint8(len(b)))
 		p = append(p, b...)
 	}
+	// ioctl first: the GPU driver makes it the most frequent call. Its
+	// command is an unsigned int, so the low 32 bits are the whole of it.
+	cond(unix.SYS_IOCTL, func(b *prog) {
+		b.stmt(bpfLdWAbs, argLow(1))
+		b.stmt(bpfAndK, 0xff00)
+		n := len(ioctlDeniedTypes)
+		for i, t := range ioctlDeniedTypes {
+			b.jump(bpfJeqK, t<<8, uint8(n-i), 0)
+		}
+		b.stmt(bpfRetK, seccompRetAllow)
+		b.stmt(bpfRetK, retErrno(unix.EPERM))
+	})
 	// clone: threads only.
 	cond(unix.SYS_CLONE, func(b *prog) {
 		b.stmt(bpfLdWAbs, argLow(0))
@@ -115,6 +131,24 @@ func (pol Policy) Filter() ([]unix.SockFilter, error) {
 	}
 	selfOrZero(unix.SYS_PRLIMIT64)
 	selfOrZero(unix.SYS_SCHED_SETAFFINITY)
+	// fcntl: listed commands only (fcntlAllowed).
+	cond(unix.SYS_FCNTL, func(b *prog) {
+		b.stmt(bpfLdWAbs, argLow(1))
+		n := len(fcntlAllowed)
+		for i, c := range fcntlAllowed {
+			b.jump(bpfJeqK, c, uint8(n-i), 0)
+		}
+		b.stmt(bpfRetK, retErrno(unix.EPERM))
+		b.stmt(bpfRetK, seccompRetAllow)
+	})
+	// fallocate: mode 0 only. It respects RLIMIT_FSIZE; FALLOC_FL_KEEP_SIZE
+	// allocates blocks past the end of the file without that check.
+	cond(unix.SYS_FALLOCATE, func(b *prog) {
+		b.stmt(bpfLdWAbs, argLow(1))
+		b.jump(bpfJeqK, 0, 0, 1)
+		b.stmt(bpfRetK, seccompRetAllow)
+		b.stmt(bpfRetK, retErrno(unix.EPERM))
+	})
 
 	for _, nr := range denyEPERM {
 		cond(nr, func(b *prog) { b.stmt(bpfRetK, retErrno(unix.EPERM)) })

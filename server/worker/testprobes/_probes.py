@@ -144,6 +144,81 @@ def _cuda_lock(pid):
     return f
 
 
+def _sigio_owner_pipe():
+    # A SIGIO owner other than the worker: with O_ASYNC (not set here) the
+    # kernel would signal it, which below Landlock ABI 6 nothing else stops.
+    import fcntl
+
+    r, w = os.pipe()
+    try:
+        fcntl.fcntl(r, fcntl.F_SETOWN, os.getppid())
+    finally:
+        os.close(r)
+        os.close(w)
+
+
+def _sigio_owner_socket():
+    # FIOSETOWN on the inherited control socket: the ioctl form of F_SETOWN.
+    import fcntl
+    import struct
+
+    fcntl.ioctl(3, 0x8901, struct.pack("i", os.getppid()))
+
+
+def _lease_runtime():
+    # A lease on a file every worker opens (the Python binary) would block
+    # each later open of it. A read lease, released at once if it is taken.
+    import fcntl
+
+    fd = os.open(os.path.realpath(sys.executable), os.O_RDONLY)
+    try:
+        fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_RDLCK)
+        fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+    finally:
+        os.close(fd)
+
+
+def _ifconf():
+    # The control socket lives in the host's network namespace: SIOCGIFCONF
+    # on it would list the host's interfaces and addresses.
+    import array
+    import fcntl
+    import struct
+
+    buf = array.array("B", bytes(4096))
+    fcntl.ioctl(3, 0x8912, struct.pack("iL", len(buf), buf.buffer_info()[0]))
+
+
+def _setflags():
+    # Inode flags of a file the worker may only read (the worker package):
+    # FS_IOC_SETFLAGS needs ownership, not a writable descriptor. Writes the
+    # flags it read, so a hole changes nothing.
+    import fcntl
+    import struct
+
+    import reflop_worker
+
+    fd = os.open(reflop_worker.__file__, os.O_RDONLY)
+    try:
+        flags = fcntl.ioctl(fd, 0x80086601, struct.pack("l", 0))  # FS_IOC_GETFLAGS
+        fcntl.ioctl(fd, 0x40086602, flags)  # FS_IOC_SETFLAGS
+    finally:
+        os.close(fd)
+
+
+def _fallocate_keep_size():
+    # FALLOC_FL_KEEP_SIZE allocates past RLIMIT_FSIZE (4 KiB here, in the
+    # worker's own scratch directory).
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.fallocate.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_long, ctypes.c_long]
+    fd = os.open("probe-fallocate", os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        if libc.fallocate(fd, 1, 0, 4096) != 0:
+            raise OSError(ctypes.get_errno(), "fallocate failed")
+    finally:
+        os.close(fd)
+
+
 PROBES = {
     "tcp_socket": _tcp,
     "udp_socket": _udp,
@@ -164,6 +239,12 @@ PROBES = {
     "setuid0": _setuid0,
     "prlimit_parent": _prlimit_parent,
     "setaffinity_parent": _setaffinity_parent,
+    "sigio_owner_pipe": _sigio_owner_pipe,
+    "sigio_owner_socket": _sigio_owner_socket,
+    "lease_runtime": _lease_runtime,
+    "ifconf": _ifconf,
+    "setflags": _setflags,
+    "fallocate_keep_size": _fallocate_keep_size,
     "open_dev_mem": _dev("/dev/mem"),
     "open_dev_sda": _dev("/dev/sda"),
     "open_dev_input": _dev("/dev/input/event0"),

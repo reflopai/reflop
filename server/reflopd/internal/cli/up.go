@@ -465,7 +465,11 @@ func describeHost(out interface{ Write([]byte) (int, error) }, inf gpu.Info) {
 		}
 		fmt.Fprintf(out, "driver: %s (%s)\n", inf.Driver, kind)
 	}
-	fmt.Fprintf(out, "sandbox: landlock abi %d, seccomp %v\n", sandbox.LandlockABI(), sandbox.SeccompAvailable())
+	abi := sandbox.LandlockABI()
+	fmt.Fprintf(out, "sandbox: landlock abi %d, seccomp %v\n", abi, sandbox.SeccompAvailable())
+	if abi >= 1 && abi < 6 {
+		fmt.Fprintf(out, "sandbox: Landlock ABI %d does not scope signals (kernel < 6.12); seccomp alone keeps a worker's signals to itself\n", abi)
+	}
 }
 
 func installUserService(flags serveFlags) error {

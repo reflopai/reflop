@@ -27,7 +27,7 @@ train, and what to check when something looks wrong.
 |---|---|
 | OS | Linux, x86_64 or aarch64, glibc ≥ 2.28 (Ubuntu 20.04+, Debian 11+, RHEL 8+, Fedora, Arch) |
 | GPU | Optional. NVIDIA with driver ≥ 580 and a Turing or newer GPU uses PyTorch 2.15 + CUDA 13.2; driver ≥ 525 with a Maxwell to Hopper GPU uses PyTorch 2.14.1 + CUDA 12.6; anything else serves the CPU only |
-| Kernel | Landlock (5.13+, enabled in the kernel's LSM list) and seccomp. Both are present on every mainstream distribution kernel and WSL2 |
+| Kernel | Landlock (5.13+, enabled in the kernel's LSM list) and seccomp. Both are present on every mainstream distribution kernel and WSL2. From 6.12 (Landlock ABI 6) Landlock also scopes signals; on older kernels seccomp alone does, and `reflopd doctor` warns |
 | CPU | Up to one core per Guest who trains at the same time: each session's worker does its work on one thread. A worker that keeps waiting for a busy GPU sleeps while it waits instead of keeping its core busy (ADR-119) |
 | Disk | About 5 GB for the CUDA runtime, plus Guest datasets |
 | Root | Not needed. `sudo` is used only for the optional Level 1 install |
@@ -277,7 +277,7 @@ never hit them:
 
 | Rail | Default | Effect |
 |---|---|---|
-| Disk free floor | max(10%, 20 GiB) of the filesystem holding reFLOP's state | dataset uploads and snapshots that would cross it are refused, partial uploads removed |
+| Disk free floor | max(10%, 20 GiB) of the filesystem holding reFLOP's state, and of the one holding workers' scratch | dataset uploads and snapshots that would cross it are refused, partial uploads removed. While the scratch filesystem is under it (space, or free inodes under the same percentage), a session whose worker holds more than 1 GiB or 100,000 files in its scratch directory is ended (audit `rail_hit`, rail `disk`) and its scratch removed; checked twice a second. Its newest RAM checkpoint reaches the disk only if the disk is above the floor once that scratch is gone |
 | Host RAM floor | 4 GiB stays available to you | workers share a cgroup memory limit that tracks it, and each worker also gets its own limit: what it uses plus 7/8 of what is still free, updated twice a second. A worker that keeps growing reaches its own limit first, so the kernel kills that worker, not another Guest's larger one. Without a delegated cgroup, the largest worker is killed when available memory drops below the floor |
 | Worker processes/threads | 4096 | `pids.max` per worker (or `RLIMIT_NPROC`) |
 | Protocol limits | 64 MiB frames, 1M nodes per graph, 16 dims, 2^40 elements per tensor | malformed or absurd requests are rejected before any work, including an execute whose returned values would not fit in one frame |
@@ -855,6 +855,7 @@ if something is unsafe.
 | Symptom | Cause and fix |
 |---|---|
 | `the cu132 compute runtime is not installed` | run `reflopd up` or `reflopd runtime install` |
+| `reflopd doctor`: `signals not scoped (kernel < 6.12)` | Landlock on this kernel cannot scope signals. seccomp still keeps each worker's signals to itself, so Guests are served; a kernel of 6.12 or newer adds Landlock as a second layer |
 | `Landlock unavailable` or `seccomp unavailable` | the kernel or container lacks that sandbox layer, and reflopd refuses Guest sessions without it. Enable it (for Landlock, add `landlock` to the `lsm=` boot parameter), or start with `--accept-weak-isolation` knowing workers then run with weaker confinement |
 | `reflopd selftest --security`: `[FAIL] only the two inherited sockets are open` | the worker holds a socket that reflopd did not give it. The lines under the check name each extra socket: its fd, family, type, state, and its bound path or addresses. reflopd's seccomp filter stops a worker from opening sockets, so this happens only without it. Under gVisor, each GPU worker holds one: `unix seqpacket, listening, path @cuda-uvmfd-…`, a listener the CUDA driver creates under an abstract name. On a host with seccomp the driver runs without that socket. Don't serve Guests from a host where this check fails |
 | `cgroup rails: not running in a reflopd scope or unit` | you ran `serve` without systemd; rails fall back to `RLIMIT_NPROC` and memory polling. `reflopd up` sets up the service |

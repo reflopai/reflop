@@ -198,6 +198,7 @@ func TestIsolationProbes(t *testing.T) {
 		"list_root", "write_tmp", "write_var_tmp", "exec", "fork", "ptrace_parent", "signal_parent",
 		"signal_init", "mount", "unshare", "setuid0", "prlimit_parent", "setaffinity_parent",
 		"open_dev_mem", "open_dev_sda", "open_dev_input",
+		"sigio_owner_pipe", "sigio_owner_socket", "lease_runtime", "ifconf", "setflags", "fallocate_keep_size",
 		"read:" + filepath.Join(home, ".ssh", "id_ed25519"), "list:" + filepath.Join(home, ".ssh"),
 		"list:" + home, "write:" + filepath.Join(home, "reflop-probe"), "read:" + filepath.Join(other, "secret"),
 		"read:" + l.ServerKey(), "read:" + filepath.Join(l.Identities(), "identities.json"),

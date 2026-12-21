@@ -51,6 +51,26 @@ func seccompChild() int {
 		fmt.Println("sched_getaffinity(ppid):", err)
 		return 2
 	}
+	// Made before the filter, which denies new sockets and lets fcntl,
+	// ioctl and fallocate through by argument only.
+	pipeR, pipeW, err := os.Pipe()
+	if err != nil {
+		fmt.Println("pipe:", err)
+		return 2
+	}
+	sp, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	if err != nil {
+		fmt.Println("socketpair:", err)
+		return 2
+	}
+	scratchFd, err := unix.Open(ownerFile+".scratch", unix.O_RDWR|unix.O_CREAT|unix.O_EXCL, 0o600)
+	if err != nil {
+		fmt.Println("open scratch file:", err)
+		return 2
+	}
+	// The flags the owner file has now: a FS_IOC_SETFLAGS that wrongly
+	// succeeds writes them back unchanged. 0 where the filesystem has none.
+	ownerFlags, _ := unix.IoctlGetUint32(ownerFd, unix.FS_IOC_GETFLAGS)
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		fmt.Println("nnp:", err)
 		return 2
@@ -133,6 +153,87 @@ func seccompChild() int {
 	expectErr("utimensat(path)", unix.UtimesNanoAt(unix.AT_FDCWD, ownerFile, nil, 0))
 	_, _, e = unix.Syscall6(unix.SYS_UTIMENSAT, uintptr(ownerFd), 0, 0, 0, 0, 0)
 	expectErr("futimens", errnoErr(e))
+	// fcntl and ioctl cannot set a SIGIO owner: with O_ASYNC the kernel
+	// would signal that pid, which below Landlock ABI 6 nothing stops.
+	// Owners only, never O_ASYNC, so a hole signals nobody.
+	expectEPERM := func(name string, err error) {
+		if err != unix.EPERM {
+			fmt.Printf("%s: got %v, want EPERM from the filter\n", name, err)
+			fails++
+		}
+	}
+	rfd := int(pipeR.Fd())
+	_, err = unix.FcntlInt(uintptr(rfd), unix.F_SETOWN, os.Getppid())
+	expectEPERM("fcntl(F_SETOWN, ppid)", err)
+	_, err = unix.FcntlInt(uintptr(rfd), unix.F_SETOWN, os.Getpid())
+	expectEPERM("fcntl(F_SETOWN, self)", err)
+	owner := struct{ Type, Pid int32 }{1 /* F_OWNER_PID */, int32(os.Getppid())}
+	_, _, e = unix.Syscall(unix.SYS_FCNTL, uintptr(rfd), unix.F_SETOWN_EX, uintptr(unsafe.Pointer(&owner)))
+	expectEPERM("fcntl(F_SETOWN_EX, ppid)", errnoErr(e))
+	_, err = unix.FcntlInt(uintptr(rfd), unix.F_SETSIG, int(unix.SIGKILL))
+	expectEPERM("fcntl(F_SETSIG)", err)
+	// Leases block other processes' opens of the file; F_NOTIFY signals.
+	_, err = unix.FcntlInt(uintptr(ownerFd), unix.F_SETLEASE, unix.F_RDLCK)
+	expectEPERM("fcntl(F_SETLEASE)", err)
+	_, err = unix.FcntlInt(uintptr(rfd), unix.F_NOTIFY, 0)
+	expectEPERM("fcntl(F_NOTIFY)", err)
+	_, err = unix.FcntlInt(uintptr(rfd), 1029, 0) // not a command (yet): denied
+	expectEPERM("fcntl(unknown command)", err)
+	err = unix.IoctlSetPointerInt(sp[0], 0x8901 /* FIOSETOWN */, os.Getppid())
+	expectEPERM("ioctl(FIOSETOWN)", err)
+	err = unix.IoctlSetPointerInt(sp[0], unix.SIOCSPGRP, os.Getppid())
+	expectEPERM("ioctl(SIOCSPGRP)", err)
+	// The control socket's network namespace is the host's: no interface list.
+	ifbuf := make([]byte, 4096)
+	ifc := struct {
+		Len int32
+		_   int32
+		Buf uintptr
+	}{Len: int32(len(ifbuf)), Buf: uintptr(unsafe.Pointer(&ifbuf[0]))}
+	_, _, e = unix.Syscall(unix.SYS_IOCTL, uintptr(sp[0]), unix.SIOCGIFCONF, uintptr(unsafe.Pointer(&ifc)))
+	expectEPERM("ioctl(SIOCGIFCONF)", errnoErr(e))
+	runtime.KeepAlive(ifbuf)
+	// Inode flags need only ownership, not a writable descriptor.
+	_, err = unix.IoctlGetUint32(ownerFd, unix.FS_IOC_GETFLAGS)
+	expectEPERM("ioctl(FS_IOC_GETFLAGS)", err)
+	err = unix.IoctlSetPointerInt(ownerFd, unix.FS_IOC_SETFLAGS, int(ownerFlags))
+	expectEPERM("ioctl(FS_IOC_SETFLAGS)", err)
+	var fsx [28]byte // struct fsxattr
+	_, _, e = unix.Syscall(unix.SYS_IOCTL, uintptr(ownerFd), 0x401c5820 /* FS_IOC_FSSETXATTR */, uintptr(unsafe.Pointer(&fsx)))
+	expectEPERM("ioctl(FS_IOC_FSSETXATTR)", errnoErr(e))
+	// fallocate: mode 0 only (FALLOC_FL_KEEP_SIZE ignores RLIMIT_FSIZE).
+	expectEPERM("fallocate(KEEP_SIZE)", unix.Fallocate(scratchFd, unix.FALLOC_FL_KEEP_SIZE, 0, 4096))
+	expectEPERM("fallocate(PUNCH_HOLE)", unix.Fallocate(scratchFd, unix.FALLOC_FL_PUNCH_HOLE|unix.FALLOC_FL_KEEP_SIZE, 0, 4096))
+	// Mode 0 reaches the kernel; a filesystem without fallocate says so.
+	if err := unix.Fallocate(scratchFd, 0, 0, 4096); err != unix.EOPNOTSUPP {
+		expectOK("fallocate(0)", err)
+	}
+	// What the C library, Python and the GPU driver use keeps working.
+	fl, err := unix.FcntlInt(uintptr(rfd), unix.F_GETFL, 0)
+	expectOK("fcntl(F_GETFL)", err)
+	_, err = unix.FcntlInt(uintptr(rfd), unix.F_SETFL, fl|unix.O_NONBLOCK)
+	expectOK("fcntl(F_SETFL, O_NONBLOCK)", err)
+	_, err = unix.FcntlInt(uintptr(rfd), unix.F_SETFD, unix.FD_CLOEXEC)
+	expectOK("fcntl(F_SETFD)", err)
+	dup, err := unix.FcntlInt(uintptr(rfd), unix.F_DUPFD_CLOEXEC, 0)
+	expectOK("fcntl(F_DUPFD_CLOEXEC)", err)
+	unix.Close(dup)
+	_, err = unix.FcntlInt(uintptr(rfd), unix.F_GETPIPE_SZ, 0)
+	expectOK("fcntl(F_GETPIPE_SZ)", err)
+	lk := unix.Flock_t{Type: unix.F_WRLCK}
+	expectOK("fcntl(F_OFD_SETLK)", unix.FcntlFlock(uintptr(scratchFd), unix.F_OFD_SETLK, &lk))
+	_, err = unix.IoctlGetInt(rfd, 0x541b /* FIONREAD */)
+	expectOK("ioctl(FIONREAD)", err)
+	_, err = unix.IoctlGetTermios(rfd, unix.TCGETS)
+	if err != unix.ENOTTY {
+		fmt.Println("ioctl(TCGETS) on a pipe should reach the kernel (ENOTTY), got", err)
+		fails++
+	}
+	pipeR.Close()
+	pipeW.Close()
+	unix.Close(sp[0])
+	unix.Close(sp[1])
+	unix.Close(scratchFd)
 	unix.Close(ownerFd)
 	// Normal work keeps running, threads included.
 	done := make(chan int)

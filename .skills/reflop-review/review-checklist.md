@@ -46,10 +46,16 @@ practice": the main agent must stop and ask the user.
       `supervisor.Env` (the worker's environment), or anything that lets one
       session see another's handles, datasets, files or GPU memory. New
       syscalls in the worker need the seccomp allowlist reviewed, not widened
-      blindly. The worker's environment must not inherit the Owner's
-      variables. The sandbox helper keeps only stdio, fds 3 and 4 and fd 6
-      (the TunableOp load file in the worker's own scratch directory,
-      ADR-168); any other descriptor reaching the worker blocks.
+      blindly. A syscall or command that names another process (a pid, a
+      SIGIO owner), changes file metadata, or takes a lease is allowed only
+      by argument, as `fcntl`, `ioctl` and `fallocate` are (ADR-185); a new
+      `fcntl` command joins `fcntlAllowed` only if it does none of that. A
+      worker writing more than a few files to scratch must stay under the
+      disk rail's allowance (1 GiB, 100,000 files). The worker's environment
+      must not inherit the Owner's variables. The sandbox helper keeps only
+      stdio, fds 3 and 4 and fd 6 (the TunableOp load file in the worker's
+      own scratch directory, ADR-168); any other descriptor reaching the
+      worker blocks.
 - [ ] **I6, I9, data-only formats.** New wire fields: strict decode, unknown
       fields and enums rejected, sizes checked with overflow-safe arithmetic.
       The client never deserializes an executable format from the server and

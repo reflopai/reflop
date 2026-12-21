@@ -5,8 +5,9 @@ package sandbox
 import "golang.org/x/sys/unix"
 
 // hotSyscalls come first in the linear filter to keep the common path short.
+// ioctl is not here: Policy.Filter checks its command first of all.
 var hotSyscalls = []int{
-	unix.SYS_IOCTL, unix.SYS_FUTEX, unix.SYS_READ, unix.SYS_WRITE, unix.SYS_RECVMSG,
+	unix.SYS_FUTEX, unix.SYS_READ, unix.SYS_WRITE, unix.SYS_RECVMSG,
 	unix.SYS_SENDMSG, unix.SYS_MMAP, unix.SYS_MUNMAP, unix.SYS_MPROTECT, unix.SYS_MADVISE,
 	unix.SYS_SCHED_YIELD, unix.SYS_PPOLL, unix.SYS_EPOLL_PWAIT, unix.SYS_CLOCK_GETTIME,
 	unix.SYS_GETTID, unix.SYS_GETPID, unix.SYS_RECVFROM, unix.SYS_SENDTO,
@@ -14,15 +15,16 @@ var hotSyscalls = []int{
 
 // allowSyscalls is the rest of the allowlist (both architectures).
 // prlimit64 and sched_setaffinity are not here: Policy.Filter allows them
-// only for the worker itself.
+// only for the worker itself. Nor are fcntl, fallocate and ioctl, which it
+// allows by argument.
 var allowSyscalls = append([]int{
 	// files (paths are confined by Landlock)
 	unix.SYS_OPENAT, unix.SYS_OPENAT2, unix.SYS_CLOSE, unix.SYS_CLOSE_RANGE, unix.SYS_FSTAT,
 	unix.SYS_NEWFSTATAT, unix.SYS_STATX, unix.SYS_FSTATFS, unix.SYS_STATFS, unix.SYS_LSEEK,
 	unix.SYS_PREAD64, unix.SYS_PWRITE64, unix.SYS_READV, unix.SYS_WRITEV, unix.SYS_PREADV,
 	unix.SYS_PWRITEV, unix.SYS_PREADV2, unix.SYS_PWRITEV2, unix.SYS_FACCESSAT, unix.SYS_FACCESSAT2,
-	unix.SYS_FCNTL, unix.SYS_FLOCK, unix.SYS_FSYNC, unix.SYS_FDATASYNC, unix.SYS_FTRUNCATE,
-	unix.SYS_TRUNCATE, unix.SYS_FALLOCATE, unix.SYS_FADVISE64, unix.SYS_GETDENTS64,
+	unix.SYS_FLOCK, unix.SYS_FSYNC, unix.SYS_FDATASYNC, unix.SYS_FTRUNCATE,
+	unix.SYS_TRUNCATE, unix.SYS_FADVISE64, unix.SYS_GETDENTS64,
 	unix.SYS_GETCWD, unix.SYS_CHDIR, unix.SYS_FCHDIR, unix.SYS_RENAMEAT, unix.SYS_RENAMEAT2,
 	unix.SYS_MKDIRAT, unix.SYS_UNLINKAT, unix.SYS_LINKAT, unix.SYS_SYMLINKAT, unix.SYS_READLINKAT,
 	unix.SYS_UMASK, unix.SYS_DUP,
@@ -81,3 +83,35 @@ var denyEPERM = append([]int{
 	unix.SYS_SETSID, unix.SYS_VHANGUP, unix.SYS_SHMGET, unix.SYS_SHMAT, unix.SYS_MSGGET,
 	unix.SYS_SEMGET, unix.SYS_MQ_OPEN, unix.SYS_LANDLOCK_CREATE_RULESET,
 }, archDenySyscalls...)
+
+// fcntlAllowed are the fcntl commands a worker may use. Anything else fails
+// with EPERM, a command newer kernels add included. Left out:
+//   - F_SETOWN (8), F_SETOWN_EX (15) and F_SETSIG (10): with O_ASYNC they
+//     make the kernel signal any process of the worker's uid (SIGIO), which
+//     only Landlock ABI 6 would otherwise stop.
+//   - F_SETLEASE (1024): a lease on a file every worker opens (the runtime,
+//     the worker package) blocks each later open for lease-break-time.
+//   - F_NOTIFY (1026): directory notification by signal.
+var fcntlAllowed = []uint32{
+	unix.F_DUPFD, unix.F_GETFD, unix.F_SETFD, unix.F_GETFL, unix.F_SETFL,
+	unix.F_GETLK, unix.F_SETLK, unix.F_SETLKW, unix.F_GETOWN, unix.F_GETSIG,
+	unix.F_GETOWN_EX, 17, // F_GETOWNER_UIDS
+	unix.F_OFD_GETLK, unix.F_OFD_SETLK, unix.F_OFD_SETLKW, unix.F_GETLEASE,
+	1027, 1028, // F_DUPFD_QUERY, F_CREATED_QUERY
+	unix.F_DUPFD_CLOEXEC, unix.F_SETPIPE_SZ, unix.F_GETPIPE_SZ, unix.F_ADD_SEALS, unix.F_GET_SEALS,
+	1035, 1036, 1037, 1038, // F_GET_RW_HINT, F_SET_RW_HINT, F_GET_FILE_RW_HINT, F_SET_FILE_RW_HINT
+}
+
+// ioctlDeniedTypes are ioctl type bytes (bits 8-15 of the command) a worker
+// may not use. The GPU driver's ioctls ('F', and UVM's numbered ones) and
+// the tty and FIO* ones the C library uses are other types.
+//   - 0x89: socket ioctls (sockios). FIOSETOWN and SIOCSPGRP set a SIGIO
+//     owner like F_SETOWN; SIOCGIFCONF and the other SIOCGIF* read the
+//     host's interfaces through the control socket, which reflopd made in
+//     the host's network namespace.
+//   - 0x8b: wireless extensions, also served on any socket.
+//   - 'f' (0x66), 'X' (0x58), 'v' (0x76), 0x94: inode flags, extended
+//     attributes, generation numbers, cloning and filesystem-specific
+//     commands. FS_IOC_SETFLAGS needs only file ownership, not a writable
+//     descriptor, and Landlock does not mediate it.
+var ioctlDeniedTypes = []uint32{0x89, 0x8b, 0x66, 0x58, 0x76, 0x94}

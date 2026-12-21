@@ -57,6 +57,22 @@ func CheckDiskWrite(r config.Rails, path string, n uint64) error {
 	return nil
 }
 
+// BelowFloor reports whether the filesystem holding path has less free
+// space than the floor, or fewer free inodes than the floor's percentage of
+// them. A filesystem that reports no inode count (btrfs) is checked on space
+// only.
+func BelowFloor(r config.Rails, path string) (bool, error) {
+	var st unix.Statfs_t
+	if err := unix.Statfs(path, &st); err != nil {
+		return false, err
+	}
+	bs := uint64(st.Bsize)
+	if st.Bavail*bs < DiskFloor(r, st.Blocks*bs) {
+		return true, nil
+	}
+	return st.Files > 0 && st.Ffree < st.Files/100*uint64(r.DiskFreeFloorPercent), nil
+}
+
 // DiskBudget is how many bytes may still be written under path.
 func DiskBudget(r config.Rails, path string) uint64 {
 	u, err := Disk(path)

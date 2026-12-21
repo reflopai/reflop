@@ -64,7 +64,7 @@ func (s *Server) SelfTest(ctx context.Context, out io.Writer, security bool) (sk
 		}
 		w.Kill("self-test done")
 		<-w.Done()
-		os.RemoveAll(s.layout.SessionScratch(sess.hex()))
+		removeScratch(s.layout.SessionScratch(sess.hex()))
 		if err != nil {
 			return skipped, fmt.Errorf("%s: %w", slot.Name, err)
 		}
