@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Upgrade notes
+
+- On kernels before 6.12 (Landlock ABI below 6), `reflopd doctor` now warns
+  that Landlock does not scope signals there, and `reflopd up` says so.
+  Guests are still served: seccomp keeps a worker's signals to itself.
+
+### Security
+
+- The worker's seccomp filter checks the arguments of `fcntl`, `ioctl` and
+  `fallocate` (ADR-185). `fcntl` takes only listed commands: no SIGIO owner
+  or signal (`F_SETOWN`, `F_SETOWN_EX`, `F_SETSIG`), no leases, no
+  directory notification. `ioctl` refuses socket, wireless and
+  inode-flag commands (`FIOSETOWN`, `SIOCSPGRP`, `SIOCGIFCONF`,
+  `FS_IOC_SETFLAGS`, …). `fallocate` takes mode 0 only. Six new isolation
+  probes check these inside real workers.
+- A disk rail for worker scratch: while the scratch filesystem is under the
+  disk free floor (space or inodes), a session whose scratch holds more
+  than 1 GiB or 100,000 files ends, and its scratch is removed (audit
+  `rail_hit`, rail `disk`). reflopd checks the floor twice a second.
+
 ## 0.9.3 (2026-12-21)
 
 ### Upgrade notes

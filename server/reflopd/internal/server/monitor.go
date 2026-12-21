@@ -4,12 +4,15 @@ package server
 
 import (
 	"context"
+	"io/fs"
 	"maps"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	pb "github.com/reflopai/reflop/pkg/reflopv1"
@@ -18,7 +21,7 @@ import (
 	"github.com/reflopai/reflop/server/reflopd/internal/store"
 )
 
-// monitor enforces the host-RAM rail, session TTLs, the optional watchdog
+// monitor enforces the host-RAM and disk rails, session TTLs, the optional watchdog
 // and the optional auto-yield.
 func (s *Server) monitor(ctx context.Context) {
 	tick := time.NewTicker(500 * time.Millisecond)
@@ -36,6 +39,7 @@ func (s *Server) monitor(ctx context.Context) {
 			go s.sweepCheckpoints()
 		}
 		s.ramRail()
+		s.diskRail()
 		s.retryPending(ctx)
 		s.reapDetached()
 		s.watchdog()
@@ -153,6 +157,89 @@ func (s *Server) ramRail() {
 		s.logf("host RAM floor reached (%d MiB available): killing session %s of %q", m.Available>>20, victim.hex()[:8], s.shown(victim.Identity.Name))
 		go victim.close("host memory safety rail")
 	}
+}
+
+// scratchAllowance is what a worker's scratch directory may hold while the
+// disk is under its floor: CUDA's JIT cache (CUDA_CACHE_MAXSIZE, 256 MiB by
+// default) and the TunableOp file fit with room to spare.
+var scratchAllowance = scratchUse{bytes: 1 << 30, files: 100_000}
+
+type scratchUse struct{ bytes, files uint64 }
+
+// diskRail keeps the disk free floor against what workers write to their
+// scratch directories (§9.6). RLIMIT_FSIZE bounds one file only, so a worker
+// could otherwise fill the disk with many. While the scratch filesystem is
+// under the floor, each session whose scratch holds more than
+// scratchAllowance ends, and its scratch is removed with it. The floor is
+// checked every tick with one statfs; scratch is walked only under it.
+func (s *Server) diskRail() {
+	below, err := rails.BelowFloor(s.cfg().Rails, s.layout.Scratch)
+	if err != nil {
+		// Fail closed: with no reading, look for a worker over its allowance.
+		if s.diskErrLogged.CompareAndSwap(false, true) {
+			s.logf("disk rail: %v; checking every worker's scratch use", err)
+		}
+		below = true
+	} else {
+		s.diskErrLogged.Store(false)
+	}
+	if !below || !s.diskWalk.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		// Until the sessions are closed and their scratch removed, so the
+		// next tick does not walk and close them again.
+		defer s.diskWalk.Store(false)
+		for _, v := range overScratch(s.allSessions(), s.layout.SessionScratch, scratchAllowance) {
+			sess, use := v.sess, v.use
+			s.audit.Write(audit.Record{Identity: sess.Identity.Name, ID: sess.Identity.ID, Session: sess.hex(),
+				Event: "rail_hit", Fields: map[string]any{"rail": "disk", "scratch_bytes": use.bytes, "scratch_files": use.files}})
+			s.logf("disk free floor reached: session %s of %q holds over %d MiB or %d files in scratch; ending it",
+				sess.hex()[:8], s.shown(sess.Identity.Name), scratchAllowance.bytes>>20, scratchAllowance.files)
+			sess.close("disk safety rail")
+		}
+	}()
+}
+
+type scratchHit struct {
+	sess *Session
+	use  scratchUse
+}
+
+// overScratch returns the sessions whose scratch directory holds more than
+// limit: allocated blocks (not file sizes, so sparse files cost nothing and
+// preallocated ones count) or directory entries.
+func overScratch(sessions []*Session, dir func(string) string, limit scratchUse) []scratchHit {
+	var out []scratchHit
+	for _, sess := range sessions {
+		if use, over := scratchUsage(dir(sess.hex()), limit); over {
+			out = append(out, scratchHit{sess, use})
+		}
+	}
+	return out
+}
+
+// scratchUsage walks dir until its use passes limit.
+func scratchUsage(dir string, limit scratchUse) (scratchUse, bool) {
+	var u scratchUse
+	over := false
+	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		u.files++
+		if fi, err := d.Info(); err == nil {
+			if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+				u.bytes += uint64(st.Blocks) * 512
+			}
+		}
+		if u.bytes > limit.bytes || u.files > limit.files {
+			over = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return u, over
 }
 
 func (s *Server) reapDetached() {

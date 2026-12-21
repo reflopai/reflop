@@ -116,6 +116,11 @@ type Server struct {
 	telemetry    *telemetryHub // GPU telemetry for Guests allowed gpu-info (allow.go)
 	throttles    map[string]*bucket
 
+	// The disk rail (monitor.go): a statfs error was logged; a scratch walk
+	// is running.
+	diskErrLogged atomic.Bool
+	diskWalk      atomic.Bool
+
 	// Pause and resume ordering (control.go). pauseMu orders the decisions
 	// and the writes of paused; suspendMu serializes the slow work that
 	// carries them out (suspending and resuming workers).

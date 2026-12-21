@@ -9831,3 +9831,79 @@ the limit reaching the worker, kill-then-recover refused, `finishRAM`
 against `clearWrite` under `-race`, shutdown with a slow reader),
 `supervisor/withpid_test.go`. On `main` the race detector reports the
 `finishRAM` race.
+
+## ADR-185: the worker filter checks fcntl, ioctl and fallocate arguments; a disk rail for scratch
+
+**Context.** The worker's seccomp filter allowed `fcntl`, `ioctl` and
+`fallocate` with any argument, and Landlock mediates none of what they do
+here:
+
+- `fcntl(F_SETOWN)`, `F_SETOWN_EX` and the socket ioctls `FIOSETOWN` and
+  `SIOCSPGRP` name a process to receive SIGIO, and `F_SETSIG` picks the
+  signal. The kernel checks only that the uids match, and without a PID
+  namespace every pid is reachable. Landlock scopes these signals from
+  ABI 6 (kernel 6.12); on older kernels the filter's "signals only to
+  itself" did not hold.
+- `fcntl(F_SETLEASE)` needs only ownership of the file, not a writable
+  descriptor. A lease on a file every worker opens (the runtime, the
+  worker package) holds up other processes' opens of it.
+- `FS_IOC_SETFLAGS` and `FS_IOC_FSSETXATTR` change inode flags of files
+  the worker's uid owns, through a read-only descriptor.
+- The control socket is made by reflopd in the host's network namespace,
+  and socket ioctls act in the socket's namespace: `SIOCGIFCONF` on it
+  lists the host's interfaces and addresses.
+- `RLIMIT_FSIZE`, set to the space above the disk floor, bounds one file.
+  `fallocate(FALLOC_FL_KEEP_SIZE)` allocates past it, and a second file
+  does the same with plain writes. Nothing watched scratch while a worker
+  ran.
+
+**Decision.**
+
+- `fcntl`: an allowlist of commands (`fcntlAllowed`). `F_SETOWN`,
+  `F_SETOWN_EX`, `F_SETSIG`, `F_SETLEASE`, `F_NOTIFY` and any command not
+  listed fail with `EPERM`. With no owner, `O_ASYNC` signals nobody.
+- `ioctl`: commands whose type byte is 0x89 (sockets), 0x8b (wireless),
+  `f`, `X`, `v` or 0x94 (inode flags, extended attributes, generation
+  numbers, cloning, filesystem commands) fail with `EPERM`. The GPU
+  driver's ioctls and the C library's tty and `FIO*` ones are other types.
+  The check is the first block of the filter.
+- `fallocate`: mode 0 only, which respects `RLIMIT_FSIZE`.
+- A disk rail in the monitor: every 500 ms tick, one `statfs` of the
+  scratch filesystem. Under the floor (space, or free inodes under the
+  same percentage), each session whose scratch holds more than 1 GiB of
+  allocated blocks or 100,000 entries ends (audit `rail_hit`, rail
+  `disk`), and its scratch is removed. A failed `statfs` counts as under
+  the floor.
+- Below Landlock ABI 6, `reflopd doctor` warns and `reflopd up` prints a
+  note; Guests are still served.
+- NVML in a CUDA worker, and `/proc/self/net` when user namespaces are
+  unavailable, are documented as residual risks of a compromised worker.
+
+**Alternatives.** Asked the user (2026-12-21):
+- Refuse Guest workers below Landlock ABI 6. Rejected: Owners on Ubuntu
+  22.04 and 24.04 (GA kernels), Debian 12 and RHEL 9 would stop serving on
+  update, and seccomp now covers the signal path on every kernel.
+- A size-limited tmpfs for scratch. Rejected: it is RAM, and it needs a
+  mount namespace, which hosts without user namespaces do not have.
+- Deny `fallocate` modes and document the many-files case. Rejected: the
+  floor would still not hold.
+- Deny reading `libnvidia-ml` through Landlock. Rejected: the same data is
+  reachable through the driver's ioctls, and features could break.
+- Narrow the `/proc/<pid>` rule to the paths CUDA needs. Rejected for now:
+  the CUDA driver's start-up depends on it.
+- An `fcntl` denylist instead of an allowlist: fails open on commands new
+  kernels add.
+
+**Consequences.** `ioctl` costs the same as before (68.5 ns against 68.2 ns
+on `main`, `main` against `main` 68.3/68.2, shuffled, 15 rounds). An `fcntl`
+costs about 9 ns more (64.1 against 54.7 ns), because the kernel can no
+longer cache an allow for it; the worker's Python makes none while serving.
+Under the floor, several sessions each just under the allowance, and writes
+within one tick, can take the disk below the floor by that much; the floor
+(at least 1 GiB, 20 GiB by default) keeps the disk from filling. Writes to
+descriptors reflopd passes (snapshots, checkpoints) are bounded by
+reflopd's size checks, not by this rail. Tests: `TestWorkerSeccompFilter`
+(new cases), six probes in `server/worker/testprobes/_probes.py`
+(`sigio_owner_pipe`, `sigio_owner_socket`, `lease_runtime`, `ifconf`,
+`setflags`, `fallocate_keep_size`), `server/diskrail_test.go`,
+`cli/doctor_test.go`. On `main` every new probe reports a hole.

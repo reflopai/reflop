@@ -33,6 +33,23 @@ func doctorCmd() *cobra.Command {
 	}
 }
 
+// landlockCheck rates the kernel's Landlock ABI for workers. Below ABI 6
+// signals are not scoped, so seccomp alone keeps a worker's signals (a SIGIO
+// owner included) to itself: one layer where newer kernels have two.
+func landlockCheck(r *report, abi int) {
+	const unscoped = "signals not scoped (kernel < 6.12): seccomp alone keeps a worker's signals to itself"
+	switch {
+	case abi >= 6:
+		r.ok("Landlock ABI %d: filesystem confined, TCP denied, abstract sockets and signals scoped", abi)
+	case abi >= 4:
+		r.w("Landlock ABI %d: filesystem confined, TCP denied; %s", abi, unscoped)
+	case abi >= 1:
+		r.w("Landlock ABI %d: filesystem confined; no network rules (kernel < 6.7); %s", abi, unscoped)
+	default:
+		r.bad("Landlock unavailable (kernel < 5.13, or disabled: add landlock to the lsm= boot parameter); reflopd refuses Guest sessions unless started with --accept-weak-isolation")
+	}
+}
+
 type report struct {
 	out      io.Writer
 	critical int
@@ -80,17 +97,7 @@ func runDoctor(out io.Writer) error {
 	rootCheck(r, l.System, os.Geteuid())
 
 	fmt.Fprintf(out, "sandbox layers (workers)\n")
-	abi := sandbox.LandlockABI()
-	switch {
-	case abi >= 6:
-		r.ok("Landlock ABI %d: filesystem confined, TCP denied, abstract sockets and signals scoped", abi)
-	case abi >= 4:
-		r.ok("Landlock ABI %d: filesystem confined, TCP denied", abi)
-	case abi >= 1:
-		r.w("Landlock ABI %d: filesystem confined; no network rules (kernel < 6.7)", abi)
-	default:
-		r.bad("Landlock unavailable (kernel < 5.13, or disabled: add landlock to the lsm= boot parameter); reflopd refuses Guest sessions unless started with --accept-weak-isolation")
-	}
+	landlockCheck(r, sandbox.LandlockABI())
 	if sandbox.SeccompAvailable() {
 		r.ok("seccomp-BPF: no exec, no fork, no new sockets, no ptrace/mount/bpf after warm-up")
 	} else {
