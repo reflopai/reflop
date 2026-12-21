@@ -11,10 +11,12 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -247,8 +249,19 @@ func (s *Server) Reload() error {
 		cfg.Sandbox.AcceptWeakIsolation = true
 	}
 	s.cfgMu.Lock()
+	old := s.config
 	s.config = cfg
 	s.cfgMu.Unlock()
+	if !slices.Equal(old.Ops.Disabled, cfg.Ops.Disabled) || !maps.Equal(old.Ops.Capabilities, cfg.Ops.Capabilities) {
+		// A worker gets its operator set when it starts (GH#364).
+		s.mu.Lock()
+		n := len(s.sessions)
+		s.mu.Unlock()
+		if n > 0 {
+			s.logf("[ops] changed: new sessions get the new operator set; the %d running session(s) keep theirs "+
+				"until they end (`reflopd kill <identity>` ends one now)", n)
+		}
+	}
 	if err := s.ids.Reload(); err != nil {
 		return err
 	}
@@ -570,6 +583,7 @@ func (s *Server) workerInit(sess *Session, requireSeccomp bool) *pb.WorkerInit {
 		init.EnabledOpIds = s.filterOps(slot)
 	}
 	init.CudaGraphs = s.cudaGraphs(slot)
+	init.CapabilitiesOff = capabilitiesOff(s.cfg())
 	init.TuningKey = s.tuningKey(sess.Identity.ID)
 	if sess.Identity.Name != "" {
 		init.OwnerAllowed = s.allowances(sess.Identity.Name)
@@ -673,6 +687,22 @@ func (s *Server) spawnWorker(ctx context.Context, sess *Session) (*supervisor.Wo
 }
 
 var fusedAttentionOps = map[string]bool{"reflop.sdpa.default": true, "reflop.sdpa_backward.default": true}
+
+// capabilitiesOff lists the Tier 2 capabilities the Owner turned off, sorted:
+// the worker drops them from its own set, dtype gates included (complex,
+// fp8), not only the operators flagged with them. A protocol capability set
+// false is only hidden from Guests (ADR-171), so it is not sent.
+func capabilitiesOff(cfg config.Config) []string {
+	tier2 := config.KnownCapabilities()
+	var off []string
+	for c, on := range cfg.Ops.Capabilities {
+		if !on && slices.Contains(tier2, c) {
+			off = append(off, c)
+		}
+	}
+	sort.Strings(off)
+	return off
+}
 
 func (s *Server) filterOps(slot *DeviceSlot) []uint32 {
 	cfg := s.cfg()

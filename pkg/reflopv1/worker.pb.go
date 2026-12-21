@@ -62,9 +62,14 @@ type WorkerInit struct {
 	// The key the worker signs and checks TunableOp results with (ADR-168):
 	// reflopd derives it from its server key and the identity, so a results
 	// file written for this identity loads in its later sessions.
-	TuningKey     []byte `protobuf:"bytes,15,opt,name=tuning_key,json=tuningKey,proto3" json:"tuning_key,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	TuningKey []byte `protobuf:"bytes,15,opt,name=tuning_key,json=tuningKey,proto3" json:"tuning_key,omitempty"`
+	// The Tier 2 capabilities the Owner turned off ([ops.capabilities]). The
+	// worker drops them from its own set, so their dtype gates hold too: with
+	// "complex" or "fp8" off, no tensor of those dtypes is accepted, not only
+	// the operators flagged with the capability.
+	CapabilitiesOff []string `protobuf:"bytes,16,rep,name=capabilities_off,json=capabilitiesOff,proto3" json:"capabilities_off,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *WorkerInit) Reset() {
@@ -198,6 +203,13 @@ func (x *WorkerInit) GetOwnerAllowed() []string {
 func (x *WorkerInit) GetTuningKey() []byte {
 	if x != nil {
 		return x.TuningKey
+	}
+	return nil
+}
+
+func (x *WorkerInit) GetCapabilitiesOff() []string {
+	if x != nil {
+		return x.CapabilitiesOff
 	}
 	return nil
 }
@@ -1423,7 +1435,7 @@ var File_reflop_v1_worker_proto protoreflect.FileDescriptor
 
 const file_reflop_v1_worker_proto_rawDesc = "" +
 	"\n" +
-	"\x16reflop/v1/worker.proto\x12\treflop.v1\x1a\x15reflop/v1/graph.proto\x1a\x1creflop/v1/capabilities.proto\x1a\x17reflop/v1/compute.proto\"\xf0\x04\n" +
+	"\x16reflop/v1/worker.proto\x12\treflop.v1\x1a\x15reflop/v1/graph.proto\x1a\x1creflop/v1/capabilities.proto\x1a\x17reflop/v1/compute.proto\"\x9b\x05\n" +
 	"\n" +
 	"WorkerInit\x12\x1d\n" +
 	"\n" +
@@ -1444,7 +1456,8 @@ const file_reflop_v1_worker_proto_rawDesc = "" +
 	"\x10capability_metas\x18\r \x01(\bR\x0fcapabilityMetas\x12#\n" +
 	"\rowner_allowed\x18\x0e \x03(\tR\fownerAllowed\x12\x1d\n" +
 	"\n" +
-	"tuning_key\x18\x0f \x01(\fR\ttuningKey\"\xc3\x01\n" +
+	"tuning_key\x18\x0f \x01(\fR\ttuningKey\x12)\n" +
+	"\x10capabilities_off\x18\x10 \x03(\tR\x0fcapabilitiesOff\"\xc3\x01\n" +
 	"\rSandboxReport\x12 \n" +
 	"\fno_new_privs\x18\x01 \x01(\bR\n" +
 	"noNewPrivs\x12\x18\n" +

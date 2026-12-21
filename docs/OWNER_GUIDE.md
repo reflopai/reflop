@@ -707,7 +707,8 @@ cpu = true        # also expose the server CPU as a device
 [ops]
 disabled = ["aten._scaled_mm.default"]
 capabilities = { fp8 = false }   # Tier 2 groups (linalg, complex, fp8, rnn_fused, ctc,
-                                 # cdist_backward, fused_attention) are on by default;
+                                 # cdist_backward, fused_attention, cuda_graphs,
+                                 # rnn_sequence) are on by default;
                                  # false turns one off. fused_attention: Guests' attention
                                  # on a GPU may run PyTorch's flash and efficient kernels,
                                  # on inputs the worker builds or checks (ADR-071,
@@ -744,6 +745,26 @@ accept_weak_isolation = false
 [allow]           # also set by `reflopd allow`; see "Allowing more to a Guest"
 "alice@GPU-<uuid>" = ["gpu-info"]   # the pairing's stored name, with the UUID from `reflopd gpu list`
 ```
+
+### Turning operators off
+
+`[ops] disabled` takes full operator names, with their overload
+(`aten.mm.default`, not `aten.mm`), and `[ops] capabilities` takes the
+groups listed above. Since 0.9.4 a name reflopd does not know is an error,
+as in `[allow]`: reflopd does not start, or a reload fails and keeps the
+previous configuration, and the message names the entry and the closest
+known name. Before 0.9.4 such an entry loaded and turned nothing off.
+`complex = false` and `fp8 = false` refuse tensors of those dtypes too
+(uploads, restores, graphs), not only the operators in the group. A key the
+worker reports for a protocol feature (`session_generators`, `sdpa_flash`,
+…) is also taken: `false` hides it from Guests but does not refuse it
+(ADR-171).
+
+A worker gets its operator set when its session starts. After you change
+`[ops]` and restart reflopd (or send it `SIGHUP`, which reloads its
+configuration), new sessions get the new set. Sessions already running keep
+theirs until they end; the log says how many. `reflopd kill <identity>` ends
+them now.
 
 ### CUDA graphs
 

@@ -260,7 +260,11 @@ class Session:
         self.gdevice = init.device
         self.device = device if device is not None else torch_device(init.device)
         allowed = None  # reflopd already filtered Tier 2 capabilities in enabled_op_ids
-        self.caps = detect_capabilities(self.device, allowed)
+        # ...but not dtypes: the capabilities the Owner turned off go from the
+        # worker's own set, so complex and fp8 tensors are refused with them
+        # (graph metas, dtype arguments, uploads, restores).
+        off = set(init.capabilities_off)
+        self.caps = [c for c in detect_capabilities(self.device, allowed) if c not in off]
         self.enabled = enabled_ops(self.device, self.caps, list(init.enabled_op_ids))
         self.enabled_set = frozenset(self.enabled)
         if self.device.type == "cuda":
@@ -591,6 +595,10 @@ class Session:
                 raise ReflopError(cpb.ERROR_HANDLE_EXISTS, "handle already exists", cpb.STAGE_E1_BINDINGS)
             if u.meta.dtype not in dtypes.PB_TO_TORCH or len(u.meta.shape) > self.limits.max_dims:
                 raise ReflopError(cpb.ERROR_BINDING, "invalid tensor meta", cpb.STAGE_E1_BINDINGS)
+            cap = dtypes.CAPABILITY.get(u.meta.dtype)
+            if cap is not None and cap not in self.caps:
+                raise ReflopError(cpb.ERROR_BINDING, f"dtype requires capability {cap!r}",
+                                  cpb.STAGE_E1_BINDINGS)
             dt = dtypes.PB_TO_TORCH[u.meta.dtype]
             try:
                 n = dtypes.nbytes_checked(u.meta.shape, dt, self.limits.max_tensor_numel)
@@ -811,6 +819,10 @@ class Session:
         for k in msg.keys:
             if k not in hdr or k.startswith(RESERVED):
                 raise ReflopError(cpb.ERROR_PROTOCOL, f"snapshot has no tensor {k[:64]!r}")
+            cap = dtypes.TORCH_CAPABILITY.get(hdr[k][0])
+            if cap is not None and cap not in self.caps:
+                raise ReflopError(cpb.ERROR_BINDING, f"snapshot tensor {k[:64]!r}: dtype requires "
+                                  f"capability {cap!r}")
             if len(hdr[k][1]) > self.limits.max_dims:
                 # The same limit as an upload: every handle can be bound.
                 raise ReflopError(cpb.ERROR_RESOURCE_LIMIT, f"snapshot tensor {k[:64]!r} has {len(hdr[k][1])} "

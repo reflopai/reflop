@@ -3,6 +3,10 @@
 package server
 
 import (
+	"bytes"
+	"log"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +14,9 @@ import (
 	"github.com/reflopai/reflop/pkg/opset"
 	pb "github.com/reflopai/reflop/pkg/reflopv1"
 	"github.com/reflopai/reflop/server/reflopd/internal/auth"
+	"github.com/reflopai/reflop/server/reflopd/internal/config"
+	"github.com/reflopai/reflop/server/reflopd/internal/paths"
+	"github.com/reflopai/reflop/server/reflopd/internal/usage"
 )
 
 // A Tier 2 capability the Owner turns off is neither offered as a capability
@@ -166,5 +173,66 @@ func TestSdpaCapabilitiesAreThoseOfEveryGPU(t *testing.T) {
 	s.slots.Store(&one)
 	if c := s.capabilitiesFor(&auth.Identity{Name: "alice"}).Capabilities; !slices.Contains(c, "sdpa_flash") {
 		t.Fatalf("one GPU: %v", c)
+	}
+}
+
+// The capabilities the Owner turned off reach the worker by name, so its
+// dtype gates (complex, fp8) hold as well as the operators (GH#364).
+func TestCapabilitiesOffReachTheWorker(t *testing.T) {
+	cfg := config.Defaults()
+	if got := capabilitiesOff(cfg); len(got) != 0 {
+		t.Fatalf("defaults: %v", got)
+	}
+	cfg.Ops.Capabilities["fp8"] = false
+	cfg.Ops.Capabilities["complex"] = false
+	cfg.Ops.Capabilities["session_profiler"] = false // hidden only (ADR-171)
+	if got := capabilitiesOff(cfg); !slices.Equal(got, []string{"complex", "fp8"}) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+// GH#364: a reload that changes [ops] says the running sessions keep their
+// operator set; a reload with a misspelt name fails and keeps the old config.
+func TestOpsReload(t *testing.T) {
+	dir := t.TempDir()
+	s := testServer(8)
+	var logged strings.Builder
+	s.logger = log.New(&logged, "", 0)
+	s.layout = paths.Layout{Config: dir, State: dir}
+	ids, err := auth.Open(filepath.Join(dir, "identities"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ids = ids
+	if s.usage, err = usage.Open(filepath.Join(dir, "usage.json"), filepath.Join(dir, "audit"), ids.All); err != nil {
+		t.Fatal(err)
+	}
+	alice, err := ids.AddKey("alice", bytes.Repeat([]byte{1}, 32), "ssh", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.sessions["x"] = &Session{Identity: auth.Identity{ID: alice.ID}} // counted; no worker to push to
+	write := func(body string) {
+		if err := os.WriteFile(s.layout.ConfigFile(), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("[ops]\ndisabled = [\"aten.mm.default\"]\n")
+	if err := s.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logged.String(), "the 1 running session(s) keep theirs") {
+		t.Fatalf("log: %q", logged.String())
+	}
+	logged.Reset()
+	if err := s.Reload(); err != nil || logged.Len() != 0 {
+		t.Fatalf("unchanged [ops]: %v %q", err, logged.String())
+	}
+	write("[ops]\ndisabled = [\"aten.mm\"]\n")
+	if err := s.Reload(); err == nil || !strings.Contains(err.Error(), "aten.mm.default") {
+		t.Fatalf("misspelt name: %v", err)
+	}
+	if got := s.cfg().Ops.Disabled; !slices.Equal(got, []string{"aten.mm.default"}) {
+		t.Fatalf("config after a failed reload: %v", got)
 	}
 }

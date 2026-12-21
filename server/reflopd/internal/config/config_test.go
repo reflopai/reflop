@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/reflopai/reflop/pkg/opset"
 )
 
 func TestParseBytes(t *testing.T) {
@@ -291,5 +294,42 @@ func TestAllowances(t *testing.T) {
 	}
 	if _, err := Load(cf, sf); err == nil || !strings.Contains(err.Error(), `unknown allowance "root"`) {
 		t.Fatalf("unknown allowance: %v", err)
+	}
+}
+
+// GH#364: a misspelt [ops] name loaded and turned nothing off.
+func TestOpsNamesMustBeKnown(t *testing.T) {
+	dir := t.TempDir()
+	cf, sf := filepath.Join(dir, "reflopd.toml"), filepath.Join(dir, "settings.json")
+	for _, c := range []struct{ toml, want string }{
+		{"disabled = [\"aten._scaled_mm.default\"]\ncapabilities = { fp8 = false, cuda_graphs = false }", ""},
+		// Protocol capabilities may be hidden (ADR-171).
+		{"capabilities = { session_generators = false, sdpa_efficient_bfloat16 = false }", ""},
+		{"capabilities = { session_generator = false }", `did you mean "session_generators"?`},
+		{"disabled = [\"aten.no_such_op.default\"]", `unknown operator "aten.no_such_op.default"`},
+		{"disabled = [\"aten.mm\"]", `names carry their overload: "aten.mm.default"`},
+		{"disabled = [\"aten.mm.defualt\"]", `did you mean "aten.mm.default"?`},
+		{"capabilities = { fused_atention = false }", `unknown capability "fused_atention" (did you mean "fused_attention"?)`},
+		{"capabilities = { gpu = false }", `unknown capability "gpu"; known: cdist_backward, complex, ctc, cuda_graphs,`},
+	} {
+		if err := os.WriteFile(cf, []byte("[ops]\n"+c.toml+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load(cf, sf)
+		switch {
+		case c.want == "" && err != nil:
+			t.Errorf("%s: %v", c.toml, err)
+		case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+			t.Errorf("%s: got %v, want %q", c.toml, err, c.want)
+		}
+	}
+}
+
+func TestKnownCapabilitiesCoverTheOpset(t *testing.T) {
+	known := KnownCapabilities()
+	for _, o := range opset.All() {
+		if o.Capability != "" && !slices.Contains(known, o.Capability) {
+			t.Errorf("%s: capability %q is not a [ops.capabilities] key", o.Name, o.Capability)
+		}
 	}
 }
