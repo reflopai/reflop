@@ -4553,7 +4553,7 @@ new Guest invited with a freed name inherited the old Guest's totals, and
 `reflop usage` showed them to the new Guest. Separately, an identity paired
 with a GPU is named `alice@<gpu-uuid>` (ADR-047), which `reflopd usage`,
 `status`, `top`, `audit` and every message printed in full
-(`baek@gpu-dbc9a66a-…`); on a machine with one to eight GPUs the index says
+(`alice@gpu-1a2b3c4d-…`); on a machine with one to eight GPUs the index says
 which card it is.
 
 **Decision.** (The Owner chose this on 2026-12-06.)
