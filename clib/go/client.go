@@ -275,17 +275,21 @@ func (c *conn) execute(graphHash []byte, inputs [][]byte, nOut int) ([][16]byte,
 // free frees a handle on the server and forgets its dtype and shape.
 func (c *conn) free(h []byte) error {
 	return c.exchange(controlTimeout, func(id uint64) error {
-		// In its turn: a fetch that came first still checks what it gets.
+		r, err := c.roundTrip(id, &pb.Envelope{Body: &pb.Envelope_Free{Free: &pb.Free{Handles: [][]byte{h}}}})
+		if err != nil {
+			return err
+		}
+		if r.GetFreed() == nil {
+			return errReply
+		}
+		// Only now, still in this call's turn: a fetch that came first, or
+		// one after a refused free, checks what it gets.
 		if len(h) == 16 {
 			c.metasMu.Lock()
 			delete(c.metas, [16]byte(h))
 			c.metasMu.Unlock()
 		}
-		r, err := c.roundTrip(id, &pb.Envelope{Body: &pb.Envelope_Free{Free: &pb.Free{Handles: [][]byte{h}}}})
-		if err == nil && r.GetFreed() == nil {
-			return errReply
-		}
-		return err
+		return nil
 	})
 }
 

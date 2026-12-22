@@ -181,6 +181,20 @@ func TestAFreeDoesNotUncheckAFetch(t *testing.T) {
 	}
 }
 
+func TestARefusedFreeKeepsTheHandle(t *testing.T) {
+	c := scripted(t, func(env *pb.Envelope, send func(*pb.Envelope) bool) {
+		send(&pb.Envelope{End: true, Body: &pb.Envelope_Error{Error: &pb.Error{Code: pb.ErrorCode_ERROR_BUSY, Message: "later"}}})
+	})
+	h := c.newHandle()
+	c.setMeta(h, u8(16))
+	if err := c.free(h[:]); err == nil {
+		t.Fatal("the free succeeded")
+	}
+	if c.meta(h[:]) == nil {
+		t.Fatal("a handle the server still has was forgotten")
+	}
+}
+
 func TestFetchChunksCarryData(t *testing.T) {
 	for name, tc := range map[string]struct {
 		sizes []int
