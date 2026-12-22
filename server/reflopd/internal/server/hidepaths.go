@@ -4,6 +4,8 @@ package server
 
 import (
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -12,10 +14,40 @@ import (
 // hidePaths replaces reflopd's directories and the Owner's home directory in
 // a message for a Guest: they hold the Owner's account name. The log and the
 // audit records keep them (ADR-196).
+//
+// Text in quotes is mostly the Guest's own: a tensor name, a snapshot key. It
+// is not compared with the directories, or a Guest could guess one, send it,
+// and see whether it comes back replaced. An absolute path in quotes is hidden
+// whatever it is.
 func (s *Server) hidePaths(msg string) string {
 	if !strings.Contains(msg, "/") {
 		return msg
 	}
+	var b strings.Builder
+	plain := 0
+	for i := 0; i < len(msg); i++ {
+		if msg[i] != '"' {
+			continue
+		}
+		q, err := strconv.QuotedPrefix(msg[i:])
+		if err != nil {
+			continue // a lone quote
+		}
+		b.WriteString(s.hideDirs(msg[plain:i]))
+		plain = i + len(q)
+		i = plain - 1
+		if absPath.MatchString(q) {
+			q = `"<path>"`
+		}
+		b.WriteString(q)
+	}
+	return b.String() + s.hideDirs(msg[plain:])
+}
+
+// absPath matches a "/" that starts a path: not the one in "block1/conv".
+var absPath = regexp.MustCompile(`(^|[^0-9A-Za-z_.-])/`)
+
+func (s *Server) hideDirs(msg string) string {
 	home, _ := os.UserHomeDir()
 	l := s.layout
 	// The home directory last: the others may be inside it.

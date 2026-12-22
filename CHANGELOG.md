@@ -60,8 +60,8 @@
 - What Guests see of the Owner's machine (ADR-196): errors no longer contain
   reflopd's directories or the Owner's home directory; a pairing attempt
   while the identity file cannot be read, and SSH pipe mode without a running
-  daemon, get a fixed message; a checkpoint or restore that does not fit names
-  the GPU's free memory only for a Guest allowed `gpu-info`; and a native
+  daemon, get a fixed message; a checkpoint or restore that does not fit no
+  longer names the GPU's free memory; and a native
   baseline is kept for other Guests only when the session's settings and
   other sessions could not have changed it.
 

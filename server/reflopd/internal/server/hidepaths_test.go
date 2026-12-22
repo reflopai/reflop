@@ -26,6 +26,13 @@ func TestErrorsNameNoOwnerDirectory(t *testing.T) {
 		{"exec " + srv.layout.Runtime + "/cu130/bin/python: permission denied", "exec <runtime>/cu130/bin/python: permission denied"},
 		{"open /home/owner/data/x: denied", "open ~/data/x: denied"},
 		{"/home/owner: denied, /home/owner2/x, /home/owner", "~: denied, /home/owner2/x, ~"},
+		// The Guest's own text gets the same answer whether it names a real directory or not.
+		{`unknown test workload "/home/owner/x"`, `unknown test workload "<path>"`},
+		{`unknown test workload "/home/other/x"`, `unknown test workload "<path>"`},
+		{`tensor "a/home/owner/x": bad shape`, `tensor "a/home/owner/x": bad shape`},
+		{`tensor "x \" /home/owner": bad shape`, `tensor "<path>": bad shape`},
+		{`tensor "block1/conv": open /home/owner/a: denied`, `tensor "block1/conv": open ~/a: denied`},
+		{`a lone " and /home/owner/x`, `a lone " and ~/x`},
 		{"V4: aten.mm/1 of 2x3 and 4x5", "V4: aten.mm/1 of 2x3 and 4x5"},
 	} {
 		out.Reset()
@@ -38,6 +45,20 @@ func TestErrorsNameNoOwnerDirectory(t *testing.T) {
 	t.Setenv("HOME", "/")
 	if got := (&Server{}).hidePaths("a/b /c"); got != "a/b /c" {
 		t.Errorf("%q", got)
+	}
+}
+
+// A save that fails in reflopd is answered outside sendErr.
+func TestAFailedSaveNamesNoDirectory(t *testing.T) {
+	srv, sess, c, out := snapFixture(t)
+	copied := make(chan error, 1)
+	copied <- nil
+	pw := &pendingWrite{tmp: filepath.Join(sess.snapshotDir(), ".gone.tmp"), final: filepath.Join(sess.snapshotDir(), "x"),
+		expect: 1, copied: copied}
+	sess.finishWrite(c, 7, pw, "x", &pb.Envelope{Body: &pb.Envelope_SnapshotSaved{SnapshotSaved: &pb.SnapshotSaved{}}})
+	got := lastError(t, out).Message
+	if !strings.Contains(got, "the snapshot was not saved: open <state>/") || strings.Contains(got, filepath.Dir(srv.layout.State)) {
+		t.Fatalf("%q", got)
 	}
 }
 

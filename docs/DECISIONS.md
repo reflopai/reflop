@@ -10573,12 +10573,15 @@ measured 12 times slower, and that number was kept.
 - `sendErr` replaces reflopd's directories with `<state>`, `<config>`,
   `<runtime>`, `<run>` and `<scratch>`, and the home directory with `~`. The
   rest of the message stays, since it helps the Guest to report the problem.
+  Text in quotes is mostly the Guest's own and is not compared with the
+  directories: whether a guess comes back replaced would confirm it. An
+  absolute path in quotes becomes `<path>`, whatever it is.
 - Before the invite is checked, a Pair is answered with one of two fixed
   messages. The log and the audit record have the reason.
 - The bridge of SSH pipe mode reports a missing daemon, or a socket that
   another user runs, without its path or uid.
-- The worker names free memory only while the identity has `gpu-info`, and
-  otherwise only what the operation needs.
+- The worker's two messages name what the operation needs, not what is free. A
+  Guest with `gpu-info` reads that with `torch.cuda.mem_get_info()`.
 - reflopd marks a session once it forwards a SessionRuntime request that can
   change the worker's speed. Operations known not to are listed, so a new one
   counts as changing it. A baseline from a marked session, or one during which
@@ -10589,7 +10592,9 @@ measured 12 times slower, and that number was kept.
 **Alternatives.** Putting the session's settings into the cache key: more
 entries that only their own Guest would use. Resetting the settings for the
 run and restoring them after: every new setting would need its own code, and
-one that is forgotten would be wrong for every Guest without a sign. A fresh
+one that is forgotten would be wrong for every Guest without a sign. Giving
+the free memory only with `gpu-info`: the worker writes the text and may not
+have heard yet that the Owner took the allowance back. A fresh
 worker for each baseline: seconds of startup and a second CUDA context. Fixed
 texts for all errors: the Guest could no longer tell the Owner what failed.
 

@@ -200,10 +200,9 @@ class Writer:
         on_device = sum(t.numel() * t.element_size() for _k, t in items if t.device.type == "cuda")
         free = free_device_bytes(sess.device)
         if on_device + GPU_MARGIN > free:
-            # What is free depends on the other users of the GPU: the
-            # figure needs gpu-info (ADR-167).
-            has = f"{free >> 20} MiB" if "gpu-info" in sess.owner_allowed else "too little memory"
-            return (f"the GPU has {has} free; a background copy of {on_device >> 20} MiB of state needs "
+            # Not how much is free: that depends on the GPU's other users
+            # (ADR-196). torch.cuda.mem_get_info() says it, with gpu-info.
+            return (f"the GPU has too little memory free; a background copy of {on_device >> 20} MiB of state needs "
                     f"that much again (plus {GPU_MARGIN >> 20} MiB)")
         return ""
 

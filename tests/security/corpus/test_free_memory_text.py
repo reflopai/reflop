@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""How much of the whole GPU is free says what its other users do: a message
-holds the figure only for a Guest with gpu-info (ADR-167, ADR-196)."""
+"""How much of the whole GPU is free says what its other users do. No message
+holds the figure (ADR-196): the worker writes it, and could not know yet that
+the Owner took gpu-info back."""
 
 import os
 import types
@@ -30,19 +31,11 @@ def session(request, monkeypatch):
     return s
 
 
-def _figure(s, text):
-    assert (f"{FREE} MiB" in text) == ("gpu-info" in s.owner_allowed), text
-
-
 def test_a_skipped_checkpoint(session):
     session.device = torch.device("cuda")
     big = types.SimpleNamespace(numel=lambda: 512 << 20, element_size=lambda: 1, device=torch.device("cuda"))
     text = session.writer.copy_room([("k", big)])
-    assert "background copy of 512 MiB" in text
-    _figure(session, text)
-    # The Owner changes the allowance while the session runs.
-    session.owner_allowed = frozenset({"gpu-info"}) - session.owner_allowed
-    _figure(session, session.writer.copy_room([("k", big)]))
+    assert "background copy of 512 MiB" in text and str(FREE) not in text
 
 
 def test_a_restore_that_does_not_fit(session, tmp_path):
@@ -56,6 +49,6 @@ def test_a_restore_that_does_not_fit(session, tmp_path):
     assert out[0].WhichOneof("body") != "error", out
     session.device = torch.device("cuda")
     with open(p, "rb") as f, pytest.raises(ReflopError, match="restoring needs 200 MiB") as e:
-        session._snapshot_read(wpb.SnapshotRead(request_id=4, handles=[b"\x02" * 16], keys=["k"]), os.dup(f.fileno()))
+        session.snapshot_read(wpb.SnapshotRead(request_id=4, handles=[b"\x02" * 16], keys=["k"]), os.dup(f.fileno()))
     assert e.value.code == cpb.ERROR_OUT_OF_MEMORY
-    _figure(session, str(e.value))
+    assert str(FREE) not in str(e.value)

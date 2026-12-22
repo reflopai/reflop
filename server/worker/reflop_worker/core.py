@@ -870,8 +870,8 @@ class Session:
 
             free = free_device_bytes(self.device)
             if total > free:
-                has = f"{free >> 20} MiB are free" if "gpu-info" in self.owner_allowed else "less is free"
-                raise ReflopError(cpb.ERROR_OUT_OF_MEMORY, f"restoring needs {total >> 20} MiB of GPU memory; {has}")
+                # Not how much: that needs gpu-info (ADR-196).
+                raise ReflopError(cpb.ERROR_OUT_OF_MEMORY, f"restoring needs {total >> 20} MiB of GPU memory; less is free")
         staging = bytearray(min(max(total, 1), 64 << 20))
         stage = torch.frombuffer(staging, dtype=torch.uint8)
         out: dict[bytes, torch.Tensor] = {}
