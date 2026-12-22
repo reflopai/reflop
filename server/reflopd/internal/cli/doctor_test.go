@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -126,5 +127,39 @@ func TestWeakFlagSet(t *testing.T) {
 	os.WriteFile(f, []byte("[Service]\nExecStart = /x --accept-weak-isolation\nExecStart=\nExecStart = /bin/reflopd serve\n"), 0o600)
 	if got := unitCommand(true, f); got != "/bin/reflopd serve" {
 		t.Fatalf("spaces around = and an empty reset: %q", got)
+	}
+}
+
+func TestDoctorChecksWhatSSHDPasses(t *testing.T) {
+	for _, c := range []struct {
+		findings []string
+		err      error
+		warn     int
+		want     string
+	}{
+		{nil, nil, 0, "only language and color"},
+		{[]string{"AcceptEnv LD_PRELOAD"}, nil, 1, "AcceptEnv LD_PRELOAD"},
+		{nil, errors.New("sshd is not installed"), 0, "not checked: sshd is not installed"},
+	} {
+		var b strings.Builder
+		r := &report{out: &b}
+		sshdCheck(r, func(string) ([]string, error) { return c.findings, c.err })
+		if r.warn != c.warn || r.critical != 0 || !strings.Contains(b.String(), c.want) {
+			t.Errorf("%v: warn %d, %q", c, r.warn, b.String())
+		}
+	}
+}
+
+func TestDoctorNamesKeysReflopdDidNotAdd(t *testing.T) {
+	ak := filepath.Join(t.TempDir(), "authorized_keys")
+	lines := "# a comment\n\nrestrict,command=\"x\" ssh-ed25519 AAAA reflop-identity=00\nssh-ed25519 BBBB me@laptop\n"
+	if err := os.WriteFile(ak, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	r := &report{out: &b}
+	otherKeysCheck(r, ak)
+	if r.warn != 1 || !strings.Contains(b.String(), "line 4:") {
+		t.Fatalf("warn %d, %q", r.warn, b.String())
 	}
 }

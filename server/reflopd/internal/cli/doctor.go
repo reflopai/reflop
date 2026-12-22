@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -280,12 +281,56 @@ func runDoctor(out io.Writer) error {
 		for _, f := range fs {
 			r.bad("%s line %d: %s", ak, f.Line, f.Msg)
 		}
+		if n, err := sshpipe.Managed(ak); err == nil && n > 0 {
+			sshdCheck(r, sshpipe.SSHDEnvironment)
+		}
+		if l.System {
+			otherKeysCheck(r, ak)
+		}
 	}
 	fmt.Fprintf(out, "\n%d critical, %d warnings\n", r.critical, r.warn)
 	if r.critical > 0 {
 		return exitWith(ExitUnsafe, fmt.Errorf("%d critical problem(s)", r.critical))
 	}
 	return nil
+}
+
+// sshdCheck warns about variables a Guest's ssh may set for the forced
+// command.
+func sshdCheck(r *report, ask func(string) ([]string, error)) {
+	u, err := user.Current()
+	if err != nil {
+		r.info("sshd's settings were not checked: %v", err)
+		return
+	}
+	fs, err := ask(u.Username)
+	switch {
+	case err != nil:
+		r.info("sshd's settings were not checked: %v", err)
+	case len(fs) == 0:
+		r.ok("sshd passes only language and color settings from an ssh client")
+	default:
+		r.w("%s", sshdWarning(fs))
+	}
+}
+
+func sshdWarning(fs []string) string {
+	return fmt.Sprintf("sshd lets an ssh client set environment variables (%s). They act before the forced command "+
+		"starts, so a Guest in SSH pipe mode could run programs as this user: remove them from sshd_config, or set "+
+		"them for other accounts only (Match User)", strings.Join(fs, ", "))
+}
+
+// otherKeysCheck reports keys of the level 1 account that reflopd did not
+// add. The service can write that file, and such a key opens a login
+// outside its unit's limits.
+func otherKeysCheck(r *report, ak string) {
+	lines, err := sshpipe.Unmanaged(ak)
+	if err != nil {
+		return // Scan reported it
+	}
+	for _, n := range lines {
+		r.w("%s line %d: a key reflopd did not add; it can log in as the service's account", ak, n)
+	}
 }
 
 func orNone(s string) string {

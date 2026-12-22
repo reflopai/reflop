@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const userConfig = `Host gpu
+  HostName real.example
+  Port 2222
+  User bob
+  ConnectTimeout 7
+  ProxyJump alice@jump.example:2200,second%d
+Host *
+  SendEnv LANG LC_* SECRET_*
+  SetEnv WHO=me
+  IdentityFile ~/.ssh/personal
+  CertificateFile ~/.ssh/personal-cert.pub
+  KnownHostsCommand /usr/bin/printf x
+  UserKnownHostsFile /elsewhere
+  VerifyHostKeyDNS yes
+  ControlMaster auto
+  ControlPath /tmp/cm-%C
+  RemoteCommand other
+  Tunnel yes
+  ForwardAgent yes
+  HostKeyAlgorithms ssh-rsa
+`
+
+// Of the user's ssh configuration only what reaches the host is taken
+// (ADR-195), as in the Python client (test_ssh_isolation.py).
+func TestOnlyWhatReachesTheHostIsKept(t *testing.T) {
+	real, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Skip(err)
+	}
+	dir := t.TempDir()
+	cfg, bin := filepath.Join(dir, "config"), filepath.Join(dir, "ssh")
+	script := "#!/bin/sh\ncase \" $* \" in *\" -F none \"*) exec " + real + " \"$@\";; esac\nexec " + real + " -F " + cfg + " \"$@\"\n"
+	for p, s := range map[string]string{cfg: userConfig, bin: script, filepath.Join(dir, "id_ed25519"): ""} {
+		if err := os.WriteFile(p, []byte(s), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILs7graug4rm/Iz4hvKqazO5MLF8HcSzVedtFmkYjbTH"
+	for _, keys := range [][]string{{key}, nil} {
+		e := &serverEntry{dir: dir, Transport: "ssh", Addresses: []string{"gpu"}, Fingerprint: strings.Repeat("ab", 32), SSHHostKeys: keys}
+		args, err := sshArgs(bin, e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := len(args); !slices.Equal(args[n-3:], []string{"--", "gpu", "reflop-stdio"}) {
+			t.Fatalf("args end with %q", args[n-3:])
+		}
+		out, err := exec.Command(bin, append([]string{"-G"}, args...)...).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		does := "\n" + string(out)
+		for _, want := range []string{"hostname real.example", "port 2222", "user bob", "connecttimeout 7", "controlmaster false",
+			"forwardagent no", "preferredauthentications publickey", "identityfile " + dir + "/id_ed25519",
+			"proxycommand '" + bin + "' -J 'alice@jump.example:2200' -W '[%h]:%p' -- 'ssh://second%%d'"} {
+			if !strings.Contains(does, "\n"+want+"\n") {
+				t.Errorf("pinned %v: no %q", keys != nil, want)
+			}
+		}
+		for _, not := range []string{"sendenv", "setenv", "controlpath", "certificatefile", "remotecommand", "identityfile ~"} {
+			if strings.Contains(does, "\n"+not) {
+				t.Errorf("pinned %v: has %q", keys != nil, not)
+			}
+		}
+		if got := strings.Contains(does, "\nknownhostscommand"); got != (keys == nil) {
+			t.Errorf("pinned %v: knownhostscommand %v", keys != nil, got)
+		}
+	}
+
+	if err := os.WriteFile(cfg, []byte("NoSuchOption yes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := userSSHOptions(bin, "gpu", nil, true); err == nil || !strings.Contains(err.Error(), "cannot read its settings for gpu") {
+		t.Fatalf("a broken configuration: %v", err)
+	}
+}

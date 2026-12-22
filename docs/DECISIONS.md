@@ -10498,3 +10498,54 @@ declaration is now an error; reflopd checks declarations when it registers the
 graph, so this does not happen with one. Go cannot recover from everything:
 running out of memory still ends the program. Tests: `clib/go/reply_test.go`,
 `clib/tests/api.cpp`.
+
+## ADR-195: SSH pipe mode takes only the route from the user's ssh configuration, and its keys stay on ssh
+
+**Context.** The clients ran the user's ssh with options that override single
+settings. Options cannot take back what a configuration file adds to a list:
+the file's `SendEnv` variables were sent, and its `IdentityFile` keys were
+offered after the reFLOP key. `KnownHostsCommand`, `VerifyHostKeyDNS` and a
+shared connection (`ControlPath`) could stand in for the pinned host key. On
+the other side, reflopd recorded how a key was registered but did not use it:
+a key added with `invite --via ssh` also logged in on the TLS address, past
+whatever the Owner's sshd sets for it. And sshd may pass a Guest's environment
+variables to the shell that starts the forced command.
+
+**Decision.**
+
+- Both clients run ssh with `-F none`. Before that, `ssh -G` prints the user's
+  settings for the target, and the ones that say how to reach it are passed as
+  options: `HostName`, `Port` and `User` always; the proxy, bind addresses,
+  timeouts, address family, ciphers, MACs and key exchange when they differ
+  from ssh's defaults. `HostKeyAlgorithms` is left out: with a list given by
+  name, ssh no longer asks for the type of the pinned key first.
+- `ProxyJump` becomes the `ProxyCommand` ssh makes of it, without `-F none`:
+  the jump hosts are the user's own, with the user's keys and settings.
+- A pairing without pinned host keys (before 0.1.6) also keeps the settings
+  that say which host keys to trust.
+- If `ssh -G` fails, the client reports what ssh said and does not connect.
+- On TLS, reflopd refuses a key registered for ssh, after checking its
+  signature. The client gets the usual message; the audit log has the reason.
+  A key paired over TLS still works through ssh, where the Owner added a line
+  for it.
+- `invite --via ssh` and `doctor` run `sshd -T` for the account and warn about
+  `AcceptEnv` names beyond `LANG`, `LANGUAGE`, `LC_*`, `COLORTERM` and
+  `NO_COLOR`, and about `PermitUserEnvironment`. sshd wants a host key for
+  this and gets a new one, so root is not needed.
+- At Level 1, `doctor` names keys in the account's file that reflopd did not
+  add, and the guide shows how to keep that file out of the service's reach.
+
+**Alternatives.** More options on top of the user's configuration:
+`SendEnv=-*` on the command line removes nothing, since the file is read
+later, and `IdentityFile` has no way to say "only this one". Ignoring the
+configuration altogether: breaks every Guest behind a jump host or an alias.
+Starting the forced command through `env -i`: variables such as `LD_PRELOAD`
+and `BASH_ENV` have acted by then. Binding TLS keys to TLS as well: a
+host-wide key registered over TLS and later invited for ssh would stop
+working, and nothing is gained, since the Owner added its line.
+
+**Consequences.** Two more `ssh -G` runs for each connection, a few
+milliseconds each. A `REFLOP_SSH_COMMAND` wrapper must pass `-G` on. ssh still
+shows its version string and the login name of the target. Tests:
+`tests/security/corpus/test_ssh_isolation.py`, `clib/go/sshargs_test.go`,
+`sshpipe/sshd_test.go`, `TestAnSSHKeyStaysOnSSH`.

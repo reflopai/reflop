@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package sshpipe
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// safeEnv are the variables distributions let ssh clients set: language and
+// terminal colors. They change nothing about which programs run.
+var safeEnv = []string{"LANG", "LANGUAGE", "LC_*", "COLORTERM", "NO_COLOR"}
+
+// SSHDEnvironment reports what sshd lets an ssh client put into the
+// environment of a forced command. sshd starts the command through the
+// account's shell, so a variable such as LD_PRELOAD or BASH_ENV acts before
+// the command line is read, and neither `restrict` nor the line itself can
+// stop it (ADR-195). It asks sshd for its settings for user, which needs no
+// root: sshd only wants a host key, and gets a new one.
+func SSHDEnvironment(user string) ([]string, error) {
+	bin, err := sshd()
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp("", "reflop-sshd-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	block, err := ssh.MarshalPrivateKey(key, "")
+	if err != nil {
+		return nil, err
+	}
+	hostKey := filepath.Join(dir, "key")
+	if err := os.WriteFile(hostKey, pem.EncodeToMemory(block), 0o600); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "-T", "-h", hostKey, "-C", "user="+user+",host=localhost,addr=127.0.0.1")
+	out, err := cmd.Output()
+	if err != nil {
+		var x *exec.ExitError
+		if errors.As(err, &x) {
+			return nil, fmt.Errorf("%s -T: %.300s", bin, strings.TrimSpace(string(x.Stderr)))
+		}
+		return nil, err
+	}
+	return envFindings(string(out)), nil
+}
+
+func sshd() (string, error) {
+	if p := os.Getenv("REFLOP_SSHD"); p != "" {
+		return p, nil // tests and unusual sshd setups
+	}
+	if p, err := exec.LookPath("sshd"); err == nil {
+		return p, nil
+	}
+	const usual = "/usr/sbin/sshd" // not in every user's PATH
+	if _, err := os.Stat(usual); err != nil {
+		return "", errors.New("sshd is not installed")
+	}
+	return usual, nil
+}
+
+// envFindings reads the output of `sshd -T`.
+func envFindings(settings string) []string {
+	var out []string
+	for line := range strings.Lines(settings) {
+		k, v, _ := strings.Cut(strings.TrimSpace(line), " ")
+		switch strings.ToLower(k) {
+		case "acceptenv":
+			for _, name := range strings.Fields(v) {
+				if !safe(name) {
+					out = append(out, "AcceptEnv "+name)
+				}
+			}
+		case "permituserenvironment":
+			if v != "no" {
+				out = append(out, "PermitUserEnvironment "+v)
+			}
+		}
+	}
+	return out
+}
+
+// safe reports whether every variable the AcceptEnv pattern name covers is
+// in safeEnv: the name itself, or a narrower LC_ pattern.
+func safe(name string) bool {
+	for _, s := range safeEnv {
+		if ok, _ := path.Match(s, name); ok && (s == name || strings.HasSuffix(s, "*")) {
+			return true
+		}
+	}
+	return false
+}

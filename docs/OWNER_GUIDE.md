@@ -229,6 +229,16 @@ belong to the identity named in the forced command. `reflopd doctor` scans
 `authorized_keys` and reports any reFLOP key missing `restrict` or the forced
 command as critical. `reflopd revoke bob --gpu 0` removes the line.
 
+The key works only over ssh: reflopd refuses it on its TLS address, so limits
+you set in `sshd_config` or on the line (`from="…"`) hold. To let a Guest use
+TLS instead, unpair them and send a TLS invite.
+
+sshd gives the forced command the environment variables that its `AcceptEnv`
+lets an ssh client set. The usual `AcceptEnv LANG LC_*` is harmless. With
+`AcceptEnv *`, `LD_*`, `BASH_ENV` and the like, or `PermitUserEnvironment yes`,
+a Guest could run programs as you before reflopd starts, outside the sandbox.
+`reflopd invite --via ssh` and `reflopd doctor` ask sshd and warn about it.
+
 reflopd limits a Guest's connections through the pipe like any other
 (`max_connections_per_identity`). It cannot see `ssh -N` connections: they
 authenticate the key but never start the forced command. Those cost sshd
@@ -261,6 +271,21 @@ your own machines.
 SSH pipe mode at Level 1 needs a shell for the `reflop` user, because sshd runs
 forced commands through the user's shell: `sudo usermod -s /bin/sh reflop`. The
 `restrict` line still prevents interactive use.
+
+With a shell, any key in the account's `~/.ssh/authorized_keys` can log in, and
+the service can write that file. Keep the keys where only root can write:
+
+```
+# /etc/ssh/sshd_config
+Match User reflop
+    AuthorizedKeysFile /etc/ssh/reflop_authorized_keys
+```
+
+`sudo reflopd --system invite --via ssh` prints the line; answer no to its
+question and add the line to that file as root. `reflopd revoke` still ends the
+Guest's access, but the line stays until you remove it. If you leave the keys in
+the account's own file, `sudo reflopd --system doctor` warns about every key
+there that reflopd did not add.
 
 Up to 0.6.3, the line `sudo reflopd --system invite --via ssh` wrote could not
 reach the daemon: it lacked `REFLOP_SYSTEM=1`, so the Guest got "reflopd is

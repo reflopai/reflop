@@ -74,7 +74,7 @@ by accepting only validated opset graphs and tensor data.
 | I9 | the client deserializes no executable formats, writes nowhere the server chooses, strips control sequences | protobuf and raw bytes only; checkpoints are safetensors; `sanitize()` on every server string, which also puts it on one line (ADR-193); TunableOp result files get only records TunableOp itself could have written; `reflop init` writes a new file and renames it, never through a link (ADR-192) | `test_client_protection.py`, `test_client_data_paths.py`, `test_client_reply_bounds.py` |
 | I10 | `opset.yaml` is the single source of truth | `codegen/gen.py` generates the worker table, the client mapping, the Go table and `docs/OPSET.md` (and, from the protobuf schema, the worker's frame checks) | `gen.py --check` in CI |
 | I11 | fail closed | unknown fields, ops, dtypes, versions, devices, attributes and enum values are rejected; every frame is checked by a function generated per message type, which refuses a type it has no check for (ADR-117); `chunk`, `split.Tensor` and `unbind(_copy)`, whose output count follows from their arguments, return at most `max_list_length` tensors, counted before the meta kernel builds them (an op with list arguments is bounded through each list's length, V3); a graph's nodes return at most twice `max_nodes` tensors, counted as V4 goes; V4 computes on a node whose tensor arguments are all literal numbers only after the kernel's runtime checks (ADR-191) | corpus decode, structure and schema cases; `test_wire_checks.py`, which holds the generated checks to a plain walk of every set field on random message trees with unknown fields and undeclared enum values planted at random depths; the graph fuzzer, which also requires every error to be structured |
-| I12 | the client sends no environment, paths, hostnames, secrets or source | the encoder serializes only graphs, tensors and protocol fields; `reflop data push` reads only the pack's `manifest.json` and its `shard-NNNNN.safetensors` files, each a regular file and not a symbolic link, and refuses a request for anything else (ADR-192) | `test_client_never_sends_environment`, `test_client_data_paths.py` |
+| I12 | the client sends no environment, paths, hostnames, secrets or source | the encoder serializes only graphs, tensors and protocol fields; `reflop data push` reads only the pack's `manifest.json` and its `shard-NNNNN.safetensors` files, each a regular file and not a symbolic link, and refuses a request for anything else (ADR-192) | `test_client_never_sends_environment`, `test_client_data_paths.py`, `test_ssh_isolation.py` |
 | I13 | no uninitialized memory | `empty*` and `new_empty*` outputs are zero-filled; the `log_alpha` entries `_ctc_loss` leaves unwritten are set to `-inf` (ADR-049); kernels that leave part of an output unwritten for some inputs get only inputs they write in full: `binary_cross_entropy`'s target must broadcast to `self`, and the CPU flash attention forward gets contiguous inputs (ADR-179) | UNINIT cases in the corpus, which dirty the allocator first; `test_ctc_log_alpha_unwritten`; `test_kernel_input_shapes.py`; the parity test compares CPU flash attention values |
 
 ## Sandbox layers
@@ -200,12 +200,22 @@ event and the current PR head before it applies the CodeRabbit review label.
   `SSH_ORIGINAL_COMMAND` is ignored except for the one value the client sends.
   The invite carries sshd's host keys. The client writes them to a known_hosts
   file of its own under a `HostKeyAlias` tied to the server's reFLOP key and
-  runs ssh with `StrictHostKeyChecking=yes`, so neither the user's known_hosts
-  nor their ssh_config can vouch for another host. Guests paired before 0.1.6
+  runs ssh with `StrictHostKeyChecking=yes` and without a configuration file
+  (`-F none`), so neither the user's known_hosts nor their ssh_config can
+  vouch for another host. From the configuration it takes only what reaches
+  the host: address, port, user, jump host or ProxyCommand, timeouts and
+  ciphers. The Guest's other keys, agent, `SendEnv` and shared connections
+  stay out (ADR-195). Guests paired before 0.1.6
   have no recorded keys and rely on their own known_hosts, still strictly.
   ssh's stderr, which also carries reflopd's stderr from the server, is
   untrusted: the client keeps only its last 8 lines of 300 bytes, sanitizes
   them, and shows them in connection errors without parsing them (ADR-026).
+- A key registered with `invite --via ssh` is refused on the TLS listener, so
+  what the Owner's sshd sets for it (`from=`, `Match`, a removed line) cannot
+  be passed by. sshd hands the variables its `AcceptEnv` names to the Owner's
+  shell before the forced command starts, and nothing in the command can undo
+  that: `reflopd invite --via ssh` and `reflopd doctor` ask sshd and warn when
+  it takes more than language and color settings (ADR-195).
 - Revocation takes effect on the next request: keys are dropped and sessions killed.
   A session still being opened or resumed when the identity is revoked is
   ended too: reflopd registers a session only while its identity is active,
@@ -313,7 +323,7 @@ to disk before that interval.
 | files from other people | in a TensorPack or a checkout somebody else made, the client follows no symbolic link: `reflop data push` refuses a linked manifest or shard and a manifest that names any other file, `reflop init` refuses to replace a `.reflop.toml` that is a link, and `auto` placement reads one only if it is a regular file of at most 64 KiB (ADR-192). A hard link is not detected, and the content of a pack is not checked: a push sends the shards the pack has |
 | terminal injection | ANSI, OSC, C0/C1 and bidi controls removed from every server string, and newlines replaced, so its text cannot pass for a line of the client's own. How to update is said by the client; the server's words on it are quoted. An invite's addresses are plain text without spaces (ADR-193) |
 | server-initiated actions | events are fixed-schema and only printed |
-| information leaks | no environment, paths, hostnames, source or telemetry are sent |
+| information leaks | no environment, paths, hostnames, source or telemetry are sent. Over ssh the server also sees what any ssh client shows: its version string, the address and the login name in the target (ADR-195) |
 | key theft | macOS Keychain (written through stdin, never a command line), or a 0600 file the client refuses to use if others can read it. SSH mode always uses the file |
 | tampered releases | `checksums.txt` carries an OpenSSH signature made with an offline key that never touches GitHub; `install.sh`, `reflopd update` and `reflop update` refuse a release without a valid one. Before signing, `sign-release.sh` rebuilds every asset from the tag on the maintainer's machine, the reflopd archives included, and signs only if CI's assets are the same bytes, so a compromised CI runner, action or build tool cannot get a tampered file signed; CI pins every action to a commit, GoReleaser to a version and the Python build tools to hashes, and the release job restores no cache (ADR-083, ADR-180). `reflopd update` reads an archive only in the layout the release build writes, which uses none of the headers tar readers disagree on, and `--force` never installs a release older than the running one; only `--version` downgrades (ADR-180). The client on PyPI is uploaded from the published release by `pypi.yml`, which checks out the release's tag (`refs/tags/`, never a branch of the same name), then checks that signature and each file's SHA-256 (ADR-021, ADR-180). During a key rotation `RELEASE_SIGNERS` lists both keys, and `install.sh`, `sign-release.sh` and `pypi.yml` read it the same way (ADR-110). Downloads by `install.sh` (with curl or Wget2), `reflopd update`, `reflop update` and runtime installs refuse a redirect to plain http; the signature and checksums do not depend on that |
 

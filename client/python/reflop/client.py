@@ -264,15 +264,16 @@ def dial_tls(addresses: list[str], fingerprint: bytes, timeout: float = 15.0,
 
 
 def ssh_command(target: str, keyfile, fingerprint_hex: str, host_keys: list[str],
-                port: int | None = None, *, key_id: str = "") -> list[str]:
+                port: int | None = None, *, key_id: str = "", timeout: float | None = None) -> list[str]:
     """The ssh argv for SSH pipe mode. With host keys recorded at pairing,
     ssh trusts only those (SEC_SWEEP L6); without, it checks the user's
-    known_hosts and never accepts an unknown key."""
+    known_hosts and never accepts an unknown key. Of the user's ssh
+    configuration only what reaches the host is used (ADR-195)."""
     ssh = os.environ.get("REFLOP_SSH_COMMAND") or shutil.which("ssh")
     if ssh is None:
         raise ReflopError("ssh is not installed")
     cmd = [ssh, "-T", *_sshhost.BASE_OPTIONS, *_sshhost.known_hosts_options(fingerprint_hex, host_keys, key_id),
-           "-i", str(keyfile)]
+           *_sshhost.user_options(ssh, target, port, bool(host_keys), timeout or 30), "-i", str(keyfile)]
     if port:
         cmd += ["-p", str(port)]
     return cmd + ["--", target, "reflop-stdio"]
@@ -331,7 +332,8 @@ class SshStderr:
 
 def dial_ssh(target: str, key, fingerprint_hex: str, host_keys: list[str], port: int | None = None,
              *, key_id: str = "", timeout: float | None = None) -> Framer:
-    cmd = ssh_command(target, keys.ssh_key_file(key, key_id), fingerprint_hex, host_keys, port, key_id=key_id)
+    cmd = ssh_command(target, keys.ssh_key_file(key, key_id), fingerprint_hex, host_keys, port, key_id=key_id,
+                      timeout=timeout)
     _debug.log(f"ssh: starting {shlex.join(cmd)}")
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
     timer = None

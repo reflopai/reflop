@@ -80,7 +80,13 @@ macOS. SSH pipe mode writes it on the first connection.
 With an SSH invite, the client also pins the server's SSH host keys. It keeps
 them in its own `known_hosts` file and runs ssh with
 `StrictHostKeyChecking=yes`, so a host that presents any other key is refused,
-whatever your `~/.ssh/config` says. Servers paired with an older client have no
+whatever your `~/.ssh/config` says. From that file (and `/etc/ssh/ssh_config`)
+it takes only what reaches the host: `HostName`, `Port`, `User`, `ProxyJump` or
+`ProxyCommand`, `ConnectTimeout`, the addresses to bind and the ciphers. The
+server is offered your reFLOP key and no other, and gets none of your
+environment. A jump host is contacted with your own settings for it. If ssh
+cannot read the configuration, reFLOP says so and does not connect.
+Servers paired with an older client have no
 pinned host keys; ssh then checks your `~/.ssh/known_hosts`, and never accepts
 an unknown key. Pair again with a new invite to pin them.
 

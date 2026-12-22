@@ -176,7 +176,7 @@ func TestSSHFailureSaysWhy(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("REFLOP_CLIENT_HOME", dir)
 	t.Setenv("REFLOP_SERVER", "")
-	t.Setenv("REFLOP_SSH_COMMAND", fakeSSH(t, `printf 'me@gpu.example: Permission\007 denied (publickey).\r\n' >&2; exit 255`))
+	t.Setenv("REFLOP_SSH_COMMAND", fakeSSH(t, `[ "$1" = -G ] && exit 0; printf 'me@gpu.example: Permission\007 denied (publickey).\r\n' >&2; exit 255`))
 	e := &serverEntry{dir: dir, Name: "lab", Transport: "ssh", Addresses: []string{"me@gpu.example"}, Fingerprint: strings.Repeat("ab", 32)}
 	data, err := json.Marshal(map[string]any{"default": "lab", "servers": map[string]*serverEntry{"lab": e}})
 	if err != nil {

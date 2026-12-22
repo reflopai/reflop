@@ -13,6 +13,7 @@ import (
 	"maps"
 	"net"
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -162,6 +163,7 @@ SSH pipe mode adds the Guest's key to authorized_keys with
 restrict,command="reflopd serve --stdio …": SSH becomes a pipe that can only
 run that command. For GPU invites, get a new key with: reflop key --ssh --new
 For CPU-only invites, use: reflop key --ssh
+The key works only over ssh; reflopd refuses it on its TLS address.
 
 SSH invites also carry this machine's sshd host keys (/etc/ssh/ssh_host_*.pub)
 and the Guest's ssh trusts only those. If the Guest reaches sshd somewhere else
@@ -257,6 +259,11 @@ func inviteSSH(cmd *cobra.Command, l paths.Layout, name, key, target, hostKeyGlo
 		return err
 	}
 	fmt.Fprintf(out, "authorized_keys line for %q:\n\n  %s\n\n", name, line)
+	if u, err := user.Current(); err == nil {
+		if fs, err := sshpipe.SSHDEnvironment(u.Username); err == nil && len(fs) > 0 {
+			fmt.Fprintf(out, "warning: %s\n\n", sshdWarning(fs))
+		}
+	}
 	ok := yes
 	if !ok && isTerminal(os.Stdin) {
 		fmt.Fprintf(out, "Append it to %s? [y/N] ", ak)

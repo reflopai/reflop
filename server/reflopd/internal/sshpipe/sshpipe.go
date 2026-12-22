@@ -244,6 +244,38 @@ func Scan(path string) ([]Finding, error) {
 	return out, sc.Err()
 }
 
+// Managed counts the keys reflopd added to path.
+func Managed(path string) (int, error) {
+	managed, _, err := keyLines(path)
+	return len(managed), err
+}
+
+// Unmanaged returns the line numbers of the other keys in path.
+func Unmanaged(path string) ([]int, error) {
+	_, other, err := keyLines(path)
+	return other, err
+}
+
+func keyLines(path string) (managed, other []int, err error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	for i, l := range strings.Split(string(b), "\n") {
+		switch l = strings.TrimSpace(l); {
+		case l == "" || l[0] == '#':
+		case strings.Contains(l, Marker):
+			managed = append(managed, i+1)
+		default:
+			other = append(other, i+1)
+		}
+	}
+	return managed, other, nil
+}
+
 // optionsField returns the options of an authorized_keys line: everything
 // before the first space that is outside double quotes.
 func optionsField(l string) string {

@@ -212,3 +212,40 @@ func TestServerKeyPersistsAndIsPrivate(t *testing.T) {
 		t.Fatal("server key changed between loads")
 	}
 }
+
+// A key registered for SSH pipe mode is refused on TLS, where the Owner's
+// sshd settings for it do not hold. A key paired over TLS works on both.
+func TestAnSSHKeyStaysOnSSH(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce, fp := make([]byte, 32), make([]byte, 32)
+	rand.Read(nonce)
+	pub, viaSSH, _ := ed25519.GenerateKey(rand.Reader)
+	id, err := s.AddKey("alice", pub, "ssh", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub2, viaTLS, _ := ed25519.GenerateKey(rand.Reader)
+	if _, err := s.AddKey("alice", pub2, "tls", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Authenticate(authReq(viaSSH, nonce, fp), nonce, fp, ""); !errors.Is(err, ErrSSHOnly) || !errors.Is(err, ErrAuth) {
+		t.Fatalf("an ssh key over TLS: %v", err)
+	}
+	if _, err := s.Authenticate(authReq(viaSSH, nonce, fp), nonce, fp, id.ID); err != nil {
+		t.Fatalf("an ssh key over ssh: %v", err)
+	}
+	for _, want := range []string{"", id.ID} {
+		if _, err := s.Authenticate(authReq(viaTLS, nonce, fp), nonce, fp, want); err != nil {
+			t.Fatalf("a tls key, identity %q: %v", want, err)
+		}
+	}
+	// Only who holds the key learns how it was registered.
+	bad := authReq(viaSSH, nonce, fp)
+	bad.Signature[0] ^= 1
+	if _, err := s.Authenticate(bad, nonce, fp, ""); errors.Is(err, ErrSSHOnly) || err == nil {
+		t.Fatalf("a wrong signature: %v", err)
+	}
+}

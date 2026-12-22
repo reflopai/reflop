@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: Apache-2.0
+"""SSH pipe mode and the user's ssh configuration (ADR-195): only what reaches
+the host is taken from it. `ssh -G` prints what ssh would do and connects to
+nothing."""
+
+import shlex
+import shutil
+import subprocess
+
+import pytest
+from reflop import client
+from reflop.errors import ReflopError
+
+SSH = shutil.which("ssh")
+pytestmark = pytest.mark.skipif(SSH is None, reason="needs ssh")
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILs7graug4rm/Iz4hvKqazO5MLF8HcSzVedtFmkYjbTH"
+CONFIG = """\
+Host gpu
+  HostName real.example
+  Port 2222
+  User bob
+  ConnectTimeout 7
+  ProxyJump alice@jump.example:2200,second%d
+Host *
+  SendEnv LANG LC_* SECRET_*
+  SetEnv WHO=me
+  IdentityFile ~/.ssh/personal
+  CertificateFile ~/.ssh/personal-cert.pub
+  KnownHostsCommand /usr/bin/printf x
+  UserKnownHostsFile /elsewhere
+  VerifyHostKeyDNS yes
+  ControlMaster auto
+  ControlPath /tmp/cm-%C
+  RemoteCommand other
+  Tunnel yes
+  ForwardAgent yes
+  HostKeyAlgorithms ssh-rsa
+"""
+
+
+@pytest.fixture
+def user_config(tmp_path, monkeypatch):
+    """An ssh whose per-user configuration file is ours."""
+    monkeypatch.setenv("REFLOP_CLIENT_HOME", str(tmp_path / "home"))
+    ssh, cfg = tmp_path / "ssh", tmp_path / "config"
+    ssh.write_text(f'#!/bin/sh\ncase " $* " in *" -F none "*) exec {SSH} "$@";; esac\nexec {SSH} -F {cfg} "$@"\n')
+    ssh.chmod(0o700)
+    (tmp_path / "k").touch()
+    monkeypatch.setenv("REFLOP_SSH_COMMAND", str(ssh))
+
+    def write(text):
+        cfg.write_text(text)
+        return ssh
+    return write
+
+
+def _does(cmd):
+    """What ssh makes of the argv: name -> values."""
+    p = subprocess.run([cmd[0], "-G", *cmd[1:]], capture_output=True, text=True, stdin=subprocess.DEVNULL, check=True)
+    out = {}
+    for line in p.stdout.splitlines():
+        k, _, v = line.partition(" ")
+        out.setdefault(k, []).append(v)
+    return out
+
+
+@pytest.mark.parametrize("pinned", [True, False])
+def test_only_what_reaches_the_host_is_kept(tmp_path, user_config, pinned):
+    ssh = user_config(CONFIG)
+    s = _does(client.ssh_command("gpu", tmp_path / "k", "ab" * 32, [KEY] if pinned else []))
+    assert (s["hostname"], s["port"], s["user"], s["connecttimeout"]) == (["real.example"], ["2222"], ["bob"], ["7"])
+    assert s["proxycommand"] == [f"{ssh} -J alice@jump.example:2200 -W '[%h]:%p' -- ssh://second%%d"]
+    assert s["identityfile"] == [str(tmp_path / "k")] and "certificatefile" not in s
+    assert "sendenv" not in s and "setenv" not in s and "controlpath" not in s and "remotecommand" not in s
+    assert s["controlmaster"] == ["false"] and s["tunnel"] == ["false"] and s["forwardagent"] == ["no"]
+    assert s["preferredauthentications"] == ["publickey"]
+    # Unpinned pairings rely on the user's own known hosts.
+    assert ("knownhostscommand" in s) == (not pinned)
+    assert s["verifyhostkeydns"] == ["false" if pinned else "true"]
+    assert (s["userknownhostsfile"] == ["/elsewhere"]) == (not pinned)
+    assert not any(a.lower().startswith("hostkeyalgorithms") for a in client.ssh_command(
+        "gpu", tmp_path / "k", "ab" * 32, [KEY] if pinned else []))
+
+
+def test_a_proxy_command_is_kept_as_written(tmp_path, user_config):
+    user_config("Host *\n  ProxyCommand cloudflared access ssh --hostname %h --port '%p'\n")
+    s = _does(client.ssh_command("me@gpu.example", tmp_path / "k", "ab" * 32, [KEY], 2200))
+    assert s["proxycommand"] == ["cloudflared access ssh --hostname %h --port '%p'"]
+    assert s["port"] == ["2200"] and s["user"] == ["me"]
+
+
+def test_no_configuration_adds_nothing(tmp_path, user_config):
+    user_config("")
+    cmd = client.ssh_command("me@gpu.example", tmp_path / "k", "ab" * 32, [KEY])
+    kept = [a for a in cmd if a.split("=")[0].islower() and "=" in a]
+    assert kept == ["hostname=gpu.example", "port=22", "user=me"]
+
+
+@pytest.mark.parametrize("hops", ["a b", "x;touch y", "$(id)", "`id`", "it's"])
+def test_a_jump_host_is_one_argument(tmp_path, hops):
+    from reflop._sshhost import _jump
+
+    line = _jump("/opt/my ssh/ssh", "first," + hops).replace("%h", "h").replace("%p", "1").replace("%%", "%")
+    assert shlex.split(line) == ["/opt/my ssh/ssh", "-J", "first", "-W", "[h]:1", "--", "ssh://" + hops]
+
+
+def test_a_broken_configuration_is_named(tmp_path, user_config):
+    user_config("Host *\n  NoSuchOption yes\n")
+    with pytest.raises(ReflopError, match="cannot read its settings for me@gpu.*NoSuchOption|nosuchoption"):
+        client.ssh_command("me@gpu", tmp_path / "k", "ab" * 32, [KEY])

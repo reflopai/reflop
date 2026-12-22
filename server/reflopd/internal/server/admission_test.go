@@ -180,8 +180,13 @@ func TestFailLimiter(t *testing.T) {
 // its own; it returns the reply to Authenticate.
 func dialAs(t *testing.T, s *Server, name string) (*pb.Envelope, *wire.Writer, *wire.Reader, chan struct{}) {
 	t.Helper()
+	return dialVia(t, s, name, "tls")
+}
+
+func dialVia(t *testing.T, s *Server, name, via string) (*pb.Envelope, *wire.Writer, *wire.Reader, chan struct{}) {
+	t.Helper()
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
-	if _, err := s.ids.AddKey(name, pub, "tls", ""); err != nil {
+	if _, err := s.ids.AddKey(name, pub, via, ""); err != nil {
 		t.Fatal(err)
 	}
 	w, r, nonce, done := dialPipe(t, s)
@@ -443,5 +448,15 @@ func TestEvictedHandlersAreBounded(t *testing.T) {
 	held[0].release() // one evicted handler exits
 	if admit(9) == nil {
 		t.Fatal("refused after an evicted handler exited")
+	}
+}
+
+// The TLS listener refuses a key registered for SSH pipe mode, in the words
+// of any other failure (ADR-195).
+func TestAnSSHKeyIsRefusedOnTLS(t *testing.T) {
+	s, _, _ := unpairServer(t)
+	env, _, _, _ := dialVia(t, s, "alice", "ssh")
+	if e := env.GetError(); e.GetCode() != pb.ErrorCode_ERROR_UNAUTHENTICATED || e.GetMessage() != "authentication failed" {
+		t.Fatalf("got %v", env)
 	}
 }
