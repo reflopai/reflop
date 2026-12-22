@@ -41,7 +41,8 @@ BASE_OPTIONS = ("-F", "none", "-o", "PreferredAuthentications=publickey", "-o", 
 _REACH = ("hostname", "port", "user")
 _KEEP = ("addressfamily", "bindaddress", "bindinterface", "canonicaldomains", "ciphers", "compression",
          "connectionattempts", "connecttimeout", "ipqos", "kexalgorithms", "macs", "proxyusefdpass", "rekeylimit",
-         "serveralivecountmax", "tcpkeepalive")
+         "serveralivecountmax", "tcpkeepalive",
+         "requiredrsasize", "revokedhostkeys")  # these two only refuse keys
 # Without pinned keys (paired before 0.1.6) the user's own settings decide
 # which host keys ssh trusts.
 _KEEP_UNPINNED = ("checkhostip", "globalknownhostsfile", "hostkeyalias", "knownhostscommand", "userknownhostsfile",
@@ -63,7 +64,12 @@ def user_options(ssh: str, target: str, port: int | None, pinned: bool, timeout:
             out += ["-o", f"{k}={_word(mine[k].replace('%', '%%') if k == 'hostname' else mine[k])}"]
     for k in _KEEP + (() if pinned else _KEEP_UNPINNED):
         if k in mine and mine[k] != default.get(k):
-            out += ["-o", f"{k}={_files(k, mine[k]) if k.endswith('knownhostsfile') else mine[k]}"]
+            v = mine[k]
+            if k.endswith("knownhostsfile"):
+                v = _files(k, v)
+            elif k == "revokedhostkeys":
+                v = _word(v.replace("%", "%%"))  # expanded again, like HostName
+            out += ["-o", f"{k}={v}"]
     if mine.get("proxyjump", "none") != "none":
         out += ["-o", "proxycommand=" + _jump(ssh, mine["proxyjump"])]
     elif mine.get("proxycommand", "none") != "none":

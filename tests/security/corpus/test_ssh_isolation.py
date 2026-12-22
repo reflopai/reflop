@@ -138,3 +138,13 @@ def test_the_probes_name_the_command(tmp_path, monkeypatch):
     monkeypatch.setenv("REFLOP_SSH_COMMAND", str(ssh))
     client.ssh_command("gpu", tmp_path / "k", "ab" * 32, [KEY])
     assert log.read_text().splitlines() == ["-G -o RemoteCommand=none -- gpu reflop-stdio", "-G -F none -- gpu reflop-stdio"]
+
+
+@pytest.mark.parametrize("pinned", [True, False])
+def test_keys_the_user_revoked_stay_revoked(tmp_path, user_config, pinned):
+    revoked = tmp_path / "revoked%h keys"
+    revoked.write_text(KEY + "\n")
+    twice = str(revoked).replace("%", "%%")
+    user_config(f'Host *\n  RevokedHostKeys "{twice}"\n  RequiredRSASize 3072\n')
+    s = _does(client.ssh_command("gpu", tmp_path / "k", "ab" * 32, [KEY] if pinned else []))
+    assert s["revokedhostkeys"] == [str(revoked)] and s["requiredrsasize"] == ["3072"]

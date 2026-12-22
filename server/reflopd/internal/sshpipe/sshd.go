@@ -75,8 +75,11 @@ var sshdConfig = "/etc/ssh/sshd_config"
 func AddressRules() bool { return addressRules(sshdConfig, 0) }
 
 func addressRules(file string, depth int) bool {
+	if depth > 16 {
+		return false // sshd stops there too, with an error
+	}
 	b, err := os.ReadFile(file)
-	if err != nil || depth > 8 {
+	if err != nil {
 		return false
 	}
 	for line := range strings.Lines(string(b)) {
@@ -107,7 +110,8 @@ func addressRules(file string, depth int) bool {
 }
 
 // directive splits a line of sshd_config into its keyword, in lower case, and
-// its arguments: `Key value`, `Key=value`, `Key "a value"`.
+// its arguments: `Key value`, `Key=value`, `Key "a value"`, `Key 'a value'`,
+// `Key a\\ value`.
 func directive(line string) (key string, args []string) {
 	line = strings.TrimSpace(line)
 	i := strings.IndexAny(line, " \t=")
@@ -117,12 +121,23 @@ func directive(line string) (key string, args []string) {
 	key = strings.ToLower(line[:i])
 	rest := strings.TrimPrefix(strings.TrimLeft(line[i:], " \t"), "=")
 	var word strings.Builder
-	quoted, any := false, false
+	var quote rune
+	escaped, any := false, false
 	for _, r := range rest + " " {
 		switch {
-		case r == '"':
-			quoted, any = !quoted, true
-		case !quoted && (r == ' ' || r == '\t'):
+		case escaped:
+			if r != '"' && r != '\'' && r != '\\' && (r != ' ' || quote != 0) {
+				word.WriteRune('\\') // not an escape
+			}
+			word.WriteRune(r)
+			escaped = false
+		case r == '\\':
+			escaped, any = true, true
+		case quote == 0 && (r == '"' || r == '\''):
+			quote, any = r, true
+		case quote != 0 && r == quote:
+			quote = 0
+		case quote == 0 && (r == ' ' || r == '\t'):
 			if any {
 				args = append(args, word.String())
 			}

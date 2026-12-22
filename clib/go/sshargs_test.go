@@ -94,14 +94,14 @@ func TestPrintedValuesAreReadBackAsTheyWere(t *testing.T) {
 	dir := t.TempDir()
 	bin, spaced, plain := filepath.Join(dir, "ssh"), filepath.Join(dir, "my known hosts"), filepath.Join(dir, "of%h")
 	script := "#!/bin/sh\ncase \" $* \" in *\" -F none \"*) ;; *\" -- gpu reflop-stdio \"*) echo 'user Jane Doe'; echo 'hostname fe80::1%eth0'; echo 'userknownhostsfile " +
-		plain + " " + spaced + " /not/there'; echo 'globalknownhostsfile " + plain + "';; esac\n"
+		plain + " " + spaced + " /not/there'; echo 'globalknownhostsfile " + plain + "'; echo 'revokedhostkeys " + plain + "';; esac\n"
 	for p, s := range map[string]string{bin: script, spaced: "", plain: ""} {
 		if err := os.WriteFile(p, []byte(s), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	got, err := userSSHOptions(bin, "gpu", nil, false)
-	want := []string{"-o", "hostname=fe80::1%%eth0", "-o", `user="Jane Doe"`, "-o", "globalknownhostsfile=" + plain,
+	want := []string{"-o", "hostname=fe80::1%%eth0", "-o", `user="Jane Doe"`, "-o", "revokedhostkeys=" + strings.ReplaceAll(plain, "%", "%%"), "-o", "globalknownhostsfile=" + plain,
 		"-o", "userknownhostsfile=" + strings.ReplaceAll(plain, "%", "%%") + ` "` + spaced + `" /not/there`}
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("got %q, %v, want %q", got, err, want)

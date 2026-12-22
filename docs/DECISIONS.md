@@ -10520,6 +10520,7 @@ variables to the shell that starts the forced command.
   timeouts, address family, ciphers, MACs and key exchange when they differ
   from ssh's defaults. `HostKeyAlgorithms` is left out: with a list given by
   name, ssh no longer asks for the type of the pinned key first.
+  `RevokedHostKeys` and `RequiredRSASize`, which only refuse keys, are kept.
 - `ProxyJump` becomes the `ProxyCommand` ssh makes of it, without `-F none`:
   the jump hosts are the user's own, with the user's keys and settings.
 - A pairing without pinned host keys (before 0.1.6) also keeps the settings

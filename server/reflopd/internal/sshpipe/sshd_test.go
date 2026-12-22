@@ -3,6 +3,7 @@
 package sshpipe
 
 import (
+	"fmt"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -74,6 +75,17 @@ func TestAddressRules(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Fifteen files, each including the next; sshd follows 16.
+	if err := os.MkdirAll(filepath.Join(dir, "deep"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 15; i++ {
+		s := fmt.Sprintf("Include deep/%d.conf\n", i+1)
+		if i == 15 {
+			s = "Match Address 10.0.0.1\n"
+		}
+		write(filepath.Join(dir, "deep", fmt.Sprintf("%d.conf", i)), s)
+	}
 	for conf, want := range map[string]bool{
 		"AcceptEnv LANG\nMatch User alice\n  AcceptEnv X\n":          false,
 		"# Match Address 10.0.0.0/8\nListenAddress 10.0.0.1\n":       false,
@@ -84,6 +96,10 @@ func TestAddressRules(t *testing.T) {
 		"Include \"none.d/*.conf\"\n":                                false,
 		"Include=more.d/*.conf\n":                                    true,
 		"include = \"with space/a.conf\"\n":                          true,
+		"Include 'with space/a.conf'\n":                              true,
+		"Include with\\ space/a.conf\n":                              true,
+		"Include \"it's/a.conf\" more.d/a.conf\n":                    true,
+		"Include deep/1.conf\n":                                      true,
 		"Include none.d/x \"with space/a.conf\"\n":                   true,
 		"Include sshd_config\n":                                      false, // itself, for ever
 	} {

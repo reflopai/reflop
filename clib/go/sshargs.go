@@ -32,7 +32,8 @@ var (
 	sshReach = []string{"hostname", "port", "user"}
 	sshKeep  = []string{"addressfamily", "bindaddress", "bindinterface", "canonicaldomains", "ciphers", "compression",
 		"connectionattempts", "connecttimeout", "ipqos", "kexalgorithms", "macs", "proxyusefdpass", "rekeylimit",
-		"serveralivecountmax", "tcpkeepalive"}
+		"serveralivecountmax", "tcpkeepalive",
+		"requiredrsasize", "revokedhostkeys"} // these two only refuse keys
 	sshKeepUnpinned = []string{"checkhostip", "globalknownhostsfile", "hostkeyalias", "knownhostscommand",
 		"userknownhostsfile", "verifyhostkeydns"}
 )
@@ -94,6 +95,8 @@ func userSSHOptions(bin, target string, port *int, pinned bool) ([]string, error
 		if v, ok := mine[k]; ok && v != def[k] {
 			if strings.HasSuffix(k, "knownhostsfile") {
 				v = sshFiles(k, v)
+			} else if k == "revokedhostkeys" {
+				v = sshWord(strings.ReplaceAll(v, "%", "%%")) // expanded again, like HostName
 			}
 			out = append(out, "-o", k+"="+v)
 		}
