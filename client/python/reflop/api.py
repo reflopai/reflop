@@ -368,12 +368,10 @@ def stats() -> dict:
 
 
 def _usage_dict(rep) -> dict:
-    from datetime import datetime, timezone
-
-    from .errors import sanitize
+    from .errors import sanitize, server_time
 
     def when(t):
-        return datetime.fromtimestamp(t, timezone.utc) if t else None
+        return server_time(t) if t else None
 
     return {
         "identity": sanitize(rep.identity_name, 64),

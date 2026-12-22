@@ -1130,6 +1130,8 @@ result from elsewhere, or one you edited, makes `read_file()` raise
 `ReflopError` naming it; the first read skips such records with a warning
 and TunableOp tunes those shapes again. A solution name is an algorithm
 setting for the Owner's cuBLASLt, so the Owner does not take one from you.
+The names in the file are the Owner's choice in turn: load it into PyTorch
+on a GPU of your own only if you trust the Owner.
 Keep the two files together. `tune_gemm_in_file()` works;
 `mgpu_tune_gemm_in_file()` raises `ReflopError` (reFLOP has one logical
 device). The dynamic dims mask applies to your whole process, not to the
@@ -1177,7 +1179,8 @@ keeps at most 1,000,000 entries. A snapshot must fit in one frame, the
 Owner's `[limits] max_frame_bytes` (64 MiB by default) less 64 KiB, or it
 raises `ReflopError`: record fewer entries (`max_entries`), keep fewer
 tensors alive (each live block is part of the snapshot, also with history
-off), or ask the Owner to raise the limit.
+off), or ask the Owner to raise the limit. Whatever the Owner's limit is,
+the client reads at most 1,000,000 segments and blocks together.
 `torch._C._cuda_attach_out_of_memory_observer()` callbacks run on your
 machine when an out-of-memory error from the Owner's allocator reaches your
 program, just before it is raised, which can be on a later line than the op
@@ -2003,11 +2006,22 @@ which prints its traceback before reFLOP exits.
 `REFLOP_TRACE_SYNCS=1`. At exit it lists each place that waited for the
 server and how to avoid the wait (see [Round trips](#round-trips)).
 
-**`this reflop client (…) is too old for this server`, or `server message has unknown fields`.** The Owner's
-reflopd is newer than your client and needs a newer one. Run `reflop update` (or `pip install -U reflop`) and try
-again. reflopd 0.9.1 and newer refuse clients older than 0.8.6 with the first message; a client older than 0.8.6
-against reflopd 0.8.6 to 0.9.0 gets the second
-([#356](https://github.com/reflopai/reflop/issues/356)).
+**`this reflop client (…) and the server do not work together`, `this reflop client (…) is too old for this
+server`, or `server message has unknown fields`.** Usually the Owner's reflopd needs a newer client. Run
+`reflop update` (or `pip install -U reflop`) and try again. If your client is already the latest release, the
+reflopd is the older one: ask the Owner to run `reflopd update`.
+
+Which of the three you see depends on the versions. reflopd 0.9.1 and newer refuse clients older than 0.8.6, and
+such a client prints "is too old for this server". A client older than 0.8.6 against reflopd 0.8.6 to 0.9.0 prints
+"server message has unknown fields" ([#356](https://github.com/reflopai/reflop/issues/356)). Clients since 0.9.5
+print "do not work together", say how to update in their own words, and quote what the server said after that. Only
+follow update steps that come before the quote.
+
+**`the server did not finish the handshake within 60 s`.** Something accepted the connection and then did not
+answer as reflopd does. Ask the Owner whether reflopd is running on that address. Over SSH the limit is 180 s, which
+leaves time for a login your ssh `ProxyCommand` may ask for. If `reflop pair` ended this way, reflopd may have
+registered your key already: a new invite then says that the key is still registered and what the Owner runs to
+clear it.
 
 **The connection fails.** Errors in SSH pipe mode end with what ssh said, for
 example `(ssh: me@gpu: Permission denied (publickey).)`. That text comes

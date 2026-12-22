@@ -21,5 +21,7 @@ def enabled() -> bool:
 
 def log(msg: str) -> None:
     if enabled():
-        sys.stderr.write(f"reflop[debug +{time.monotonic() - _T0:.3f}s]: {msg}\n")
+        from .errors import sanitize  # addresses and errors in msg may be the server's text (I9)
+
+        sys.stderr.write(f"reflop[debug +{time.monotonic() - _T0:.3f}s]: {sanitize(msg)}\n")
         sys.stderr.flush()

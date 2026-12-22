@@ -280,6 +280,8 @@ class RemoteGenerator(_BASE):
 
     def get_state(self):
         r = _request(self._session(), A.ACTION_GET_STATE, wait=True, id=self._id)
+        if not 0 < len(r.generator_state) <= state.RNG_STATE_MAX:
+            raise ReflopError(f"the reFLOP Owner sent a generator state of {len(r.generator_state)} bytes")
         return torch.frombuffer(bytearray(r.generator_state), dtype=torch.uint8)
 
     def set_state(self, new_state):

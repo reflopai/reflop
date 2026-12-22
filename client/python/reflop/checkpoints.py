@@ -34,12 +34,13 @@ import torch
 
 from . import _session_state
 from ._pb import compute_pb2 as cpb
-from .errors import ReflopError, ReflopRemoteError, SessionLostError, sanitize
+from .errors import ReflopError, ReflopRemoteError, SessionLostError, sanitize, server_time
 
 MAX_TAG = 4096
 # After a skipped or failed checkpoint, try again this soon (never sooner
 # than the server allows: it counts from the last saved checkpoint).
 RETRY_S = 120.0
+MAX_DISK_INTERVAL_S = 24 * 3600  # the longest reflopd.toml allows: a longer one would keep every copy
 _RESERVED = "__reflop__/"
 
 
@@ -227,7 +228,7 @@ class AutoCheckpoint:
         """How far back a recovery can land: the server's disk copy may be
         older than its newest (RAM) checkpoint by about one disk interval
         (ADR-061), and the checkpoints in between can be lost."""
-        disk = float(self.sess.caps.checkpoint_disk_interval_s or 0)
+        disk = float(min(self.sess.caps.checkpoint_disk_interval_s or 0, MAX_DISK_INTERVAL_S))
         return disk + 2 * self.interval if disk else 0.0
 
     def _keep(self, gen: int, cut: Cut, now: float) -> None:
@@ -481,7 +482,7 @@ def recover(sess):
         return None
     try:
         return json.loads(tag)
-    except ValueError:
+    except (ValueError, RecursionError):
         return tag
 
 
@@ -614,11 +615,9 @@ def load(name: str, sess) -> dict:
 
 
 def snapshots(sess) -> list[dict]:
-    from datetime import datetime, timezone
-
     r = sess.conn.call(cpb.Envelope(list_snapshots=cpb.ListSnapshots()), timeout=60).snapshot_list
     return [{"name": sanitize(s.name, 64), "bytes": s.bytes,
-             "created": datetime.fromtimestamp(s.created_unix, timezone.utc)} for s in r.snapshots]
+             "created": server_time(s.created_unix)} for s in r.snapshots]
 
 
 def delete(name: str, sess) -> None:

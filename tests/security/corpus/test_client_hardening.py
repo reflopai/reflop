@@ -87,8 +87,8 @@ def test_malformed_fetch_streams_rejected(bad):
 def test_valid_fetch_still_works():
     c = _conn()
     fut = _fetch(c, n=2)
-    c._deliver(_chunk(1, index=0, shape=[2], data=b"abcd"))
-    c._deliver(_chunk(1, index=0, data=b"efgh", offset=4))
+    c._deliver(_chunk(1, index=0, shape=[1025], data=b"a" * 4096))
+    c._deliver(_chunk(1, index=0, data=b"efgh", offset=4096))
     c._deliver(_chunk(1, index=1, shape=[0], end=True))
     assert len(fut.result(0)) == 3
 

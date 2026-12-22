@@ -26,6 +26,7 @@ bindings act on the logical device's session worker, which runs the GEMMs:
 from __future__ import annotations
 
 import os
+import re
 import sys
 import threading
 import warnings
@@ -37,7 +38,7 @@ import torch
 from . import _session_state as state
 from ._pb import compute_pb2 as cpb
 from ._pb import graph_pb2 as gpb
-from .errors import ReflopError
+from .errors import ReflopError, sanitize
 
 S = cpb.SessionRuntime
 CAPABILITY = "session_tuning"
@@ -47,6 +48,12 @@ SIG_HEADER = "reflop-tunableop-sig v1"
 FILE_MAX = 64 << 20  # bytes of a results file read here
 SIG_MAX = 8 << 20
 RECORDS_MAX = 1 << 16
+VALIDATORS_MAX = 64
+UNTUNED_MAX = 16 << 20  # bytes of untuned GEMMs a worker returns
+# What a record and a line of the untuned file hold, as TunableOp writes them
+# and the worker checks them (tuning.py): printable ASCII, no commas in a field.
+_FIELD = re.compile(r"[\x21-\x2b\x2d-\x7e]{1,512}")
+_LINE = re.compile(r"[\x20-\x7e]{1,4096}")
 DIMS_MASK_MAX = 15
 EXIT_TIMEOUT_S = 5.0  # how long the process's end waits for the worker's results
 _INT32 = 1 << 31
@@ -329,7 +336,7 @@ def _parse(api: str, path: str):
                 continue
             records.append(cpb.TunableOpResult(op_signature=parts[0], params_signature=parts[1],
                                                solution=parts[2], time_ms=ms))
-    if len(records) > RECORDS_MAX or len(validators) > 64:
+    if len(records) > RECORDS_MAX or len(validators) > VALIDATORS_MAX:
         raise ReflopError(f"{api}: {path} has more than {RECORDS_MAX} results, more than reFLOP reads")
     macs = []
     sig = path + SIG_SUFFIX
@@ -375,6 +382,21 @@ def _read(sess, api: str, path: str, auto: bool) -> bool:
     return bool(r.tunableop_read)
 
 
+def _checked(r: cpb.SessionRuntimeReply) -> cpb.SessionRuntimeReply:
+    """r, whose TunableOp results the server sent, if TunableOp could have
+    written them. They go into files that PyTorch reads back, a field or a
+    line each, so anything else is refused (ADR-193)."""
+    ok = (len(r.tunableop_results) <= RECORDS_MAX and len(r.tunableop_validators) <= VALIDATORS_MAX
+          and sum(len(x) + 1 for x in r.tunableop_untuned) <= UNTUNED_MAX
+          and all(_FIELD.fullmatch(v.key) and _LINE.fullmatch(v.value) for v in r.tunableop_validators)
+          and all(_FIELD.fullmatch(x.op_signature) and _FIELD.fullmatch(x.params_signature)
+                  and _FIELD.fullmatch(x.solution) for x in r.tunableop_results)
+          and all(_LINE.fullmatch(x) for x in r.tunableop_untuned))
+    if not ok:
+        raise ReflopError("the server sent TunableOp results that TunableOp does not write")
+    return r
+
+
 def _write_results(path: str, r: cpb.SessionRuntimeReply) -> None:
     lines = [f"Validator,{v.key},{v.value}\n" for v in r.tunableop_validators]
     lines += [f"{x.op_signature},{x.params_signature},{x.solution},{x.time_ms:.6g}\n" for x in r.tunableop_results]
@@ -398,7 +420,7 @@ def at_exit(sess) -> None:
         return
     # Within the exit budget, and sending no queued work: what runs is
     # whatever the program's end left running.
-    r = state._request(sess, S.OP_GET_TUNABLEOP_RESULTS, flush=False, timeout=EXIT_TIMEOUT_S)
+    r = _checked(state._request(sess, S.OP_GET_TUNABLEOP_RESULTS, flush=False, timeout=EXIT_TIMEOUT_S))
     if used and any((x.op_signature, x.params_signature) not in loaded for x in r.tunableop_results):
         _write_results(name, r)
     # In-process, the worker is this process: PyTorch appended them itself.
@@ -414,7 +436,7 @@ def at_exit_hook(sess) -> None:
     try:
         at_exit(sess)
     except Exception as e:  # noqa: BLE001 - best effort at exit, as PyTorch's own write
-        sys.stderr.write(f"reflop: could not write the TunableOp results: {e}\n")
+        sys.stderr.write(f"reflop: could not write the TunableOp results: {sanitize(str(e))}\n")
 
 
 # ----------------------------------------------------------------- bindings
@@ -456,7 +478,7 @@ def bindings(target_session, open_session) -> dict:
         if not sess.tuning_ready:
             ready(sess)
         if sess.tuning_values is None:
-            r = state._request(sess, S.OP_GET_TUNING, flush=False)
+            r = _checked(state._request(sess, S.OP_GET_TUNING, flush=False))
             sess.tuning_values = r.tuning
             sess.tuning_validators = tuple((v.key, v.value) for v in r.tunableop_validators)
         return sess.tuning_values
@@ -580,7 +602,7 @@ def bindings(target_session, open_session) -> dict:
         sess = _session(open_session)
         if not _cuda(sess, "torch.cuda.tunable.get_results"):
             return ()
-        r = state._request(sess, S.OP_GET_TUNABLEOP_RESULTS)
+        r = _checked(state._request(sess, S.OP_GET_TUNABLEOP_RESULTS))
         return tuple((x.op_signature, x.params_signature, x.solution, x.time_ms) for x in r.tunableop_results)
 
     def get_validators():

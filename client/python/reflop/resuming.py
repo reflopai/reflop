@@ -472,7 +472,7 @@ def _take_over(sess, path, man, server, objs, rng):
         old = bytes.fromhex(m["session"])
         if m.get("version") != VERSION or len(old) != 16:
             raise ValueError
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         raise ReflopError(f"{man} is not a reflop resume file (written by another version?)") from None
     if m.get("server") != server:
         raise ReflopError(f"{path} belongs to a run on another server, identity or device kind ({m.get('server')}); "
@@ -496,10 +496,6 @@ def _take_over(sess, path, man, server, objs, rng):
         sess.keep_checkpoint_on_close = True
         try:
             write_manifest(path, server, sess.conn.session_id, objs)
-            for n in os.listdir(path):  # copies of checkpoints after this one: the server renumbers from it
-                if n.startswith("cut-") and n.endswith(".safetensors") and _is_number(n[4:-12]) \
-                        and int(n[4:-12]) > rec.generation:
-                    os.remove(os.path.join(path, n))
             if hasattr(sess.conn, "gdevice"):
                 sess.gdevice = sess.conn.gdevice
             cut_path = os.path.join(path, _cut_name(rec.generation))
@@ -515,6 +511,12 @@ def _take_over(sess, path, man, server, objs, rng):
             if not isinstance(saved, dict) or set(saved) != set(objs):
                 raise ReflopError(f"{path} holds the state of {sorted(saved or [])}; this process gave "
                                   f"{sorted(objs)}. Give reflop.resume the same names")
+            # Copies of checkpoints after this one: the server renumbers from
+            # it. Only now that the number it gave has a copy here (ADR-193).
+            for n in os.listdir(path):
+                if n.startswith("cut-") and n.endswith(".safetensors") and _is_number(n[4:-12]) \
+                        and int(n[4:-12]) > rec.generation:
+                    os.remove(os.path.join(path, n))
             binder = _Binder(sess, rec)
             dec = _Decoder(tensors, binder)
             trees = {}
@@ -522,7 +524,7 @@ def _take_over(sess, path, man, server, objs, rng):
                 for name, obj in objs.items():
                     trees[name] = dec.dec(saved[name], obj.state_dict(), name)
                 rng_state = dec.dec(meta["rng"], None, "rng") if meta.get("rng") is not None else None
-            except (KeyError, TypeError, ValueError) as e:
+            except (KeyError, TypeError, ValueError, OverflowError, RecursionError) as e:
                 raise ReflopError(f"{cut_path}: not a valid resume file ({e}); delete {path} to start again") from None
         except BaseException:
             # This process's session is the recovered one now: whatever
@@ -558,7 +560,7 @@ def _take_over(sess, path, man, server, objs, rng):
         return {}
     try:
         return json.loads(tag)
-    except ValueError:
+    except (ValueError, RecursionError):
         return tag
 
 
@@ -576,13 +578,23 @@ class _Binder:
         self.storage_of: dict[int, bytes] = {}  # id(Storage) -> handle
 
     def __call__(self, x, cur, where):
+        try:
+            return self._bind(x, cur, where)
+        except ReflopError:
+            raise
+        except (RuntimeError, TypeError, ValueError, OverflowError):  # sizes or strides PyTorch refuses
+            raise ReflopError(f"resume file: bad tensor entry at {where}") from None
+
+    def _bind(self, x, cur, where):
         from .tensor import RemoteTensor, Storage, adopt_handle
 
         try:
             dt = _DTYPES[x["dt"]]
             bs, bst, s, st_ = (tuple(int(n) for n in x[k]) for k in ("bs", "bst", "s", "st"))
             o = int(x["o"])
-        except (KeyError, TypeError, ValueError):
+            if min((o, *bs, *bst, *s, *st_)) < 0:
+                raise ValueError
+        except (KeyError, TypeError, ValueError, OverflowError):
             raise ReflopError(f"resume file: bad tensor entry at {where}") from None
         dev = self.sess.device_index
         if x["R"] is None:  # never reached the server: logically zero

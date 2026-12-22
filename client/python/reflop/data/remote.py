@@ -34,10 +34,7 @@ def _metas(info: dpb.DatasetInfo) -> dict[str, torch.Tensor]:
         if not shape or shape[0] != info.num_samples:
             raise ReflopError(f"the server listed a dataset of {info.num_samples} samples whose tensor {t.name!r} "
                               f"has the shape {list(shape)}")
-        try:
-            out[t.name] = torch.empty(shape, dtype=dt, device="meta")
-        except RuntimeError:  # more elements than PyTorch can count
-            raise ReflopError(f"the server listed a dataset whose tensor {t.name!r} is too large") from None
+        out[t.name] = torch.empty(shape, dtype=dt, device="meta")
     if not out:
         raise ReflopError("the server listed a dataset without tensors")
     return out

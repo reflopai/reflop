@@ -36,7 +36,7 @@ from . import _session_state as state
 from . import _shim_streams as streams
 from ._pb import compute_pb2 as cpb
 from ._pb import graph_pb2 as gpb
-from .errors import ReflopError, ReflopRemoteError, SessionLostError
+from .errors import ReflopError, ReflopRemoteError, SessionLostError, sanitize
 
 S = cpb.SessionRuntime
 CAPABILITY = "session_green_contexts"
@@ -118,7 +118,7 @@ def _request(sess, op: int, **fields) -> cpb.SessionRuntimeReply:
             release(sess)
         r = state._request(sess, op, flush=False, wait=True, **fields)
     if r.green_error:
-        raise RuntimeError(r.green_error)
+        raise RuntimeError(sanitize(r.green_error))
     return r
 
 
@@ -206,7 +206,7 @@ def reapply(sess) -> None:
             continue
         try:
             r = state._request(sess, S.OP_CREATE_GREEN_CONTEXT, flush=False, wait=True, green_context=ctx._spec)
-            refused = r.green_error
+            refused = r.green_error and (sanitize(r.green_error) or "it gave no reason")
         except SessionLostError:
             raise  # the new worker is gone: recover() says so, not a warning per context
         except ReflopRemoteError as e:

@@ -48,13 +48,21 @@ from . import _session_state as state
 from . import _shim_green as green
 from ._pb import compute_pb2 as cpb
 from ._pb import graph_pb2 as gpb
-from .errors import ReflopError, ReflopRemoteError
+from .errors import ReflopError, ReflopRemoteError, sanitize
 from .trace import GraphBuilder
 
 S = cpb.SessionRuntime
 CAPABILITY = "session_memory"
 VERSION = state.OWNER_ALLOW_VERSION  # the first reflopd with these calls
 SITES_MAX = 1 << 20  # distinct (metadata, stack) pairs a session keeps; later calls get none
+SNAPSHOT_MAX = 1_000_000  # events, and blocks, of one snapshot (a worker keeps at most as many events)
+# The allocator settings a worker sends (memdebug.py), and their types.
+_SETTINGS = {
+    "PYTORCH_CUDA_ALLOC_CONF": str, "max_split_size": int, "garbage_collection_threshold": float,
+    "expandable_segments": bool, "pinned_num_register_threads": int, "release_lock_on_cudamalloc": bool,
+    "pinned_use_cuda_host_register": bool, "graph_capture_record_stream_reuse": bool,
+    "max_round_threshold": int, "max_cached_size": int, "roundup_power2_divisions": dict,
+}
 RELEASE_MAX = 1024  # pools one release names (the worker's POOLS_MAX)
 _H = cpb.MemoryHistory
 _ENABLED = {None: _H.RECORD_OFF, "state": _H.RECORD_STATE, "all": _H.RECORD_ALL}
@@ -552,7 +560,32 @@ def _pool_tuple(n: int) -> tuple:
     return (0, int(n))
 
 
+def _settings(raw: str) -> dict:
+    """The allocator settings of a snapshot: the keys a worker sends, each
+    with a value of its type."""
+    try:
+        got = json.loads(raw) if raw else {}
+    except (ValueError, RecursionError):
+        return {}
+    if not isinstance(got, dict):
+        return {}
+    out = {}
+    for k, kind in _SETTINGS.items():
+        v = got.get(k)
+        if kind is dict:
+            if isinstance(v, dict):
+                out[k] = {sanitize(a, 256): b for a, b in v.items() if type(b) is int}
+        elif type(v) is kind:
+            out[k] = sanitize(v, 256) if kind is str else v
+    return out
+
+
 def _build(m: Memory, snap: cpb.MemorySnapshot, traces: bool) -> dict:
+    # Each entry becomes a dict, about 50 times its size on the wire.
+    n = len(snap.traces), len(snap.segments) + sum(len(seg.blocks) for seg in snap.segments)
+    if max(n) > SNAPSHOT_MAX:
+        raise ReflopError(f"the server sent a memory snapshot of {n[0]} events and {n[1]} blocks, more than reFLOP "
+                          "reads")
     segments = []
     for seg in snap.segments:
         blocks = [{"address": b.address, "size": b.size, "requested_size": b.requested_size,
@@ -583,7 +616,7 @@ def _build(m: Memory, snap: cpb.MemorySnapshot, traces: bool) -> dict:
             e.update(size=t.size, stream=t.stream, time_us=t.time_us, compile_context="N/A",
                      user_metadata=_meta(m, t.site), pool_id=_pool_tuple(t.pool))
             if t.internal_metadata:
-                e["internal_metadata"] = t.internal_metadata
+                e["internal_metadata"] = sanitize(t.internal_metadata)
             s = t.site
             if t.action == cpb.MEMORY_ALLOC and t.HasField("addr"):
                 alloc_site[t.addr] = s
@@ -597,13 +630,8 @@ def _build(m: Memory, snap: cpb.MemorySnapshot, traces: bool) -> dict:
                 e["frames"] = _frame_dicts(m, s) if s and _has(m, s) else []
             out.append(e)
         device_traces = [out]
-    try:
-        settings = json.loads(snap.allocator_settings) if snap.allocator_settings else {}
-    except ValueError:
-        settings = {}
-    if not isinstance(settings, dict):
-        settings = {}
-    return {"segments": segments, "device_traces": device_traces, "allocator_settings": settings,
+    return {"segments": segments, "device_traces": device_traces,
+            "allocator_settings": _settings(snap.allocator_settings),
             "external_annotations": [], "host_segments": [], "host_traces": []}
 
 

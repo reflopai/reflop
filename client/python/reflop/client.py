@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import collections
+import contextlib
 import hashlib
 import hmac
 import os
@@ -43,6 +44,15 @@ MAX_FRAME = 64 << 20
 # The largest frame the client accepts, whatever the server advertises
 # (reflopd's own limit is at most 1 GiB, plus 1 MiB of envelope).
 MAX_FRAME_CEILING = (1 << 30) + (1 << 20)
+# A frame up to this size is read into one buffer of its size. A larger one's
+# buffer grows as its bytes arrive, so a length alone allocates no more
+# (ADR-193). Fetch and dataset chunks (4 MiB by default) stay below it.
+FRAME_STEP = 8 << 20
+# How long the server may take from the connection to AuthResult. reflopd
+# itself waits 15 to 30 s for each message. ssh gets longer: its ProxyCommand
+# may ask the user to log in.
+HANDSHAKE_TIMEOUT = 60.0
+SSH_HANDSHAKE_TIMEOUT = 180.0
 
 
 def frame_limit(server_max_frame: int) -> int:
@@ -99,15 +109,32 @@ class Framer:
     def _exact(self, n: int) -> bytearray:
         # Read into one buffer of the frame's size: no growing, no copy to
         # bytes (ParseFromString takes a bytearray; S4).
+        if n > FRAME_STEP:
+            return self._exact_large(n)
         buf = bytearray(n)
-        view = memoryview(buf)
-        got = 0
+        self._fill(memoryview(buf), 0)
+        return buf
+
+    def _fill(self, view: memoryview, got: int) -> None:
+        n = len(view)
         while got < n:
             k = self.rfile.readinto(view[got:])
             if not k:
                 raise EOFError("connection closed")
             got += k
-        return buf
+
+    def _exact_large(self, n: int) -> bytearray:
+        """_exact for a frame over FRAME_STEP: the buffer doubles each time
+        the bytes received have filled it."""
+        buf, got = bytearray(FRAME_STEP), 0
+        while True:
+            with memoryview(buf) as view:
+                self._fill(view, got)
+            got = len(buf)
+            if got == n:
+                return buf
+            buf *= 2  # in place; the bytes added are read over
+            del buf[n:]
 
     def write(self, env: cpb.Envelope) -> None:
         data = env.SerializeToString(deterministic=True)
@@ -198,6 +225,7 @@ def dial_tls(addresses: list[str], fingerprint: bytes, timeout: float = 15.0,
         host, _, port = addr.rpartition(":")
         host = host.strip("[]")
         try:
+            shown = sanitize(addr, 300)
             _debug.log(f"TLS: connecting to {addr}")
             raw = socket.create_connection((host, int(port)), timeout=timeout)
             tls = ctx.wrap_socket(raw, server_hostname=None)
@@ -205,7 +233,7 @@ def dial_tls(addresses: list[str], fingerprint: bytes, timeout: float = 15.0,
             if der is None or not hmac.compare_digest(spki_fingerprint(der), fingerprint):
                 tls.close()
                 raise ServerKeyMismatch(
-                    f"the server at {addr} presented a different key than the one pinned at pairing. "
+                    f"the server at {shown} presented a different key than the one pinned at pairing. "
                     "This could be an impersonation attempt; nothing was sent. If the Owner reinstalled reflopd, "
                     "pair again with a new invite.")
             _debug.log(f"TLS: connected to {addr}, server key matches the pinned key")
@@ -229,7 +257,7 @@ def dial_tls(addresses: list[str], fingerprint: bytes, timeout: float = 15.0,
             last = e
             if isinstance(e, ConnectionRefusedError):
                 refused_ports.append(int(port))
-    message = f"could not reach the server ({', '.join(addresses)}): {last}"
+    message = f"could not reach the server ({sanitize(', '.join(addresses), 300)}): {last}"
     if refused_ports:
         raise TLSConnectionRefused(message, refused_ports)
     raise ReflopError(message)
@@ -332,10 +360,47 @@ def dial_ssh(target: str, key, fingerprint_hex: str, host_keys: list[str], port:
 
 def ssh_closed(target: str, fr: Framer, hint: str = "") -> ReflopError:
     """The error for an ssh connection that ended before the handshake did."""
-    return ReflopError(f"ssh to {target} closed before the reflop handshake{fr.diagnostics()}.{hint}")
+    return ReflopError(f"ssh to {sanitize(target, 300)} closed before the reflop handshake{fr.diagnostics()}.{hint}")
 
 
 # ---------------------------------------------------------------- handshake
+
+
+@contextlib.contextmanager
+def _handshake_limit(fr: Framer, seconds: float):
+    """Close fr if the block takes longer than seconds: a server that
+    accepts the connection and says nothing, or says it a byte at a time,
+    must not hold the program (ADR-193)."""
+    lock = threading.Lock()  # the block's end or the limit: whichever is first
+    first = ""
+
+    def settle(what: str) -> str:
+        nonlocal first
+        with lock:
+            first = first or what
+            return first
+
+    def stop() -> None:
+        if settle("late") == "late":
+            fr.close()
+
+    timer = threading.Timer(seconds, stop)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+    except Exception as e:
+        if settle("ended") == "ended":
+            raise
+        raise ReflopError(f"the server did not finish the handshake within {seconds:.0f} s{fr.diagnostics()}") from e
+    finally:
+        timer.cancel()
+    if settle("ended") == "late":  # it fired as the block ended: fr is closed
+        raise ReflopError(f"the server did not finish the handshake within {seconds:.0f} s")
+
+
+def _handshake_seconds(ssh: bool) -> float:
+    return SSH_HANDSHAKE_TIMEOUT if ssh else HANDSHAKE_TIMEOUT
 
 
 def _hello(fr: Framer) -> cpb.HelloResponse:
@@ -343,6 +408,12 @@ def _hello(fr: Framer) -> cpb.HelloResponse:
                                                         client_kind="python", client_version=_version())))
     env = fr.read()
     if env.WhichOneof("body") == "error":
+        if env.error.code == cpb.ERROR_UNSUPPORTED_VERSION:
+            # How to update is this client's to say, not the server's (ADR-193).
+            raise ReflopRemoteError(env.error.code, f"this reflop client ({_version()}) and the server do not work "
+                                    "together. Update the client with `reflop update` or `pip install -U reflop`, "
+                                    "then try again; if it is current, the Owner's reflopd is older. The server "
+                                    f"said: {sanitize(env.error.message, 300)!r}")
         raise ReflopRemoteError.from_pb(env.error)
     if env.WhichOneof("body") != "hello_response":
         raise ReflopError("unexpected reply to Hello")
@@ -381,6 +452,18 @@ def decode_invite(code: str) -> apb.InviteCode:
     return inv
 
 
+def _check_addresses(inv: apb.InviteCode) -> None:
+    """Refuse an address that is not plain text without spaces: it is stored
+    and shown. TLS dials host:port."""
+    for a in inv.addresses:
+        ok = 0 < len(a) <= 300 and a.isprintable() and not any(ch.isspace() for ch in a)
+        if ok and inv.transport == apb.TRANSPORT_TLS:
+            host, _, port = a.rpartition(":")
+            ok = bool(host) and port.isascii() and port.isdigit() and 0 < int(port) < 65536
+        if not ok:
+            raise ReflopError(f"invite has an invalid address: {sanitize(a, 100)!r}")
+
+
 def _expired_message(expires_unix: int, now: float) -> str:
     """Issue #5: show both times, so a wrong clock on this machine shows."""
     def utc(t: float) -> str:
@@ -408,6 +491,7 @@ def pair(code: str, name: str | None = None) -> ServerEntry:
         raise ReflopError("invite has no server key fingerprint")
     if not inv.addresses or inv.transport not in (apb.TRANSPORT_TLS, apb.TRANSPORT_SSH):
         raise ReflopError("invite has no address or uses an unsupported transport")
+    _check_addresses(inv)
     if inv.gpu_uuid and not GPU_UUID.fullmatch(inv.gpu_uuid):
         raise ReflopError("invite has an invalid GPU UUID")
     with config_lock():
@@ -455,31 +539,32 @@ def _redeem(inv: apb.InviteCode, name: str) -> ServerEntry:
     else:
         fr = dial_tls(list(inv.addresses), fp)
     try:
-        try:
-            hr = _hello(fr)
-        except (EOFError, OSError):
+        with _handshake_limit(fr, _handshake_seconds(ssh)):
+            try:
+                hr = _hello(fr)
+            except (EOFError, OSError):
+                if not ssh:
+                    raise
+                raise ssh_closed(inv.addresses[0], fr, " Check that the invite is for your SSH pairing key "
+                                 "and that `ssh` to that address works.") from None
+            _debug.log("handshake: server key matches the invite")
+            if not hmac.compare_digest(hr.server_key_fingerprint, fp):
+                raise ServerKeyMismatch("the server's key does not match the invite")
             if not ssh:
-                raise
-            raise ssh_closed(inv.addresses[0], fr, " Check that the invite is for your SSH pairing key "
-                             "and that `ssh` to that address works.") from None
-        _debug.log("handshake: server key matches the invite")
-        if not hmac.compare_digest(hr.server_key_fingerprint, fp):
-            raise ServerKeyMismatch("the server's key does not match the invite")
-        if not ssh:
-            pub = keys.public_bytes(key)
-            msg = PAIR_CONTEXT + hr.server_nonce + fp + inv.invite_id + pub
-            mac = hmac.new(inv.secret, msg, hashlib.sha256).digest()
-            fr.write(cpb.Envelope(request_id=2, pair=apb.Pair(invite_id=inv.invite_id, public_key=pub, mac=mac,
-                                                              signature=key.sign(msg), gpu_uuid=inv.gpu_uuid)))
-            env = fr.read()
-            if env.WhichOneof("body") == "error":
-                raise ReflopRemoteError.from_pb(env.error)
-            if env.WhichOneof("body") != "pair_result":
-                raise ReflopError("unexpected reply to Pair")
-        ar = _authenticate(fr, key, hr.server_nonce, fp)
-        _verify_pairing(ar, inv.gpu_uuid)
-        if not ssh and env.pair_result.identity_id != ar.identity_id:
-            raise ReflopError("the authenticated identity does not match the pairing result")
+                pub = keys.public_bytes(key)
+                msg = PAIR_CONTEXT + hr.server_nonce + fp + inv.invite_id + pub
+                mac = hmac.new(inv.secret, msg, hashlib.sha256).digest()
+                fr.write(cpb.Envelope(request_id=2, pair=apb.Pair(invite_id=inv.invite_id, public_key=pub, mac=mac,
+                                                                  signature=key.sign(msg), gpu_uuid=inv.gpu_uuid)))
+                env = fr.read()
+                if env.WhichOneof("body") == "error":
+                    raise ReflopRemoteError.from_pb(env.error)
+                if env.WhichOneof("body") != "pair_result":
+                    raise ReflopError("unexpected reply to Pair")
+            ar = _authenticate(fr, key, hr.server_nonce, fp)
+            _verify_pairing(ar, inv.gpu_uuid)
+            if not ssh and env.pair_result.identity_id != ar.identity_id:
+                raise ReflopError("the authenticated identity does not match the pairing result")
     finally:
         fr.close()
     return ServerEntry(
@@ -546,25 +631,26 @@ def _authenticated_framer(entry: ServerEntry, key, fp: bytes, *, timeout: float 
     else:
         fr = dial_tls(entry.addresses, fp)
     try:
-        try:
-            hr = _hello(fr)
-            if not hmac.compare_digest(hr.server_key_fingerprint, fp):
-                raise ServerKeyMismatch("the server's key does not match the pinned key")
-            _debug.log("handshake: server key matches the pinned key")
+        with _handshake_limit(fr, _handshake_seconds(ssh) if timeout is None else timeout):
             try:
-                auth = _authenticate(fr, key, hr.server_nonce, fp)
-            except ReflopRemoteError as e:
-                if e.code != cpb.ERROR_UNAUTHENTICATED:
+                hr = _hello(fr)
+                if not hmac.compare_digest(hr.server_key_fingerprint, fp):
+                    raise ServerKeyMismatch("the server's key does not match the pinned key")
+                _debug.log("handshake: server key matches the pinned key")
+                try:
+                    auth = _authenticate(fr, key, hr.server_nonce, fp)
+                except ReflopRemoteError as e:
+                    if e.code != cpb.ERROR_UNAUTHENTICATED:
+                        raise
+                    raise NotPairedError(e.code, not_paired_message(entry)) from None
+                _verify_pairing(auth, entry.gpu_uuid, entry.identity_id)
+            except (EOFError, OSError):
+                if not ssh:
                     raise
-                raise NotPairedError(e.code, not_paired_message(entry)) from None
-            _verify_pairing(auth, entry.gpu_uuid, entry.identity_id)
-        except (EOFError, OSError):
-            if not ssh:
-                raise
-            raise ssh_closed(
-                entry.addresses[0], fr,
-                f" If sshd rejected this machine's key, the Owner has probably unpaired you: run `reflop unpair "
-                f"{entry.name}` to forget this server. `reflop doctor` checks the connection.") from None
+                raise ssh_closed(
+                    entry.addresses[0], fr,
+                    f" If sshd rejected this machine's key, the Owner has probably unpaired you: run `reflop unpair "
+                    f"{entry.name}` to forget this server. `reflop doctor` checks the connection.") from None
     except BaseException:
         fr.close()
         raise
@@ -970,28 +1056,29 @@ def _tell_unpair(entry: ServerEntry) -> tuple[str, str]:
     except (ReflopError, OSError) as e:
         return UNPAIR_UNREACHABLE, sanitize(str(e), 300)
     try:
-        hr = _hello(fr)
-        if not hmac.compare_digest(hr.server_key_fingerprint, fp):
-            return UNPAIR_MISMATCH, ""
-        try:
-            ar = _authenticate(fr, key, hr.server_nonce, fp)
-        except ReflopRemoteError as e:
-            if e.code == cpb.ERROR_UNAUTHENTICATED:
-                return UNPAIR_ALREADY, ""
-            raise
-        _verify_pairing(ar, entry.gpu_uuid, entry.identity_id)
-        fr.write(cpb.Envelope(request_id=4, unpair=cpb.Unpair()))
-        env = fr.read()
-        body = env.WhichOneof("body")
-        if body == "unpaired":
-            return UNPAIR_REVOKED, ""
-        if body == "error":
-            if env.error.code == cpb.ERROR_PROTOCOL:
-                return UNPAIR_UNSUPPORTED, ""
-            if env.error.code == cpb.ERROR_UNAUTHENTICATED:
-                return UNPAIR_ALREADY, ""
-            raise ReflopRemoteError.from_pb(env.error)
-        return UNPAIR_FAILED, "unexpected reply to Unpair"
+        with _handshake_limit(fr, _handshake_seconds(entry.transport == "ssh")):
+            hr = _hello(fr)
+            if not hmac.compare_digest(hr.server_key_fingerprint, fp):
+                return UNPAIR_MISMATCH, ""
+            try:
+                ar = _authenticate(fr, key, hr.server_nonce, fp)
+            except ReflopRemoteError as e:
+                if e.code == cpb.ERROR_UNAUTHENTICATED:
+                    return UNPAIR_ALREADY, ""
+                raise
+            _verify_pairing(ar, entry.gpu_uuid, entry.identity_id)
+            fr.write(cpb.Envelope(request_id=4, unpair=cpb.Unpair()))
+            env = fr.read()
+            body = env.WhichOneof("body")
+            if body == "unpaired":
+                return UNPAIR_REVOKED, ""
+            if body == "error":
+                if env.error.code == cpb.ERROR_PROTOCOL:
+                    return UNPAIR_UNSUPPORTED, ""
+                if env.error.code == cpb.ERROR_UNAUTHENTICATED:
+                    return UNPAIR_ALREADY, ""
+                raise ReflopRemoteError.from_pb(env.error)
+            return UNPAIR_FAILED, "unexpected reply to Unpair"
     except (EOFError, BrokenPipeError):
         # SSH: sshd no longer lets this key in, or the connection dropped.
         return UNPAIR_UNREACHABLE, "the connection closed" + fr.diagnostics()
