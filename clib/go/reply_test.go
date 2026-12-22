@@ -127,6 +127,39 @@ func TestFetchedTensorIsTheHandles(t *testing.T) {
 	}
 }
 
+// A free from another thread waits its turn: the fetch before it still
+// knows what the handle holds.
+func TestAFreeDoesNotUncheckAFetch(t *testing.T) {
+	fetching, answer := make(chan struct{}), make(chan struct{})
+	c := scripted(t, func(env *pb.Envelope, send func(*pb.Envelope) bool) {
+		switch env.Body.(type) {
+		case *pb.Envelope_Fetch:
+			close(fetching)
+			<-answer
+			send(chunk(0, 8, u8(8), true))
+		case *pb.Envelope_Free:
+			send(&pb.Envelope{End: true, Body: &pb.Envelope_Freed{Freed: &pb.Freed{}}})
+		}
+	})
+	h := c.newHandle()
+	c.setMeta(h, u8(16))
+	fetched, freed := make(chan error, 1), make(chan error, 1)
+	go func() { _, err := c.fetch(h[:]); fetched <- err }()
+	<-fetching
+	go func() { freed <- c.free(h[:]) }()
+	time.Sleep(50 * time.Millisecond) // the free is waiting for the fetch
+	close(answer)
+	if err := <-fetched; err == nil || !strings.Contains(err.Error(), "for a handle of") {
+		t.Errorf("the fetch: %v", err)
+	}
+	if err := <-freed; err != nil {
+		t.Errorf("the free: %v", err)
+	}
+	if c.meta(h[:]) != nil {
+		t.Error("a freed handle is still known")
+	}
+}
+
 func TestFetchChunksCarryData(t *testing.T) {
 	for name, tc := range map[string]struct {
 		sizes []int

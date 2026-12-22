@@ -274,16 +274,19 @@ func (c *conn) execute(graphHash []byte, inputs [][]byte, nOut int) ([][16]byte,
 
 // free frees a handle on the server and forgets its dtype and shape.
 func (c *conn) free(h []byte) error {
-	if len(h) == 16 {
-		c.metasMu.Lock()
-		delete(c.metas, [16]byte(h))
-		c.metasMu.Unlock()
-	}
-	r, err := c.callTimeout(&pb.Envelope{Body: &pb.Envelope_Free{Free: &pb.Free{Handles: [][]byte{h}}}}, controlTimeout)
-	if err == nil && r.GetFreed() == nil {
-		return errReply
-	}
-	return err
+	return c.exchange(controlTimeout, func(id uint64) error {
+		// In its turn: a fetch that came first still checks what it gets.
+		if len(h) == 16 {
+			c.metasMu.Lock()
+			delete(c.metas, [16]byte(h))
+			c.metasMu.Unlock()
+		}
+		r, err := c.roundTrip(id, &pb.Envelope{Body: &pb.Envelope_Free{Free: &pb.Free{Handles: [][]byte{h}}}})
+		if err == nil && r.GetFreed() == nil {
+			return errReply
+		}
+		return err
+	})
 }
 
 // pipeRW is an ssh child process. Its stdout and stderr are pipes this
@@ -691,19 +694,24 @@ func (c *conn) call(env *pb.Envelope) (*pb.Envelope, error) { return c.callTimeo
 
 func (c *conn) callTimeout(env *pb.Envelope, timeout time.Duration) (*pb.Envelope, error) {
 	var reply *pb.Envelope
-	err := c.exchange(timeout, func(id uint64) error {
-		env.RequestId = id
-		if err := c.w.Write(env); err != nil {
-			return c.lost(err)
-		}
-		var err error
-		reply, err = c.next(id)
+	err := c.exchange(timeout, func(id uint64) (err error) {
+		reply, err = c.roundTrip(id, env)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	return reply, nil
+}
+
+// roundTrip sends env as request id and reads its answer; the caller holds
+// c.mu.
+func (c *conn) roundTrip(id uint64, env *pb.Envelope) (*pb.Envelope, error) {
+	env.RequestId = id
+	if err := c.w.Write(env); err != nil {
+		return nil, c.lost(err)
+	}
+	return c.next(id)
 }
 
 // next reads the next frame that answers request id; the caller holds c.mu.
