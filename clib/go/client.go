@@ -400,23 +400,10 @@ func dial(e *serverEntry, fp []byte) (io.ReadWriteCloser, error) {
 		if bin == "" {
 			bin = "ssh"
 		}
-		// The same options as the Python client (SEC_SWEEP L6).
-		args := []string{"-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=30", "-o", "IdentitiesOnly=yes",
-			"-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
-			"-o", "PermitLocalCommand=no", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no"}
-		pinned, err := pinnedHostArgs(e)
+		args, err := sshArgs(bin, e)
 		if err != nil {
 			return nil, err
 		}
-		args = append(args, pinned...)
-		args = append(args, "-i", e.keyPath())
-		if e.SSHPort != nil {
-			args = append(args, "-p", fmt.Sprint(*e.SSHPort))
-		}
-		if len(e.Addresses) == 0 {
-			return nil, errors.New("servers.json: no SSH target")
-		}
-		args = append(args, "--", e.Addresses[0], "reflop-stdio")
 		return startSSH(bin, args)
 	}
 	cfg := &tls.Config{

@@ -3,9 +3,9 @@
 
 SSH invites carry the server's sshd host keys. They go into a known_hosts
 file owned by reflop, under a HostKeyAlias tied to the server's reflop key,
-and ssh runs with StrictHostKeyChecking=yes. The user's own known_hosts and
-ssh_config settings therefore cannot vouch for an impostor. Mirrors
-pkg/sshhost (reflopd, libreflop).
+and ssh runs with StrictHostKeyChecking=yes and without a configuration file.
+The user's own known_hosts and ssh_config settings therefore cannot vouch for
+an impostor. Mirrors pkg/sshhost (reflopd, libreflop) and clib/go/sshargs.go.
 """
 
 from __future__ import annotations
@@ -13,19 +13,123 @@ from __future__ import annotations
 import base64
 import os
 import re
+import shlex
 import struct
+import subprocess
 import tempfile
 from pathlib import Path
 
 from .config import config_dir
+from .errors import ReflopError, sanitize
 
 TYPES = ("ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa")
 MAX_KEYS = 4
 
-# Options for every SSH pipe connection, pinned or not.
-BASE_OPTIONS = ("-o", "BatchMode=yes", "-o", "ServerAliveInterval=30", "-o", "IdentitiesOnly=yes",
+# Options for every SSH pipe connection, pinned or not. ssh reads no
+# configuration file (-F none): options cannot take back what a file adds to
+# a list, such as SendEnv or another IdentityFile. user_options() brings back
+# what the connection itself needs (ADR-195).
+BASE_OPTIONS = ("-F", "none", "-o", "PreferredAuthentications=publickey", "-o", "IdentityAgent=none",
+                "-o", "BatchMode=yes", "-o", "ServerAliveInterval=30", "-o", "IdentitiesOnly=yes",
                 "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
                 "-o", "PermitLocalCommand=no", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no")
+
+# What user_options keeps of the user's ssh configuration: how to reach the
+# host, by the names `ssh -G` prints. HostKeyAlgorithms is left out: a list
+# given by name stops ssh from asking for the type of the pinned key first.
+_REACH = ("hostname", "port", "user")
+_KEEP = ("addressfamily", "bindaddress", "bindinterface", "canonicaldomains", "ciphers", "compression",
+         "connectionattempts", "connecttimeout", "ipqos", "kexalgorithms", "macs", "proxyusefdpass", "rekeylimit",
+         "serveralivecountmax", "tcpkeepalive",
+         "requiredrsasize", "revokedhostkeys")  # these two only refuse keys
+# Without pinned keys (paired before 0.1.6) the user's own settings decide
+# which host keys ssh trusts.
+_KEEP_UNPINNED = ("checkhostip", "globalknownhostsfile", "hostkeyalias", "knownhostscommand", "userknownhostsfile",
+                  "verifyhostkeydns")
+
+
+def user_options(ssh: str, target: str, port: int | None, pinned: bool, timeout: float = 30) -> list[str]:
+    """The user's ssh settings for target that say how to reach it, as
+    options. `ssh -G` prints them and connects to nothing."""
+    args = ["-p", str(port)] if port else []
+    # With the command: a "Match command" or "Match sessiontype" may choose the
+    # route. ssh refuses one next to a RemoteCommand of the user's.
+    mine = _settings([ssh, "-G", "-o", "RemoteCommand=none", *args, "--", target, "reflop-stdio"], target, timeout)
+    default = _settings([ssh, "-G", "-F", "none", *args, "--", target, "reflop-stdio"], target, timeout)
+    out = []
+    for k in _REACH:
+        if k in mine:
+            v = mine[k]
+            # ssh expands HostName again: "%" (an IPv6 zone) must be doubled.
+            # Newer versions expand User too; ask only if it matters.
+            if "%" in v and (k == "hostname" or k == "user" and _settings(
+                    [ssh, "-G", "-F", "none", "-o", "User=a%%b", "--", "h"], target, timeout).get("user") == "a%b"):
+                v = v.replace("%", "%%")
+            out += ["-o", f"{k}={_word(v)}"]
+    for k in _KEEP + (() if pinned else _KEEP_UNPINNED):
+        if k in mine and mine[k] != default.get(k):
+            v = mine[k]
+            if k.endswith("knownhostsfile"):
+                v = _files(k, v)
+            elif k == "revokedhostkeys":
+                v = _word(v.replace("%", "%%"))  # expanded again, like HostName
+            out += ["-o", f"{k}={v}"]
+    if mine.get("proxyjump", "none") != "none":
+        out += ["-o", "proxycommand=" + _jump(ssh, mine["proxyjump"])]
+    elif mine.get("proxycommand", "none") != "none":
+        out += ["-o", "proxycommand=" + mine["proxycommand"]]
+    return out
+
+
+def _word(v: str) -> str:
+    """One word of an option, quoted if ssh would read it as another."""
+    if not re.search(r"[\s\"'\\#]", v):
+        return v
+    return '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _files(key: str, value: str) -> str:
+    """The files of a list as `ssh -G` prints it: one space between two, and
+    no quotes around a name that has spaces itself. A new name starts with
+    "/" or "~"; any other word belongs to the name before it. ssh prints the
+    user's files with their "%h" expanded and expands them again; it never
+    expands the global ones."""
+    names = re.split(r" (?=[/~])", value)
+    return " ".join(_word(n.replace("%", "%%") if key == "userknownhostsfile" else n) for n in names)
+
+
+def _settings(cmd: list[str], target: str, timeout: float) -> dict[str, str]:
+    try:
+        p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ReflopError(f"cannot run ssh: {e}") from None
+    if p.returncode != 0:
+        why = sanitize(p.stderr.decode(errors="replace").strip(), 300)
+        raise ReflopError(f"ssh cannot read its settings for {sanitize(target, 300)} (ssh: {why})")
+    out: dict[str, str] = {}
+    for line in p.stdout.decode(errors="surrogateescape").splitlines():
+        k, _, v = line.partition(" ")
+        out.setdefault(k.lower(), v)
+    return out
+
+
+def _jump(ssh: str, hops: str) -> str:
+    """ProxyJump as the ProxyCommand ssh makes of it, but without -F: the
+    jump hosts are the user's own, with the user's settings for them. Tokens
+    in them ("jump-%h") are left for ssh to expand, as it does itself."""
+    first, _, last = hops.rpartition(",")
+    user, _, host = last.rpartition("@")
+    port = ""
+    if host.startswith("["):  # an address
+        host, _, port = host[1:].partition("]")
+        port = port.removeprefix(":")
+    elif ":" in host:
+        host, _, port = host.rpartition(":")
+    cmd = [shlex.quote(ssh).replace("%", "%%")]
+    for flag, v in (("-l", user), ("-p", port), ("-J", first)):
+        if v:
+            cmd += [flag, shlex.quote(v)]
+    return " ".join([*cmd, "-W", "'[%h]:%p'", "--", shlex.quote(host)])
 
 
 def parse(line: str) -> tuple[str, bytes]:

@@ -21,6 +21,12 @@
 - libreflop: `reflop_fetch` fails when the tensor's dtype or shape is not that
   of a handle the session made, and a failed `reflop_op_end` sets `*out` to a
   value every call refuses.
+- SSH pipe mode: the client and libreflop run ssh without your ssh
+  configuration and take from it only what reaches the host (`HostName`,
+  `Port`, `User`, `ProxyJump`, `ProxyCommand`, timeouts, bind addresses,
+  ciphers). A `REFLOP_SSH_COMMAND` program must answer `ssh -G`.
+- reflopd refuses a key registered with `invite --via ssh` on its TLS address.
+  The reFLOP clients never use one there.
 
 ### Security
 
@@ -45,6 +51,12 @@
   the library is an error return and no longer ends the program, and without
   `HOME` the configuration is found through the account database, never under
   the current directory.
+- SSH pipe mode (ADR-195): the server is offered only the reFLOP key and gets
+  no environment variables; settings such as `KnownHostsCommand` or a shared
+  connection cannot replace the pinned host key; a key registered for ssh
+  stays on ssh; `reflopd invite --via ssh` and `reflopd doctor` warn when sshd
+  lets clients set environment variables beyond language and colors, and
+  doctor at Level 1 names keys reflopd did not add.
 
 ## 0.9.4 (2026-12-22)
 

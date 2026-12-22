@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -16,9 +17,11 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/reflopai/reflop/server/reflopd/internal/auth"
 	"github.com/reflopai/reflop/server/reflopd/internal/cgroup"
 	"github.com/reflopai/reflop/server/reflopd/internal/config"
 	"github.com/reflopai/reflop/server/reflopd/internal/gpu"
+	"github.com/reflopai/reflop/server/reflopd/internal/paths"
 	"github.com/reflopai/reflop/server/reflopd/internal/rails"
 	"github.com/reflopai/reflop/server/reflopd/internal/runtime"
 	"github.com/reflopai/reflop/server/reflopd/internal/sandbox"
@@ -280,12 +283,80 @@ func runDoctor(out io.Writer) error {
 		for _, f := range fs {
 			r.bad("%s line %d: %s", ak, f.Line, f.Msg)
 		}
+		if n, err := sshpipe.Managed(ak); err == nil && n > 0 || sshGuests(l) || l.System {
+			sshdCheck(r, sshpipe.SSHDEnvironment, sshpipe.AddressRules())
+		}
+		if l.System {
+			otherKeysCheck(r, ak)
+		}
 	}
 	fmt.Fprintf(out, "\n%d critical, %d warnings\n", r.critical, r.warn)
 	if r.critical > 0 {
 		return exitWith(ExitUnsafe, fmt.Errorf("%d critical problem(s)", r.critical))
 	}
 	return nil
+}
+
+// sshGuests reports whether a Guest was invited for ssh. The key line may be
+// in another file than the account's own (the guide's level 1 setup). At
+// level 1 doctor asks sshd in any case: a line there can outlive its Guest.
+func sshGuests(l paths.Layout) bool {
+	ids, err := auth.Open(l.Identities())
+	if err != nil {
+		return false
+	}
+	for _, id := range ids.List() {
+		for _, k := range id.Keys {
+			if k.Via == "ssh" && !id.Revoked {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sshdCheck warns about variables a Guest's ssh may set for the forced
+// command.
+func sshdCheck(r *report, ask func(string) ([]string, error), addressRules bool) {
+	u, err := user.Current()
+	if err != nil {
+		r.info("sshd's settings were not checked: %v", err)
+		return
+	}
+	fs, err := ask(u.Username)
+	switch {
+	case err != nil:
+		r.info("sshd's settings were not checked: %v", err)
+	case len(fs) == 0:
+		r.ok("the sshd of this machine passes only language and color settings from an ssh client")
+	default:
+		r.w("%s", sshdWarning(fs))
+	}
+	if err == nil && addressRules {
+		r.info("%s", sshdPartial)
+	}
+}
+
+const sshdPartial = "sshd_config has Match rules for client or server addresses. They were not checked: see that none of " +
+	"them has AcceptEnv for more than language and colors, or PermitUserEnvironment"
+
+func sshdWarning(fs []string) string {
+	return fmt.Sprintf("sshd lets an ssh client set environment variables (%s). They act before the forced command "+
+		"starts, so a Guest in SSH pipe mode could run programs as this user: remove them from sshd_config, or set "+
+		"them for other accounts only (Match User)", strings.Join(fs, ", "))
+}
+
+// otherKeysCheck reports keys of the level 1 account that reflopd did not
+// add. The service can write that file, and such a key opens a login
+// outside its unit's limits.
+func otherKeysCheck(r *report, ak string) {
+	lines, err := sshpipe.Unmanaged(ak)
+	if err != nil {
+		return // Scan reported it
+	}
+	for _, n := range lines {
+		r.w("%s line %d: a key reflopd did not add; it can log in as the service's account", ak, n)
+	}
 }
 
 func orNone(s string) string {

@@ -3,6 +3,7 @@
 package auth
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rand"
@@ -460,8 +461,15 @@ func (s *Store) byNameLocked(name string) *Identity {
 // ErrAuth covers every authentication failure.
 var ErrAuth = errors.New("authentication failed")
 
+// ErrSSHOnly is an ErrAuth for a key registered with `invite --via ssh` that
+// signed correctly on a TLS connection.
+var ErrSSHOnly = fmt.Errorf("%w: the key is registered for SSH pipe mode", ErrAuth)
+
 // Authenticate checks a signature and returns the key's identity. If
-// wantID is non-empty (SSH mode), the key must belong to that identity.
+// wantID is non-empty (SSH mode), the key must belong to that identity. If
+// it is empty (TLS), the key must not be one registered for SSH mode: what
+// the Owner's sshd allows that key (from=, Match, a removed line) would not
+// hold on TLS (ADR-195).
 func (s *Store) Authenticate(req *pb.Authenticate, nonce, serverFP []byte, wantID string) (*Identity, error) {
 	if len(req.PublicKey) != ed25519.PublicKeySize || len(req.Signature) != ed25519.SignatureSize || smallOrder(req.PublicKey) {
 		return nil, ErrAuth
@@ -481,8 +489,21 @@ func (s *Store) Authenticate(req *pb.Authenticate, nonce, serverFP []byte, wantI
 	if !ed25519.Verify(req.PublicKey, AuthMessage(nonce, serverFP, req.PublicKey), req.Signature) {
 		return nil, ErrAuth
 	}
+	if wantID == "" && id.keyVia(req.PublicKey) == "ssh" {
+		return nil, ErrSSHOnly
+	}
 	c := *id
 	return &c, nil
+}
+
+// keyVia is how the identity's key pub was registered.
+func (id *Identity) keyVia(pub []byte) string {
+	for _, k := range id.Keys {
+		if bytes.Equal(k.Public, pub) {
+			return k.Via
+		}
+	}
+	return ""
 }
 
 // Revoke marks an identity revoked and drops its keys.

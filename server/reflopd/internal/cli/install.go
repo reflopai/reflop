@@ -186,7 +186,7 @@ WantedBy=multi-user.target
 		return err
 	}
 	fmt.Fprintf(out, "level 1 service started. Manage it with: sudo reflopd --system status | invite --name <guest> | ...\n")
-	fmt.Fprintln(out, "note: SSH pipe mode at level 1 needs a shell for the reflop user so sshd can run the forced command: sudo usermod -s /bin/sh reflop")
+	fmt.Fprintln(out, "note: SSH pipe mode at level 1 needs a shell for the reflop user so sshd can run the forced command: sudo usermod -s /bin/sh reflop. Then keep its keys in a file only root can write (docs/OWNER_GUIDE.md, Level 1)")
 	return nil
 }
 

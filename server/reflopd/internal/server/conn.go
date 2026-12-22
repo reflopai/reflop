@@ -370,7 +370,11 @@ func (c *clientConn) handshake() error {
 		case *pb.Envelope_Authenticate:
 			id, err := c.srv.ids.Authenticate(b.Authenticate, c.nonce, fp[:], c.sshID)
 			if err != nil {
-				c.auditFailure("auth_failed", map[string]any{"remote": c.remote, "transport": c.transport})
+				fields := map[string]any{"remote": c.remote, "transport": c.transport}
+				if errors.Is(err, auth.ErrSSHOnly) {
+					fields["reason"] = "key registered for ssh"
+				}
+				c.auditFailure("auth_failed", fields)
 				time.Sleep(500 * time.Millisecond)
 				c.sendErr(env.RequestId, pb.ErrorCode_ERROR_UNAUTHENTICATED, "authentication failed")
 				return err

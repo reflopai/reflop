@@ -25,7 +25,7 @@ def fake_ssh(tmp_path, monkeypatch):
 
     def make(stderr: str, code: int = 255):
         f = tmp_path / "ssh"
-        f.write_text(f"#!/bin/sh\nprintf '%s' '{stderr}' >&2\nexit {code}\n")
+        f.write_text(f"#!/bin/sh\n[ \"$1\" = -G ] && exit 0\nprintf '%s' '{stderr}' >&2\nexit {code}\n")
         f.chmod(f.stat().st_mode | stat.S_IXUSR)
         monkeypatch.setenv("REFLOP_SSH_COMMAND", str(f))
     return make
@@ -70,7 +70,7 @@ def test_unpair_over_ssh_says_why(fake_ssh):
 def test_ssh_probe_ends_if_the_pipe_stalls(tmp_path, monkeypatch):
     monkeypatch.setenv("REFLOP_CLIENT_HOME", str(tmp_path))
     ssh = tmp_path / "ssh"
-    ssh.write_text("#!/bin/sh\nexec sleep 15\n")
+    ssh.write_text("#!/bin/sh\n[ \"$1\" = -G ] && exit 0\nexec sleep 15\n")
     ssh.chmod(0o700)
     monkeypatch.setenv("REFLOP_SSH_COMMAND", str(ssh))
 
