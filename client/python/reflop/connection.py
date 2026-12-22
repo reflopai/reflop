@@ -80,13 +80,16 @@ def server_meta(meta) -> tuple[torch.dtype, tuple[int, ...], int]:
     shape = tuple(int(d) for d in meta.shape)
     if len(shape) > MAX_DIMS:
         raise ReflopError(f"the server sent a tensor with {len(shape)} dimensions")
-    n = strides = 1  # strides: as if no dimension were 0, which PyTorch bounds too
-    for d in shape:
+    # PyTorch bounds an empty tensor too: its strides, counted as if no
+    # dimension were 0, and (in a uint64) the product of those before the 0.
+    n = strides = largest = 1
+    for i, d in enumerate(shape):
         if d < 0:
             raise ReflopError("the server sent a tensor with a negative dimension")
         n *= d
-        strides *= d or 1
-    if strides * dt.itemsize > MAX_TENSOR_BYTES:
+        largest = max(largest, n)
+        strides *= (d or 1) if i else 1
+    if max(n * dt.itemsize, strides) > MAX_TENSOR_BYTES or largest >= 1 << 64:
         raise ReflopError("the server sent a tensor that is too large")
     return dt, shape, n * dt.itemsize
 

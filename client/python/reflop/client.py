@@ -371,11 +371,18 @@ def _handshake_limit(fr: Framer, seconds: float):
     """Close fr if the block takes longer than seconds: a server that
     accepts the connection and says nothing, or says it a byte at a time,
     must not hold the program (ADR-193)."""
-    late = threading.Event()
+    lock = threading.Lock()  # the block's end or the limit: whichever is first
+    first = ""
+
+    def settle(what: str) -> str:
+        nonlocal first
+        with lock:
+            first = first or what
+            return first
 
     def stop() -> None:
-        late.set()
-        fr.close()
+        if settle("late") == "late":
+            fr.close()
 
     timer = threading.Timer(seconds, stop)
     timer.daemon = True
@@ -383,12 +390,12 @@ def _handshake_limit(fr: Framer, seconds: float):
     try:
         yield
     except Exception as e:
-        if not late.is_set():
+        if settle("ended") == "ended":
             raise
         raise ReflopError(f"the server did not finish the handshake within {seconds:.0f} s{fr.diagnostics()}") from e
     finally:
         timer.cancel()
-    if late.is_set():  # it fired as the block ended: fr is closed
+    if settle("ended") == "late":  # it fired as the block ended: fr is closed
         raise ReflopError(f"the server did not finish the handshake within {seconds:.0f} s")
 
 

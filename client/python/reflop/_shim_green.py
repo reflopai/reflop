@@ -206,7 +206,7 @@ def reapply(sess) -> None:
             continue
         try:
             r = state._request(sess, S.OP_CREATE_GREEN_CONTEXT, flush=False, wait=True, green_context=ctx._spec)
-            refused = sanitize(r.green_error)
+            refused = r.green_error and (sanitize(r.green_error) or "it gave no reason")
         except SessionLostError:
             raise  # the new worker is gone: recover() says so, not a warning per context
         except ReflopRemoteError as e:

@@ -458,3 +458,55 @@ def test_a_resume_files_tensor_entry_is_checked(bad):
     b = resuming._Binder(SimpleNamespace(device_index=0), cpb.SessionRecovered())
     with pytest.raises(ReflopError, match="bad tensor entry at w"):
         b(entry(**bad), None, "w")
+
+
+@pytest.mark.parametrize("shape", [(2**31, 0, 2**30), (2**62, 0), (0, 2**62), (2**62, 0, 2**62), (2**32, 2**31, 0)])
+def test_an_empty_tensor_pytorch_can_hold_is_taken(shape):
+    import torch
+    from reflop._pb import graph_pb2 as gpb
+
+    assert torch.empty(shape).numel() == 0
+    assert server_meta(gpb.TensorMeta(dtype=gpb.DTYPE_FLOAT32, shape=shape))[1:] == (shape, 0)
+
+
+def test_a_limit_that_fires_as_the_handshake_ends_closes_nothing(monkeypatch):
+    """A timer past its cancel() must not close the connection the block
+    has just handed over."""
+    held = []
+
+    class Timer:
+        daemon = False
+
+        def __init__(self, _seconds, stop):
+            held.append(stop)
+
+        def start(self):
+            pass
+
+        def cancel(self):
+            pass
+
+    monkeypatch.setattr(client.threading, "Timer", Timer)
+    closed = []
+    fr = SimpleNamespace(close=lambda: closed.append(1), diagnostics=lambda: "")
+    with client._handshake_limit(fr, 60):
+        pass
+    held[0]()
+    assert not closed
+    with pytest.raises(ReflopError, match="within 60 s"), client._handshake_limit(fr, 60):
+        held[1]()
+    assert closed == [1]
+
+
+def test_a_refused_green_context_is_not_kept_for_text_that_cleans_to_nothing(monkeypatch):
+    from reflop import _shim_green as G
+    from reflop._pb import graph_pb2 as gpb
+
+    sess = SimpleNamespace(caps=SimpleNamespace(capabilities=[G.CAPABILITY]), gdevice=SimpleNamespace(kind=gpb.DEVICE_CUDA),
+                           green=SimpleNamespace(info=None, contexts=set(), dropped=[], releasing=set()))
+    ctx = SimpleNamespace(_sess=lambda: sess, _spec=None)
+    monkeypatch.setattr(G, "_live", {7: ctx})
+    monkeypatch.setattr(G.state, "_request", lambda *a, **k: SimpleNamespace(green_error="\x1b[0m", sm_partitions=[]))
+    with pytest.warns(RuntimeWarning, match="it gave no reason"):
+        G.reapply(sess)
+    assert not sess.green.contexts
