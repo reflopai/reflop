@@ -18,6 +18,7 @@ import struct
 import subprocess
 import tempfile
 from pathlib import Path
+from urllib.parse import quote
 
 from .config import config_dir
 from .errors import ReflopError, sanitize
@@ -51,16 +52,18 @@ def user_options(ssh: str, target: str, port: int | None, pinned: bool, timeout:
     """The user's ssh settings for target that say how to reach it, as
     options. `ssh -G` prints them and connects to nothing."""
     args = ["-p", str(port)] if port else []
-    mine = _settings([ssh, "-G", *args, "--", target], target, timeout)
-    default = _settings([ssh, "-G", "-F", "none", *args, "--", target], target, timeout)
+    # With the command: a "Match command" or "Match sessiontype" may choose the
+    # route. ssh refuses one next to a RemoteCommand of the user's.
+    mine = _settings([ssh, "-G", "-o", "RemoteCommand=none", *args, "--", target, "reflop-stdio"], target, timeout)
+    default = _settings([ssh, "-G", "-F", "none", *args, "--", target, "reflop-stdio"], target, timeout)
     out = []
     for k in _REACH:
         if k in mine:
-            # HostName is expanded again: "%" (an IPv6 zone) must be doubled.
-            out += ["-o", f"{k}={mine[k].replace('%', '%%') if k == 'hostname' else mine[k]}"]
+            # ssh expands HostName again: "%" (an IPv6 zone) must be doubled.
+            out += ["-o", f"{k}={_word(mine[k].replace('%', '%%') if k == 'hostname' else mine[k])}"]
     for k in _KEEP + (() if pinned else _KEEP_UNPINNED):
         if k in mine and mine[k] != default.get(k):
-            out += ["-o", f"{k}={_files(mine[k]) if k.endswith('knownhostsfile') else mine[k]}"]
+            out += ["-o", f"{k}={_files(k, mine[k]) if k.endswith('knownhostsfile') else mine[k]}"]
     if mine.get("proxyjump", "none") != "none":
         out += ["-o", "proxycommand=" + _jump(ssh, mine["proxyjump"])]
     elif mine.get("proxycommand", "none") != "none":
@@ -68,15 +71,23 @@ def user_options(ssh: str, target: str, port: int | None, pinned: bool, timeout:
     return out
 
 
-def _files(value: str) -> str:
+def _word(v: str) -> str:
+    """One word of an option, quoted if ssh would read it as another."""
+    if not re.search(r"[\s\"'\\#]", v):
+        return v
+    return '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _files(key: str, value: str) -> str:
     """The files of a list as `ssh -G` prints it: one space between two, and
     no quotes around a name that has spaces itself. The files that exist say
-    where such a name ends."""
+    where such a name ends. ssh prints the user's files with their "%h"
+    expanded and expands them again; it never expands the global ones."""
     words, out = value.split(" "), []
     while words:
         n = next((n for n in range(len(words), 1, -1) if os.path.isfile(os.path.expanduser(" ".join(words[:n])))), 1)
         name = " ".join(words[:n])
-        out.append('"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"' if n > 1 else name)
+        out.append(_word(name.replace("%", "%%") if key == "userknownhostsfile" else name))
         words = words[n:]
     return " ".join(out)
 
@@ -101,7 +112,11 @@ def _jump(ssh: str, hops: str) -> str:
     jump hosts are the user's own, with the user's settings for them."""
     first, _, last = hops.rpartition(",")
     cmd = [ssh] + (["-J", first] if first else [])
-    dest = last if last.startswith("ssh://") else "ssh://" + last
+    if last.startswith("ssh://"):
+        dest = last
+    else:
+        user, at, host = last.rpartition("@")
+        dest = "ssh://" + quote(user, safe="") + at + host  # ssh decodes a URI: "+" is a space there
     return " ".join(shlex.quote(c).replace("%", "%%") for c in cmd) + " -W '[%h]:%p' -- " + \
         shlex.quote(dest).replace("%", "%%")
 

@@ -16,7 +16,7 @@ const userConfig = `Host gpu
   Port 2222
   User bob
   ConnectTimeout 7
-  ProxyJump alice@jump.example:2200,second%d
+  ProxyJump alice@jump.example:2200,al+ice@second%d
 Host *
   SendEnv LANG LC_* SECRET_*
   SetEnv WHO=me
@@ -65,7 +65,7 @@ func TestOnlyWhatReachesTheHostIsKept(t *testing.T) {
 		does := "\n" + string(out)
 		for _, want := range []string{"hostname real.example", "port 2222", "user bob", "connecttimeout 7", "controlmaster false",
 			"forwardagent no", "preferredauthentications publickey", "identityfile " + dir + "/id_ed25519",
-			"proxycommand '" + bin + "' -J 'alice@jump.example:2200' -W '[%h]:%p' -- 'ssh://second%%d'"} {
+			"proxycommand '" + bin + "' -J 'alice@jump.example:2200' -W '[%h]:%p' -- 'ssh://al%%2Bice@second%%d'"} {
 			if !strings.Contains(does, "\n"+want+"\n") {
 				t.Errorf("pinned %v: no %q", keys != nil, want)
 			}
@@ -92,16 +92,17 @@ func TestOnlyWhatReachesTheHostIsKept(t *testing.T) {
 // a space in a file name must come through.
 func TestPrintedValuesAreReadBackAsTheyWere(t *testing.T) {
 	dir := t.TempDir()
-	bin, spaced, plain := filepath.Join(dir, "ssh"), filepath.Join(dir, "my known hosts"), filepath.Join(dir, "other")
-	script := "#!/bin/sh\ncase \" $* \" in *\" -F none \"*) ;; *) echo 'hostname fe80::1%eth0'; echo 'userknownhostsfile " +
-		plain + " " + spaced + " /not/there';; esac\n"
+	bin, spaced, plain := filepath.Join(dir, "ssh"), filepath.Join(dir, "my known hosts"), filepath.Join(dir, "of%h")
+	script := "#!/bin/sh\ncase \" $* \" in *\" -F none \"*) ;; *\" -- gpu reflop-stdio \"*) echo 'user Jane Doe'; echo 'hostname fe80::1%eth0'; echo 'userknownhostsfile " +
+		plain + " " + spaced + " /not/there'; echo 'globalknownhostsfile " + plain + "';; esac\n"
 	for p, s := range map[string]string{bin: script, spaced: "", plain: ""} {
 		if err := os.WriteFile(p, []byte(s), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	got, err := userSSHOptions(bin, "gpu", nil, false)
-	want := []string{"-o", "hostname=fe80::1%%eth0", "-o", "userknownhostsfile=" + plain + ` "` + spaced + `" /not/there`}
+	want := []string{"-o", "hostname=fe80::1%%eth0", "-o", `user="Jane Doe"`, "-o", "globalknownhostsfile=" + plain,
+		"-o", "userknownhostsfile=" + strings.ReplaceAll(plain, "%", "%%") + ` "` + spaced + `" /not/there`}
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("got %q, %v, want %q", got, err, want)
 	}

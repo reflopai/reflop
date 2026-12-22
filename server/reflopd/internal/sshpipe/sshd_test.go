@@ -41,7 +41,8 @@ func TestSSHDEnvironmentAsksSSHD(t *testing.T) {
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "sshd_config")
 	fake := filepath.Join(dir, "sshd")
-	conf := "AcceptEnv LANG\nMatch User " + me.Username + "\n  AcceptEnv ZDOTDIR\n"
+	conf := "AcceptEnv LANG\nMatch User " + me.Username + "\n  AcceptEnv ZDOTDIR\n" +
+		"Match LocalPort 2222\n  AcceptEnv OTHER\nMatch LocalAddress 10.0.0.1\n  AcceptEnv OTHER\n" // sshd wants to know both
 	if err := os.WriteFile(cfg, []byte(conf), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -81,12 +82,19 @@ func TestAddressRules(t *testing.T) {
 		"Match Host \"*.lan\"\n":                                     true,
 		"Include more.d/*.conf\n":                                    true,
 		"Include \"none.d/*.conf\"\n":                                false,
+		"Include=more.d/*.conf\n":                                    true,
+		"include = \"with space/a.conf\"\n":                          true,
+		"Include none.d/x \"with space/a.conf\"\n":                   true,
 		"Include sshd_config\n":                                      false, // itself, for ever
 	} {
 		if err := os.MkdirAll(filepath.Join(dir, "more.d"), 0o700); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.MkdirAll(filepath.Join(dir, "with space"), 0o700); err != nil {
+			t.Fatal(err)
+		}
 		write(filepath.Join(dir, "more.d", "a.conf"), "Match LocalAddress 10.0.0.1\n")
+		write(filepath.Join(dir, "with space", "a.conf"), "Match Address 10.0.0.1\n")
 		write(sshdConfig, conf)
 		if got := AddressRules(); got != want {
 			t.Errorf("%q: %v", conf, got)

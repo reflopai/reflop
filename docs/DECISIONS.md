@@ -10515,7 +10515,8 @@ variables to the shell that starts the forced command.
 
 - Both clients run ssh with `-F none`. Before that, `ssh -G` prints the user's
   settings for the target, and the ones that say how to reach it are passed as
-  options: `HostName`, `Port` and `User` always; the proxy, bind addresses,
+  options, quoted and escaped so that ssh reads them as it printed them:
+  `HostName`, `Port` and `User` always; the proxy, bind addresses,
   timeouts, address family, ciphers, MACs and key exchange when they differ
   from ssh's defaults. `HostKeyAlgorithms` is left out: with a list given by
   name, ssh no longer asks for the type of the pinned key first.

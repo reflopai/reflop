@@ -260,10 +260,13 @@ func inviteSSH(cmd *cobra.Command, l paths.Layout, name, key, target, hostKeyGlo
 	}
 	fmt.Fprintf(out, "authorized_keys line for %q:\n\n  %s\n\n", name, line)
 	if u, err := user.Current(); err == nil {
-		if fs, err := sshpipe.SSHDEnvironment(u.Username); err == nil && len(fs) > 0 {
+		fs, err := sshpipe.SSHDEnvironment(u.Username)
+		if err != nil {
+			fmt.Fprintf(out, "note: sshd's settings were not checked: %v\n\n", err)
+		} else if len(fs) > 0 {
 			fmt.Fprintf(out, "warning: %s\n\n", sshdWarning(fs))
 		}
-		if sshpipe.AddressRules() {
+		if err == nil && sshpipe.AddressRules() {
 			fmt.Fprintf(out, "note: %s\n\n", sshdPartial)
 		}
 	}

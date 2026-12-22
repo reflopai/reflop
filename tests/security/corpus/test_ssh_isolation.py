@@ -20,7 +20,7 @@ Host gpu
   Port 2222
   User bob
   ConnectTimeout 7
-  ProxyJump alice@jump.example:2200,second%d
+  ProxyJump alice@jump.example:2200,al+ice@second%d
 Host *
   SendEnv LANG LC_* SECRET_*
   SetEnv WHO=me
@@ -43,7 +43,8 @@ def user_config(tmp_path, monkeypatch):
     """An ssh whose per-user configuration file is ours."""
     monkeypatch.setenv("REFLOP_CLIENT_HOME", str(tmp_path / "home"))
     ssh, cfg = tmp_path / "ssh", tmp_path / "config"
-    ssh.write_text(f'#!/bin/sh\ncase " $* " in *" -F none "*) exec {SSH} "$@";; esac\nexec {SSH} -F {cfg} "$@"\n')
+    ssh.write_text(f'#!/bin/sh\ncase " $* " in *" -F none "*) exec {shlex.quote(SSH)} "$@";; esac\n'
+                   f'exec {shlex.quote(SSH)} -F {shlex.quote(str(cfg))} "$@"\n')
     ssh.chmod(0o700)
     (tmp_path / "k").touch()
     monkeypatch.setenv("REFLOP_SSH_COMMAND", str(ssh))
@@ -69,7 +70,7 @@ def test_only_what_reaches_the_host_is_kept(tmp_path, user_config, pinned):
     ssh = user_config(CONFIG)
     s = _does(client.ssh_command("gpu", tmp_path / "k", "ab" * 32, [KEY] if pinned else []))
     assert (s["hostname"], s["port"], s["user"], s["connecttimeout"]) == (["real.example"], ["2222"], ["bob"], ["7"])
-    assert s["proxycommand"] == [f"{ssh} -J alice@jump.example:2200 -W '[%h]:%p' -- ssh://second%%d"]
+    assert s["proxycommand"] == [f"{shlex.quote(str(ssh))} -J alice@jump.example:2200 -W '[%h]:%p' -- ssh://al%%2Bice@second%%d"]
     assert s["identityfile"] == [str(tmp_path / "k")] and "certificatefile" not in s
     assert "sendenv" not in s and "setenv" not in s and "controlpath" not in s and "remotecommand" not in s
     assert s["controlmaster"] == ["false"] and s["tunnel"] == ["false"] and s["forwardagent"] == ["no"]
@@ -112,13 +113,28 @@ def test_a_broken_configuration_is_named(tmp_path, user_config):
 
 def test_printed_values_are_read_back_as_they_were(tmp_path, user_config):
     # `ssh -G` prints a host name with its "%" expanded and file names without their quotes; ssh then reads both again.
-    spaced, plain = tmp_path / "my known hosts", tmp_path / "other"
+    spaced, plain = tmp_path / "my known hosts", tmp_path / "of%h"
     spaced.write_text(f"[fe80::1%lo]:2222 {KEY}\n")
     plain.touch()
-    ssh = user_config(f'Host gpu\n  HostName fe80::1%%lo\n  Port 2222\n  UserKnownHostsFile {plain} "{spaced}" /not/there\n')
+    twice = str(plain).replace("%", "%%")
+    ssh = user_config(f'Host gpu\n  HostName fe80::1%%lo\n  Port 2222\n  User "Jane Doe"\n'
+                      f'  UserKnownHostsFile "{twice}" "{spaced}" /not/there\n  GlobalKnownHostsFile "{plain}"\n')
     cmd = client.ssh_command("gpu", tmp_path / "k", "ab" * 32, [])
     s = _does(cmd)
     assert s["hostname"] == ["fe80::1%lo"] and s["userknownhostsfile"] == [f"{plain} {spaced} /not/there"]
-    assert f'userknownhostsfile={plain} "{spaced}" /not/there' in cmd
+    assert s["user"] == ["Jane Doe"] and s["globalknownhostsfile"] == [str(plain)]
+    twice = f'"{twice}"' if " " in twice else twice
+    assert f'userknownhostsfile={twice} "{spaced}" /not/there' in cmd
     p = subprocess.run([ssh, "-o", "ConnectTimeout=2", *cmd[1:]], capture_output=True, text=True, stdin=subprocess.DEVNULL)
     assert p.returncode == 255 and "percent_expand" not in p.stderr
+
+
+def test_the_probes_name_the_command(tmp_path, monkeypatch):
+    # Newer ssh versions can choose settings by it ("Match command", "Match sessiontype").
+    log, ssh = tmp_path / "log", tmp_path / "ssh"
+    ssh.write_text(f'#!/bin/sh\necho "$*" >> {shlex.quote(str(log))}\n')
+    ssh.chmod(0o700)
+    monkeypatch.setenv("REFLOP_CLIENT_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("REFLOP_SSH_COMMAND", str(ssh))
+    client.ssh_command("gpu", tmp_path / "k", "ab" * 32, [KEY])
+    assert log.read_text().splitlines() == ["-G -o RemoteCommand=none -- gpu reflop-stdio", "-G -F none -- gpu reflop-stdio"]

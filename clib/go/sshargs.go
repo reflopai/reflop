@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/user"
@@ -65,8 +66,10 @@ func userSSHOptions(bin, target string, port *int, pinned bool) ([]string, error
 	if port != nil {
 		args = []string{"-p", fmt.Sprint(*port)}
 	}
-	args = append(args, "--", target)
-	mine, err := sshSettings(bin, target, append([]string{"-G"}, args...))
+	// With the command: a "Match command" or "Match sessiontype" may choose the
+	// route. ssh refuses one next to a RemoteCommand of the user's.
+	args = append(args, "--", target, "reflop-stdio")
+	mine, err := sshSettings(bin, target, append([]string{"-G", "-o", "RemoteCommand=none"}, args...))
 	if err != nil {
 		return nil, err
 	}
@@ -77,10 +80,10 @@ func userSSHOptions(bin, target string, port *int, pinned bool) ([]string, error
 	var out []string
 	for _, k := range sshReach {
 		if v, ok := mine[k]; ok {
-			if k == "hostname" { // expanded again: "%" (an IPv6 zone) must be doubled
+			if k == "hostname" { // ssh expands it again: "%" (an IPv6 zone) must be doubled
 				v = strings.ReplaceAll(v, "%", "%%")
 			}
-			out = append(out, "-o", k+"="+v)
+			out = append(out, "-o", k+"="+sshWord(v))
 		}
 	}
 	keep := sshKeep
@@ -90,7 +93,7 @@ func userSSHOptions(bin, target string, port *int, pinned bool) ([]string, error
 	for _, k := range keep {
 		if v, ok := mine[k]; ok && v != def[k] {
 			if strings.HasSuffix(k, "knownhostsfile") {
-				v = sshFiles(v)
+				v = sshFiles(k, v)
 			}
 			out = append(out, "-o", k+"="+v)
 		}
@@ -105,8 +108,9 @@ func userSSHOptions(bin, target string, port *int, pinned bool) ([]string, error
 
 // sshFiles quotes the files of a list as `ssh -G` prints it: one space
 // between two, and no quotes around a name that has spaces itself. The files
-// that exist say where such a name ends.
-func sshFiles(value string) string {
+// that exist say where such a name ends. ssh prints the user's files with
+// their "%h" expanded and expands them again; it never expands the global ones.
+func sshFiles(key, value string) string {
 	var out []string
 	for words := strings.Split(value, " "); len(words) > 0; {
 		n := len(words)
@@ -122,12 +126,20 @@ func sshFiles(value string) string {
 			}
 		}
 		name := strings.Join(words[:n], " ")
-		if n > 1 {
-			name = `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(name) + `"`
+		if key == "userknownhostsfile" {
+			name = strings.ReplaceAll(name, "%", "%%")
 		}
-		out, words = append(out, name), words[n:]
+		out, words = append(out, sshWord(name)), words[n:]
 	}
 	return strings.Join(out, " ")
+}
+
+// sshWord is one word of an option, quoted if ssh would read it as another.
+func sshWord(v string) string {
+	if !strings.ContainsAny(v, " \t\"'\\#") {
+		return v
+	}
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(v) + `"`
 }
 
 func sshSettings(bin, target string, args []string) (map[string]string, error) {
@@ -161,6 +173,9 @@ func jumpCommand(bin, hops string) string {
 		first, last = hops[:i], hops[i+1:]
 	}
 	if !strings.HasPrefix(last, "ssh://") {
+		if i := strings.LastIndexByte(last, '@'); i >= 0 { // ssh decodes a URI: "+" is a space there
+			last = strings.ReplaceAll(url.QueryEscape(last[:i]), "+", "%20") + last[i:]
+		}
 		last = "ssh://" + last
 	}
 	q := func(s string) string {

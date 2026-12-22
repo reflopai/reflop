@@ -17,9 +17,11 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/reflopai/reflop/server/reflopd/internal/auth"
 	"github.com/reflopai/reflop/server/reflopd/internal/cgroup"
 	"github.com/reflopai/reflop/server/reflopd/internal/config"
 	"github.com/reflopai/reflop/server/reflopd/internal/gpu"
+	"github.com/reflopai/reflop/server/reflopd/internal/paths"
 	"github.com/reflopai/reflop/server/reflopd/internal/rails"
 	"github.com/reflopai/reflop/server/reflopd/internal/runtime"
 	"github.com/reflopai/reflop/server/reflopd/internal/sandbox"
@@ -281,7 +283,7 @@ func runDoctor(out io.Writer) error {
 		for _, f := range fs {
 			r.bad("%s line %d: %s", ak, f.Line, f.Msg)
 		}
-		if n, err := sshpipe.Managed(ak); err == nil && n > 0 {
+		if n, err := sshpipe.Managed(ak); err == nil && n > 0 || sshGuests(l) {
 			sshdCheck(r, sshpipe.SSHDEnvironment, sshpipe.AddressRules())
 		}
 		if l.System {
@@ -293,6 +295,23 @@ func runDoctor(out io.Writer) error {
 		return exitWith(ExitUnsafe, fmt.Errorf("%d critical problem(s)", r.critical))
 	}
 	return nil
+}
+
+// sshGuests reports whether a Guest was invited for ssh. The key line may be
+// in another file than the account's own (the guide's level 1 setup).
+func sshGuests(l paths.Layout) bool {
+	ids, err := auth.Open(l.Identities())
+	if err != nil {
+		return false
+	}
+	for _, id := range ids.List() {
+		for _, k := range id.Keys {
+			if k.Via == "ssh" && !id.Revoked {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // sshdCheck warns about variables a Guest's ssh may set for the forced

@@ -55,7 +55,7 @@ func SSHDEnvironment(user string) ([]string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "-T", "-h", hostKey, "-C", "user="+user+",host=localhost,addr=127.0.0.1")
+	cmd := exec.CommandContext(ctx, bin, "-T", "-h", hostKey, "-C", "user="+user+",host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport=22")
 	out, err := cmd.Output()
 	if err != nil {
 		var x *exec.ExitError
@@ -80,20 +80,18 @@ func addressRules(file string, depth int) bool {
 		return false
 	}
 	for line := range strings.Lines(string(b)) {
-		f := strings.FieldsFunc(strings.ToLower(line), func(r rune) bool { return strings.ContainsRune(" \t\r\n=\"", r) })
-		if len(f) < 2 {
-			continue
-		}
-		switch f[0] {
+		key, args := directive(line)
+		switch key {
 		case "match":
-			for _, w := range f[1:] {
+			for _, w := range args {
+				w, _, _ = strings.Cut(strings.ToLower(w), "=")
 				if slices.Contains([]string{"address", "localaddress", "host", "localport", "rdomain"}, w) {
 					return true
 				}
 			}
 		case "include":
-			for _, p := range strings.Fields(line)[1:] {
-				if p = strings.Trim(p, `"`); !filepath.IsAbs(p) {
+			for _, p := range args {
+				if !filepath.IsAbs(p) {
 					p = filepath.Join(filepath.Dir(sshdConfig), p)
 				}
 				files, _ := filepath.Glob(p)
@@ -106,6 +104,36 @@ func addressRules(file string, depth int) bool {
 		}
 	}
 	return false
+}
+
+// directive splits a line of sshd_config into its keyword, in lower case, and
+// its arguments: `Key value`, `Key=value`, `Key "a value"`.
+func directive(line string) (key string, args []string) {
+	line = strings.TrimSpace(line)
+	i := strings.IndexAny(line, " \t=")
+	if i < 0 {
+		return strings.ToLower(line), nil
+	}
+	key = strings.ToLower(line[:i])
+	rest := strings.TrimPrefix(strings.TrimLeft(line[i:], " \t"), "=")
+	var word strings.Builder
+	quoted, any := false, false
+	for _, r := range rest + " " {
+		switch {
+		case r == '"':
+			quoted, any = !quoted, true
+		case !quoted && (r == ' ' || r == '\t'):
+			if any {
+				args = append(args, word.String())
+			}
+			word.Reset()
+			any = false
+		default:
+			word.WriteRune(r)
+			any = true
+		}
+	}
+	return key, args
 }
 
 func sshd() (string, error) {

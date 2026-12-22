@@ -3,11 +3,15 @@
 package cli
 
 import (
+	"crypto/ed25519"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/reflopai/reflop/server/reflopd/internal/auth"
+	"github.com/reflopai/reflop/server/reflopd/internal/paths"
 )
 
 func TestDoctorFlagsRootAtBothLevels(t *testing.T) {
@@ -164,5 +168,25 @@ func TestDoctorNamesKeysReflopdDidNotAdd(t *testing.T) {
 	otherKeysCheck(r, ak)
 	if r.warn != 1 || !strings.Contains(b.String(), "line 4:") {
 		t.Fatalf("warn %d, %q", r.warn, b.String())
+	}
+}
+
+// The guide's level 1 setup keeps the key lines outside the account's own
+// file; the invitation still says that a Guest comes over ssh.
+func TestSSHGuestsAreFoundByTheirInvitation(t *testing.T) {
+	l := paths.Layout{State: t.TempDir()}
+	if sshGuests(l) {
+		t.Fatal("no Guests yet")
+	}
+	ids, err := auth.Open(l.Identities())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _, _ := ed25519.GenerateKey(nil)
+	if _, err := ids.AddKey("alice", pub, "ssh", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !sshGuests(l) {
+		t.Fatal("an ssh Guest was not found")
 	}
 }
