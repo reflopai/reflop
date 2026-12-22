@@ -239,6 +239,8 @@ func (s *Session) nativeBaseline(c *clientConn, env *pb.Envelope, req *pb.Native
 		s.reply(c, rid, result(e, true))
 		return nil
 	}
+	// Before the idle check: a session that opens after it then shows as a change.
+	opened := s.Device.opened.Load()
 	if srv.othersOn(s.Device, s) {
 		c.sendErr(rid, pb.ErrorCode_ERROR_BUSY, fmt.Sprintf("another session is using %s; reflopd measures a native "+
 			"baseline only while the device is otherwise idle (it has none for %s at batch %d yet). Try again later",
@@ -255,7 +257,6 @@ func (s *Session) nativeBaseline(c *clientConn, env *pb.Envelope, req *pb.Native
 	s.mu.Lock()
 	tuned := s.tuned
 	s.mu.Unlock()
-	opened := s.Device.opened.Load()
 	id := s.newRoute(c, rid, "native_baseline", func(resp *pb.Envelope) {
 		defer srv.baselines.end(s.Device)
 		r := resp.GetNativeBaselineResult()

@@ -8,10 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	pb "github.com/reflopai/reflop/pkg/reflopv1"
 	"github.com/reflopai/reflop/pkg/wire"
@@ -308,5 +310,51 @@ func TestNativeBaselineSharesOnlyCleanMeasurements(t *testing.T) {
 				t.Fatal("the device is still marked as measuring")
 			}
 		})
+	}
+}
+
+// A session that opens right after the idle check counts, too.
+func TestNativeBaselineSeesASessionOpenedAfterTheIdleCheck(t *testing.T) {
+	srv, sess, c, _ := baselineFixture(t)
+	sess.streams = map[[2]uint64]uint64{}
+	srv.ids = nil
+	got := pipeWorker(t, sess, true)
+	session := func(id byte) *Session {
+		return &Session{ID: [16]byte{id}, Identity: sess.Identity, srv: srv, routes: map[uint64]*route{}, Device: sess.Device}
+	}
+	gone := session(0xb1)
+	gone.closed = true
+	if err := srv.publishSession(gone, nil); err != nil {
+		t.Fatal(err)
+	}
+	gone.mu.Lock() // holds the idle check after it has listed the sessions
+	sent := make(chan error, 1)
+	go func() { sent <- sess.dispatch(c, nbEnv("mlp", 32)) }()
+	waiting := func() bool {
+		buf := make([]byte, 1<<20)
+		for _, g := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+			if strings.Contains(g, ").othersOn(") && strings.Contains(g, "sync.(*Mutex).Lock") && !strings.Contains(g, ").allSessions(") {
+				return true
+			}
+		}
+		return false
+	}
+	for end := time.Now().Add(10 * time.Second); !waiting(); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the idle check never waited")
+		}
+	}
+	if err := srv.publishSession(session(0xb2), nil); err != nil {
+		t.Fatal(err)
+	}
+	gone.mu.Unlock()
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	id := (<-got).GetClient().GetRequestId()
+	sess.deliver(&pb.Envelope{RequestId: id, End: true, Body: &pb.Envelope_NativeBaselineResult{NativeBaselineResult: &pb.NativeBaselineResult{
+		Workload: "mlp", Batch: 32, MsPerStep: 2, MsReps: []float64{1, 2, 3}, Steps: 50, ZooVersion: nativeZooVersion}}})
+	if _, cached := newBaselineCache(srv.baselinesFile()).get(srv.baselineKey(sess.Device, sess.numerics, "mlp", 32)); cached {
+		t.Fatal("a measurement beside another session was kept for every Guest")
 	}
 }
