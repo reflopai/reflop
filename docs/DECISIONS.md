@@ -10605,3 +10605,67 @@ second and a half). Baselines cached before this change stay; delete
 allocating until it fails. Tests: `hidepaths_test.go`,
 `TestNativeBaselineSharesOnlyCleanMeasurements`,
 `tests/security/corpus/test_free_memory_text.py`.
+
+## ADR-197: An unopened reflop:0 raises when several sessions are open
+
+**Context.** An index without a session raised, except 0, which meant the
+session opened last. With sessions on two Owners' servers, data addressed to
+device 0 went to one of them
+([#365](https://github.com/reflopai/reflop/issues/365)). Library code reached
+the same path: C++ calls every session `reflop:0` (ADR-015), so
+`clip_grad_norm_`, which groups gradients by device in C++, sent the clip
+coefficient to the last session, or to session 0 if that was open.
+
+Index 0 also has a harmless source. In `.to("reflop")` on a CPU tensor and in
+`torch.tensor(..., device="reflop")`, C++ fills in index 0 before reFLOP sees
+the device, and PyTorch's Python device guard has no way to report another
+one. Factories such as `torch.ones` keep the missing index.
+
+**Decision.**
+
+- With one session opened by the program, `reflop:0` still means that session.
+- With several, and none of them device 0, it raises and lists the open
+  devices. A device without an index then still means the session opened last,
+  where PyTorch passes it on as such. With device 0 open, it means 0.
+- `torch._C._group_tensors_by_device_and_dtype` is wrapped: when a session
+  other than 0 is open, reflop tensors are grouped by their own session, under
+  its index. `clip_grad_norm_`, `GradScaler` and the optimizers then name the
+  right session, and each foreach call stays within one.
+- The context of a backward call (ADR-053) also holds between two nodes, on the
+  thread that called `backward()` and on the engine's own (it is inside a graph
+  task, `torch._C._current_graph_task_id()`). There PyTorch makes tensors on
+  `reflop:0`; they went to the session opened last.
+- One engine thread serves all backward calls of the program. With several
+  sessions open, a hook on the root's node tells each call its graph task, so
+  calls made at the same time from different threads keep their own sessions.
+  ADR-053 used the most recent call's.
+- A tensor copied to the client (`.cpu()`, `copy_`, an assignment into a client
+  tensor) keeps its session on its autograd node, and its gradient goes back
+  there. Before, it went to the session of the backward call's root, or, with a
+  loss computed on the client, to device 0 or the session opened last.
+- Where a gradient enters a session's part of the graph, from the client or by a
+  move from another session, the session is noted on the nodes of that part. A
+  tensor that a backward formula makes on the device, and a gradient that a custom
+  autograd function returns on the client, go to the noted session, else to the
+  root's. This walks the part once per backward, and only with several sessions
+  open.
+- A failed op in a backward leaves a placeholder that raises when read (ADR-053).
+  Copying one to the client, for a leaf there, raised on the engine's thread and
+  ended the program. The copy is now NaN, and the error is raised as ADR-053 says.
+
+**Alternatives.** For the gradients, an autograd function around each copy to the
+client: it changes the graph the program sees and misses copies made in C++.
+Looking for the session from each formula's node, by its nearest leaf: a part of
+the graph whose inputs come from the client has no leaf on the device. Raising
+with one session too: `.to("reflop")` would fail after `reflop.device(1)`. Wrapping `torch.Tensor.to` and the constructors to
+see the string the program wrote: a cost on every call for every device, and
+code that holds the original method would miss it. Real C++ indexes for each
+session: autograd relies on one device (ADR-015).
+
+**Consequences.** Programs with several sessions and no device 0 must name the
+device in `.to()`. With device 0 open, a plain `"reflop"` there means 0. With
+only session 0 open, the grouping wrapper costs one set comparison. Inside a
+backward, `reflop:0` written by the program (in a hook or a custom function on
+the device's side) means the session of that part of the graph. Tests:
+`tests/security/corpus/test_unopened_device.py`,
+`tests/client/test_backward_failure.py`.

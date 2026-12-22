@@ -266,7 +266,10 @@ class RemoteTensor(torch.Tensor):
                     y._rf_storage.session.confirm_guards()
         sess = _call_session(func, args, kwargs)
         if sess is None:
-            return torch._C._disabled_torch_function_impl(func, types, args, kwargs)
+            r = torch._C._disabled_torch_function_impl(func, types, args, kwargs)
+            if not isinstance(r, RemoteTensor):
+                _backward.left(r, args, kwargs)
+            return r
         if func is _attention.SDPA:
             r = _attention.sdpa(sess, args, kwargs)
             if r is not NotImplemented:
@@ -282,7 +285,10 @@ class RemoteTensor(torch.Tensor):
                 r = _determinism.call(func, args, kwargs)
                 if r is not NotImplemented:
                     return r
-            return torch._C._disabled_torch_function_impl(func, types, args, kwargs)
+            r = torch._C._disabled_torch_function_impl(func, types, args, kwargs)
+            if not isinstance(r, RemoteTensor):
+                _backward.left(r, args, kwargs)
+            return r
         finally:
             _active.sess, _active.called = prev, prev_called
 
@@ -342,14 +348,35 @@ def _failed_in_backward(e, func, args, kwargs):
     output shapes whose reads raise it. Later backward ops on them fail the
     same way without server work. A tensor the op writes to (an accumulated
     gradient) raises it too, instead of keeping its old value; an op with no
-    outputs (a check such as _linalg_check_errors) returns nothing. Without
-    a meta kernel to shape the placeholders, the error goes on to PyTorch."""
+    outputs (a check such as _linalg_check_errors) returns nothing. A copy to
+    the client (the gradient of a client leaf) has no placeholder: it is NaN.
+    Without a meta kernel to shape the placeholders, the error goes on to
+    PyTorch."""
     try:
-        sess, out = _placeholders_for(e, func, args, kwargs)
+        sess, out = _nan_copy(func, args, kwargs) or _placeholders_for(e, func, args, kwargs)
     except Exception:  # noqa: BLE001 - cannot stand in for the op: report its own error
         raise e from None
     _backward.keep(sess, e)
     return out
+
+
+def _nan_copy(func, args, kwargs):
+    """The source's session and the client tensor that a failed copy to the
+    client gives, or None for another op."""
+    if func is aten.copy_.default:
+        dst, src, _ = normalize(func, args, kwargs)
+        if isinstance(dst, RemoteTensor):
+            return None
+    elif func is aten._to_copy.default:
+        src, dtype, _, device, *_ = normalize(func, args, kwargs)
+        if device is None or torch.device(device).type == "reflop":
+            return None
+        dst = torch.empty(src.shape, dtype=dtype or src.dtype, device=device)
+    else:
+        return None
+    with torch._C._DisableTorchDispatch():
+        dst.fill_(float("nan") if dst.is_floating_point() or dst.is_complex() else 0)
+    return src._rf_storage.session, dst
 
 
 def _placeholders_for(e, func, args, kwargs):
@@ -434,7 +461,8 @@ def _backward_session():
     from . import session
 
     c = _backward.context()
-    return c.session if c is not None and c.session is not None else session.current()
+    # source() first: the session the failed kernel made its tensor for.
+    return _backward.source() or (c.session if c is not None else None) or session.current()
 
 
 # OpOverload.__str__ formats the name on every call, and dispatch asks for it
@@ -1803,13 +1831,14 @@ class _MoveSession(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, x, target, dtype):
-        ctx.src, ctx.src_dtype = x._rf_storage.session, x.dtype
+        ctx.src, ctx.dst, ctx.src_dtype = x._rf_storage.session, target, x.dtype
         return _move_raw(x, target, dtype)
 
     @staticmethod
     def backward(ctx, g):
         if isinstance(g, RemoteTensor) and g._rf_storage.session is not ctx.src:
             g = _move_raw(g, ctx.src, ctx.src_dtype)
+        _backward.enter(_backward.current_node(), ctx.src)
         return g, None, None
 
 
@@ -2154,16 +2183,25 @@ def _session_for(device):
         idx = device.index if isinstance(device, torch.device) and device.index is not None else 0
         # A backward formula that creates a tensor runs on PyTorch's autograd
         # thread outside any op, and C++ names every session reflop:0: use
-        # the session of the backward call's root (ADR-053).
-        ctx = _backward.context() if idx == 0 else None
-        if ctx is not None and ctx.session is not None:
-            target = ctx.session
+        # the session of the backward call's root
+        # (ADR-053), or the one its part of the graph is in (ADR-197).
+        if idx == 0:
+            target = _backward.source()
     if target is None:
         try:
             target = session.by_index(idx)
         except KeyError:
             if idx != 0 or not session.has_default():
                 raise RuntimeError(f"no reflop session for device reflop:{idx}; call reflop.device({idx}) first") from None
+            named = isinstance(device, torch.device) and device.index is not None
+            if named and len(session.opened()) > 1:
+                # 0 is also what C++ makes of a plain "reflop" in .to() and
+                # torch.tensor(), and what it calls every session. With one
+                # session open there is nothing to mix up; with several, a
+                # guess could send the data to another Owner (ADR-197).
+                raise RuntimeError("no reflop session for device reflop:0, and several others are open: name one of "
+                                   f"{', '.join(session.opened())} (.to() and torch.tensor() cannot tell a plain "
+                                   "'reflop' from 'reflop:0'), or call reflop.device(0) first") from None
             target = session.current()
     return _cpu_session(target) if _placement.mode() == "remote-cpu" else target
 

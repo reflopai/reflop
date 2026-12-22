@@ -27,6 +27,10 @@
   ciphers). A `REFLOP_SSH_COMMAND` program must answer `ssh -G`.
 - reflopd refuses a key registered with `invite --via ssh` on its TLS address.
   The reFLOP clients never use one there.
+- With several sessions open and none of them device 0, `reflop:0` raises
+  `RuntimeError` instead of meaning the session opened last. So do
+  `.to("reflop")` and `torch.tensor(..., device="reflop")`, which PyTorch passes
+  on as `reflop:0`: name the device. Nothing changes with one session.
 
 ### Security
 
@@ -64,6 +68,20 @@
   longer names the GPU's free memory; and a native
   baseline is kept for other Guests only when the session's settings and
   other sessions could not have changed it.
+
+### Fixed
+
+- Tensors no longer reach a session the program did not name (ADR-197,
+  [#365](https://github.com/reflopai/reflop/issues/365)): an unopened
+  `reflop:0` raises when several sessions are open, and
+  `clip_grad_norm_` no longer sends the clip coefficient to another session.
+  With a loss computed on the client (`out.cpu()`), each gradient goes back to
+  the session its tensor came from; it went to device 0 or the session opened last.
+  Backward calls made at the same time in different sessions keep apart.
+- An op that fails during a backward no longer ends the program when the
+  gradient goes back to a leaf on the client; that gradient is NaN.
+  The optimizers' foreach implementations now also work on parameters in
+  several sessions.
 
 ## 0.9.4 (2026-12-22)
 

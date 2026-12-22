@@ -105,6 +105,11 @@ def has_default() -> bool:
     return bool(_default)
 
 
+def opened() -> list[str]:
+    """The devices the program opened, not those placement opened for it."""
+    return [f"reflop:{i}" for i in sorted({s.device_index for s in _default})]
+
+
 def device_count() -> int:
     return 1  # see RemoteTensor.__new__: tensors always report reflop:0
 

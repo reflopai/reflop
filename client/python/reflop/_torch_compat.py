@@ -130,6 +130,48 @@ def _install_rng_state() -> None:
     rnd.get_rng_state = _like(get_rng_state, orig)
 
 
+def _install_grouping() -> None:
+    """clip_grad_norm_, GradScaler and the optimizers' foreach paths group
+    tensors by device in C++, which calls every session reflop:0, and then
+    send values to the group's device. Name each tensor's own session instead
+    (ADR-197)."""
+    orig = getattr(torch._C, "_group_tensors_by_device_and_dtype", None)
+    if orig is None:
+        return
+    from . import session
+
+    def group(tensorlistlist, with_indices=False):
+        groups = orig(tensorlistlist, with_indices)
+        if session._sessions.keys() <= {0}:
+            return groups
+        return _by_session(groups)
+
+    torch._C._group_tensors_by_device_and_dtype = _like(group, orig)
+
+
+def _by_session(groups: dict) -> dict:
+    from .tensor import RemoteTensor
+
+    out: dict = {}
+    for (device, dtype), (lists, indices) in groups.items():
+        if device.type != BACKEND:
+            out[device, dtype] = lists, indices
+            continue
+        for i in range(max(map(len, lists), default=0)):
+            # A list may be empty: an optimizer's state that is not in use.
+            row = [ts[i] if ts else None for ts in lists]
+            # The group's device is that of a row's first tensor, as in C++.
+            first = next((t for t in row if isinstance(t, RemoteTensor)), None)
+            key = (device if first is None else first.device), dtype
+            mine, at = out.setdefault(key, ([[] for _ in lists], []))
+            for column, ts in zip(mine, lists):
+                if ts:
+                    column.append(ts[i])
+            if indices:
+                at.append(indices[i])
+    return out
+
+
 class _GeneratorMeta(type(torch._C.Generator)):
     # Generators PyTorch makes itself (torch.default_generator, CUDA's) are
     # torch._C.Generator instances: they stay instances of torch.Generator.
@@ -198,6 +240,7 @@ def install() -> None:
         return
     _installed = True
     _install_foreach()
+    _install_grouping()
     _install_accelerator()
     if torch.Generator is torch._C.Generator:
         _install_generator()
