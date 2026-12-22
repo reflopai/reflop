@@ -119,6 +119,13 @@ in full.
 The first pairing becomes the default. `use` changes the default for new
 sessions. Running sessions stay where they are. To use two at once in Python,
 call `reflop.device(0, server="lab-0")` and `reflop.device(1, server="lab-2")`.
+Then name the device each time (`reflop:0`, `reflop:1`, or what
+`reflop.device()` returned). A plain `"reflop"` means device 0 if it is open. If
+several sessions are open and none is device 0, `torch.zeros(..., device="reflop")`
+uses the session opened last, while `.to("reflop")` and
+`torch.tensor(..., device="reflop")`, which PyTorch passes on as `reflop:0`, raise
+an error. A loss computed on the client may use tensors from both: each gradient
+goes back to the session its tensor came from.
 If a paired GPU is unavailable, the session fails. An explicit `kind="cpu"`
 can still use the Owner's CPU when enabled.
 

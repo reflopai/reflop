@@ -266,7 +266,10 @@ class RemoteTensor(torch.Tensor):
                     y._rf_storage.session.confirm_guards()
         sess = _call_session(func, args, kwargs)
         if sess is None:
-            return torch._C._disabled_torch_function_impl(func, types, args, kwargs)
+            r = torch._C._disabled_torch_function_impl(func, types, args, kwargs)
+            if not isinstance(r, RemoteTensor):
+                _backward.left(r, args, kwargs)
+            return r
         if func is _attention.SDPA:
             r = _attention.sdpa(sess, args, kwargs)
             if r is not NotImplemented:
@@ -282,7 +285,10 @@ class RemoteTensor(torch.Tensor):
                 r = _determinism.call(func, args, kwargs)
                 if r is not NotImplemented:
                     return r
-            return torch._C._disabled_torch_function_impl(func, types, args, kwargs)
+            r = torch._C._disabled_torch_function_impl(func, types, args, kwargs)
+            if not isinstance(r, RemoteTensor):
+                _backward.left(r, args, kwargs)
+            return r
         finally:
             _active.sess, _active.called = prev, prev_called
 
@@ -1803,13 +1809,14 @@ class _MoveSession(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, x, target, dtype):
-        ctx.src, ctx.src_dtype = x._rf_storage.session, x.dtype
+        ctx.src, ctx.dst, ctx.src_dtype = x._rf_storage.session, target, x.dtype
         return _move_raw(x, target, dtype)
 
     @staticmethod
     def backward(ctx, g):
         if isinstance(g, RemoteTensor) and g._rf_storage.session is not ctx.src:
             g = _move_raw(g, ctx.src, ctx.src_dtype)
+        _backward.entered(ctx.src)
         return g, None, None
 
 
@@ -2154,16 +2161,25 @@ def _session_for(device):
         idx = device.index if isinstance(device, torch.device) and device.index is not None else 0
         # A backward formula that creates a tensor runs on PyTorch's autograd
         # thread outside any op, and C++ names every session reflop:0: use
-        # the session of the backward call's root (ADR-053).
-        ctx = _backward.context() if idx == 0 else None
-        if ctx is not None and ctx.session is not None:
-            target = ctx.session
+        # the session of the backward call's root
+        # (ADR-053), or the one its part of the graph is in (ADR-197).
+        if idx == 0:
+            target = _backward.source()
     if target is None:
         try:
             target = session.by_index(idx)
         except KeyError:
             if idx != 0 or not session.has_default():
                 raise RuntimeError(f"no reflop session for device reflop:{idx}; call reflop.device({idx}) first") from None
+            named = isinstance(device, torch.device) and device.index is not None
+            if named and len(session.opened()) > 1:
+                # 0 is also what C++ makes of a plain "reflop" in .to() and
+                # torch.tensor(), and what it calls every session. With one
+                # session open there is nothing to mix up; with several, a
+                # guess could send the data to another Owner (ADR-197).
+                raise RuntimeError("no reflop session for device reflop:0, and several others are open: name one of "
+                                   f"{', '.join(session.opened())} (.to() and torch.tensor() cannot tell a plain "
+                                   "'reflop' from 'reflop:0'), or call reflop.device(0) first") from None
             target = session.current()
     return _cpu_session(target) if _placement.mode() == "remote-cpu" else target
 

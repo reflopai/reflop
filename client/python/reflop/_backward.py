@@ -15,13 +15,18 @@ PyTorch's device guard.
   error in its session and returns placeholders (see tensor._failed_in_backward).
   The backward call raises the error when it returns; otherwise the next
   read in that session does.
+- `source()`: C++ calls every session reflop:0. When a gradient comes back
+  from the client, or a formula makes a tensor, this names the session the
+  tensor belongs to (ADR-197).
 """
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import inspect
 import threading
+import weakref
 
 import torch
 
@@ -38,14 +43,16 @@ _active: list[Context] = []  # backward calls in progress, most recent last
 
 
 class Context:
-    __slots__ = ("mode", "session")
+    __slots__ = ("mode", "session", "thread")
 
     def __init__(self, mode: str, session) -> None:
         self.mode = mode
         self.session = session
+        self.thread = threading.get_ident()
 
 
 current_node = torch._C._current_autograd_node
+_graph_task = torch._C._current_graph_task_id  # -1 outside a backward; also set between nodes
 
 
 def in_backward() -> bool:
@@ -54,13 +61,113 @@ def in_backward() -> bool:
 
 
 def context() -> Context | None:
-    """The context of the backward call this thread runs nodes for, if any."""
-    if not _active or current_node() is None:
+    """The context of the backward call this thread works for, if any."""
+    if not _active:
         return None
+    if current_node() is None:
+        # Before the first node and between two, the engine still makes
+        # tensors: it moves a gradient that is on the client to the reflop
+        # device. That is on the thread that called backward, which waits
+        # for it, or on the engine's own.
+        me = threading.get_ident()
+        for c in reversed(tuple(_active)):
+            if c.thread == me:
+                return c
+        if _graph_task() == -1:
+            return None
     try:
         return _active[-1]
     except IndexError:  # the last call ended meanwhile
         return None
+
+
+_SOURCE = "reflop_session"
+_entered: dict[int, set] = {}  # graph task -> the sessions gradients came to from the client or another session
+_WALK = 100_000  # nodes
+
+
+def left(out, args, kwargs) -> None:
+    """A call on reflop tensors gave the client tensor `out` (or wrote to
+    one): keep the session on its autograd node, for the gradient."""
+    from .tensor import RemoteTensor
+
+    if out is None:
+        out = args[0] if args else None  # __setitem__
+    if not isinstance(out, torch.Tensor) or isinstance(out, RemoteTensor):
+        return
+    # After a write to a view, the base has the node that copies.
+    node = (out._base if out._is_view() else out).grad_fn
+    if node is None:
+        return
+    for x in (*args, *kwargs.values()):
+        if isinstance(x, RemoteTensor):
+            node.metadata[_SOURCE] = weakref.ref(x._rf_storage.session)
+            return
+
+
+def entered(sess) -> None:
+    """A gradient of the running backward came to this session (None: to one
+    that is not known) from outside it."""
+    with _lock:
+        _entered.setdefault(_graph_task(), set()).add(sess and weakref.ref(sess))
+        while len(_entered) > 64:
+            del _entered[next(iter(_entered))]
+
+
+def _on_reflop(node, i: int = 0) -> bool:
+    """Whether the node takes its i-th gradient on the reflop device."""
+    meta = node._input_metadata
+    return i < len(meta) and meta[i].device.type == "reflop"
+
+
+def source():
+    """The session that C++ means by reflop:0 on this thread, if it is
+    running a backward and that is known; else None."""
+    from . import session
+
+    node = current_node()
+    ctx = context()
+    known = ctx.session if ctx is not None else None
+    if node is None or len(session._sessions) < 2:
+        return known
+    into = any(n is not None and _on_reflop(n, i) for n, i in node.next_functions)
+    if into and not _on_reflop(node):  # a gradient comes back from the client
+        ref = node.metadata.get(_SOURCE)
+        s = ref() if ref is not None else _walk(node)
+        entered(s)
+        return s or known
+    if not _on_reflop(node):
+        return known
+    # The root's session (a root on the client has none) and those that
+    # gradients came to since. With several, find the one of this node.
+    with _lock:
+        came = {ref and ref() for ref in _entered.get(_graph_task(), ())}
+    if known is not None:
+        came.add(known)
+    if len(came) == 1 and None not in came:
+        return came.pop()
+    return (_walk(node) if came else None) or known
+
+
+def _walk(node):
+    """The session of the nearest leaf that a gradient reaches from this node
+    without leaving the reflop device. One session holds all of that part of
+    a graph, up to a move to another one."""
+    from .tensor import RemoteTensor, _MoveSession
+
+    seen, queue = {node}, collections.deque([node])
+    while queue and len(seen) < _WALK:
+        for n, i in queue.popleft().next_functions:
+            if n is None or n in seen or not _on_reflop(n, i):
+                continue
+            if isinstance(n, _MoveSession._backward_cls):
+                return n.dst
+            leaf = getattr(n, "variable", None)
+            if isinstance(leaf, RemoteTensor):
+                return leaf._rf_storage.session
+            seen.add(n)
+            queue.append(n)
+    return None
 
 
 @contextlib.contextmanager
