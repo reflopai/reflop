@@ -103,7 +103,7 @@ func TestInstallNeedsRoomAndSizes(t *testing.T) {
 	if err := roomFor([]Artifact{a}, dir); err == nil {
 		t.Fatal("an empty file counted as the artifact")
 	}
-	a.Size = 1 << 43 // sparse files: more than a test machine has free
+	a.Size = 1 << 43   // sparse files: more than a test machine has free
 	sparse(a.Size / 4) // damaged, beside most of its replacement
 	if err := os.WriteFile(filepath.Join(dir, "aa.part"), nil, 0o600); err != nil {
 		t.Fatal(err)
