@@ -10442,8 +10442,10 @@ each socket read: it does not end a handshake that trickles. Refusing newlines
 in server text: messages from PyTorch's kernels hold some. Dropping single bad
 TunableOp records: a file with silent gaps.
 
-**Consequences.** Every limit is at or above what a reflopd since 0.1.6
-sends. The solution names in a TunableOp results file stay the Owner's choice,
+**Consequences.** Every limit but one is at or above what a reflopd since
+0.1.6 sends. The exception is a snapshot of a session with more than 1,000,000
+segments and blocks: the worker limits only the events, and the client refuses the
+snapshot, since each block becomes a Python dict. The solution names in a TunableOp results file stay the Owner's choice,
 and the Guest guide says so. Reading a 200-byte frame costs the same as before
 (6.0 us, against 5.9 and 6.0 for two runs of the code before), and so does one of 4 MiB
 (143 us). A frame of 64 MiB, the default limit, takes 14.0 ms against 13.7 and

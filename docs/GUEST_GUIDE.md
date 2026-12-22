@@ -1179,7 +1179,8 @@ keeps at most 1,000,000 entries. A snapshot must fit in one frame, the
 Owner's `[limits] max_frame_bytes` (64 MiB by default) less 64 KiB, or it
 raises `ReflopError`: record fewer entries (`max_entries`), keep fewer
 tensors alive (each live block is part of the snapshot, also with history
-off), or ask the Owner to raise the limit.
+off), or ask the Owner to raise the limit. Whatever the Owner's limit is,
+the client reads at most 1,000,000 segments and blocks together.
 `torch._C._cuda_attach_out_of_memory_observer()` callbacks run on your
 machine when an out-of-memory error from the Owner's allocator reaches your
 program, just before it is raised, which can be on a later line than the op
@@ -2018,7 +2019,9 @@ follow update steps that come before the quote.
 
 **`the server did not finish the handshake within 60 s`.** Something accepted the connection and then did not
 answer as reflopd does. Ask the Owner whether reflopd is running on that address. Over SSH the limit is 180 s, which
-leaves time for a login your ssh `ProxyCommand` may ask for.
+leaves time for a login your ssh `ProxyCommand` may ask for. If `reflop pair` ended this way, reflopd may have
+registered your key already: a new invite then says that the key is still registered and what the Owner runs to
+clear it.
 
 **The connection fails.** Errors in SSH pipe mode end with what ssh said, for
 example `(ssh: me@gpu: Permission denied (publickey).)`. That text comes

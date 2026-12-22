@@ -281,7 +281,8 @@ def test_a_copy_nothing_can_hold_is_refused(owner, bad):
             v = {"l": [v]}
     meta["objects"]["loader"] = v
     save_file(tensors, cut, metadata={R._META_KEY: _dumps_deep(meta)})
-    with pytest.raises(reflop.ReflopError, match="not a valid resume file"):
+    # Python before 3.12 stops at the nesting while it reads the JSON.
+    with pytest.raises(reflop.ReflopError, match="not a valid resume file|cannot read it"):
         _resume(run)
 
 
