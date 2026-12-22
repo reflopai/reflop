@@ -10357,7 +10357,10 @@ sample the server claimed.
   and come in ascending order without repeats, as reflopd lists them. A
   read never asks for more than the shard has left.
 - `reflop init` refuses a `.reflop.toml` that is not a regular file before
-  it connects, then writes a new file and renames it. `$` and backticks in
+  it connects, then writes a new file with the old one's permissions and
+  renames it. A link made between that check and the rename is replaced, not
+  followed. If the server's capability and device lists would make the file
+  larger than placement reads, they are left out. `$` and backticks in
   strings are written as TOML escapes: the values read back the same, and
   the text holds nothing a shell expands.
 - `auto` placement ignores a `.reflop.toml` that is a link, not a regular

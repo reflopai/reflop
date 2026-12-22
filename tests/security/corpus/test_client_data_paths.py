@@ -281,6 +281,30 @@ def test_init_writes_nothing_a_shell_expands(cwd, monkeypatch):
     assert _placement.read_measurements()["server"] == "lab"
 
 
+def test_init_keeps_its_measurements_whatever_the_server_lists(cwd, monkeypatch):
+    from reflop._pb import capabilities_pb2 as kpb
+
+    caps = kpb.ServerCapabilities(capabilities=[f"{i:040d}" for i in range(2000)])
+    assert run_init(monkeypatch, caps)[0] == 0
+    assert (cwd / ".reflop.toml").stat().st_size <= _placement.MAX_MEASUREMENTS
+    pytest.importorskip("tomllib")
+    m = _placement.read_measurements()
+    assert m["server"] == "lab" and m["p_local"] and m["rtt"] is not None
+
+
+@pytest.mark.parametrize("mode", [0o600, 0o640, 0o664])
+def test_init_keeps_the_permissions_of_the_file_it_replaces(cwd, monkeypatch, mode):
+    f = cwd / ".reflop.toml"
+    f.write_text("old")
+    f.chmod(mode)
+    old = os.umask(0o022)
+    try:
+        assert run_init(monkeypatch)[0] == 0
+    finally:
+        os.umask(old)
+    assert f.read_text() != "old" and f.stat().st_mode & 0o777 == mode
+
+
 GOOD = 'server = "lab"\nrtt_ms = 25.0\nlocal_flops = 1.0e8\n'
 
 

@@ -31,25 +31,30 @@ def open_regular(path: str | os.PathLike) -> BinaryIO:
     return os.fdopen(fd, "rb")
 
 
-def check_replaceable(path: str | os.PathLike) -> None:
-    """Raise ReflopError if path is there and is not a regular file."""
+def check_replaceable(path: str | os.PathLike) -> os.stat_result | None:
+    """The status of the regular file at path, or None if nothing is there.
+    Raises ReflopError for anything else."""
     try:
         st = os.lstat(path)
     except FileNotFoundError:
-        return
+        return None
     if not stat.S_ISREG(st.st_mode):
         what = "a symbolic link" if stat.S_ISLNK(st.st_mode) else "not a regular file"
         raise ReflopError(f"{os.fspath(path)} is {what}; remove it and try again")
+    return st
 
 
 def replace_text(path: str | os.PathLike, text: str) -> None:
     """Write text to a new file and rename it over path, so nothing is ever
-    written through a link. The new file gets the umask's usual mode."""
-    check_replaceable(path)
+    written through a link: one made after the check is itself replaced. A
+    replaced file's permissions are kept; a new one gets the umask's."""
+    old = check_replaceable(path)
     tmp = f"{os.fspath(path)}.{secrets.token_hex(8)}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666 if old is None else 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
+            if old is not None:
+                os.fchmod(fd, old.st_mode & 0o777)
             f.write(text)
         os.replace(tmp, path)
     except BaseException:
