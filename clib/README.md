@@ -111,7 +111,9 @@ Every function returns 0 on success and a negative value on failure;
 `reflop_last_error()` describes the last failure on the calling thread. The
 pointer stays valid until the next failing call on that thread. An error
 inside libreflop itself is returned the same way ("internal error in
-libreflop") and does not end your program; a session it happened in is closed.
+libreflop") and does not end your program. If it happened while the call was
+talking to the server, the session is closed. So is a session whose server
+gave an answer that libreflop refuses.
 
 The pairing and the key are read from `REFLOP_CLIENT_HOME`,
 `$XDG_CONFIG_HOME/reflop` or `~/.config/reflop`. Without `HOME`, the home

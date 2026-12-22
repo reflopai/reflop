@@ -41,7 +41,7 @@
   deletes later copies only once the server's checkpoint has one, and more
   malformed replies and resume files raise `ReflopError`.
 - libreflop (ADR-194): an answer that is not a fetch is one frame of the
-  expected kind, a device entry without a device is skipped, a failure inside
+  expected kind, an answer that is refused ends the session, a device entry without a device is skipped, a failure inside
   the library is an error return and no longer ends the program, and without
   `HOME` the configuration is found through the account database, never under
   the current directory.

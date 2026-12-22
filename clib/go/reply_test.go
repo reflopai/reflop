@@ -112,37 +112,40 @@ func TestAGuardedExecuteWaitsForItsResult(t *testing.T) {
 // A fetch returns the tensor the handle holds. A shorter one used to
 // succeed and leave the rest of the caller's buffer as it was.
 func TestFetchedTensorIsTheHandles(t *testing.T) {
-	var answer *pb.TensorMeta
-	c := scripted(t, func(env *pb.Envelope, send func(*pb.Envelope) bool) {
-		switch env.Body.(type) {
-		case *pb.Envelope_UploadTensor:
-			if env.GetUploadTensor().Final {
-				send(&pb.Envelope{End: true, Body: &pb.Envelope_Uploaded{Uploaded: &pb.Uploaded{}}})
-			}
-		case *pb.Envelope_Fetch:
-			n, _ := tensorBytes(answer)
-			send(chunk(0, int(n), answer, true))
-		}
-	})
 	f32 := func(shape ...int64) *pb.TensorMeta {
 		return &pb.TensorMeta{Dtype: pb.DType_DTYPE_FLOAT32, Shape: shape}
 	}
-	h, err := c.upload(f32(2, 3), make([]byte, 24))
-	if err != nil {
-		t.Fatal(err)
+	// open uploads a tensor to a server that then answers a fetch with answer.
+	open := func(answer *pb.TensorMeta) (*conn, [16]byte) {
+		c := scripted(t, func(env *pb.Envelope, send func(*pb.Envelope) bool) {
+			switch env.Body.(type) {
+			case *pb.Envelope_UploadTensor:
+				if env.GetUploadTensor().Final {
+					send(&pb.Envelope{End: true, Body: &pb.Envelope_Uploaded{Uploaded: &pb.Uploaded{}}})
+				}
+			case *pb.Envelope_Fetch:
+				n, _ := tensorBytes(answer)
+				send(chunk(0, int(n), answer, true))
+			}
+		})
+		h, err := c.upload(f32(2, 3), make([]byte, 24))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c, h
 	}
 	for _, bad := range []*pb.TensorMeta{f32(2), f32(3, 2), f32(6), {Dtype: pb.DType_DTYPE_INT32, Shape: []int64{2, 3}}, u8(8)} {
-		answer = bad
+		c, h := open(bad)
 		if _, err := c.fetch(h[:]); err == nil || !strings.Contains(err.Error(), "for a handle of") {
 			t.Errorf("%v: %v", bad, err)
 		}
 	}
-	answer = f32(2, 3)
+	c, h := open(f32(2, 3))
 	if b, err := c.fetch(h[:]); err != nil || len(b) != 24 {
 		t.Fatalf("the handle's own tensor: %d bytes, %v", len(b), err)
 	}
 	// Nothing is known about a handle of another connection.
-	answer = u8(8)
+	c, _ = open(u8(8))
 	if b, err := c.fetch(make([]byte, 16)); err != nil || len(b) != 8 {
 		t.Fatalf("an unknown handle: %d bytes, %v", len(b), err)
 	}
@@ -173,11 +176,9 @@ func TestAFreeDoesNotUncheckAFetch(t *testing.T) {
 	if err := <-fetched; err == nil || !strings.Contains(err.Error(), "for a handle of") {
 		t.Errorf("the fetch: %v", err)
 	}
-	if err := <-freed; err != nil {
+	// The refused answer ended the session.
+	if err := <-freed; err == nil || !strings.Contains(err.Error(), "connection lost") {
 		t.Errorf("the free: %v", err)
-	}
-	if c.meta(h[:]) != nil {
-		t.Error("a freed handle is still known")
 	}
 }
 
@@ -192,6 +193,87 @@ func TestARefusedFreeKeepsTheHandle(t *testing.T) {
 	}
 	if c.meta(h[:]) == nil {
 		t.Fatal("a handle the server still has was forgotten")
+	}
+}
+
+// Only an execute may be answered with the guards' frame first, and once.
+func TestOnlyAnExecuteSkipsTheGuardsFrame(t *testing.T) {
+	passed := func() *pb.Envelope {
+		return &pb.Envelope{Body: &pb.Envelope_GuardsPassed{GuardsPassed: &pb.GuardsPassed{}}}
+	}
+	for name, call := range map[string]func(c *conn) error{
+		"fetch":    func(c *conn) error { _, err := c.fetch(make([]byte, 16)); return err },
+		"upload":   func(c *conn) error { _, err := c.upload(u8(4), make([]byte, 4)); return err },
+		"register": func(c *conn) error { _, err := c.register(&pb.Graph{}); return err },
+		"free":     func(c *conn) error { return c.free(make([]byte, 16)) },
+		"execute":  func(c *conn) error { _, err := c.execute(make([]byte, 32), nil, 1); return err },
+	} {
+		c := scripted(t, func(_ *pb.Envelope, send func(*pb.Envelope) bool) {
+			for send(passed()) && name == "execute" {
+			} // the others get one, and nothing after it
+		})
+		got := make(chan error, 1)
+		go func() { got <- call(c) }()
+		select {
+		case err := <-got:
+			if err == nil {
+				t.Errorf("%s succeeded", name)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s still waits", name)
+		}
+	}
+}
+
+// Once an answer is refused, the rest of it may still be coming: the session
+// ends, and the next call says so instead of waiting for a server that is
+// not reading. That holds for a size it knows, too.
+func TestARefusedAnswerEndsTheSession(t *testing.T) {
+	c := scripted(t, func(_ *pb.Envelope, send func(*pb.Envelope) bool) {
+		meta := &pb.TensorMeta{Dtype: pb.DType_DTYPE_UINT8, Shape: []int64{2, 4 << 20}}
+		for off := 0; send(chunk(off, 1<<20, meta, false)); off, meta = off+1<<20, nil {
+		}
+	})
+	h := c.newHandle()
+	c.setMeta(h, u8(8<<20))
+	if _, known := c.size(h[:]); !known {
+		t.Fatal("the size is not known")
+	}
+	if _, err := c.fetch(h[:]); err == nil || !strings.Contains(err.Error(), "for a handle of") {
+		t.Fatalf("fetch: %v", err)
+	}
+	got := make(chan error, 1)
+	go func() { _, err := c.upload(u8(8<<20), make([]byte, 8<<20)); got <- err }()
+	select {
+	case err := <-got:
+		if err == nil || !strings.Contains(err.Error(), "connection lost: the server sent a tensor") {
+			t.Fatalf("the next call: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the next call waits for the server")
+	}
+	if _, known := c.size(h[:]); known {
+		t.Fatal("an ended session still answers a size query")
+	}
+}
+
+// All bytes are there, but the answer does not end.
+func TestAFetchEndsWithItsTensor(t *testing.T) {
+	c := scripted(t, func(_ *pb.Envelope, send func(*pb.Envelope) bool) {
+		if send(chunk(0, 8, u8(8), false)) {
+			for send(chunk(8, 0, nil, false)) {
+			}
+		}
+	})
+	got := make(chan error, 1)
+	go func() { _, err := c.fetch(make([]byte, 16)); got <- err }()
+	select {
+	case err := <-got:
+		if err == nil || !strings.Contains(err.Error(), "goes on") {
+			t.Fatalf("got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the fetch still waits")
 	}
 }
 

@@ -165,6 +165,7 @@ type conn struct {
 	// broken is why the connection can no longer be used (lost, timed out
 	// or closed); every later exchange returns it.
 	broken  error
+	dead    atomic.Bool // broken is set; read without mu
 	closing atomic.Bool // reflop_close has started
 
 	// The dtype and shape of the handles this connection made (uploads and
@@ -198,8 +199,11 @@ func (c *conn) meta(h []byte) *pb.TensorMeta {
 	return c.metas[[16]byte(h)]
 }
 
-// size is a handle's byte size if this connection knows it.
+// size is a handle's byte size if this connection knows it and still works.
 func (c *conn) size(h []byte) (uint64, bool) {
+	if c.dead.Load() {
+		return 0, false // the caller then asks, and gets the reason
+	}
 	m := c.meta(h)
 	if m == nil {
 		return 0, false
@@ -222,7 +226,7 @@ func (c *conn) register(g *pb.Graph) ([]byte, error) {
 		return nil, err
 	}
 	if r.GetGraphRegistered() == nil {
-		return nil, errReply
+		return nil, c.reject(errReply)
 	}
 	h := r.GetGraphRegistered().GetGraphHash()
 	if len(h) == 32 {
@@ -257,7 +261,7 @@ func (c *conn) execute(graphHash []byte, inputs [][]byte, nOut int) ([][16]byte,
 		return nil, err
 	}
 	if r.GetExecuteResult() == nil {
-		return nil, errReply
+		return nil, c.reject(errReply)
 	}
 	if len(graphHash) == 32 {
 		c.metasMu.Lock()
@@ -569,7 +573,7 @@ func connect(server, device string) (*conn, error) {
 		return nil, err
 	}
 	if or.GetSessionOpened() == nil {
-		return nil, errReply
+		return nil, c.reject(errReply)
 	}
 	opened = true
 	return c, nil
@@ -639,24 +643,46 @@ func (c *conn) exchange(timeout time.Duration, f func(id uint64) error) error {
 			if timer != nil {
 				timer.Stop()
 			}
-			c.broken = &lostError{err: errors.New("an earlier call failed inside libreflop")}
-			c.rw.Close()
+			c.end(&lostError{err: errors.New("an earlier call failed inside libreflop")})
 		}
 	}()
 	err := f(c.nextID)
 	done = true
 	if timer != nil && !timer.Stop() {
 		<-fired
-		c.broken = &lostError{err: fmt.Errorf("the server did not answer within %s; the connection is closed", timeout),
-			timedOut: true}
-		return c.broken
+		return c.end(&lostError{err: fmt.Errorf("the server did not answer within %s; the connection is closed", timeout),
+			timedOut: true})
 	}
 	if l := (*lostError)(nil); errors.As(err, &l) {
-		c.broken = l
 		if c.closing.Load() {
-			c.broken = errClosed // reflop_close cut this call off
+			return c.end(errClosed) // reflop_close cut this call off
 		}
-		return c.broken
+		return c.end(l)
+	}
+	if r := (*remoteError)(nil); err != nil && !errors.As(err, &r) {
+		// f refused the answer. The rest of it may still be on its way, and
+		// a server that sends it does not read the next request.
+		c.end(&lostError{err: err})
+	}
+	return err
+}
+
+// end closes the connection; every later exchange returns why. The caller
+// holds c.mu.
+func (c *conn) end(why error) error {
+	c.broken = why
+	c.dead.Store(true)
+	c.rw.Close()
+	return why
+}
+
+// reject ends the connection after an answer that err says is wrong, and
+// returns err.
+func (c *conn) reject(err error) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.broken == nil {
+		c.end(&lostError{err: err})
 	}
 	return err
 }
@@ -676,8 +702,7 @@ func (c *conn) lost(err error) error {
 func (c *conn) shutdown() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.broken = errClosed
-	c.rw.Close()
+	c.end(errClosed)
 }
 
 // closeSession ends the server session and closes the connection. It
@@ -715,7 +740,11 @@ func (c *conn) roundTrip(id uint64, env *pb.Envelope) (*pb.Envelope, error) {
 	if err := c.w.Write(env); err != nil {
 		return nil, c.lost(err)
 	}
-	return c.next(id)
+	r, err := c.next(id)
+	if err == nil && r.GetGuardsPassed() != nil && env.GetExecute() != nil {
+		return c.next(id) // the graph's guards all held (ADR-124); its result follows
+	}
+	return r, err
 }
 
 // next reads the next frame that answers request id; the caller holds c.mu.
@@ -728,9 +757,6 @@ func (c *conn) next(id uint64) (*pb.Envelope, error) {
 		}
 		if r.GetEvent() != nil || r.RequestId != id {
 			continue // events are informational; unknown ids are ignored
-		}
-		if r.GetGuardsPassed() != nil {
-			continue // a graph's guards all held (ADR-124); its result follows
 		}
 		if e := r.GetError(); e != nil {
 			return nil, &remoteError{Code: e.Code, Msg: sanitize(e.Message)}
@@ -807,6 +833,9 @@ func (c *conn) fetchLocked(id uint64, h []byte) ([]byte, error) {
 				return nil, errors.New("the server's fetch response ended before the tensor was complete")
 			}
 			return data, nil
+		}
+		if int64(len(data)) == want {
+			return nil, errors.New("the server's fetch response goes on after the tensor is complete")
 		}
 	}
 }

@@ -20,8 +20,9 @@
  * reflop_close from another thread ends them.
  *
  * An error inside libreflop itself is returned like any other ("internal
- * error in libreflop: ..."); it never ends your program. A session it
- * happened in is closed.
+ * error in libreflop: ..."); it never ends your program. If it happened
+ * while the call was talking to the server, the session is closed. So is a
+ * session whose server gave an answer that libreflop refuses.
  */
 #ifndef REFLOP_H
 #define REFLOP_H
