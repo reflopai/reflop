@@ -10556,3 +10556,47 @@ milliseconds each. A `REFLOP_SSH_COMMAND` wrapper must pass `-G` on. ssh still
 shows its version string and the login name of the target. Tests:
 `tests/security/corpus/test_ssh_isolation.py`, `clib/go/sshargs_test.go`,
 `sshpipe/sshd_test.go`, `TestAnSSHKeyStaysOnSSH`.
+
+## ADR-196: Messages for Guests leave out the Owner's paths and free GPU memory; shared baselines come from unchanged sessions
+
+**Context.** Some errors passed a server-side error on as it was, with the path
+of the file that failed, which holds the Owner's account name. One of them
+could reach a peer that had not paired: a Pair sent while `identities.json`
+could not be read. Two worker messages (a restore and a background checkpoint
+that do not fit) gave the whole GPU's free memory, which ADR-167 keeps behind
+`gpu-info`. And a native baseline (ADR-064) is measured in the asking Guest's
+worker but answers every Guest: with the caching allocator off, one model
+measured 12 times slower, and that number was kept.
+
+**Decision.**
+
+- `sendErr` replaces reflopd's directories with `<state>`, `<config>`,
+  `<runtime>`, `<run>` and `<scratch>`, and the home directory with `~`. The
+  rest of the message stays, since it helps the Guest to report the problem.
+- Before the invite is checked, a Pair is answered with one of two fixed
+  messages. The log and the audit record have the reason.
+- The bridge of SSH pipe mode reports a missing daemon, or a socket that
+  another user runs, without its path or uid.
+- The worker names free memory only while the identity has `gpu-info`, and
+  otherwise only what the operation needs.
+- reflopd marks a session once it forwards a SessionRuntime request that can
+  change the worker's speed. Operations known not to are listed, so a new one
+  counts as changing it. A baseline from a marked session, or one during which
+  another session opened on the device, is answered but not cached.
+- Values must be finite, positive and as many as the test returns, for the
+  same workload and batch. reflopd sets the time of the measurement.
+
+**Alternatives.** Putting the session's settings into the cache key: more
+entries that only their own Guest would use. Resetting the settings for the
+run and restoring them after: every new setting would need its own code, and
+one that is forgotten would be wrong for every Guest without a sign. A fresh
+worker for each baseline: seconds of startup and a second CUDA context. Fixed
+texts for all errors: the Guest could no longer tell the Owner what failed.
+
+**Consequences.** A Guest that sets the caching allocator, a memory fraction or
+tuning and then runs `reflop test` measures its baseline each time (about a
+second and a half). Baselines cached before this change stay; delete
+`native_baselines.json` to measure again. Free memory can still be estimated by
+allocating until it fails. Tests: `hidepaths_test.go`,
+`TestNativeBaselineSharesOnlyCleanMeasurements`,
+`tests/security/corpus/test_free_memory_text.py`.

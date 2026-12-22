@@ -93,6 +93,9 @@ type Session struct {
 	// allowUsed: the allowances this session has used (ADR-167), each
 	// audited once.
 	allowUsed map[string]bool
+	// tuned: the session asked for settings that change how fast its worker
+	// runs, so a native baseline it measures is its own only (baseline.go).
+	tuned bool
 }
 
 func (s *Server) openSession(c *clientConn, req *pb.OpenSession) (*Session, error) {
@@ -493,6 +496,11 @@ func (s *Session) dispatchRequest(c *clientConn, req *request) error {
 		case *pb.Envelope_SessionRuntime:
 			if a := runtimeAllowance(b.SessionRuntime); a != "" && !s.allow(c, req.rid, a) {
 				return nil
+			}
+			if !keepsSpeed(b.SessionRuntime.GetOp()) {
+				s.mu.Lock()
+				s.tuned = true
+				s.mu.Unlock()
 			}
 		}
 	}

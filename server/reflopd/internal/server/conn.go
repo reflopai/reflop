@@ -239,7 +239,12 @@ func (s stallReader) Read(p []byte) (int, error) {
 	return s.c.rw.Read(p)
 }
 
+// sendErr answers with an error. Text of a failed file or worker start can
+// name the Owner's directories: hidePaths takes them out.
 func (c *clientConn) sendErr(rid uint64, code pb.ErrorCode, msg string) {
+	if c.srv != nil {
+		msg = c.srv.hidePaths(msg)
+	}
 	_ = c.send(&pb.Envelope{RequestId: rid, End: true, Body: &pb.Envelope_Error{Error: &pb.Error{Code: code, Message: msg}}})
 }
 
@@ -351,11 +356,19 @@ func (c *clientConn) handshake() error {
 					fields["reason"] = "key already registered to " + kr.Name
 					c.srv.logf("%s tried to pair with the key of %q again: that Guest forgot this server without "+
 						"telling it. To let them pair again, run: reflopd unpair %s", c.remote, c.srv.shown(kr.Name), c.srv.shown(kr.Name))
+				default:
+					fields["reason"] = "the pairing could not be stored or read"
+					c.srv.logf("%s tried to pair: %v", c.remote, err)
 				}
 				c.auditFailure("pair_failed", fields)
+				// The peer is a stranger until its invite is checked. Only a
+				// KeyRegisteredError, which comes after that, is told in full.
 				msg := auth.ErrInvite.Error()
-				if !errors.Is(err, auth.ErrInvite) {
-					msg = err.Error()
+				switch {
+				case kr != nil:
+					msg = kr.Error()
+				case !errors.Is(err, auth.ErrInvite):
+					msg = "this server cannot pair now; the Owner finds the reason in reflopd's log"
 				}
 				c.sendErr(env.RequestId, pb.ErrorCode_ERROR_INVITE, msg)
 				return err

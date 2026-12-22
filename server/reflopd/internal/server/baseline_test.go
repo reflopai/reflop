@@ -4,6 +4,7 @@ package server
 
 import (
 	"bytes"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -158,7 +159,7 @@ func TestNativeBaselineKey(t *testing.T) {
 // A damaged cache file is an empty cache, not an error or a wrong number.
 func TestNativeBaselineCacheFile(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "native_baselines.json")
-	if err := os.WriteFile(p, []byte(`{"entries": {"k": {"ms_per_step": -1}, "j": {"ms_per_step": 2}}}`), 0o600); err != nil {
+	if err := os.WriteFile(p, []byte(`{"entries": {"k": {"ms_per_step": -1, "ms_reps": [2], "steps": 9}, "j": {"ms_per_step": 2, "ms_reps": [2], "steps": 9}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	b := newBaselineCache(p)
@@ -175,7 +176,7 @@ func TestNativeBaselineCacheFile(t *testing.T) {
 		t.Error("a damaged file gave an entry")
 	}
 	b = newBaselineCache(p)
-	if err := b.put("x", baselineEntry{MsPerStep: 1}); err != nil {
+	if err := b.put("x", baselineEntry{MsPerStep: 1, MsReps: []float64{1}, Steps: 9}); err != nil {
 		t.Fatal(err)
 	}
 	if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != 0o600 {
@@ -195,6 +196,11 @@ func TestNativeZooVersionInSync(t *testing.T) {
 	m := regexp.MustCompile(`(?m)^ZOO_VERSION = (\d+)$`).FindSubmatch(src)
 	if m == nil || string(m[1]) != strconv.Itoa(nativeZooVersion) {
 		t.Fatalf("testzoo.py ZOO_VERSION %s, reflopd %d", m, nativeZooVersion)
+	}
+	for name, want := range map[string]int{`(?m)^REPEATS = (\d+)$`: nativeRepeats, `max_steps: int = (\d+)`: nativeMaxSteps} {
+		if m := regexp.MustCompile(name).FindSubmatch(src); m == nil || string(m[1]) != strconv.Itoa(want) {
+			t.Fatalf("testzoo.py %s: %s, reflopd %d", name, m, want)
+		}
 	}
 	var names []string
 	for _, w := range regexp.MustCompile(`Workload\("([a-z0-9]+)"`).FindAllSubmatch(src, -1) {
@@ -223,5 +229,84 @@ func TestNativeZooVersionInSync(t *testing.T) {
 	}
 	if len(batches) != len(testBatches) {
 		t.Fatalf("batches: testzoo.py %v, reflopd %v", batches, testBatches)
+	}
+}
+
+// The cache is every Guest's: a measurement enters it only from a session
+// that left its worker's settings alone, on a device no other session opened
+// meanwhile, and with values testzoo could have returned (ADR-196).
+func TestNativeBaselineSharesOnlyCleanMeasurements(t *testing.T) {
+	op := func(o pb.SessionRuntime_Op) *pb.Envelope {
+		return &pb.Envelope{RequestId: 5, End: true, Body: &pb.Envelope_SessionRuntime{SessionRuntime: &pb.SessionRuntime{Op: o}}}
+	}
+	good := func(r *pb.NativeBaselineResult) {}
+	for _, tc := range []struct {
+		name   string
+		before []*pb.Envelope
+		during func(*Server, *Session)
+		result func(*pb.NativeBaselineResult)
+		after  *pb.Envelope
+		cached bool
+		failed bool
+	}{
+		{name: "clean", result: good, cached: true},
+		{name: "harmless ops", before: []*pb.Envelope{op(pb.SessionRuntime_OP_EMPTY_CACHE), op(pb.SessionRuntime_OP_SET_RNG_STATE)}, result: good, cached: true},
+		{name: "a later setting", after: op(pb.SessionRuntime_OP_SET_CACHING_ALLOCATOR), result: good, cached: true},
+		{name: "caching allocator", before: []*pb.Envelope{op(pb.SessionRuntime_OP_SET_CACHING_ALLOCATOR)}, result: good},
+		{name: "memory fraction", before: []*pb.Envelope{op(pb.SessionRuntime_OP_SET_MEMORY_FRACTION)}, result: good},
+		{name: "tuning", before: []*pb.Envelope{op(pb.SessionRuntime_OP_SET_TUNING)}, result: good},
+		{name: "memory history", before: []*pb.Envelope{op(pb.SessionRuntime_OP_RECORD_MEMORY_HISTORY)}, result: good},
+		{name: "an op of a later version", before: []*pb.Envelope{op(pb.SessionRuntime_Op(9999))}, result: good},
+		{name: "another session", during: func(srv *Server, s *Session) {
+			other := &Session{ID: [16]byte{0xb2}, Identity: s.Identity, srv: srv, routes: map[uint64]*route{}, Device: s.Device}
+			if err := srv.publishSession(other, nil); err != nil {
+				t.Fatal(err)
+			}
+			other.closed = true // gone again before the measurement ends
+		}, result: good},
+		{name: "infinite", result: func(r *pb.NativeBaselineResult) { r.MsPerStep = math.Inf(1) }, failed: true},
+		{name: "not a number", result: func(r *pb.NativeBaselineResult) { r.MsReps[1] = math.NaN() }, failed: true},
+		{name: "a million repeats", result: func(r *pb.NativeBaselineResult) { r.MsReps = make([]float64, 1<<20) }, failed: true},
+		{name: "another batch", result: func(r *pb.NativeBaselineResult) { r.Batch = 64 }, failed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, sess, c, out := baselineFixture(t)
+			sess.streams = map[[2]uint64]uint64{}
+			srv.ids = nil // publishSession: every identity counts as active
+			got := pipeWorker(t, sess, true)
+			for _, e := range tc.before {
+				if err := sess.dispatch(c, e); err != nil {
+					t.Fatal(err)
+				}
+				<-got
+			}
+			if err := sess.dispatch(c, nbEnv("mlp", 32)); err != nil {
+				t.Fatal(err)
+			}
+			id := (<-got).GetClient().GetRequestId()
+			if tc.after != nil {
+				if err := sess.dispatch(c, tc.after); err != nil {
+					t.Fatal(err)
+				}
+				<-got
+			}
+			if tc.during != nil {
+				tc.during(srv, sess)
+			}
+			r := &pb.NativeBaselineResult{Workload: "mlp", Batch: 32, MsPerStep: 2, MsReps: []float64{1, 2, 3}, Steps: 50, ZooVersion: nativeZooVersion}
+			tc.result(r)
+			out.Reset()
+			sess.deliver(&pb.Envelope{RequestId: id, End: true, Body: &pb.Envelope_NativeBaselineResult{NativeBaselineResult: r}})
+			if env := lastEnvelope(t, out); (env.GetError() != nil) != tc.failed || (env.GetNativeBaselineResult() != nil) == tc.failed {
+				t.Fatalf("the Guest got %v", env)
+			}
+			_, cached := newBaselineCache(srv.baselinesFile()).get(srv.baselineKey(sess.Device, sess.numerics, "mlp", 32))
+			if cached != tc.cached {
+				t.Fatalf("cached: %v, want %v", cached, tc.cached)
+			}
+			if !srv.baselines.begin(sess.Device) {
+				t.Fatal("the device is still marked as measuring")
+			}
+		})
 	}
 }

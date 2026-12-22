@@ -31,6 +31,8 @@ def check(req: cpb.NativeBaseline) -> testzoo.Workload:
 def run(device: torch.device, req: cpb.NativeBaseline) -> cpb.NativeBaselineResult:
     w = check(req)
     cuda = device.type == "cuda"
+    if cuda:
+        torch.cuda.synchronize(device)   # the session's earlier work is not part of the time
     with torch.random.fork_rng(devices=[device.index or 0] if cuda else []), torch.enable_grad():
         r = _measure(w, req.batch, device)
     if cuda:

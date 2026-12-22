@@ -51,6 +51,7 @@ type DeviceSlot struct {
 	Enabled []uint32
 	Caps    []string
 	Runtime *pb.RuntimeInfo
+	opened  atomic.Uint64 // sessions ever added on it (baseline.go)
 }
 
 // Options configure a Server.
@@ -949,6 +950,9 @@ func (s *Server) publishSession(sess *Session, reserved *bool) error {
 		return errOpsChanged
 	}
 	s.sessions[sess.hex()] = sess
+	if sess.Device != nil {
+		sess.Device.opened.Add(1)
+	}
 	if reserved != nil && *reserved {
 		if s.opening[sess.Identity.ID]--; s.opening[sess.Identity.ID] <= 0 {
 			delete(s.opening, sess.Identity.ID)

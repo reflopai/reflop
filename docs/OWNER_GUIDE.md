@@ -919,6 +919,8 @@ GPU, the torch and CUDA versions, the driver, the session's numerics, the
 model and the batch, and answers later requests from any Guest from there.
 It measures only while no other session uses that device, so a Guest's test
 never slows another Guest down; otherwise the Guest's test reports no score.
+A number measured after the session changed its allocator or tuning settings,
+or while another session opened, goes to that Guest only and is not kept.
 If you change something these keys do not cover (clocks, power limits), delete
 the file and reflopd measures again. Each request shows in the audit log as
 `native_baseline`, with whether it came from the cache.

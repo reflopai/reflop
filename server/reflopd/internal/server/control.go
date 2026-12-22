@@ -855,13 +855,16 @@ func ControlClient(layout paths.Layout, req ControlRequest, timeout time.Duratio
 }
 
 func bridgeStdio(layout paths.Layout, identityID string, stdin io.Reader, stdout io.Writer) error {
+	// The Guest reads these errors through ssh: they name no directory or
+	// uid of the Owner's.
 	c, err := net.DialTimeout("unix", filepath.Join(layout.Run, "bridge.sock"), 5*time.Second)
 	if err != nil {
-		return fmt.Errorf("reflopd is not running on this host: %v", err)
+		return errors.New("reflopd is not running on this host; its Owner can check with `reflopd status`")
 	}
 	defer c.Close()
 	if err := daemonIsOwn(c, layout); err != nil {
-		return err
+		return errors.New("refusing to use the reflopd socket on this host: another user may run it; " +
+			"its Owner can check with `reflopd status`")
 	}
 	if _, err := fmt.Fprintf(c, "reflop-bridge 1 %s\n", identityID); err != nil {
 		return err
