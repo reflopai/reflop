@@ -59,13 +59,19 @@ def _err(e: cpb.Error) -> ReflopRemoteError:
 
 
 MAX_DIMS = 64
+MAX_TENSOR_BYTES = (1 << 63) - 1  # PyTorch counts bytes and strides in an int64
+
+# A fetch comes in chunks of the server's upload_chunk_bytes, at least 4 KiB
+# (config.go); only a tensor's last chunk is smaller.
+MIN_FETCH_CHUNK = 4 << 10
 
 
 def server_meta(meta) -> tuple[torch.dtype, tuple[int, ...], int]:
     """The dtype, shape and byte size of a TensorMeta the server sent.
 
     Raises ReflopError, never KeyError or a torch error, for what no tensor
-    can have: an unknown dtype, a negative dimension or too many of them."""
+    can have: an unknown dtype, a negative dimension, too many of them or
+    more elements than PyTorch can count."""
     from .trace import PB_TO_DTYPE
 
     dt = PB_TO_DTYPE.get(meta.dtype)
@@ -74,11 +80,14 @@ def server_meta(meta) -> tuple[torch.dtype, tuple[int, ...], int]:
     shape = tuple(int(d) for d in meta.shape)
     if len(shape) > MAX_DIMS:
         raise ReflopError(f"the server sent a tensor with {len(shape)} dimensions")
-    n = 1
+    n = strides = 1  # strides: as if no dimension were 0, which PyTorch bounds too
     for d in shape:
         if d < 0:
             raise ReflopError("the server sent a tensor with a negative dimension")
         n *= d
+        strides *= d or 1
+    if strides * dt.itemsize > MAX_TENSOR_BYTES:
+        raise ReflopError("the server sent a tensor that is too large")
     return dt, shape, n * dt.itemsize
 
 
@@ -88,7 +97,9 @@ class _StreamCheck:
     A server must not be able to grow the Guest process without limit: the
     total is capped at max_response_bytes, and fetch chunks must match the
     size their metadata declares (numel x itemsize), arrive in order, and
-    name only the tensors that were requested.
+    name only the tensors that were requested. Every frame is kept until the
+    last one, so each must carry data worth its overhead: at least
+    MIN_FETCH_CHUNK bytes, unless it ends its tensor (ADR-193).
     """
 
     def __init__(self, n_tensors: int, max_bytes: int) -> None:
@@ -125,6 +136,10 @@ class _StreamCheck:
         self.total += len(c.data)
         if self.got[c.index] > self.expect[c.index]:
             raise ReflopError("the server sent more data than the tensor's metadata declares")
+        if len(c.data) < MIN_FETCH_CHUNK and self.got[c.index] < self.expect[c.index]:
+            raise ReflopError(f"the server sent a chunk of {len(c.data)} bytes in the middle of a tensor")
+        if not c.data and not c.HasField("meta"):
+            raise ReflopError("the server sent an empty chunk")
         if self.total > self.max:
             raise ReflopError(f"the server's response exceeds {self.max} bytes")
 

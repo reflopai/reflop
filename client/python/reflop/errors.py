@@ -17,14 +17,28 @@ _CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\x80-\x9f]")
 _BIDI = re.compile("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
 
-def sanitize(s: str, limit: int = 4000) -> str:
-    """Strip terminal control sequences from untrusted text."""
+def sanitize(s: str, limit: int = 4000, lines: bool = False) -> str:
+    """Strip terminal control sequences from untrusted text, and put it on
+    one line: a line of its own could pass for the client's output. lines
+    keeps the newlines, for text the client wrote itself (ADR-193)."""
     if not isinstance(s, str):
         s = str(s)
     s = _ESC.sub("", s)
     s = _CTRL.sub("", s)
     s = _BIDI.sub("", s)
+    if not lines:
+        s = s.replace("\n", " ")
     return s[:limit]
+
+
+def server_time(unix: int):
+    """A time the server sent, in seconds since 1970, as a UTC datetime."""
+    from datetime import datetime, timezone
+
+    try:
+        return datetime.fromtimestamp(unix, timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        raise ReflopError("the server sent a time that is no date") from None
 
 
 class ReflopError(RuntimeError):

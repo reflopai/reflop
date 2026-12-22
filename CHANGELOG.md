@@ -13,6 +13,11 @@
 - `ds.loader(shuffle=True)` refuses a dataset whose index permutation
   (8 bytes per sample) would take more than a quarter of the machine's
   memory. Use `shuffle=False`, or draw indices yourself with `ds.batch()`.
+- Connecting, pairing and unpairing give up when the server does not finish
+  the handshake within 60 s (180 s over ssh). They waited without a limit.
+- Server messages appear on one line: a newline in one becomes a space.
+- `reflop pair` refuses an invite whose address holds spaces or control
+  characters, or over TLS is not `host:port`.
 
 ### Security
 
@@ -24,6 +29,14 @@
   shape, a bad tensor name or a sample count its tensors do not have raises
   `ReflopError`; an unshuffled `loader` no longer builds the whole index
   range.
+- Limits on a server's replies (ADR-193): a fetch accepts chunks below 4 KiB
+  only at the end of a tensor, a large frame is allocated as it arrives, and
+  profiles and memory snapshots have a maximum number of entries. Invite
+  addresses, green-context errors, TunableOp results, snapshot metadata and
+  debug lines are sanitized like other server text. TunableOp files are
+  written only with records TunableOp could have written, `reflop.resume`
+  deletes later copies only once the server's checkpoint has one, and more
+  malformed replies and resume files raise `ReflopError`.
 
 ## 0.9.4 (2026-12-22)
 

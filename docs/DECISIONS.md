@@ -10390,3 +10390,63 @@ per chunk: no measurable difference at the default 4 MiB (110.6 ms for
 256 MiB without a network, 108.2 and 109.1 ms for two runs of the code
 before), about 2 µs per chunk at 64 KiB. Tests:
 `tests/security/corpus/test_client_data_paths.py`.
+
+## ADR-193: a server's replies have a size, a count and a time limit, and its text is one line
+
+**Context.** The client checked what a reply says, but not always what it
+costs or how it reads. A fetch kept every frame until the last one, whatever
+each carried, so its memory followed the number of frames and not the bytes.
+A frame's buffer was allocated from its length before any of it arrived. The
+handshake had no time limit. `sanitize()` kept newlines, and several strings
+did not go through it: invite addresses in errors and debug lines, green-context
+errors, TunableOp results, snapshot metadata. TunableOp results were written
+to the Guest's files as they came. Counts the worker limits (kernels of a
+profile, events of a snapshot) were not checked by the client. Some malformed
+values still raised something other than `ReflopError`.
+
+**Decision.**
+
+- A fetch chunk below 4 KiB, the smallest `upload_chunk_bytes`, is accepted
+  only as the last one of its tensor, and an empty one only for a tensor
+  without elements.
+- A frame up to 8 MiB is read into one buffer of its size, as before. A
+  larger one's buffer starts at 8 MiB and doubles when the bytes received
+  have filled it.
+- A timer closes the connection when the handshake (Hello, Pair,
+  Authenticate, Unpair) takes over 60 s, or 180 s over ssh. It limits the
+  whole handshake, since a limit for each read could be met one byte at a time.
+- `sanitize()` replaces newlines unless it is asked to keep them, which only
+  the CLI's own error line does. The strings above go through it, and so does
+  every `REFLOP_DEBUG` line.
+- For a server that refuses the client's version, the client says how to
+  update and quotes the server's message after that.
+- `reflop pair` refuses an invite address that is not printable text without
+  spaces, or over TLS not `host:port`.
+- TunableOp results, validators and untuned GEMMs are checked against the
+  rules the worker applies to the ones a Guest sends (ADR-168). If one breaks
+  them, nothing is written and the program's end says why.
+- A profile cycle returns at most 200,000 kernels and a snapshot at most
+  1,000,000 events and as many blocks. The allocator settings of a snapshot
+  are the worker's keys with values of their types.
+- `reflop.resume` deletes copies later than the server's checkpoint only once
+  the copy with the server's number was found and read. The window in which
+  copies are kept is at most 24 hours, the longest interval reflopd allows.
+- A tensor with more elements than PyTorch can count, a time that is no date, a
+  generator state of the wrong size and a resume file with nesting or numbers
+  nothing can hold raise `ReflopError`.
+
+**Alternatives.** Counting a fetch's frames against the size it declares: the
+same bound, and it needs the server's chunk size, which is the server's word.
+Joining chunks as they arrive: a copy of every fetched tensor. A timeout on
+each socket read: it does not end a handshake that trickles. Refusing newlines
+in server text: messages from PyTorch's kernels hold some. Dropping single bad
+TunableOp records: a file with silent gaps.
+
+**Consequences.** Every limit is at or above what a reflopd since 0.1.6
+sends. The solution names in a TunableOp results file stay the Owner's choice,
+and the Guest guide says so. Reading a 200-byte frame costs the same as before
+(6.0 us, against 5.9 and 6.0 for two runs of the code before), and so does one of 4 MiB
+(143 us). A frame of 64 MiB, the default limit, takes 14.0 ms against 13.7 and
+13.8, and one of 500 MiB 135 ms against 125 and 120, without a network. The
+fetch check costs 0.13 us more per chunk. Tests:
+`tests/security/corpus/test_client_reply_bounds.py`, `tests/client/test_resume.py`.

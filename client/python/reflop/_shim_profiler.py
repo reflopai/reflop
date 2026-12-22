@@ -39,6 +39,7 @@ from .errors import ReflopError, sanitize
 S = cpb.SessionRuntime
 CAPABILITY = "session_profiler"
 VERSION = state.OWNER_ALLOW_VERSION
+KERNELS_MAX = 200_000  # kernels one stop returns (the worker's limit; about 2 KB each here)
 _ID_BASE = 1 << 48  # FunctionEvent ids of worker kernels, above the Guest's own
 _ids = iter(range(_ID_BASE, 1 << 62))
 _ids_lock = threading.Lock()
@@ -98,6 +99,9 @@ class _Remote:
             self.abandon()  # the worker's profiler would otherwise keep recording
             raise
         r = state._request(self.sess, S.OP_PROFILE_STOP, flush=False, wait=True)
+        if len(r.kernels) > KERNELS_MAX:
+            raise ReflopError(f"the server sent {len(r.kernels)} kernels for one profile cycle, more than a worker "
+                              "records")
         self.kernels = [(sanitize(k.name, 1024), k.start_ns, k.duration_ns, k.stream) for k in r.kernels]
         self.dropped = r.kernels_dropped
         if self.dropped:

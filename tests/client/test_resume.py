@@ -236,6 +236,66 @@ def test_resume_fails_closed_and_can_be_retried(owner):
         assert torch.equal(v, straight[k]), k
 
 
+def _crashed_run(owner):
+    run = owner / "run"
+    dev = reflop.device(local="cpu", checkpoint=True)
+    m, opt, loader = build(dev, 0)
+    reflop.resume(run, {"model": m, "optimizer": opt, "loader": loader})
+    train(dev, m, opt, loader, 1)
+    take_checkpoint()
+    crash()
+    return run
+
+
+def _resume(run):
+    m, opt, loader = build(reflop.device(local="cpu", checkpoint=True), 5)
+    return reflop.resume(run, {"model": m, "optimizer": opt, "loader": loader})
+
+
+def test_later_copies_go_only_once_the_servers_checkpoint_is_found(owner):
+    """The server names the checkpoint it is back at. A number without a copy
+    here must not delete the copies that are (ADR-193)."""
+    run = _crashed_run(owner)
+    (run / "cut-7.safetensors").write_bytes(b"later")
+    os.rename(run / "cut-1.safetensors", owner / "aside")
+    with pytest.raises(reflop.ReflopError, match="no copy of the Guest-side state"):
+        _resume(run)
+    assert (run / "cut-7.safetensors").exists()
+    S._close_at_exit()
+    os.rename(owner / "aside", run / "cut-1.safetensors")
+    assert _resume(run) == {"step": 1}
+    assert not (run / "cut-7.safetensors").exists()
+
+
+@pytest.mark.parametrize("bad", ["deep", "overflow"])
+def test_a_copy_nothing_can_hold_is_refused(owner, bad):
+    from safetensors.torch import save_file
+
+    run = _crashed_run(owner)
+    cut = run / "cut-1.safetensors"
+    meta, tensors = R.read_cut(str(cut))
+    v = {"ns": "i1", "v": 10**30}
+    if bad == "deep":
+        v = {"v": 1}
+        for _ in range(1500):
+            v = {"l": [v]}
+    meta["objects"]["loader"] = v
+    save_file(tensors, cut, metadata={R._META_KEY: _dumps_deep(meta)})
+    with pytest.raises(reflop.ReflopError, match="not a valid resume file"):
+        _resume(run)
+
+
+def _dumps_deep(meta):
+    import sys
+
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(20_000)
+    try:
+        return json.dumps(meta)
+    finally:
+        sys.setrecursionlimit(limit)
+
+
 # GH#270: a resume that fails after the takeover leaves no object on the
 # closed session's handles, and a damaged copy raises ReflopError. Starting
 # again in the same process then trained on dead handles (UNKNOWN_HANDLE).
