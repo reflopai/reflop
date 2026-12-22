@@ -23,6 +23,10 @@ func (s *Server) hidePaths(msg string) string {
 	if !strings.Contains(msg, "/") {
 		return msg
 	}
+	// A directory with a quote in its name first, in the whole message: the
+	// loop below would split it. In the Guest's text a quote is escaped, so
+	// it never matches there.
+	msg = s.hideDirs(msg, true)
 	var b strings.Builder
 	plain := 0
 	for i := 0; i < len(msg); i++ {
@@ -33,7 +37,7 @@ func (s *Server) hidePaths(msg string) string {
 		if err != nil {
 			continue // a lone quote
 		}
-		b.WriteString(s.hideDirs(msg[plain:i]))
+		b.WriteString(s.hideDirs(msg[plain:i], false))
 		plain = i + len(q)
 		i = plain - 1
 		if absPath.MatchString(q) {
@@ -41,19 +45,21 @@ func (s *Server) hidePaths(msg string) string {
 		}
 		b.WriteString(q)
 	}
-	return b.String() + s.hideDirs(msg[plain:])
+	return b.String() + s.hideDirs(msg[plain:], false)
 }
 
 // absPath matches a "/" that starts a path: not the one in "block1/conv".
 var absPath = regexp.MustCompile(`(^|[^0-9A-Za-z_.-])/`)
 
-func (s *Server) hideDirs(msg string) string {
+// hideDirs replaces the directories that have a quote in their name, or the
+// others.
+func (s *Server) hideDirs(msg string, quoted bool) string {
 	home, _ := os.UserHomeDir()
 	l := s.layout
 	// The home directory last: the others may be inside it.
 	for _, d := range [][2]string{{l.Scratch, "<scratch>"}, {l.Run, "<run>"}, {l.Runtime, "<runtime>"},
 		{l.State, "<state>"}, {l.Config, "<config>"}, {home, "~"}} {
-		if len(d[0]) > 1 {
+		if len(d[0]) > 1 && strings.Contains(d[0], `"`) == quoted {
 			msg = replaceDir(msg, d[0], d[1])
 		}
 	}

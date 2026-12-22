@@ -41,6 +41,19 @@ func TestErrorsNameNoOwnerDirectory(t *testing.T) {
 			t.Errorf("%q, want %q", got, tc[1])
 		}
 	}
+	// A directory with quotes in its name is one directory.
+	t.Setenv("HOME", `/home/o "w"`)
+	odd := &Server{layout: paths.Layout{State: `/home/o "w"/state`, Run: `/run/a"b`}}
+	for _, tc := range [][2]string{
+		{`open /home/o "w"/state/x: denied`, `open <state>/x: denied`},
+		{`open /home/o "w"/y, /run/a"b/z: denied`, `open ~/y, <run>/z: denied`},
+		{`tensor "a/home/o \"w\"/state": bad shape`, `tensor "<path>": bad shape`},
+		{`tensor "a/home/o \"v\"/state": bad shape`, `tensor "<path>": bad shape`},
+	} {
+		if got := odd.hidePaths(tc[0]); got != tc[1] {
+			t.Errorf("%q, want %q", got, tc[1])
+		}
+	}
 	// A layout without directories, as in a test server, changes nothing.
 	t.Setenv("HOME", "/")
 	if got := (&Server{}).hidePaths("a/b /c"); got != "a/b /c" {
