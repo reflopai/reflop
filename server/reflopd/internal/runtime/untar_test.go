@@ -4,6 +4,7 @@ package runtime
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"compress/gzip"
 	"os"
 	"path/filepath"
@@ -136,4 +137,95 @@ func TestEnsureWorkerAfterAReadOnlyLeftover(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "READY")); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func writeWheel(t *testing.T, path string, files map[string]string) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	zw := zip.NewWriter(f)
+	for name, body := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Each target is inside the tree as text, but the second goes through the
+// first and up again, which is outside: refused in either order.
+func TestUntarGzRefusesALinkThatClimbsThroughALink(t *testing.T) {
+	for name, entries := range map[string][]entry{
+		"link first": {{name: "python/a/b/c/"}, {name: "python/up", link: "a/b/c"}, {name: "python/out", link: "up/../../../../../x"}},
+		"link later": {{name: "python/a/b/c/"}, {name: "python/out", link: "a/b/../../x"}},
+	} {
+		dir := t.TempDir()
+		arc, dst := filepath.Join(dir, "p.tgz"), filepath.Join(dir, "dst")
+		if err := os.Mkdir(dst, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeTarGz(t, arc, entries)
+		if err := untarGz(arc, dst); err == nil || !strings.Contains(err.Error(), "escapes") {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+}
+
+// A wheel is written inside the prefix only, whatever links are there.
+func TestUnzipWheelStaysInThePrefix(t *testing.T) {
+	setup := func(t *testing.T) (whl, site, prefix, outside string) {
+		dir := t.TempDir()
+		prefix, outside = filepath.Join(dir, "python"), filepath.Join(dir, "outside")
+		site = filepath.Join(prefix, "lib", "site-packages")
+		for _, d := range []string{site, outside} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return filepath.Join(dir, "w.whl"), site, prefix, outside
+	}
+	t.Run("a linked directory", func(t *testing.T) {
+		whl, site, prefix, outside := setup(t)
+		if err := os.Symlink(outside, filepath.Join(site, "pkg")); err != nil {
+			t.Fatal(err)
+		}
+		writeWheel(t, whl, map[string]string{"pkg/x.py": "x"})
+		if err := unzipWheel(whl, site, prefix); err == nil {
+			t.Error("a write through a link was accepted")
+		}
+		if ents, _ := os.ReadDir(outside); len(ents) != 0 {
+			t.Errorf("wrote outside: %v", ents)
+		}
+	})
+	t.Run("a linked file", func(t *testing.T) {
+		whl, site, prefix, outside := setup(t)
+		victim := filepath.Join(outside, "f")
+		if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(victim, filepath.Join(site, "x.py")); err != nil {
+			t.Fatal(err)
+		}
+		writeWheel(t, whl, map[string]string{"x.py": "x", "w-1.data/scripts/tool": "s", "w-1.data/data/share/d": "d"})
+		if err := unzipWheel(whl, site, prefix); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := os.ReadFile(victim); string(b) != "keep" {
+			t.Errorf("wrote through the link: %q", b)
+		}
+		for p, want := range map[string]string{"lib/site-packages/x.py": "x", "bin/tool": "s", "share/d": "d"} {
+			if b, err := os.ReadFile(filepath.Join(prefix, p)); err != nil || string(b) != want {
+				t.Errorf("%s: %q %v", p, b, err)
+			}
+		}
+	})
 }

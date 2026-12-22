@@ -4,6 +4,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -258,14 +259,22 @@ func runDoctor(out io.Writer) error {
 	}
 
 	fmt.Fprintf(out, "network\n")
-	for _, a := range cfg.Listen {
-		if strings.HasPrefix(a, "127.") || strings.HasPrefix(a, "localhost") || strings.HasPrefix(a, "[::1]") {
-			r.ok("listens on %s (loopback only)", a)
-		} else {
-			r.info("listens on %s: reachable from the network; prefer a Tailscale/WireGuard address", a)
+	var running []string
+	resp, err := server.ControlClient(l, server.ControlRequest{Cmd: "status"}, 0)
+	if err == nil {
+		var st server.StatusView
+		if json.Unmarshal(resp.Data, &st) == nil {
+			running = st.Listen
 		}
 	}
-	if _, err := server.ControlClient(l, server.ControlRequest{Cmd: "status"}, 0); err == nil {
+	unit := unitCommand(true, filepath.Join(userUnitDir(), unitName))
+	if l.System {
+		unit = unitCommand(false, systemUnit)
+	} else if os.Getenv("REFLOP_HOME") != "" {
+		unit = "" // the unit serves the default home
+	}
+	listenCheck(r, running, listenFlags(unit), cfg.Listen)
+	if err == nil {
 		r.ok("the daemon is running")
 	} else {
 		r.info("the daemon is not running (`reflopd up`)")
@@ -313,6 +322,42 @@ func sshGuests(l paths.Layout) bool {
 		}
 	}
 	return false
+}
+
+// listenCheck reports where reflopd listens: what the running daemon says,
+// else its unit's --listen, which overrides the configuration, else that.
+func listenCheck(r *report, running, unit, config []string) {
+	addrs, verb := running, "listens"
+	if len(addrs) == 0 {
+		verb = "will listen"
+		if addrs = unit; len(addrs) == 0 {
+			addrs = config
+		}
+	}
+	for _, a := range addrs {
+		if server.IsLoopback(a) {
+			r.ok("%s on %s (loopback only)", verb, a)
+		} else {
+			r.info("%s on %s: reachable from the network; prefer a Tailscale/WireGuard address", verb, a)
+		}
+	}
+}
+
+// listenFlags returns the --listen addresses in a unit's command line.
+func listenFlags(cmd string) []string {
+	var out []string
+	args := strings.Fields(cmd)
+	for i, a := range args {
+		a = strings.Trim(a, `"'`)
+		v, ok := strings.CutPrefix(a, "--listen=")
+		if !ok && a == "--listen" && i+1 < len(args) {
+			v, ok = args[i+1], true
+		}
+		if ok {
+			out = append(out, strings.Split(strings.Trim(v, `"'`), ",")...)
+		}
+	}
+	return out
 }
 
 // sshdCheck warns about variables a Guest's ssh may set for the forced

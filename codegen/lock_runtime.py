@@ -229,6 +229,17 @@ def verify_provenance(build: dict) -> None:
     print(f"  provenance verified: {build['file']}", file=sys.stderr)
 
 
+def add_sizes(lock: dict) -> None:
+    """Record each file's length: reflopd stops a download there. The hash
+    still decides what is installed."""
+    files = [b for b in lock["python"].values() if isinstance(b, dict)]
+    files += [w for v in lock["variants"].values() for ws in v["wheels"].values() for w in ws]
+    for f in files:
+        req = urllib.request.Request(f["url"], method="HEAD", headers={"User-Agent": "reflop-lock/1"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            f["size"] = int(r.headers["Content-Length"])
+
+
 def review(old: dict, new: dict) -> None:
     """Print what changed against the previous lock, by host, for review."""
     def pins(lock):
@@ -259,6 +270,7 @@ def main() -> None:
             "min_cc": ccmin, "max_cc": ccmax,
             "wheels": {arch: resolve(v, arch) for arch in ARCHES},
         }
+    add_sizes(lock)
     review(old, lock)
     OUT.write_text(json.dumps(lock, indent=1) + "\n")
     print(f"wrote {OUT.relative_to(ROOT)}; review the changes above before committing it", file=sys.stderr)
