@@ -725,6 +725,9 @@ func (c *conn) next(id uint64) (*pb.Envelope, error) {
 		if r.GetEvent() != nil || r.RequestId != id {
 			continue // events are informational; unknown ids are ignored
 		}
+		if r.GetGuardsPassed() != nil {
+			continue // a graph's guards all held (ADR-124); its result follows
+		}
 		if e := r.GetError(); e != nil {
 			return nil, &remoteError{Code: e.Code, Msg: sanitize(e.Message)}
 		}

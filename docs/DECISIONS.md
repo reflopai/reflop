@@ -10467,7 +10467,9 @@ the current directory. A failed `reflop_op_end` left `*out` as it was.
 **Decision.**
 
 - A request other than a fetch ends at its first frame, which must be of the
-  kind that request has. A fetch follows ADR-193: a chunk below 4 KiB is
+  kind that request has. The frame that says a graph's guards held (ADR-124)
+  is skipped: an execute ends with its result, where it used to end at that
+  frame and missed an error after it. A fetch follows ADR-193: a chunk below 4 KiB is
   accepted only as the last one of the tensor.
 - The session keeps the dtype and shape of the handles it made (it kept their
   sizes), and a fetched tensor must have them. About other handles it knows

@@ -88,6 +88,27 @@ func TestOtherRequestsTakeOneFrame(t *testing.T) {
 	}
 }
 
+// A graph with reflop.guard is answered twice: when its guards held, and
+// with its result. The result is what the call returns.
+func TestAGuardedExecuteWaitsForItsResult(t *testing.T) {
+	fail := false
+	c := scripted(t, func(_ *pb.Envelope, send func(*pb.Envelope) bool) {
+		send(&pb.Envelope{Body: &pb.Envelope_GuardsPassed{GuardsPassed: &pb.GuardsPassed{}}})
+		if fail {
+			send(&pb.Envelope{End: true, Body: &pb.Envelope_Error{Error: &pb.Error{Message: "after the guard"}}})
+			return
+		}
+		send(&pb.Envelope{End: true, Body: &pb.Envelope_ExecuteResult{ExecuteResult: &pb.ExecuteResult{}}})
+	})
+	if _, err := c.execute(make([]byte, 32), nil, 1); err != nil {
+		t.Fatal(err)
+	}
+	fail = true
+	if _, err := c.execute(make([]byte, 32), nil, 1); err == nil || !strings.Contains(err.Error(), "after the guard") {
+		t.Fatalf("an error after the guards held: %v", err)
+	}
+}
+
 // A fetch returns the tensor the handle holds. A shorter one used to
 // succeed and leave the rest of the caller's buffer as it was.
 func TestFetchedTensorIsTheHandles(t *testing.T) {

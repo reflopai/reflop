@@ -139,3 +139,7 @@ Over SSH, an error says what `ssh` printed (for example `Permission denied
 or shape is not that of the handle is an error, if this session made the
 handle. For a handle from elsewhere, compare `nbytes` with the size you expect.
 The server validates the graph exactly as it does for the Python client.
+
+A graph may contain `reflop.guard.default`. If a guard fails, `reflop_execute`
+returns its error and the session refuses further device work
+(`ERROR_GUARD_FENCED`). libreflop has no call to lift that: open a new session.
