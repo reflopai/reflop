@@ -74,8 +74,8 @@ installs that wheel as the Guest. Use it to check a fix on a GPU before it is
 released. The ref must be committed (it can be a local branch) and must keep
 `--version`'s version and runtime lock (`lock.json`), since the Sandbox has
 only that release's runtime; the harness refuses it otherwise. Builds are
-cached per commit in the temp dir, and the Modal image reuses its cached
-layers up to the source tree, so a new commit costs no runtime download.
+cached per commit in `~/.cache/reflop-modal`, and the Modal image reuses its
+cached layers up to the source tree, so a new commit costs no runtime download.
 `--reflopd-binary bin/reflopd` replaces only the release `reflopd` with a
 local `make build`; the tests and the Guest stay the release's.
 
