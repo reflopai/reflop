@@ -266,6 +266,10 @@ func inviteSSH(cmd *cobra.Command, l paths.Layout, name, key, target, hostKeyGlo
 		} else if len(fs) > 0 {
 			fmt.Fprintf(out, "warning: %s\n\n", sshdWarning(fs))
 		}
+		if hostKeyGlob != "" {
+			fmt.Fprintf(out, "note: only the sshd of this machine was checked. If the Guest connects to another one (a container, "+
+				"a forwarded port), see that it has no AcceptEnv for more than language and colors\n\n")
+		}
 		if err == nil && sshpipe.AddressRules() {
 			fmt.Fprintf(out, "note: %s\n\n", sshdPartial)
 		}

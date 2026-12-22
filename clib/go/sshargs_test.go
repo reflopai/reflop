@@ -16,7 +16,7 @@ const userConfig = `Host gpu
   Port 2222
   User bob
   ConnectTimeout 7
-  ProxyJump alice@jump.example:2200,al+ice@second%d
+  ProxyJump alice@jump.example:2200,al+ice@second%h
 Host *
   SendEnv LANG LC_* SECRET_*
   SetEnv WHO=me
@@ -65,7 +65,7 @@ func TestOnlyWhatReachesTheHostIsKept(t *testing.T) {
 		does := "\n" + string(out)
 		for _, want := range []string{"hostname real.example", "port 2222", "user bob", "connecttimeout 7", "controlmaster false",
 			"forwardagent no", "preferredauthentications publickey", "identityfile " + dir + "/id_ed25519",
-			"proxycommand '" + bin + "' -J 'alice@jump.example:2200' -W '[%h]:%p' -- 'ssh://al%%2Bice@second%%d'"} {
+			"proxycommand '" + bin + "' -l 'al+ice' -J 'alice@jump.example:2200' -W '[%h]:%p' -- 'second%h'"} {
 			if !strings.Contains(does, "\n"+want+"\n") {
 				t.Errorf("pinned %v: no %q", keys != nil, want)
 			}
@@ -118,6 +118,23 @@ func TestAPercentInTheUserName(t *testing.T) {
 		}
 		if got, err := userSSHOptions(bin, "gpu", nil, true); err != nil || !slices.Equal(got, []string{"-o", want}) {
 			t.Errorf("ssh prints %q: %q, %v", asked, got, err)
+		}
+	}
+}
+
+// The last jump host, in the forms `ssh -G` prints.
+func TestJumpCommand(t *testing.T) {
+	for hops, want := range map[string]string{
+		"h":                 "'h'",
+		"u@h:22":            "-l 'u' -p '22' 'h'",
+		"a@b@[fe80::1]:99":  "-l 'a@b' -p '99' 'fe80::1'",
+		"[1.2.3.4]":         "'1.2.3.4'",
+		"x@y:1,z,jump-%h:2": "-p '2' -J 'x@y:1,z' 'jump-%h'",
+		"it's":              `'it'\''s'`,
+	} {
+		got := strings.Replace(jumpCommand("/opt/100% ssh", hops), "-W '[%h]:%p' -- ", "", 1)
+		if got != "'/opt/100%% ssh' "+want {
+			t.Errorf("%q: %s", hops, got)
 		}
 	}
 }

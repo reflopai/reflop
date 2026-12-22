@@ -10523,6 +10523,8 @@ variables to the shell that starts the forced command.
   `RevokedHostKeys` and `RequiredRSASize`, which only refuse keys, are kept.
 - `ProxyJump` becomes the `ProxyCommand` ssh makes of it, without `-F none`:
   the jump hosts are the user's own, with the user's keys and settings.
+- `ssh -G` prints known-hosts files without their quotes. A new name starts
+  with `/` or `~`; other words belong to the name before them.
 - A pairing without pinned host keys (before 0.1.6) also keeps the settings
   that say which host keys to trust.
 - If `ssh -G` fails, the client reports what ssh said and does not connect.
@@ -10534,7 +10536,8 @@ variables to the shell that starts the forced command.
   `AcceptEnv` names beyond `LANG`, `LANGUAGE`, `LC_*`, `COLORTERM` and
   `NO_COLOR`, and about `PermitUserEnvironment`. sshd wants a host key for
   this and gets a new one, so root is not needed. The answer is for a client
-  on this machine; if `sshd_config` has `Match` rules for addresses, both say
+  on this machine and this machine's sshd, and the messages say so; if
+  `sshd_config` has `Match` rules for addresses, both say
   that those were not checked.
 - At Level 1, `doctor` names keys in the account's file that reflopd did not
   add, and the guide shows how to keep that file out of the service's reach.

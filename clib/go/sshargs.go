@@ -7,11 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
-	"os"
 	"os/exec"
-	"os/user"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -120,31 +116,26 @@ func userSSHOptions(bin, target string, port *int, pinned bool) ([]string, error
 }
 
 // sshFiles quotes the files of a list as `ssh -G` prints it: one space
-// between two, and no quotes around a name that has spaces itself. The files
-// that exist say where such a name ends. ssh prints the user's files with
-// their "%h" expanded and expands them again; it never expands the global ones.
+// between two, and no quotes around a name that has spaces itself. A new name
+// starts with "/" or "~"; any other word belongs to the name before it. ssh
+// prints the user's files with their "%h" expanded and expands them again; it
+// never expands the global ones.
 func sshFiles(key, value string) string {
-	var out []string
-	for words := strings.Split(value, " "); len(words) > 0; {
-		n := len(words)
-		for ; n > 1; n-- {
-			p := strings.Join(words[:n], " ")
-			if rest, ok := strings.CutPrefix(p, "~/"); ok {
-				if u, err := user.Current(); err == nil {
-					p = filepath.Join(u.HomeDir, rest)
-				}
-			}
-			if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
-				break
-			}
+	var names []string
+	for i, w := range strings.Split(value, " ") {
+		if i == 0 || strings.HasPrefix(w, "/") || strings.HasPrefix(w, "~") {
+			names = append(names, w)
+		} else {
+			names[len(names)-1] += " " + w
 		}
-		name := strings.Join(words[:n], " ")
-		if key == "userknownhostsfile" {
-			name = strings.ReplaceAll(name, "%", "%%")
-		}
-		out, words = append(out, sshWord(name)), words[n:]
 	}
-	return strings.Join(out, " ")
+	for i, n := range names {
+		if key == "userknownhostsfile" {
+			n = strings.ReplaceAll(n, "%", "%%")
+		}
+		names[i] = sshWord(n)
+	}
+	return strings.Join(names, " ")
 }
 
 // sshWord is one word of an option, quoted if ssh would read it as another.
@@ -180,23 +171,28 @@ func sshSettings(bin, target string, args []string) (map[string]string, error) {
 
 // jumpCommand is ProxyJump as the ProxyCommand ssh makes of it, but without
 // -F: the jump hosts are the user's own, with the user's settings for them.
+// Tokens in them ("jump-%h") are left for ssh to expand, as it does itself.
 func jumpCommand(bin, hops string) string {
 	first, last := "", hops
 	if i := strings.LastIndexByte(hops, ','); i >= 0 {
 		first, last = hops[:i], hops[i+1:]
 	}
-	if !strings.HasPrefix(last, "ssh://") {
-		if i := strings.LastIndexByte(last, '@'); i >= 0 { // ssh decodes a URI: "+" is a space there
-			last = strings.ReplaceAll(url.QueryEscape(last[:i]), "+", "%20") + last[i:]
+	user, host, port := "", last, ""
+	if i := strings.LastIndexByte(last, '@'); i >= 0 {
+		user, host = last[:i], last[i+1:]
+	}
+	if rest, ok := strings.CutPrefix(host, "["); ok { // an address
+		host, port, _ = strings.Cut(rest, "]")
+		port = strings.TrimPrefix(port, ":")
+	} else if i := strings.LastIndexByte(host, ':'); i >= 0 {
+		host, port = host[:i], host[i+1:]
+	}
+	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+	cmd := strings.ReplaceAll(q(bin), "%", "%%")
+	for _, o := range [][2]string{{" -l ", user}, {" -p ", port}, {" -J ", first}} {
+		if o[1] != "" {
+			cmd += o[0] + q(o[1])
 		}
-		last = "ssh://" + last
 	}
-	q := func(s string) string {
-		return "'" + strings.ReplaceAll(strings.ReplaceAll(s, "'", `'\''`), "%", "%%") + "'"
-	}
-	cmd := q(bin)
-	if first != "" {
-		cmd += " -J " + q(first)
-	}
-	return cmd + " -W '[%h]:%p' -- " + q(last)
+	return cmd + " -W '[%h]:%p' -- " + q(host)
 }

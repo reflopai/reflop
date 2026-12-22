@@ -237,7 +237,9 @@ sshd gives the forced command the environment variables that its `AcceptEnv`
 lets an ssh client set. The usual `AcceptEnv LANG LC_*` is harmless. With
 `AcceptEnv *`, `LD_*`, `BASH_ENV` and the like, or `PermitUserEnvironment yes`,
 a Guest could run programs as you before reflopd starts, outside the sandbox.
-`reflopd invite --via ssh` and `reflopd doctor` ask sshd and warn about it.
+`reflopd invite --via ssh` and `reflopd doctor` ask the sshd of this machine and
+warn about it. If Guests connect to another one, such as a container's, check
+its `sshd_config` yourself.
 
 reflopd limits a Guest's connections through the pipe like any other
 (`max_connections_per_identity`). It cannot see `ssh -N` connections: they

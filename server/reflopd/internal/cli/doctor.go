@@ -283,7 +283,7 @@ func runDoctor(out io.Writer) error {
 		for _, f := range fs {
 			r.bad("%s line %d: %s", ak, f.Line, f.Msg)
 		}
-		if n, err := sshpipe.Managed(ak); err == nil && n > 0 || sshGuests(l) {
+		if n, err := sshpipe.Managed(ak); err == nil && n > 0 || sshGuests(l) || l.System {
 			sshdCheck(r, sshpipe.SSHDEnvironment, sshpipe.AddressRules())
 		}
 		if l.System {
@@ -298,7 +298,8 @@ func runDoctor(out io.Writer) error {
 }
 
 // sshGuests reports whether a Guest was invited for ssh. The key line may be
-// in another file than the account's own (the guide's level 1 setup).
+// in another file than the account's own (the guide's level 1 setup). At
+// level 1 doctor asks sshd in any case: a line there can outlive its Guest.
 func sshGuests(l paths.Layout) bool {
 	ids, err := auth.Open(l.Identities())
 	if err != nil {
@@ -327,7 +328,7 @@ func sshdCheck(r *report, ask func(string) ([]string, error), addressRules bool)
 	case err != nil:
 		r.info("sshd's settings were not checked: %v", err)
 	case len(fs) == 0:
-		r.ok("sshd passes only language and color settings from an ssh client")
+		r.ok("the sshd of this machine passes only language and color settings from an ssh client")
 	default:
 		r.w("%s", sshdWarning(fs))
 	}

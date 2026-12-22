@@ -18,7 +18,6 @@ import struct
 import subprocess
 import tempfile
 from pathlib import Path
-from urllib.parse import quote
 
 from .config import config_dir
 from .errors import ReflopError, sanitize
@@ -91,16 +90,12 @@ def _word(v: str) -> str:
 
 def _files(key: str, value: str) -> str:
     """The files of a list as `ssh -G` prints it: one space between two, and
-    no quotes around a name that has spaces itself. The files that exist say
-    where such a name ends. ssh prints the user's files with their "%h"
-    expanded and expands them again; it never expands the global ones."""
-    words, out = value.split(" "), []
-    while words:
-        n = next((n for n in range(len(words), 1, -1) if os.path.isfile(os.path.expanduser(" ".join(words[:n])))), 1)
-        name = " ".join(words[:n])
-        out.append(_word(name.replace("%", "%%") if key == "userknownhostsfile" else name))
-        words = words[n:]
-    return " ".join(out)
+    no quotes around a name that has spaces itself. A new name starts with
+    "/" or "~"; any other word belongs to the name before it. ssh prints the
+    user's files with their "%h" expanded and expands them again; it never
+    expands the global ones."""
+    names = re.split(r" (?=[/~])", value)
+    return " ".join(_word(n.replace("%", "%%") if key == "userknownhostsfile" else n) for n in names)
 
 
 def _settings(cmd: list[str], target: str, timeout: float) -> dict[str, str]:
@@ -120,16 +115,21 @@ def _settings(cmd: list[str], target: str, timeout: float) -> dict[str, str]:
 
 def _jump(ssh: str, hops: str) -> str:
     """ProxyJump as the ProxyCommand ssh makes of it, but without -F: the
-    jump hosts are the user's own, with the user's settings for them."""
+    jump hosts are the user's own, with the user's settings for them. Tokens
+    in them ("jump-%h") are left for ssh to expand, as it does itself."""
     first, _, last = hops.rpartition(",")
-    cmd = [ssh] + (["-J", first] if first else [])
-    if last.startswith("ssh://"):
-        dest = last
-    else:
-        user, at, host = last.rpartition("@")
-        dest = "ssh://" + quote(user, safe="") + at + host  # ssh decodes a URI: "+" is a space there
-    return " ".join(shlex.quote(c).replace("%", "%%") for c in cmd) + " -W '[%h]:%p' -- " + \
-        shlex.quote(dest).replace("%", "%%")
+    user, _, host = last.rpartition("@")
+    port = ""
+    if host.startswith("["):  # an address
+        host, _, port = host[1:].partition("]")
+        port = port.removeprefix(":")
+    elif ":" in host:
+        host, _, port = host.rpartition(":")
+    cmd = [shlex.quote(ssh).replace("%", "%%")]
+    for flag, v in (("-l", user), ("-p", port), ("-J", first)):
+        if v:
+            cmd += [flag, shlex.quote(v)]
+    return " ".join([*cmd, "-W", "'[%h]:%p'", "--", shlex.quote(host)])
 
 
 def parse(line: str) -> tuple[str, bytes]:

@@ -9,6 +9,7 @@ import subprocess
 
 import pytest
 from reflop import client
+from reflop._sshhost import _files, _jump
 from reflop.errors import ReflopError
 
 SSH = shutil.which("ssh")
@@ -20,7 +21,7 @@ Host gpu
   Port 2222
   User bob
   ConnectTimeout 7
-  ProxyJump alice@jump.example:2200,al+ice@second%d
+  ProxyJump alice@jump.example:2200,al+ice@second%h
 Host *
   SendEnv LANG LC_* SECRET_*
   SetEnv WHO=me
@@ -70,7 +71,7 @@ def test_only_what_reaches_the_host_is_kept(tmp_path, user_config, pinned):
     ssh = user_config(CONFIG)
     s = _does(client.ssh_command("gpu", tmp_path / "k", "ab" * 32, [KEY] if pinned else []))
     assert (s["hostname"], s["port"], s["user"], s["connecttimeout"]) == (["real.example"], ["2222"], ["bob"], ["7"])
-    assert s["proxycommand"] == [f"{shlex.quote(str(ssh))} -J alice@jump.example:2200 -W '[%h]:%p' -- ssh://al%%2Bice@second%%d"]
+    assert s["proxycommand"] == [f"{shlex.quote(str(ssh))} -l al+ice -J alice@jump.example:2200 -W '[%h]:%p' -- second%h"]
     assert s["identityfile"] == [str(tmp_path / "k")] and "certificatefile" not in s
     assert "sendenv" not in s and "setenv" not in s and "controlpath" not in s and "remotecommand" not in s
     assert s["controlmaster"] == ["false"] and s["tunnel"] == ["false"] and s["forwardagent"] == ["no"]
@@ -97,12 +98,26 @@ def test_no_configuration_adds_nothing(tmp_path, user_config):
     assert kept == ["hostname=gpu.example", "port=22", "user=me"]
 
 
-@pytest.mark.parametrize("hops", ["a b", "x;touch y", "$(id)", "`id`", "it's"])
-def test_a_jump_host_is_one_argument(tmp_path, hops):
-    from reflop._sshhost import _jump
+@pytest.mark.parametrize("host", ["a b", "x;touch y", "$(id)", "`id`", "it's"])
+def test_a_jump_host_is_one_argument(host):
+    line = _jump("/opt/my ssh/ssh", "first," + host).replace("%h", "h").replace("%p", "1")
+    assert shlex.split(line) == ["/opt/my ssh/ssh", "-J", "first", "-W", "[h]:1", "--", host]
 
-    line = _jump("/opt/my ssh/ssh", "first," + hops).replace("%h", "h").replace("%p", "1").replace("%%", "%")
-    assert shlex.split(line) == ["/opt/my ssh/ssh", "-J", "first", "-W", "[h]:1", "--", "ssh://" + hops]
+
+@pytest.mark.parametrize("hops, args", [
+    ("h", ["h"]), ("u@h:22", ["-l", "u", "-p", "22", "h"]), ("a@b@[fe80::1]:99", ["-l", "a@b", "-p", "99", "fe80::1"]),
+    ("[1.2.3.4]", ["1.2.3.4"]), ("x@y:1,z,jump-%h:2", ["-p", "2", "-J", "x@y:1,z", "jump-%h"]),
+])
+def test_the_last_jump_host_in_the_forms_ssh_prints(hops, args):
+    got = shlex.split(_jump("/opt/100% ssh", hops))
+    assert got[0] == "/opt/100%% ssh"  # a path, so no token in it
+    assert [a for a in got[1:] if a not in ("-W", "[%h]:%p", "--")] == args
+
+
+def test_a_file_that_does_not_exist_keeps_its_name():
+    # Split up, "hosts" would be a file in the current directory.
+    assert _files("userknownhostsfile", "/a/my known hosts ~/b /c") == '"/a/my known hosts" ~/b /c'
+    assert _files("globalknownhostsfile", "none") == "none"
 
 
 def test_a_broken_configuration_is_named(tmp_path, user_config):
