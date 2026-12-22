@@ -77,6 +77,9 @@
   `clip_grad_norm_` no longer sends the clip coefficient to another session.
   With a loss computed on the client (`out.cpu()`), each gradient goes back to
   the session its tensor came from; it went to device 0 or the session opened last.
+  Backward calls made at the same time in different sessions keep apart.
+- An op that fails during a backward no longer ends the program when the
+  gradient goes back to a leaf on the client; that gradient is NaN.
   The optimizers' foreach implementations now also work on parameters in
   several sessions.
 

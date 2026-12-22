@@ -4,12 +4,13 @@ sessions open, an unopened reflop:0 raises like any other index, and library
 code that groups tensors by device keeps each in its own session."""
 
 import _thread
+import contextlib
 import threading
 
 import pytest
 import reflop
 import torch
-from reflop import session
+from reflop import _backward, session
 
 
 @pytest.fixture(autouse=True)
@@ -237,6 +238,105 @@ def test_formulas_on_both_sides_of_a_move(two, root, move):
         loss(x, w, second).backward()
         assert (x.grad.device, w.grad.device) == (first, second)
         assert (x.grad.tolist(), w.grad.tolist()) == ([[0.0, 0.0], [10.0, 0.0]], [6.0, 0.0])
+
+
+@pytest.mark.parametrize("root", ["client", "session"])
+def test_formulas_without_a_leaf_on_the_device(two, root):
+    """The inputs come from the client, so no leaf names either session."""
+    leaves = [torch.tensor([[1.0, 2.0], [3.0, 4.0]], requires_grad=True) for _ in two]
+
+    def half(x, d):
+        return (x.to(d) * 2).unbind(0)[1].square()
+
+    if root == "client":
+        sum(half(x, d).cpu().sum() for x, d in zip(leaves, two)).backward()
+    else:
+        (half(leaves[0], two[0]).to(two[1]) + half(leaves[1], two[1])).sum().backward()
+    assert [x.grad.tolist() for x in leaves] == [[[0.0, 0.0], [24.0, 32.0]]] * 2
+
+
+def test_copies_out_of_a_call_with_several_results(two, uploads):
+    x = torch.tensor([1.0, 2.0], device=two[0]).requires_grad_()
+    with reflop.placement("local"):
+        y = (x * 3).split(1)[1]
+        uploads.clear()
+        y.cpu().sum().backward()
+    assert x.grad.cpu().tolist() == [0.0, 3.0]
+    assert set(uploads) <= {1}
+
+
+class _ClientGradient(torch.autograd.Function):
+    """Its gradient is on the client; a single value the engine moves to the
+    device. Between the two events, another backward call begins."""
+
+    @staticmethod
+    def forward(ctx, x, begun, wait):
+        ctx.begun, ctx.wait = begun, wait
+        return x * 1
+
+    @staticmethod
+    def backward(ctx, g):
+        if ctx.begun is not None:
+            ctx.begun.set()
+            assert ctx.wait.wait(30)
+        return torch.tensor(5.0), None, None
+
+
+@pytest.mark.parametrize("zero", [False, True], ids=["0 not open", "0 open"])
+def test_a_client_gradient_for_a_device_tensor(two, uploads, zero):
+    if zero:
+        reflop.device(0, local="cpu")
+    for i, d in enumerate(two, 1):
+        x = torch.tensor(1.0, device=d).requires_grad_()
+        uploads.clear()
+        _ClientGradient.apply(x, None, None).cpu().backward()
+        assert (x.grad.device, x.grad.item()) == (d, 5.0) and set(uploads) <= {i}
+
+
+@pytest.mark.parametrize("zero", [False, True], ids=["0 not open", "0 open"])
+def test_backward_calls_at_the_same_time(two, uploads, zero):
+    """One engine thread serves both calls; each keeps its own session."""
+    if zero:
+        reflop.device(0, local="cpu")
+    x1 = torch.tensor(1.0, device=two[0]).requires_grad_()
+    x2 = torch.tensor([1.0, 2.0], device=two[1]).requires_grad_()
+    first, second = threading.Event(), threading.Event()
+    # The engine moves the gradient, then unbind's formula makes zeros.
+    y1 = _ClientGradient.apply((x1 * torch.ones(2, device=two[0])).unbind(0)[1], first, second)
+    y2 = (x2 * 2).unbind(0)[1]
+    errors = []
+
+    def run(y):
+        try:
+            y.backward()
+        except Exception as e:  # noqa: BLE001 - shown by the assertion
+            errors.append(e)
+
+    # The second call is made while the first one's node runs, so it is the
+    # most recent call when the engine moves the first one's gradient.
+    real = _backward.carried
+
+    @contextlib.contextmanager
+    def carried(mode, sess):
+        with real(mode, sess) as c:
+            if sess is x2._rf_storage.session:
+                assert first.wait(30)
+                second.set()
+            yield c
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(_backward, "carried", carried)
+        uploads.clear()
+        threads = [threading.Thread(target=run, args=(y,)) for y in (y1, y2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(60)
+    assert not errors
+    assert (x1.grad.device, x2.grad.device) == two
+    assert (x1.grad.tolist(), x2.grad.tolist()) == (5.0, [0.0, 2.0])
+    assert set(uploads) == {1}  # the root's gradient and the one that the engine moves
+    assert not _backward._active
 
 
 @pytest.mark.parametrize("start", ["threading", "_thread"])

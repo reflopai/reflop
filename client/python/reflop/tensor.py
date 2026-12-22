@@ -348,14 +348,35 @@ def _failed_in_backward(e, func, args, kwargs):
     output shapes whose reads raise it. Later backward ops on them fail the
     same way without server work. A tensor the op writes to (an accumulated
     gradient) raises it too, instead of keeping its old value; an op with no
-    outputs (a check such as _linalg_check_errors) returns nothing. Without
-    a meta kernel to shape the placeholders, the error goes on to PyTorch."""
+    outputs (a check such as _linalg_check_errors) returns nothing. A copy to
+    the client (the gradient of a client leaf) has no placeholder: it is NaN.
+    Without a meta kernel to shape the placeholders, the error goes on to
+    PyTorch."""
     try:
-        sess, out = _placeholders_for(e, func, args, kwargs)
+        sess, out = _nan_copy(func, args, kwargs) or _placeholders_for(e, func, args, kwargs)
     except Exception:  # noqa: BLE001 - cannot stand in for the op: report its own error
         raise e from None
     _backward.keep(sess, e)
     return out
+
+
+def _nan_copy(func, args, kwargs):
+    """The source's session and the client tensor that a failed copy to the
+    client gives, or None for another op."""
+    if func is aten.copy_.default:
+        dst, src, _ = normalize(func, args, kwargs)
+        if isinstance(dst, RemoteTensor):
+            return None
+    elif func is aten._to_copy.default:
+        src, dtype, _, device, *_ = normalize(func, args, kwargs)
+        if device is None or torch.device(device).type == "reflop":
+            return None
+        dst = torch.empty(src.shape, dtype=dtype or src.dtype, device=device)
+    else:
+        return None
+    with torch._C._DisableTorchDispatch():
+        dst.fill_(float("nan") if dst.is_floating_point() or dst.is_complex() else 0)
+    return src._rf_storage.session, dst
 
 
 def _placeholders_for(e, func, args, kwargs):
@@ -1816,7 +1837,7 @@ class _MoveSession(torch.autograd.Function):
     def backward(ctx, g):
         if isinstance(g, RemoteTensor) and g._rf_storage.session is not ctx.src:
             g = _move_raw(g, ctx.src, ctx.src_dtype)
-        _backward.entered(ctx.src)
+        _backward.enter(_backward.current_node(), ctx.src)
         return g, None, None
 
 
