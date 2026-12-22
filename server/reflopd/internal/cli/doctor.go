@@ -5,6 +5,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -259,14 +261,7 @@ func runDoctor(out io.Writer) error {
 	}
 
 	fmt.Fprintf(out, "network\n")
-	var running []string
-	resp, err := server.ControlClient(l, server.ControlRequest{Cmd: "status"}, 0)
-	if err == nil {
-		var st server.StatusView
-		if json.Unmarshal(resp.Data, &st) == nil {
-			running = st.Listen
-		}
-	}
+	running, err := daemonListens(l)
 	unit := unitCommand(true, filepath.Join(userUnitDir(), unitName))
 	if l.System {
 		unit = unitCommand(false, systemUnit)
@@ -274,10 +269,13 @@ func runDoctor(out io.Writer) error {
 		unit = "" // the unit serves the default home
 	}
 	listenCheck(r, running, listenFlags(unit), cfg.Listen)
-	if err == nil {
+	switch {
+	case err == nil:
 		r.ok("the daemon is running")
-	} else {
+	case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ECONNREFUSED):
 		r.info("the daemon is not running (`reflopd up`)")
+	default:
+		r.w("the daemon did not say where it listens, so the lines above are from its configuration: %v", err)
 	}
 
 	fmt.Fprintf(out, "ssh pipe mode\n")
@@ -322,6 +320,19 @@ func sshGuests(l paths.Layout) bool {
 		}
 	}
 	return false
+}
+
+// daemonListens asks the running daemon for its addresses.
+func daemonListens(l paths.Layout) ([]string, error) {
+	resp, err := server.ControlClient(l, server.ControlRequest{Cmd: "status"}, 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	var st server.StatusView
+	if err := json.Unmarshal(resp.Data, &st); err != nil {
+		return nil, err
+	}
+	return st.Listen, nil
 }
 
 // listenCheck reports where reflopd listens: what the running daemon says,

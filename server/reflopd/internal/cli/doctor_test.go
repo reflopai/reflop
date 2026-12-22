@@ -4,16 +4,20 @@ package cli
 
 import (
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
-	"github.com/reflopai/reflop/server/reflopd/internal/paths"
+	"net"
 	"os"
 	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/reflopai/reflop/server/reflopd/internal/auth"
+	"github.com/reflopai/reflop/server/reflopd/internal/paths"
+	"github.com/reflopai/reflop/server/reflopd/internal/server"
 )
 
 func TestDoctorFlagsRootAtBothLevels(t *testing.T) {
@@ -219,6 +223,47 @@ func TestDoctorSaysWhereReflopdListens(t *testing.T) {
 	}
 	if got := listenFlags("/x serve --listen=a:1,b:2 --listen c:3"); !slices.Equal(got, []string{"a:1", "b:2", "c:3"}) {
 		t.Errorf("listenFlags: %q", got)
+	}
+}
+
+// The addresses come from the daemon that answers on the control socket; one
+// that does not answer is not "not running".
+func TestDoctorAsksTheDaemon(t *testing.T) {
+	l := paths.Layout{Run: t.TempDir()}
+	if _, err := daemonListens(l); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("no daemon: %v", err)
+	}
+	ln, err := net.Listen("unix", l.ControlSocket())
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := make(chan bool, 2)
+	answer <- true
+	answer <- false
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			var req server.ControlRequest
+			if json.NewDecoder(c).Decode(&req) == nil && <-answer {
+				json.NewEncoder(c).Encode(server.ControlResponse{OK: true, Data: []byte(`{"listen":["0.0.0.0:7460"]}`)})
+			}
+			c.Close()
+		}
+	}()
+	got, err := daemonListens(l)
+	if err != nil || !slices.Equal(got, []string{"0.0.0.0:7460"}) {
+		t.Fatalf("a running daemon: %q, %v", got, err)
+	}
+	if _, err := daemonListens(l); err == nil || errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
+		t.Fatalf("a daemon that does not answer: %v", err)
+	}
+	ln.(*net.UnixListener).SetUnlinkOnClose(false)
+	ln.Close()
+	if _, err := daemonListens(l); !errors.Is(err, syscall.ECONNREFUSED) {
+		t.Fatalf("a socket left behind: %v", err)
 	}
 }
 

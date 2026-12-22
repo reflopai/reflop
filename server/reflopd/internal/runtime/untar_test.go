@@ -165,8 +165,8 @@ func writeWheel(t *testing.T, path string, files map[string]string) {
 // first and up again, which is outside: refused in either order.
 func TestUntarGzRefusesALinkThatClimbsThroughALink(t *testing.T) {
 	for name, entries := range map[string][]entry{
-		"link first": {{name: "python/a/b/c/"}, {name: "python/up", link: "a/b/c"}, {name: "python/out", link: "up/../../../../../x"}},
-		"link later": {{name: "python/a/b/c/"}, {name: "python/out", link: "a/b/../../x"}},
+		"link first": {{name: "python/deep/"}, {name: "python/deep/up", link: ".."}, {name: "python/deep/out", link: "up/../../x"}},
+		"link later": {{name: "python/deep/"}, {name: "python/deep/out", link: "up/../../x"}, {name: "python/deep/up", link: ".."}},
 	} {
 		dir := t.TempDir()
 		arc, dst := filepath.Join(dir, "p.tgz"), filepath.Join(dir, "dst")

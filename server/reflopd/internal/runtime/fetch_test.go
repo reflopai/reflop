@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -147,6 +148,26 @@ func TestADamagedArtifactGoesFirst(t *testing.T) {
 	if b, _ := os.ReadFile(dst); there.Load() || !bytes.Equal(b, body) {
 		t.Fatalf("still there during the download: %v; got %q", there.Load(), b)
 	}
+}
+
+func TestInstallsTakeTurns(t *testing.T) {
+	dir := t.TempDir()
+	quiet := func(string, ...any) {}
+	unlock, err := lockInstall(context.Background(), dir, quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	if _, err := lockInstall(ctx, dir, func(string, ...any) { cancel() }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a second install did not wait: %v", err)
+	}
+	waiting := make(chan struct{})
+	go func() { <-waiting; unlock() }()
+	again, err := lockInstall(context.Background(), dir, func(string, ...any) { close(waiting) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	again()
 }
 
 func TestTheLockGivesEverySize(t *testing.T) {

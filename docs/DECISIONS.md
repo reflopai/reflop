@@ -10685,17 +10685,20 @@ calls that follow it ([#366](https://github.com/reflopai/reflop/issues/366)).
 - `lock.json` has a `size` for every file (`codegen/lock_runtime.py` asks for
   it with a HEAD request). A download writes no more than that, refuses a
   different `Content-Length`, and starts only if the disk has room for all
-  missing files; a damaged file is deleted before its replacement comes. An attempt that receives less than 256 KiB in 60 s ends, and
-  the next one resumes.
+  missing files; a damaged file is deleted before its replacement comes. An
+  attempt that receives less than 256 KiB in 60 s ends, and the next one
+  resumes. Installs share the downloads, so a second one waits for the first.
 - A symlink may start with `..` but not climb after a name. Wheels are written
   through an `os.Root` of the runtime, refuse a path through a symlink and
   replace a symlink instead of following it.
-- `install --system` checks an existing account: a system uid (below `UID_MIN`, or in
-  the `SYS_UID_*` range of `/etc/login.defs`) and the home `/var/lib/reflop`. Its shell is not checked, since SSH pipe mode at Level 1
+- `install --system` checks an existing account: a system uid (below `UID_MIN`,
+  or in the `SYS_UID_*` range of `/etc/login.defs`) and the home
+  `/var/lib/reflop`. Its shell is not checked, since SSH pipe mode at Level 1
   needs one. An account it creates gets a comment that says so, and
   `uninstall --purge` deletes only such an account.
 - `doctor` shows the running daemon's addresses, else the unit's `--listen`,
-  else the configuration, and uses the daemon's own test for loopback.
+  else the configuration, and uses the daemon's own test for loopback. A daemon
+  that runs but does not answer is a warning, not "not running".
 
 **Alternatives.** Resolving each symlink through `os.Root`: a link can be
 created before its target exists, so the check would have to run again at the
@@ -10707,4 +10710,4 @@ the account: the service owns its directories and could write one.
 runtime. `--purge` keeps accounts of earlier installs and prints the command.
 The hash still decides what is installed; a wrong size only stops a download.
 Tests: `fetch_test.go`, `untar_test.go`, `TestDoctorSaysWhereReflopdListens`,
-`TestTheServiceAccountIsChecked`.
+`TestDoctorAsksTheDaemon`, `TestTheServiceAccountIsChecked`.

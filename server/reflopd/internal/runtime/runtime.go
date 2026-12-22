@@ -316,6 +316,16 @@ func (l *Lock) Install(ctx context.Context, root, variant string, progress Progr
 	if err := os.MkdirAll(dl, 0o700); err != nil {
 		return Installed{}, err
 	}
+	// One install at a time: a second one (another variant, or `reflopd up`
+	// beside `reflopd runtime install`) shares the downloads.
+	unlock, err := lockInstall(ctx, dl, progress)
+	if err != nil {
+		return Installed{}, err
+	}
+	defer unlock()
+	if inst, ok := Find(root, id); ok {
+		return inst, nil // the other one installed it
+	}
 	arts := append([]Artifact{l.python(arch)}, v.Wheels[arch]...)
 	if err := roomFor(arts, dl); err != nil {
 		return Installed{}, err
@@ -520,6 +530,34 @@ var (
 	fetchStall       = 60 * time.Second
 	fetchLeast int64 = 256 << 10
 )
+
+// lockInstall waits until no other install uses the downloads in dir. The
+// lock ends with the process.
+func lockInstall(ctx context.Context, dir string, progress Progress) (func(), error) {
+	f, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	for told := false; ; told = true {
+		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			return func() { f.Close() }, nil
+		}
+		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
+			f.Close()
+			return nil, fmt.Errorf("locking %s: %w", dir, err)
+		}
+		if !told {
+			progress("waiting for another runtime install to finish")
+		}
+		select {
+		case <-ctx.Done():
+			f.Close()
+			return nil, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
 
 // roomFor fails if the disk has no space for the artifacts dir lacks.
 func roomFor(arts []Artifact, dir string) error {

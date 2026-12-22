@@ -834,7 +834,7 @@ func (s *Server) kill(why string, match func(*Session) bool) int {
 func ControlClient(layout paths.Layout, req ControlRequest, timeout time.Duration) (ControlResponse, error) {
 	c, err := net.DialTimeout("unix", layout.ControlSocket(), 2*time.Second)
 	if err != nil {
-		return ControlResponse{}, fmt.Errorf("reflopd is not running (%v)", err)
+		return ControlResponse{}, fmt.Errorf("reflopd is not running (%w)", err)
 	}
 	defer c.Close()
 	if err := daemonIsOwn(c, layout); err != nil {
