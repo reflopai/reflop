@@ -302,8 +302,12 @@ not running". Invite those Guests again (ADR-092).
 `sudo reflopd --system` refuses every command but `install` and `uninstall`
 when the `reflop` user does not exist, rather than running them as root.
 
+`install` uses an account named `reflop` that is already there only if it is a
+system account with the home `/var/lib/reflop`.
+
 Remove it with `sudo reflopd uninstall --system` (add `--purge` to delete data
-and the user).
+and the user). An account that `install` did not create, or that a version
+before 0.9.5 did, is kept; the command prints how to delete it.
 
 ## Safety rails and quotas
 

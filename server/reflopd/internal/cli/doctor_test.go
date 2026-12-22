@@ -4,14 +4,20 @@ package cli
 
 import (
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
+	"net"
 	"os"
+	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/reflopai/reflop/server/reflopd/internal/auth"
 	"github.com/reflopai/reflop/server/reflopd/internal/paths"
+	"github.com/reflopai/reflop/server/reflopd/internal/server"
 )
 
 func TestDoctorFlagsRootAtBothLevels(t *testing.T) {
@@ -188,5 +194,121 @@ func TestSSHGuestsAreFoundByTheirInvitation(t *testing.T) {
 	}
 	if !sshGuests(l) {
 		t.Fatal("an ssh Guest was not found")
+	}
+}
+
+// The running daemon decides, then the unit's --listen, then the
+// configuration; and only a loopback IP or localhost is loopback.
+func TestDoctorSaysWhereReflopdListens(t *testing.T) {
+	config := []string{"127.0.0.1:7460"}
+	for _, c := range []struct {
+		running []string
+		unit    string
+		want    string
+	}{
+		{nil, "", "will listen on 127.0.0.1:7460 (loopback only)"},
+		{[]string{"0.0.0.0:7460"}, "", "listens on 0.0.0.0:7460: reachable from the network"},
+		{[]string{"127.0.0.1:7460"}, "/x serve --listen=0.0.0.0:7460", "listens on 127.0.0.1:7460 (loopback only)"},
+		{nil, "/x serve --listen=0.0.0.0:7460", "will listen on 0.0.0.0:7460: reachable from the network"},
+		{nil, `/x serve --listen "[::1]:7460"`, "will listen on [::1]:7460 (loopback only)"},
+		{[]string{"127.0.0.1.nip.io:7460"}, "", "reachable from the network"},
+		{[]string{"localhost.example.com:7460"}, "", "reachable from the network"},
+		{[]string{"localhost:7460"}, "", "loopback only"},
+	} {
+		var b strings.Builder
+		listenCheck(&report{out: &b}, c.running, listenFlags(c.unit), config)
+		if !strings.Contains(b.String(), c.want) || strings.Count(b.String(), "listen") != 1 {
+			t.Errorf("%v %q: %q, want %q", c.running, c.unit, b.String(), c.want)
+		}
+	}
+	if got := listenFlags("/x serve --listen=a:1,b:2 --listen c:3"); !slices.Equal(got, []string{"a:1", "b:2", "c:3"}) {
+		t.Errorf("listenFlags: %q", got)
+	}
+}
+
+// The addresses come from the daemon that answers on the control socket; one
+// that does not answer is not "not running".
+func TestDoctorAsksTheDaemon(t *testing.T) {
+	l := paths.Layout{Run: t.TempDir()}
+	if _, err := daemonListens(l); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("no daemon: %v", err)
+	}
+	ln, err := net.Listen("unix", l.ControlSocket())
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := make(chan bool, 2)
+	answer <- true
+	answer <- false
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			var req server.ControlRequest
+			if json.NewDecoder(c).Decode(&req) == nil && <-answer {
+				json.NewEncoder(c).Encode(server.ControlResponse{OK: true, Data: []byte(`{"listen":["0.0.0.0:7460"]}`)})
+			}
+			c.Close()
+		}
+	}()
+	got, err := daemonListens(l)
+	if err != nil || !slices.Equal(got, []string{"0.0.0.0:7460"}) {
+		t.Fatalf("a running daemon: %q, %v", got, err)
+	}
+	if _, err := daemonListens(l); err == nil || errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
+		t.Fatalf("a daemon that does not answer: %v", err)
+	}
+	ln.(*net.UnixListener).SetUnlinkOnClose(false)
+	ln.Close()
+	if _, err := daemonListens(l); !errors.Is(err, syscall.ECONNREFUSED) {
+		t.Fatalf("a socket left behind: %v", err)
+	}
+}
+
+// install --system uses an existing account only if it is a service's, and
+// uninstall --purge deletes only one that install created.
+func TestTheServiceAccountIsChecked(t *testing.T) {
+	old := loginDefs
+	defer func() { loginDefs = old }()
+	loginDefs = filepath.Join(t.TempDir(), "login.defs")
+	for _, c := range []struct {
+		defs     string
+		yes, not []int
+	}{
+		{"", []int{1, 998, 999}, []int{-1, 0, 1000, 2500}},
+		{"# SYS_UID_MAX 5000\nUID_MIN\t\t\t 1000\nUID_MAX 60000\n", []int{999}, []int{0, 1000, 2500}},
+		{"UID_MIN 1000\nSYS_UID_MIN 2000\nSYS_UID_MAX 2999\n", []int{999, 2000, 2999}, []int{0, 1000, 1999, 3000}},
+		{"UID_MIN 500\n", []int{499}, []int{0, 500, 998}},
+	} {
+		if err := os.WriteFile(loginDefs, []byte(c.defs), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for i, uid := range append(append([]int{}, c.yes...), c.not...) {
+			if systemUID(uid) != (i < len(c.yes)) {
+				t.Errorf("%q: uid %d: %v", c.defs, uid, systemUID(uid))
+			}
+		}
+	}
+	os.Remove(loginDefs)
+	for _, c := range []struct {
+		name       string
+		u          user.User
+		use, erase bool
+	}{
+		{"created by install", user.User{Uid: "998", HomeDir: paths.SystemRoot, Name: accountNote}, true, true},
+		{"from an earlier version", user.User{Uid: "998", HomeDir: paths.SystemRoot}, true, false},
+		{"a person's", user.User{Uid: "1001", HomeDir: "/home/reflop"}, false, false},
+		{"a person's, with the note", user.User{Uid: "1001", HomeDir: "/home/reflop", Name: accountNote}, false, false},
+		{"another service's", user.User{Uid: "998", HomeDir: "/srv/reflop"}, false, false},
+		{"root", user.User{Uid: "0", HomeDir: paths.SystemRoot, Name: accountNote}, false, false},
+	} {
+		if err := checkAccount(&c.u); (err == nil) != c.use {
+			t.Errorf("%s: checkAccount: %v", c.name, err)
+		}
+		if ours(&c.u) != c.erase {
+			t.Errorf("%s: ours: %v", c.name, !c.erase)
+		}
 	}
 }

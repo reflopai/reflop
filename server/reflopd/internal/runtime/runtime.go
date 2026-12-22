@@ -47,6 +47,7 @@ type Artifact struct {
 	File    string `json:"file"`
 	URL     string `json:"url"`
 	SHA256  string `json:"sha256"`
+	Size    int64  `json:"size"`
 }
 
 // Variant is one runtime flavor (e.g. cu132).
@@ -315,7 +316,20 @@ func (l *Lock) Install(ctx context.Context, root, variant string, progress Progr
 	if err := os.MkdirAll(dl, 0o700); err != nil {
 		return Installed{}, err
 	}
+	// One install at a time: a second one (another variant, or `reflopd up`
+	// beside `reflopd runtime install`) shares the downloads.
+	unlock, err := lockInstall(ctx, dl, progress)
+	if err != nil {
+		return Installed{}, err
+	}
+	defer unlock()
+	if inst, ok := Find(root, id); ok {
+		return inst, nil // the other one installed it
+	}
 	arts := append([]Artifact{l.python(arch)}, v.Wheels[arch]...)
+	if err := roomFor(arts, dl); err != nil {
+		return Installed{}, err
+	}
 	for i, a := range arts {
 		progress("[%d/%d] %s", i+1, len(arts), a.File)
 		if err := fetch(ctx, a, dl); err != nil {
@@ -505,18 +519,79 @@ func Remove(dir string) error {
 }
 
 // No overall timeout: a runtime archive is gigabytes on a slow link. A
-// download that stops is caught by fetchStall instead.
+// download that stops, or only trickles, is caught by fetchStall instead,
+// and one that goes on too long by the size in lock.json.
 var httpClient = &http.Client{Timeout: 0, CheckRedirect: download.CheckRedirect}
 
-// fetchStall ends one download attempt that has received nothing (no
-// response, or no body bytes) for this long; fetch then retries.
-var fetchStall = 60 * time.Second
+// fetchStall ends one download attempt that has received less than
+// fetchLeast bytes (no response, or too little of the body) for this long;
+// fetch then retries and goes on where it stopped.
+var (
+	fetchStall       = 60 * time.Second
+	fetchLeast int64 = 256 << 10
+)
+
+// lockInstall waits until no other install uses the downloads in dir. The
+// lock ends with the process.
+func lockInstall(ctx context.Context, dir string, progress Progress) (func(), error) {
+	f, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	for told := false; ; told = true {
+		err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			return func() { f.Close() }, nil
+		}
+		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
+			f.Close()
+			return nil, fmt.Errorf("locking %s: %w", dir, err)
+		}
+		if !told {
+			progress("waiting for another runtime install to finish")
+		}
+		select {
+		case <-ctx.Done():
+			f.Close()
+			return nil, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+// roomFor fails if the disk has no space for the artifacts dir lacks.
+func roomFor(arts []Artifact, dir string) error {
+	var need int64
+	for _, a := range arts {
+		if a.Size <= 0 {
+			return fmt.Errorf("lock.json gives no size for %s", a.File)
+		}
+		n := a.Size
+		// Complete, or fetch deletes it before it downloads.
+		if fi, err := os.Stat(filepath.Join(dir, a.SHA256)); err == nil {
+			n -= fi.Size()
+		}
+		if fi, err := os.Stat(filepath.Join(dir, a.SHA256+".part")); err == nil {
+			n -= min(fi.Size(), a.Size)
+		}
+		need += max(n, 0)
+	}
+	var st unix.Statfs_t
+	if err := unix.Statfs(dir, &st); err != nil {
+		return err
+	}
+	if free := st.Bavail * uint64(st.Bsize); uint64(need) > free {
+		return fmt.Errorf("the runtime download needs %d MiB; %s has %d MiB free", need>>20, dir, free>>20)
+	}
+	return nil
+}
 
 func fetch(ctx context.Context, a Artifact, dir string) error {
 	dst := filepath.Join(dir, a.SHA256)
 	if ok, _ := hashMatches(dst, a.SHA256); ok {
 		return nil
 	}
+	os.Remove(dst) // a damaged one must not take the new one's space
 	part := dst + ".part"
 	var lastErr error
 	for attempt := 0; attempt < 5; attempt++ {
@@ -527,7 +602,7 @@ func fetch(ctx context.Context, a Artifact, dir string) error {
 			case <-time.After(time.Duration(attempt*attempt) * time.Second):
 			}
 		}
-		lastErr = fetchOnce(ctx, a.URL, part)
+		lastErr = fetchOnce(ctx, a.URL, part, a.Size)
 		if lastErr == nil {
 			break
 		}
@@ -543,13 +618,29 @@ func fetch(ctx context.Context, a Artifact, dir string) error {
 	return os.Rename(part, dst)
 }
 
-func fetchOnce(ctx context.Context, url, part string) error {
+// fetchOnce downloads url into part, after what part already has. It writes
+// at most size bytes, the length lock.json gives.
+func fetchOnce(ctx context.Context, url, part string, size int64) error {
 	f, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	off, _ := f.Seek(0, io.SeekEnd)
+	off, err := f.Seek(0, io.SeekEnd)
+	if err != nil {
+		return err
+	}
+	if off == size {
+		return nil // complete; fetch checks the hash
+	}
+	if off > size {
+		if err := f.Truncate(0); err != nil {
+			return err
+		}
+		if off, err = f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stalled := false
@@ -565,7 +656,7 @@ func fetchOnce(ctx context.Context, url, part string) error {
 		mu.Lock()
 		defer mu.Unlock()
 		if stalled && err != nil {
-			return fmt.Errorf("no data for %s: %w", fetchStall, err)
+			return fmt.Errorf("less than %d KiB in %s: %w", fetchLeast>>10, fetchStall, err)
 		}
 		return err
 	}
@@ -588,28 +679,39 @@ func fetchOnce(ctx context.Context, url, part string) error {
 		if err := f.Truncate(0); err != nil {
 			return err
 		}
-		if _, err := f.Seek(0, io.SeekStart); err != nil {
+		if off, err = f.Seek(0, io.SeekStart); err != nil {
 			return err
 		}
-	case resp.StatusCode == http.StatusRequestedRangeNotSatisfiable:
-		return nil
 	default:
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	_, err = io.Copy(f, &progressReader{r: resp.Body, onRead: func() { watchdog.Reset(fetchStall) }})
+	if n := resp.ContentLength; n >= 0 && n != size-off {
+		return fmt.Errorf("the server offers %d bytes, lock.json says %d", off+n, size)
+	}
+	body := &progressReader{r: io.LimitReader(resp.Body, size-off+1), onProgress: func() { watchdog.Reset(fetchStall) }}
+	n, err := io.Copy(f, body)
+	if err == nil && off+n > size {
+		_ = f.Truncate(0) // not the file lock.json names
+		return fmt.Errorf("the server sends more than the %d bytes lock.json says", size)
+	}
+	if err == nil && off+n < size {
+		return fmt.Errorf("the download ended after %d of %d bytes", off+n, size)
+	}
 	return wrap(err)
 }
 
-// progressReader calls onRead after every read that returned data.
+// progressReader calls onProgress for every fetchLeast bytes it read.
 type progressReader struct {
-	r      io.Reader
-	onRead func()
+	r          io.Reader
+	got        int64
+	onProgress func()
 }
 
 func (p *progressReader) Read(b []byte) (int, error) {
 	n, err := p.r.Read(b)
-	if n > 0 {
-		p.onRead()
+	if p.got += int64(n); p.got >= fetchLeast {
+		p.got = 0
+		p.onProgress()
 	}
 	return n, err
 }
@@ -701,7 +803,7 @@ func untarGz(file, dst string) error {
 				return fmt.Errorf("absolute symlink %q in archive", h.Name)
 			}
 			target := filepath.Join(filepath.Dir(p), h.Linkname)
-			if !strings.HasPrefix(target, filepath.Clean(dst)+string(os.PathSeparator)) {
+			if !strings.HasPrefix(target, filepath.Clean(dst)+string(os.PathSeparator)) || climbsLater(h.Linkname) {
 				return fmt.Errorf("symlink %q escapes target", h.Name)
 			}
 			if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
@@ -718,6 +820,26 @@ func untarGz(file, dst string) error {
 			return fmt.Errorf("unsupported entry type %c for %q", h.Typeflag, h.Name)
 		}
 	}
+}
+
+// climbsLater reports a ".." after a name in a symlink's text. The name may
+// be a symlink itself, now or later in the archive, and ".." then starts from
+// where that one points, not from where the text says. Leading ".." start
+// from the link's own directory, which is a real one (noSymlinkIn).
+func climbsLater(link string) bool {
+	down := false
+	for _, c := range strings.Split(link, "/") {
+		switch c {
+		case "", ".":
+		case "..":
+			if down {
+				return true
+			}
+		default:
+			down = true
+		}
+	}
+	return false
 }
 
 // noSymlinkIn fails if any existing component of dir (relative to root) is
@@ -765,27 +887,21 @@ func writeFileIn(root *os.Root, name string, r io.Reader, mode os.FileMode) erro
 	return f.Close()
 }
 
-func writeFile(p string, r io.Reader, mode os.FileMode) error {
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(f, r); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
-}
-
 // unzipWheel installs a wheel per the binary distribution format:
 // <pkg>.data/{purelib,platlib} go to site-packages, scripts to bin/, data
-// to the prefix; headers are skipped.
+// to the prefix; headers are skipped. site is inside prefix, and every write
+// goes through an os.Root of prefix, as in untarGz.
 func unzipWheel(file, site, prefix string) error {
 	zr, err := zip.OpenReader(file)
 	if err != nil {
 		return err
 	}
 	defer zr.Close()
+	root, err := os.OpenRoot(prefix)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	for _, zf := range zr.File {
 		name := zf.Name
 		dst := site
@@ -813,7 +929,17 @@ func unzipWheel(file, site, prefix string) error {
 		if err != nil {
 			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		rel, err := filepath.Rel(prefix, p)
+		if err != nil {
+			return err
+		}
+		if err := noSymlinkIn(root, filepath.Dir(rel)); err != nil {
+			return fmt.Errorf("%q: %w", zf.Name, err)
+		}
+		if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
+			return err
+		}
+		if err := removeSymlink(root, rel); err != nil {
 			return err
 		}
 		rc, err := zf.Open()
@@ -824,7 +950,7 @@ func unzipWheel(file, site, prefix string) error {
 		if zf.Mode()&0o111 != 0 {
 			mode = 0o755
 		}
-		err = writeFile(p, rc, mode)
+		err = writeFileIn(root, rel, rc, mode)
 		rc.Close()
 		if err != nil {
 			return err

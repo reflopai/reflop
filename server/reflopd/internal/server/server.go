@@ -1065,14 +1065,16 @@ func (s *Server) Listen() error {
 		}
 		s.listeners = append(s.listeners, ln)
 		s.logf("listening on %s (TLS 1.3)", ln.Addr())
-		if !isLoopback(a) {
+		if !IsLoopback(a) {
 			s.logf("warning: %s is reachable from the network; prefer a Tailscale/WireGuard address", a)
 		}
 	}
 	return nil
 }
 
-func isLoopback(addr string) bool {
+// IsLoopback reports whether the listen address addr is one that only this
+// machine reaches. A name other than localhost can point anywhere.
+func IsLoopback(addr string) bool {
 	h, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		return false

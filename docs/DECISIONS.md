@@ -10669,3 +10669,45 @@ backward, `reflop:0` written by the program (in a hook or a custom function on
 the device's side) means the session of that part of the graph. Tests:
 `tests/security/corpus/test_unopened_device.py`,
 `tests/client/test_backward_failure.py`.
+
+## ADR-198: Runtime files have a known size, and wheels unpack inside the runtime
+
+**Context.** Every runtime file is pinned by SHA-256, but the hash is checked
+after the download, and `lock.json` gave no size: a mirror could fill the disk
+first, or send one byte a minute and never trip the stall timer. ADR-096
+confined the Python archive to its directory and checked symlink targets as
+text. A target that goes through another symlink and then up (`a/../../x`)
+passed that check and pointed outside, and the wheel step wrote with plain file
+calls that follow it ([#366](https://github.com/reflopai/reflop/issues/366)).
+
+**Decision.**
+
+- `lock.json` has a `size` for every file (`codegen/lock_runtime.py` asks for
+  it with a HEAD request). A download writes no more than that, refuses a
+  different `Content-Length`, and starts only if the disk has room for all
+  missing files; a damaged file is deleted before its replacement comes. An
+  attempt that receives less than 256 KiB in 60 s ends, and the next one
+  resumes. Installs share the downloads, so a second one waits for the first.
+- A symlink may start with `..` but not climb after a name. Wheels are written
+  through an `os.Root` of the runtime, refuse a path through a symlink and
+  replace a symlink instead of following it.
+- `install --system` checks an existing account: a system uid (below `UID_MIN`,
+  or in the `SYS_UID_*` range of `/etc/login.defs`) and the home
+  `/var/lib/reflop`. Its shell is not checked, since SSH pipe mode at Level 1
+  needs one. An account it creates gets a comment that says so, and
+  `uninstall --purge` deletes only such an account.
+- `doctor` shows the running daemon's addresses, else the unit's `--listen`,
+  else the configuration, and uses the daemon's own test for loopback. A daemon
+  that runs but does not answer is a warning, not "not running".
+
+**Alternatives.** Resolving each symlink through `os.Root`: a link can be
+created before its target exists, so the check would have to run again at the
+end. A fixed limit per file: torch wheels are near 1 GiB, so it would say little
+for the small ones. A total time limit: slow links need hours. A marker file for
+the account: the service owns its directories and could write one.
+
+**Consequences.** A link slower than about 4 KiB/s can no longer install a
+runtime. `--purge` keeps accounts of earlier installs and prints the command.
+The hash still decides what is installed; a wrong size only stops a download.
+Tests: `fetch_test.go`, `untar_test.go`, `TestDoctorSaysWhereReflopdListens`,
+`TestDoctorAsksTheDaemon`, `TestTheServiceAccountIsChecked`.

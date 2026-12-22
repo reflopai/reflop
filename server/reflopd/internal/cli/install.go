@@ -67,14 +67,51 @@ func run(out io.Writer, name string, args ...string) error {
 	return nil
 }
 
+// accountNote is the comment of an account install created. uninstall
+// deletes only such an account.
+const accountNote = "reFLOP service (created by reflopd)"
+
+// checkAccount refuses an account named reflop that is not a service's:
+// reflopd would run as it, and own its home directory. The shell is not
+// checked: SSH pipe mode needs one (docs/OWNER_GUIDE.md, Level 1).
+func checkAccount(u *user.User) error {
+	uid, err := strconv.Atoi(u.Uid)
+	if err != nil || !systemUID(uid) || filepath.Clean(u.HomeDir) != paths.SystemRoot {
+		return fmt.Errorf("the account %s (uid %s, home %s) is not a system account with the home %s: it may belong to "+
+			"somebody. Rename or remove it, or make it one, then run this again", u.Username, u.Uid, u.HomeDir, paths.SystemRoot)
+	}
+	return nil
+}
+
+var loginDefs = "/etc/login.defs" // a variable for tests
+
+// systemUID reports whether useradd --system may give this uid: one below
+// UID_MIN (1000), or in the host's own range for system accounts.
+func systemUID(uid int) bool {
+	b, _ := os.ReadFile(loginDefs)
+	v := map[string]int{"UID_MIN": 1000, "SYS_UID_MIN": 101} // useradd's defaults
+	for _, line := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(line); len(f) >= 2 {
+			if n, err := strconv.Atoi(f[1]); err == nil {
+				v[f[0]] = n
+			}
+		}
+	}
+	return uid > 0 && (uid < v["UID_MIN"] || v["SYS_UID_MIN"] <= uid && uid <= v["SYS_UID_MAX"])
+}
+
 func installSystem(out io.Writer, listen []string) error {
-	if _, err := user.Lookup(systemUser); err != nil {
+	if u, err := user.Lookup(systemUser); err == nil {
+		if err := checkAccount(u); err != nil {
+			return err
+		}
+	} else {
 		nologin := "/usr/sbin/nologin"
 		if _, err := os.Stat(nologin); err != nil {
 			nologin = "/sbin/nologin"
 		}
 		if err := run(out, "useradd", "--system", "--user-group", "--no-create-home", "--home-dir", paths.SystemRoot,
-			"--shell", nologin, systemUser); err != nil {
+			"--shell", nologin, "--comment", accountNote, systemUser); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "created system user %s\n", systemUser)
@@ -209,7 +246,7 @@ func uninstallCmd() *cobra.Command {
 				if purge {
 					os.RemoveAll(paths.SystemRoot)
 					os.RemoveAll("/etc/reflop")
-					_ = run(out, "userdel", systemUser)
+					removeAccount(out, run)
 				}
 				fmt.Fprintln(out, "level 1 service removed")
 				return nil
@@ -236,3 +273,21 @@ func uninstallCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&purge, "purge", false, "also delete identities, datasets, snapshots and runtimes")
 	return cmd
 }
+
+// removeAccount deletes the service account if install created it.
+func removeAccount(out io.Writer, run func(io.Writer, string, ...string) error) {
+	u, err := user.Lookup(systemUser)
+	if err != nil {
+		return
+	}
+	if !ours(u) {
+		fmt.Fprintf(out, "kept the account %s: nothing says that reflopd created it (versions before 0.9.5 left no note). "+
+			"To delete it: sudo userdel %s\n", systemUser, systemUser)
+		return
+	}
+	if err := run(out, "userdel", systemUser); err != nil {
+		fmt.Fprintf(out, "warning: %v\n", err)
+	}
+}
+
+func ours(u *user.User) bool { return u.Name == accountNote && checkAccount(u) == nil }

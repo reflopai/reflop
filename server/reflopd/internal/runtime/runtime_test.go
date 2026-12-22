@@ -109,9 +109,9 @@ func TestEnsureBytecode(t *testing.T) {
 // Owner's `reflopd runtime install` forever: before the headers, and in the
 // middle of the body. Data that keeps coming is never cut off.
 func TestFetchOnceEndsAStalledDownload(t *testing.T) {
-	old := fetchStall
-	fetchStall = 300 * time.Millisecond
-	t.Cleanup(func() { fetchStall = old })
+	old, least := fetchStall, fetchLeast
+	fetchStall, fetchLeast = 300*time.Millisecond, 1
+	t.Cleanup(func() { fetchStall, fetchLeast = old, least })
 	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -133,8 +133,8 @@ func TestFetchOnceEndsAStalledDownload(t *testing.T) {
 	t.Cleanup(func() { close(release) })
 	for _, p := range []string{"/no-headers", "/mid-body"} {
 		start := time.Now()
-		err := fetchOnce(context.Background(), srv.URL+p, filepath.Join(t.TempDir(), "part"))
-		if err == nil || !strings.Contains(err.Error(), "no data for") {
+		err := fetchOnce(context.Background(), srv.URL+p, filepath.Join(t.TempDir(), "part"), 1000)
+		if err == nil || !strings.Contains(err.Error(), "less than") {
 			t.Fatalf("%s: err = %v, want a stall error", p, err)
 		}
 		if d := time.Since(start); d > 5*time.Second {
@@ -142,10 +142,15 @@ func TestFetchOnceEndsAStalledDownload(t *testing.T) {
 		}
 	}
 	part := filepath.Join(t.TempDir(), "part")
-	if err := fetchOnce(context.Background(), srv.URL+"/slow", part); err != nil {
+	if err := fetchOnce(context.Background(), srv.URL+"/slow", part, 6); err != nil {
 		t.Fatalf("a slow but steady download failed: %v", err)
 	}
 	if b, _ := os.ReadFile(part); string(b) != "xxxxxx" {
 		t.Fatalf("slow download wrote %q", b)
+	}
+	// The same trickle is a stall when more is asked for in that time.
+	fetchLeast = 100
+	if err := fetchOnce(context.Background(), srv.URL+"/slow", filepath.Join(t.TempDir(), "part"), 1000); err == nil || !strings.Contains(err.Error(), "less than") {
+		t.Fatalf("a trickle: %v", err)
 	}
 }

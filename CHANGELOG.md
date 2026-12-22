@@ -27,6 +27,9 @@
   ciphers). A `REFLOP_SSH_COMMAND` program must answer `ssh -G`.
 - reflopd refuses a key registered with `invite --via ssh` on its TLS address.
   The reFLOP clients never use one there.
+- `sudo reflopd uninstall --system --purge` keeps a `reflop` account that an
+  earlier version created and prints the `userdel` command: only accounts
+  created from this version on carry a note that says so.
 - With several sessions open and none of them device 0, `reflop:0` raises
   `RuntimeError` instead of meaning the session opened last. So do
   `.to("reflop")` and `torch.tensor(..., device="reflop")`, which PyTorch passes
@@ -69,6 +72,16 @@
   baseline is kept for other Guests only when the session's settings and
   other sessions could not have changed it.
 
+- Runtime installation (ADR-198,
+  [#366](https://github.com/reflopai/reflop/issues/366)): `lock.json` gives each
+  file's size, and a download stops there, is refused when the server offers
+  another length, checks the free disk space first and ends when it only
+  trickles; wheels are written through the same confined root as the Python
+  archive, and a symlink whose text climbs up after a name is refused.
+- `sudo reflopd install --system` refuses an existing account named `reflop`
+  that is not a system account with the home `/var/lib/reflop`, and
+  `uninstall --system --purge` deletes only an account that install created.
+
 ### Fixed
 
 - Tensors no longer reach a session the program did not name (ADR-197,
@@ -78,10 +91,17 @@
   With a loss computed on the client (`out.cpu()`), each gradient goes back to
   the session its tensor came from; it went to device 0 or the session opened last.
   Backward calls made at the same time in different sessions keep apart.
-- An op that fails during a backward no longer ends the program when the
-  gradient goes back to a leaf on the client; that gradient is NaN.
   The optimizers' foreach implementations now also work on parameters in
   several sessions.
+- An op that fails during a backward no longer ends the program when the
+  gradient goes back to a leaf on the client; that gradient is NaN.
+- `reflopd doctor` reports the addresses the running daemon listens on, or its
+  service unit's `--listen`, instead of those in `reflopd.toml`, and calls only
+  a loopback IP or `localhost` loopback. It also sees that the daemon runs; it
+  always said "the daemon is not running".
+- Two runtime installs at the same time (`reflopd up` beside
+  `reflopd runtime install`) take turns instead of sharing half-written
+  downloads.
 
 ## 0.9.4 (2026-12-22)
 
