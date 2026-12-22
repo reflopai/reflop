@@ -4,13 +4,16 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from .._files import open_regular
 from .._pb import compute_pb2 as cpb
 from .._pb import data_pb2 as dpb
-from .tensorpack import read_manifest
+from ..errors import ReflopError
+from .tensorpack import read_manifest, shard_name
 
 WINDOW = 16
 # Chunks read and hashed ahead of the one being sent, on one helper thread:
@@ -19,22 +22,57 @@ WINDOW = 16
 AHEAD = 2
 
 
+# upload_chunk_bytes in reflopd.toml is from 4 KiB to half of max_frame_bytes,
+# which is at most 1 GiB (config.go).
+MIN_CHUNK, MAX_CHUNK = 4 << 10, 512 << 20
+
+
+def _open_shard(pack: str, i: int, size: int):
+    """Shard i of the pack, if it is a regular file of the manifest's size."""
+    f = open_regular(Path(pack) / shard_name(i))
+    if os.fstat(f.fileno()).st_size != size:
+        f.close()
+        raise ReflopError(f"{Path(pack) / shard_name(i)} does not match the manifest; rebuild the pack")
+    return f
+
+
+def _wanted(st: dpb.PackStatus, sizes: list[int]) -> list[tuple[int, int]]:
+    """The (shard, chunk) pairs the server still needs. Each must be a part of
+    the pack, named once and in order, as reflopd lists them (ADR-192)."""
+    chunk = st.chunk_bytes
+    if not MIN_CHUNK <= chunk <= MAX_CHUNK:
+        raise ReflopError(f"the server asked for chunks of {chunk} bytes")
+    todo = []
+    last_shard = -1
+    for s in st.shards:
+        if not last_shard < s.shard < len(sizes):
+            raise ReflopError("the server asked for a shard the pack does not have, or for one twice")
+        last_shard = s.shard
+        n = -(-sizes[s.shard] // chunk)
+        last = -1
+        for c in s.missing_chunks:
+            if not last < c < n:
+                raise ReflopError(f"the server asked for a chunk shard {s.shard} does not have, or for one twice")
+            last = c
+            todo.append((s.shard, c))
+    return todo
+
+
 def push(conn, pack: str, name: str, progress=True) -> dpb.DatasetInfo:
     raw, man = read_manifest(pack)
-    for sh in man["shards"]:
-        f = Path(pack) / sh["file"]
-        if f.stat().st_size != sh["size_bytes"]:
-            raise RuntimeError(f"{f} does not match the manifest; rebuild the pack")
+    sizes = [sh["size_bytes"] for sh in man["shards"]]
+    for i, size in enumerate(sizes):
+        _open_shard(pack, i, size).close()
     st = conn.call(cpb.Envelope(pack_begin=dpb.PackBegin(name=name, manifest=raw)), timeout=120).pack_status
+    todo = _wanted(st, sizes)
     chunk = int(st.chunk_bytes)
-    todo = [(s.shard, c) for s in st.shards for c in s.missing_chunks]
     total = len(todo)
 
     def load(i: int) -> tuple[bytes, bytes]:
         shard, c = todo[i]
-        with open(Path(pack) / man["shards"][shard]["file"], "rb") as f:
+        with _open_shard(pack, shard, sizes[shard]) as f:
             f.seek(c * chunk)
-            data = f.read(chunk)
+            data = f.read(min(chunk, sizes[shard] - c * chunk))
         return data, hashlib.sha256(data).digest()
 
     inflight = []

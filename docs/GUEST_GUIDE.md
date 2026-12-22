@@ -491,6 +491,11 @@ torchvision dataset. A push is resumable: run it again after an interruption
 and only the missing 4 MiB chunks are sent. The server verifies every chunk and
 the whole pack before the dataset becomes usable.
 
+A push reads only `manifest.json` and the `shard-NNNNN.safetensors` files in the
+pack's directory. It refuses a pack in which one of them is a symbolic link, or
+whose manifest names another file. If you keep shards behind symbolic links,
+copy or hard-link them into the pack.
+
 ```python
 ds = reflop.dataset("cifar10")
 mean = torch.tensor([125.3, 123.0, 113.9], device=dev).view(1, 3, 1, 1)
@@ -501,7 +506,9 @@ for batch in ds.loader(batch_size=128, shuffle=True, seed=0, epochs=10):
 
 Each step sends only the batch indices (8 bytes per sample, once per batch
 whatever the number of tensors in the dataset). `ds.batch(indices)`
-gathers specific rows. Augmentation written as tensor operations (slicing for
+gathers specific rows. A shuffled epoch holds 8 bytes per sample of the whole
+dataset on your machine; `loader` refuses to shuffle when that is more than a
+quarter of its memory. Augmentation written as tensor operations (slicing for
 crops, `flip`, arithmetic) runs on the server too.
 
 ### Uploading a batch every step
@@ -1353,7 +1360,9 @@ the round-trip time and writes them to `.reflop.toml` in the current directory;
 programs started from that directory use them for the pairing it measured, and
 assume a LAN and a mid-range CPU otherwise (and always on Python 3.10, which
 cannot read the file). Run it again when your network changes. Values that
-are not positive numbers are ignored.
+are not positive numbers are ignored, and so is a `.reflop.toml` that is a
+symbolic link or larger than 64 KiB. `reflop init` does not write through a
+link: it asks you to remove it.
 
 Wherever an operation runs, writes behave as in PyTorch:
 

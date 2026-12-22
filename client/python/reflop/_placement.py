@@ -8,6 +8,8 @@ import contextlib
 import threading
 
 from . import _backward
+from ._files import open_regular
+from .errors import ReflopError
 
 _state = threading.local()
 MODES = ("auto", "remote", "local", "remote-cpu")
@@ -50,13 +52,15 @@ RTT = 1e-3
 HYSTERESIS = 4.0
 
 MEASUREMENTS = ".reflop.toml"  # in the working directory, where `reflop init` writes it
+MAX_MEASUREMENTS = 64 << 10  # bytes; what `reflop init` writes is a few hundred
 _measured_cache: dict = {}
 
 
 def read_measurements(path: str = MEASUREMENTS) -> dict | None:
     """The usable values in a `reflop init` file: {"server", "p_local",
     "rtt"}, each None when missing or not a finite number in range (local
-    speed above 0, round trip 0 or more). None when there is no file."""
+    speed above 0, round trip 0 or more). None when there is no file, or it is
+    a symbolic link, not a regular file or over MAX_MEASUREMENTS (ADR-192)."""
     import math
 
     try:
@@ -64,9 +68,12 @@ def read_measurements(path: str = MEASUREMENTS) -> dict | None:
     except ImportError:
         return None
     try:
-        with open(path, "rb") as f:
-            d = tomllib.load(f)
-    except (OSError, ValueError):
+        with open_regular(path) as f:
+            raw = f.read(MAX_MEASUREMENTS + 1)
+        if len(raw) > MAX_MEASUREMENTS:
+            return None
+        d = tomllib.loads(raw.decode())
+    except (OSError, ValueError, ReflopError, RecursionError):
         return None
 
     def number(key, lo, strict):

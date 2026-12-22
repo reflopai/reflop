@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+### Upgrade notes
+
+- `reflop data push` refuses a pack whose `manifest.json` or shards are
+  symbolic links, or whose manifest names a file other than the pack's
+  `shard-NNNNN.safetensors`. Packs built by `reflop data build` or
+  `write_pack` are not affected.
+- `reflop init` refuses to write `.reflop.toml` when it is a symbolic link,
+  and `auto` placement ignores one that is a link or over 64 KiB.
+- `ds.loader(shuffle=True)` refuses a dataset whose index permutation
+  (8 bytes per sample) would take more than a quarter of the machine's
+  memory. Use `shuffle=False`, or draw indices yourself with `ds.batch()`.
+
+### Security
+
+- Local files and dataset listings on the client (ADR-192): a push reads
+  only regular files inside the pack and sends only chunks the pack has,
+  whatever chunk size and list the server gives; `reflop init` writes a new
+  file and renames it, and writes `$` and backticks in server strings as
+  TOML escapes; a dataset listing with an unknown dtype, an impossible
+  shape, a bad tensor name or a sample count its tensors do not have raises
+  `ReflopError`; an unshuffled `loader` no longer builds the whole index
+  range.
+
 ## 0.9.4 (2026-12-22)
 
 ### Upgrade notes
