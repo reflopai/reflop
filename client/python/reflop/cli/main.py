@@ -175,12 +175,14 @@ def cmd_key(a) -> int:
 
 def _toml_str(s: str) -> str:
     """s as a TOML basic string. Server strings go into .reflop.toml: a quote
-    or newline in them must not end the string and add keys to the file."""
+    or newline in them must not end the string and add keys to the file. `$`
+    and backticks are written as escapes too, so the file's text holds nothing
+    a shell would expand (ADR-192)."""
     out = []
     for ch in s:
         if ch in '"\\':
             out.append("\\" + ch)
-        elif ch < " " or ch == "\x7f":
+        elif ch < " " or ch in "\x7f$`":
             out.append(f"\\u{ord(ch):04x}")
         else:
             out.append(ch)
@@ -384,8 +386,11 @@ def cmd_init(a) -> int:
     """Measure the link and write .reflop.toml (capability cache, §14.2)."""
     import torch
 
+    from .._files import check_replaceable, replace_text
+    from .._placement import MEASUREMENTS
     from ..client import admin
 
+    check_replaceable(MEASUREMENTS)  # before measuring, not after
     c = admin(a.server)
     try:
         t = []
@@ -407,8 +412,7 @@ def cmd_init(a) -> int:
              f"enabled_ops = {len(caps.enabled_op_ids)}",
              "capabilities = [" + ", ".join(_toml_str(sanitize(x, 40)) for x in caps.capabilities) + "]",
              "devices = [" + ", ".join(_toml_str(x) for x in _caps_summary(caps)) + "]"]
-    with open(".reflop.toml", "w") as f:
-        f.write("\n".join(lines) + "\n")
+    replace_text(MEASUREMENTS, "\n".join(lines) + "\n")
     _p(f"wrote .reflop.toml (RTT {rtt * 1000:.1f} ms)")
     return 0
 

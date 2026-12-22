@@ -10330,3 +10330,60 @@ the output counts grow the worker past a 3 GiB cap, CUDA `matrix_exp`
 hangs, and 27 of the other 30 fail), the parity seeds that reach each new
 rule (`test_meta_parity.py`).
 
+
+## ADR-192: the client follows no links in packs and checkouts, and checks dataset listings
+
+**Context.** Three client paths took a file name or a size from somebody
+else. `reflop data push` joined the manifest's `file` field to the pack's
+directory, followed symbolic links, and read whatever chunk size and chunk
+numbers the server asked for. `reflop init` opened `.reflop.toml` for
+writing through a link a checkout could contain, and `auto` placement read
+that file whole, whatever it was. `reflop.dataset` used the server's
+listing unchecked: an unknown dtype or an impossible shape raised
+`KeyError` or a PyTorch error, and `loader` allocated 8 bytes for each
+sample the server claimed.
+
+**Decision.**
+
+- One helper (`_files.open_regular`) opens such files: `O_NOFOLLOW`, then
+  `fstat` on the open descriptor must say regular file. `O_NONBLOCK` keeps
+  a named pipe from blocking the open.
+- `read_manifest` accepts only a regular `manifest.json` that names shard i
+  `shard-%05d.safetensors`, with a size and a SHA-256 in the ranges reflopd
+  accepts. A push opens shards by index, never by the manifest's text, and
+  checks the size again on every open.
+- The server's chunk size must be from 4 KiB to 512 MiB, the range
+  `upload_chunk_bytes` can have. Shards and chunks must exist in the pack
+  and come in ascending order without repeats, as reflopd lists them. A
+  read never asks for more than the shard has left.
+- `reflop init` refuses a `.reflop.toml` that is not a regular file before
+  it connects, then writes a new file and renames it. `$` and backticks in
+  strings are written as TOML escapes: the values read back the same, and
+  the text holds nothing a shell expands.
+- `auto` placement ignores a `.reflop.toml` that is a link, not a regular
+  file, or over 64 KiB.
+- A listing's tensors go through `server_meta`; names must match the
+  TensorPack rule and be unique, every first dimension must equal
+  `num_samples`, and there must be at least one tensor.
+- `loader(shuffle=True)` refuses a permutation larger than a quarter of
+  the machine's memory. Without shuffling it makes each batch's indices
+  when they are needed.
+
+**Alternatives.** Resolving links and accepting those that stay inside the
+pack: nothing writes such packs, and the check would race with the open.
+Replacing a linked `.reflop.toml` with a file: safe, but it silently
+detaches a link the user made. Hashing every shard before sending it: it
+reads the whole pack twice, and reflopd checks the hash anyway. A fixed cap
+on `num_samples`: it refuses large datasets on machines that can hold their
+indices. Checking the count against the listing's `bytes`: the server
+chooses both. A shuffle that needs no permutation in memory: it changes the
+order existing seeds give.
+
+**Consequences.** Packs with linked shards must be copied or hard-linked. A
+hard link inside a pack is not detected, since it is a regular file like
+any other: git cannot store one, but an archive tool that creates one to a
+file outside the directory it extracts into would get past this check. A push costs one `fstat` more
+per chunk: no measurable difference at the default 4 MiB (110.6 ms for
+256 MiB without a network, 108.2 and 109.1 ms for two runs of the code
+before), about 2 µs per chunk at 64 KiB. Tests:
+`tests/security/corpus/test_client_data_paths.py`.

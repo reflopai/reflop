@@ -24,12 +24,20 @@ from pathlib import Path
 
 import torch
 
+from .._files import open_regular
+from ..errors import ReflopError
+
 NAME_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 DTYPES = {torch.bool: ("bool", "BOOL"), torch.uint8: ("uint8", "U8"), torch.int8: ("int8", "I8"),
           torch.int16: ("int16", "I16"), torch.int32: ("int32", "I32"), torch.int64: ("int64", "I64"),
           torch.float16: ("float16", "F16"), torch.bfloat16: ("bfloat16", "BF16"),
           torch.float32: ("float32", "F32"), torch.float64: ("float64", "F64")}
 MANIFEST_TO_DTYPE = {v[0]: k for k, v in DTYPES.items()}
+SHA256_RE = re.compile(r"[0-9a-f]{64}")
+# reflopd's max_manifest_bytes (1 MiB by default) can be at most this.
+MAX_MANIFEST = 512 << 20
+MAX_SHARDS = 100000
+MAX_SHARD_BYTES = 1 << 40
 
 
 def _tensor_bytes(t: torch.Tensor) -> bytes:
@@ -84,7 +92,7 @@ def write_pack(tensors: Mapping[str, torch.Tensor], out: str | os.PathLike, shar
     for i, start in enumerate(range(0, max(n, 1), per_shard)):
         end = min(start + per_shard, n)
         part = {k: t[start:end] for k, t in tensors.items()}
-        fn = f"shard-{i:05d}.safetensors"
+        fn = shard_name(i)
         sha, size = _write_shard(out / fn, part)
         shards.append({"file": fn, "sha256": sha, "size_bytes": size, "num_samples": end - start})
     manifest = {"format_version": 1, "num_samples": n,
@@ -128,7 +136,44 @@ def build(source: str, out: str, shard_bytes: int = 256 << 20) -> Path:
     return write_pack(tensors, out, shard_bytes)
 
 
+def shard_name(i: int) -> str:
+    """The file name of shard i: the only one a manifest may give it."""
+    return f"shard-{i:05d}.safetensors"
+
+
+def _check_manifest(man) -> None:
+    """The parts of reflopd's manifest check (store/manifest.go) that decide
+    which local bytes a push reads; reflopd checks the rest."""
+    if not isinstance(man, dict) or man.get("format_version") != 1:
+        raise ReflopError("not a TensorPack manifest of format_version 1")
+    shards = man.get("shards")
+    if not isinstance(shards, list) or not 1 <= len(shards) <= MAX_SHARDS:
+        raise ReflopError(f"the manifest must list 1 to {MAX_SHARDS} shards")
+    for i, sh in enumerate(shards):
+        if not isinstance(sh, dict) or sh.get("file") != shard_name(i):
+            raise ReflopError(f"the manifest must name shard {i} {shard_name(i)}")
+        size = sh.get("size_bytes")
+        if type(size) is not int or not 8 < size <= MAX_SHARD_BYTES:
+            raise ReflopError(f"the manifest gives shard {i} a bad size")
+        if not isinstance(sh.get("sha256"), str) or not SHA256_RE.fullmatch(sh["sha256"]):
+            raise ReflopError(f"the manifest gives shard {i} a bad sha256")
+
+
 def read_manifest(pack: str | os.PathLike) -> tuple[bytes, dict]:
+    """The bytes and the content of a pack's manifest.json. Raises ReflopError
+    for one that names a file other than the pack's own shards, or that is
+    not a regular file (ADR-192)."""
     p = Path(pack) / "manifest.json"
-    raw = p.read_bytes()
-    return raw, json.loads(raw)
+    with open_regular(p) as f:
+        raw = f.read(MAX_MANIFEST + 1)
+    if len(raw) > MAX_MANIFEST:
+        raise ReflopError(f"{p} is larger than {MAX_MANIFEST} bytes")
+    try:
+        man = json.loads(raw)
+    except (ValueError, RecursionError) as e:
+        raise ReflopError(f"{p} is not JSON: {type(e).__name__}") from None
+    try:
+        _check_manifest(man)
+    except ReflopError as e:
+        raise ReflopError(f"{p}: {e}") from None
+    return raw, man

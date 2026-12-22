@@ -159,13 +159,16 @@ def test_dataset_binds_to_the_named_device(dev, dev2, monkeypatch, form):
     from reflop import session
     from reflop._pb import compute_pb2 as cpb
     from reflop._pb import data_pb2 as dpb
+    from reflop._pb import graph_pb2 as gpb
 
     sess = session.by_index(99)
     asked = []
 
     def call(env, timeout=None):
         asked.append(env.WhichOneof("body"))
-        lst = dpb.DatasetList(datasets=[dpb.DatasetInfo(name="d", dataset_id=b"x" * 16, num_samples=3)])
+        info = dpb.DatasetInfo(name="d", dataset_id=b"x" * 16, num_samples=3)
+        info.tensors.add(name="x").meta.CopyFrom(gpb.TensorMeta(dtype=gpb.DTYPE_FLOAT32, shape=[3, 2]))
+        lst = dpb.DatasetList(datasets=[info])
         return cpb.Envelope(dataset_list=lst)
 
     monkeypatch.setattr(sess.conn, "call", call)
