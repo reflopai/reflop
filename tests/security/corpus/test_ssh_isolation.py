@@ -148,3 +148,14 @@ def test_keys_the_user_revoked_stay_revoked(tmp_path, user_config, pinned):
     user_config(f'Host *\n  RevokedHostKeys "{twice}"\n  RequiredRSASize 3072\n')
     s = _does(client.ssh_command("gpu", tmp_path / "k", "ab" * 32, [KEY] if pinned else []))
     assert s["revokedhostkeys"] == [str(revoked)] and s["requiredrsasize"] == ["3072"]
+
+
+@pytest.mark.parametrize("asked, passed", [("a%b", "al%%realm"), ("a%%b", "al%realm")])
+def test_a_percent_in_the_user_name(tmp_path, monkeypatch, asked, passed):
+    # Newer ssh versions expand it, and older ones do not.
+    ssh = tmp_path / "ssh"
+    ssh.write_text(f"#!/bin/sh\ncase \" $* \" in *User=a%%b*) echo 'user {asked}';; *) echo 'user al%realm';; esac\n")
+    ssh.chmod(0o700)
+    monkeypatch.setenv("REFLOP_CLIENT_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("REFLOP_SSH_COMMAND", str(ssh))
+    assert f"user={passed}" in client.ssh_command("gpu", tmp_path / "k", "ab" * 32, [KEY])

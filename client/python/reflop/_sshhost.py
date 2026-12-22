@@ -60,8 +60,13 @@ def user_options(ssh: str, target: str, port: int | None, pinned: bool, timeout:
     out = []
     for k in _REACH:
         if k in mine:
+            v = mine[k]
             # ssh expands HostName again: "%" (an IPv6 zone) must be doubled.
-            out += ["-o", f"{k}={_word(mine[k].replace('%', '%%') if k == 'hostname' else mine[k])}"]
+            # Newer versions expand User too; ask only if it matters.
+            if "%" in v and (k == "hostname" or k == "user" and _settings(
+                    [ssh, "-G", "-F", "none", "-o", "User=a%%b", "--", "h"], target, timeout).get("user") == "a%b"):
+                v = v.replace("%", "%%")
+            out += ["-o", f"{k}={_word(v)}"]
     for k in _KEEP + (() if pinned else _KEEP_UNPINNED):
         if k in mine and mine[k] != default.get(k):
             v = mine[k]

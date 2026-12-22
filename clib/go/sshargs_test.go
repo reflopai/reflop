@@ -42,7 +42,7 @@ func TestOnlyWhatReachesTheHostIsKept(t *testing.T) {
 	}
 	dir := t.TempDir()
 	cfg, bin := filepath.Join(dir, "config"), filepath.Join(dir, "ssh")
-	script := "#!/bin/sh\ncase \" $* \" in *\" -F none \"*) exec " + real + " \"$@\";; esac\nexec " + real + " -F " + cfg + " \"$@\"\n"
+	script := "#!/bin/sh\ncase \" $* \" in *\" -F none \"*) exec '" + real + "' \"$@\";; esac\nexec '" + real + "' -F '" + cfg + "' \"$@\"\n"
 	for p, s := range map[string]string{cfg: userConfig, bin: script, filepath.Join(dir, "id_ed25519"): ""} {
 		if err := os.WriteFile(p, []byte(s), 0o700); err != nil {
 			t.Fatal(err)
@@ -101,9 +101,23 @@ func TestPrintedValuesAreReadBackAsTheyWere(t *testing.T) {
 		}
 	}
 	got, err := userSSHOptions(bin, "gpu", nil, false)
-	want := []string{"-o", "hostname=fe80::1%%eth0", "-o", `user="Jane Doe"`, "-o", "revokedhostkeys=" + strings.ReplaceAll(plain, "%", "%%"), "-o", "globalknownhostsfile=" + plain,
-		"-o", "userknownhostsfile=" + strings.ReplaceAll(plain, "%", "%%") + ` "` + spaced + `" /not/there`}
+	want := []string{"-o", "hostname=fe80::1%%eth0", "-o", `user="Jane Doe"`, "-o", "revokedhostkeys=" + sshWord(strings.ReplaceAll(plain, "%", "%%")), "-o", "globalknownhostsfile=" + sshWord(plain),
+		"-o", "userknownhostsfile=" + sshWord(strings.ReplaceAll(plain, "%", "%%")) + ` "` + spaced + `" /not/there`}
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("got %q, %v, want %q", got, err, want)
+	}
+}
+
+// Newer ssh versions expand "%" in User, and older ones do not.
+func TestAPercentInTheUserName(t *testing.T) {
+	for asked, want := range map[string]string{"a%b": "user=al%%realm", "a%%b": "user=al%realm"} {
+		bin := filepath.Join(t.TempDir(), "ssh")
+		script := "#!/bin/sh\ncase \" $* \" in *User=a%%b*) echo 'user " + asked + "';; *) echo 'user al%realm';; esac\n"
+		if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := userSSHOptions(bin, "gpu", nil, true); err != nil || !slices.Equal(got, []string{"-o", want}) {
+			t.Errorf("ssh prints %q: %q, %v", asked, got, err)
+		}
 	}
 }

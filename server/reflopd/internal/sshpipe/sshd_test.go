@@ -20,6 +20,7 @@ func TestEnvFindings(t *testing.T) {
 		"acceptenv L*\n":                                             {"AcceptEnv L*"},
 		"acceptenv LANG LD_PRELOAD XDG_*\n":                          {"AcceptEnv LD_PRELOAD", "AcceptEnv XDG_*"},
 		"permituserenvironment yes\n":                                {"PermitUserEnvironment yes"},
+		"permituserenvironment LANG,LC_*\n":                          nil,
 		"permituserenvironment LANG,REFLOP\n":                        {"PermitUserEnvironment LANG,REFLOP"},
 		"AcceptEnv BASH_ENV\n":                                       {"AcceptEnv BASH_ENV"},
 	} {

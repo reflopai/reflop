@@ -81,7 +81,17 @@ func userSSHOptions(bin, target string, port *int, pinned bool) ([]string, error
 	var out []string
 	for _, k := range sshReach {
 		if v, ok := mine[k]; ok {
-			if k == "hostname" { // ssh expands it again: "%" (an IPv6 zone) must be doubled
+			// ssh expands HostName again: "%" (an IPv6 zone) must be doubled.
+			// Newer versions expand User too; ask only if it matters.
+			twice := k == "hostname"
+			if k == "user" && strings.Contains(v, "%") {
+				a, err := sshSettings(bin, target, []string{"-G", "-F", "none", "-o", "User=a%%b", "--", "h"})
+				if err != nil {
+					return nil, err
+				}
+				twice = a["user"] == "a%b"
+			}
+			if twice {
 				v = strings.ReplaceAll(v, "%", "%%")
 			}
 			out = append(out, "-o", k+"="+sshWord(v))

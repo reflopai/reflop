@@ -178,7 +178,7 @@ func envFindings(settings string) []string {
 				}
 			}
 		case "permituserenvironment":
-			if v != "no" {
+			if v != "no" && slices.ContainsFunc(strings.Split(v, ","), func(p string) bool { return !safe(p) }) {
 				out = append(out, "PermitUserEnvironment "+v)
 			}
 		}
