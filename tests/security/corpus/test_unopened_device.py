@@ -339,6 +339,26 @@ def test_backward_calls_at_the_same_time(two, uploads, zero):
     assert not _backward._active
 
 
+def test_a_failed_formula_reports_to_its_own_session(two, monkeypatch):
+    """A loss on the client: the error waits in the session that failed, and
+    the one opened last stays usable."""
+    x = torch.tensor([1.0, 2.0], device=two[0]).requires_grad_()
+    y = (x * 2).unbind(0)[1].cpu()
+    first, last = x._rf_storage.session, session.current()
+    assert last is not first
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("no memory")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(first, "record_values", fail)
+        y.backward()
+    assert last.backward_error is None and "no memory" in str(first.backward_error)
+    assert torch.ones(1, device=two[1]).item() == 1.0
+    with pytest.raises(RuntimeError, match="no memory"):
+        torch.ones(1, device=two[0]).item()
+
+
 @pytest.mark.parametrize("start", ["threading", "_thread"])
 def test_another_thread_is_not_part_of_a_backward(two, start):
     """A thread of the program's own, while a backward runs elsewhere, still

@@ -461,7 +461,8 @@ def _backward_session():
     from . import session
 
     c = _backward.context()
-    return c.session if c is not None and c.session is not None else session.current()
+    # source() first: the session the failed kernel made its tensor for.
+    return _backward.source() or (c.session if c is not None else None) or session.current()
 
 
 # OpOverload.__str__ formats the name on every call, and dispatch asks for it
