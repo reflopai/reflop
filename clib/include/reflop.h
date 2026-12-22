@@ -18,6 +18,10 @@
  * opening the session 300 s), and the session is unusable afterwards.
  * Uploads, fetches, registration and execution have no time limit;
  * reflop_close from another thread ends them.
+ *
+ * An error inside libreflop itself is returned like any other ("internal
+ * error in libreflop: ..."); it never ends your program. A session it
+ * happened in is closed.
  */
 #ifndef REFLOP_H
 #define REFLOP_H
@@ -40,7 +44,7 @@ typedef struct { uint8_t bytes[32]; } reflop_graph_id; /* registered graph hash 
 
 /* A value inside a graph under construction: a graph input or a node output. */
 typedef struct {
-  int32_t node;   /* -1 for graph inputs; below -1 is an error (see reflop_graph_input) */
+  int32_t node;   /* -1 for graph inputs; below -1 is an error (reflop_graph_input, reflop_op_end) */
   uint32_t index; /* input index, or output index of the node */
 } reflop_value;
 
@@ -64,7 +68,10 @@ int reflop_upload(reflop_session s, reflop_dtype dtype, int ndim, const int64_t 
 /* *nbytes (required) receives the tensor size. With buf == NULL and cap == 0
  * only the size is returned, without a request for handles this session
  * made (uploads and graph outputs). If the tensor does not fit in cap bytes,
- * nothing is copied and REFLOP_ERANGE is returned. */
+ * nothing is copied and REFLOP_ERANGE is returned. For a handle this session
+ * made, a tensor of another dtype or shape is an error. For any other handle
+ * compare *nbytes with the size you expect: a smaller tensor fills only the
+ * start of buf. */
 int reflop_fetch(reflop_session s, reflop_handle h, void *buf, size_t cap, size_t *nbytes);
 int reflop_free(reflop_session s, reflop_handle h);
 
@@ -79,7 +86,8 @@ reflop_value reflop_graph_input(reflop_graph g, reflop_dtype dtype, int ndim, co
  * Push every schema argument in order (keyword-only ones included), then
  * reflop_op_end. Its first output is returned in *out (others: node + k).
  * Nodes nest: reflop_op_begin while another node is open starts an inner node,
- * arguments go to the innermost open node, and reflop_op_end closes it. */
+ * arguments go to the innermost open node, and reflop_op_end closes it. If
+ * reflop_op_end fails, *out has node < -1, which every call refuses. */
 int reflop_op_begin(reflop_graph g, const char *op);
 int reflop_arg_tensor(reflop_graph g, reflop_value v);
 int reflop_arg_tensors(reflop_graph g, const reflop_value *v, int n);

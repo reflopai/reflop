@@ -5,6 +5,8 @@
 //    before doing any work.
 //  - The error value of reflop_graph_input (node -2) is refused wherever a
 //    reflop_value goes in, not read as graph input 0.
+//  - A failed reflop_op_end leaves the error value, not the value the
+//    variable held before.
 //  - reflop::Graph moves keep the input and output counts that run() uses,
 //    and move assignment frees the graph it replaces.
 #include <cstdio>
@@ -48,6 +50,24 @@ static void bad_input_value() {
   reflop_graph_free(g);
 }
 
+static void failed_op_end() {
+  reflop_graph g = reflop_graph_new();
+  const int64_t shape[] = {2, 2};
+  reflop_value x = reflop_graph_input(g, REFLOP_F32, 2, shape);
+  reflop_value v;
+  EXPECT(reflop_op_begin(g, "aten.relu.default") == 0 && reflop_arg_tensor(g, x) == 0 && reflop_op_end(g, &v) == 0,
+         "relu: %s", reflop_last_error());
+  EXPECT(v.node == 0, "relu is node %d", v.node);
+  EXPECT(reflop_op_begin(g, "aten.mm.default") == 0 && reflop_arg_tensor(g, x) == 0, "mm: %s", reflop_last_error());
+  EXPECT(reflop_op_end(g, &v) != 0, "op_end took one argument for mm");
+  EXPECT(says("takes 2 arguments"), "op_end: %s", reflop_last_error());
+  EXPECT(v.node < -1, "a failed op_end left node %d", v.node);
+  EXPECT(reflop_graph_output(g, v, REFLOP_F32, 2, shape) != 0, "graph_output took the error value");
+  v.node = 0;
+  EXPECT(reflop_op_end(777, &v) != 0 && v.node < -1, "op_end on no graph left node %d", v.node);
+  reflop_graph_free(g);
+}
+
 static void graph_move() {
   reflop::Graph a;
   auto x = a.input(REFLOP_F32, {2});
@@ -69,6 +89,7 @@ static void graph_move() {
 int main() {
   null_out();
   bad_input_value();
+  failed_op_end();
   graph_move();
   if (failures) return 1;
   std::puts("api: ok");

@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"math/big"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	pb "github.com/reflopai/reflop/pkg/reflopv1"
+	"github.com/reflopai/reflop/pkg/wire"
+)
+
+// scripted is a server that answers each request with the frames reply
+// returns, and counts the frames it could send.
+func scripted(t *testing.T, reply func(env *pb.Envelope, send func(*pb.Envelope) bool)) *conn {
+	t.Helper()
+	cli, srv := net.Pipe()
+	t.Cleanup(func() { cli.Close(); srv.Close() })
+	go serve(srv, reply)
+	return &conn{rw: cli, r: wire.NewReader(cli, maxFrame+(1<<20)), w: wire.NewWriter(cli, maxFrame), chunk: 1 << 10}
+}
+
+func serve(rw net.Conn, reply func(env *pb.Envelope, send func(*pb.Envelope) bool)) {
+	r, w := wire.NewReader(rw, maxFrame+(1<<20)), wire.NewWriter(rw, maxFrame)
+	for {
+		env := &pb.Envelope{}
+		if r.Read(env) != nil {
+			return
+		}
+		reply(env, func(out *pb.Envelope) bool {
+			out.RequestId = env.RequestId
+			return w.Write(out) == nil
+		})
+	}
+}
+
+func chunk(off, n int, meta *pb.TensorMeta, end bool) *pb.Envelope {
+	return &pb.Envelope{End: end, Body: &pb.Envelope_FetchChunk{FetchChunk: &pb.FetchChunk{
+		Offset: uint64(off), Data: make([]byte, n), Meta: meta}}}
+}
+
+func u8(n int64) *pb.TensorMeta {
+	return &pb.TensorMeta{Dtype: pb.DType_DTYPE_UINT8, Shape: []int64{n}}
+}
+
+// Only a fetch is answered with fetch chunks. Any other request ends at its
+// first frame, which must be of the kind the request has, so its answer
+// never takes more memory than one frame.
+func TestOtherRequestsTakeOneFrame(t *testing.T) {
+	calls := map[string]func(c *conn) error{
+		"register": func(c *conn) error { _, err := c.register(&pb.Graph{}); return err },
+		"execute":  func(c *conn) error { _, err := c.execute(make([]byte, 32), nil, 1); return err },
+		"free":     func(c *conn) error { return c.free(make([]byte, 16)) },
+		"upload":   func(c *conn) error { _, err := c.upload(u8(4), make([]byte, 4)); return err },
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			c := scripted(t, func(_ *pb.Envelope, send func(*pb.Envelope) bool) {
+				for send(chunk(0, 1<<20, nil, false)) {
+				}
+			})
+			got := make(chan error, 1)
+			go func() { got <- call(c) }()
+			select {
+			case err := <-got:
+				if err == nil || !strings.Contains(err.Error(), "unexpected response") {
+					t.Fatalf("got %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the call is still reading")
+			}
+		})
+	}
+}
+
+// A fetch returns the tensor the handle holds. A shorter one used to
+// succeed and leave the rest of the caller's buffer as it was.
+func TestFetchedTensorIsTheHandles(t *testing.T) {
+	var answer *pb.TensorMeta
+	c := scripted(t, func(env *pb.Envelope, send func(*pb.Envelope) bool) {
+		switch env.Body.(type) {
+		case *pb.Envelope_UploadTensor:
+			if env.GetUploadTensor().Final {
+				send(&pb.Envelope{End: true, Body: &pb.Envelope_Uploaded{Uploaded: &pb.Uploaded{}}})
+			}
+		case *pb.Envelope_Fetch:
+			n, _ := tensorBytes(answer)
+			send(chunk(0, int(n), answer, true))
+		}
+	})
+	f32 := func(shape ...int64) *pb.TensorMeta {
+		return &pb.TensorMeta{Dtype: pb.DType_DTYPE_FLOAT32, Shape: shape}
+	}
+	h, err := c.upload(f32(2, 3), make([]byte, 24))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []*pb.TensorMeta{f32(2), f32(3, 2), f32(6), {Dtype: pb.DType_DTYPE_INT32, Shape: []int64{2, 3}}, u8(8)} {
+		answer = bad
+		if _, err := c.fetch(h[:]); err == nil || !strings.Contains(err.Error(), "for a handle of") {
+			t.Errorf("%v: %v", bad, err)
+		}
+	}
+	answer = f32(2, 3)
+	if b, err := c.fetch(h[:]); err != nil || len(b) != 24 {
+		t.Fatalf("the handle's own tensor: %d bytes, %v", len(b), err)
+	}
+	// Nothing is known about a handle of another connection.
+	answer = u8(8)
+	if b, err := c.fetch(make([]byte, 16)); err != nil || len(b) != 8 {
+		t.Fatalf("an unknown handle: %d bytes, %v", len(b), err)
+	}
+}
+
+func TestFetchChunksCarryData(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sizes []int
+		total int64
+		ok    bool
+	}{
+		"empty chunks":   {[]int{0, 0, 0}, 8192, false},
+		"small chunk":    {[]int{4095, 4097}, 8192, false},
+		"smallest chunk": {[]int{4096, 4096}, 8192, true},
+		"short last":     {[]int{4096, 1}, 4097, true},
+		"empty tensor":   {[]int{0}, 0, true},
+	} {
+		c := scripted(t, func(_ *pb.Envelope, send func(*pb.Envelope) bool) {
+			off := 0
+			for i, n := range tc.sizes {
+				var m *pb.TensorMeta
+				if i == 0 {
+					m = u8(tc.total)
+				}
+				if !send(chunk(off, n, m, i == len(tc.sizes)-1)) {
+					return
+				}
+				off += n
+			}
+		})
+		b, err := c.fetch(make([]byte, 16))
+		if (err == nil) != tc.ok || (tc.ok && int64(len(b)) != tc.total) {
+			t.Errorf("%s: %d bytes, %v", name, len(b), err)
+		}
+		c.rw.Close()
+	}
+}
+
+// pairedWith writes a configuration paired with a TLS server that answers
+// as reply does, and returns its directory.
+func pairedWith(t *testing.T, reply func(env *pb.Envelope, fp []byte, send func(*pb.Envelope) bool)) string {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	l, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{"reflop/1"},
+		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				serve(c, func(env *pb.Envelope, send func(*pb.Envelope) bool) { reply(env, fp[:], send) })
+			}()
+		}
+	}()
+
+	dir := t.TempDir()
+	e := &serverEntry{dir: dir, Name: "lab", Transport: "tls", Addresses: []string{l.Addr().String()},
+		Fingerprint: hex.EncodeToString(fp[:])}
+	data, err := json.Marshal(map[string]any{"default": "lab", "servers": map[string]*serverEntry{"lab": e}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "servers.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(priv, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(e.keyPath(), pem.EncodeToMemory(block), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("REFLOP_CLIENT_HOME", dir)
+	t.Setenv("REFLOP_SERVER", "")
+	return dir
+}
+
+// handshake answers a client that connects, with the given devices.
+func handshake(devices []*pb.DeviceInfo) func(env *pb.Envelope, fp []byte, send func(*pb.Envelope) bool) {
+	return func(env *pb.Envelope, fp []byte, send func(*pb.Envelope) bool) {
+		out := &pb.Envelope{End: true}
+		switch env.Body.(type) {
+		case *pb.Envelope_Hello:
+			out.Body = &pb.Envelope_HelloResponse{HelloResponse: &pb.HelloResponse{ServerKeyFingerprint: fp, ServerNonce: make([]byte, 32)}}
+		case *pb.Envelope_Authenticate:
+			out.Body = &pb.Envelope_AuthResult{AuthResult: &pb.AuthResult{Capabilities: &pb.ServerCapabilities{Devices: devices}}}
+		case *pb.Envelope_OpenSession:
+			out.Body = &pb.Envelope_SessionOpened{SessionOpened: &pb.SessionOpened{}}
+		case *pb.Envelope_CloseSession:
+			out.Body = &pb.Envelope_SessionClosed{SessionClosed: &pb.SessionClosed{}}
+		}
+		send(out)
+	}
+}
+
+// A device entry without a device used to end the host program.
+func TestDeviceEntriesMayLackADevice(t *testing.T) {
+	cpu := &pb.DeviceInfo{Device: &pb.Device{Kind: pb.DeviceKind_DEVICE_CPU}}
+	pairedWith(t, handshake([]*pb.DeviceInfo{{}, cpu, {}}))
+	c, err := connect("", "auto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.device.GetKind() != pb.DeviceKind_DEVICE_CPU {
+		t.Fatalf("device %v", c.device)
+	}
+	c.closeSession()
+
+	pairedWith(t, handshake([]*pb.DeviceInfo{{}}))
+	if _, err := connect("", "auto"); err == nil || !strings.Contains(err.Error(), "has no auto device") {
+		t.Fatalf("no device at all: %v", err)
+	}
+}
+
+// Go ends the program for a panic that leaves an exported function.
+func TestPanicsBecomeErrors(t *testing.T) {
+	rc := ok()
+	func() {
+		defer guard(&rc)
+		panic("a\x1b[2Jb\nc")
+	}()
+	if rc != errGeneric {
+		t.Fatalf("rc = %d", rc)
+	}
+
+	c := scripted(t, func(*pb.Envelope, func(*pb.Envelope) bool) {})
+	func() {
+		defer func() { recover() }()
+		c.exchange(time.Minute, func(uint64) error { panic("x") })
+	}()
+	// The session is over, and its lock is free.
+	got := make(chan error, 1)
+	go func() { got <- c.free(make([]byte, 16)) }()
+	select {
+	case err := <-got:
+		if err == nil || !strings.Contains(err.Error(), "earlier call failed") {
+			t.Fatalf("got %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the session is locked")
+	}
+}
+
+// Without HOME the configuration was looked up under the current directory.
+func TestConfigDirIsNeverTheCurrentOne(t *testing.T) {
+	for _, k := range []string{"REFLOP_CLIENT_HOME", "XDG_CONFIG_HOME", "HOME"} {
+		t.Setenv(k, "")
+	}
+	if dir, err := configDir(); err == nil && !filepath.IsAbs(dir) {
+		t.Fatalf("configDir() = %q", dir)
+	}
+	t.Setenv("HOME", "somewhere")
+	if dir, err := configDir(); err == nil {
+		t.Fatalf("a relative HOME gave %q", dir)
+	}
+	t.Setenv("HOME", "/home/x")
+	if dir, err := configDir(); err != nil || dir != "/home/x/.config/reflop" {
+		t.Fatalf("configDir() = %q, %v", dir, err)
+	}
+	t.Setenv("REFLOP_CLIENT_HOME", "rel") // the user's own choice
+	if dir, err := configDir(); err != nil || dir != "rel" {
+		t.Fatalf("configDir() = %q, %v", dir, err)
+	}
+}

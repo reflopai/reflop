@@ -35,7 +35,7 @@ func fakeServer(t *testing.T) (*conn, *atomic.Int32) {
 				if !b.UploadTensor.Final {
 					continue
 				}
-				out.Body = &pb.Envelope_Freed{Freed: &pb.Freed{}}
+				out.Body = &pb.Envelope_Uploaded{Uploaded: &pb.Uploaded{}}
 			case *pb.Envelope_RegisterGraph:
 				g, _ := proto.Marshal(b.RegisterGraph.Graph)
 				sum := sha256.Sum256(g)

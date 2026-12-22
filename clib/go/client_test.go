@@ -22,7 +22,7 @@ func TestScopedClientLoadsTheSelectedPairingKey(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("REFLOP_CLIENT_HOME", dir)
 	t.Setenv("REFLOP_SERVER", "")
-	gpu := &serverEntry{Name: "card", GPUUUID: "gpu-00000000-1111-2222-3333-000000000000", KeyID: strings.Repeat("a", 64)}
+	gpu := &serverEntry{dir: dir, Name: "card", GPUUUID: "gpu-00000000-1111-2222-3333-000000000000", KeyID: strings.Repeat("a", 64)}
 	cfg := map[string]any{"default": "card",
 		"servers":      map[string]*serverEntry{"legacy": {Name: "legacy"}},
 		"gpu_pairings": map[string]*serverEntry{"card": gpu},

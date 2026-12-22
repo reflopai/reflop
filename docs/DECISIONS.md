@@ -10452,3 +10452,44 @@ and the Guest guide says so. Reading a 200-byte frame costs the same as before
 13.8, and one of 500 MiB 135 ms against 125 and 120, without a network. The
 fetch check costs 0.13 us more per chunk. Tests:
 `tests/security/corpus/test_client_reply_bounds.py`, `tests/client/test_resume.py`.
+
+## ADR-194: libreflop takes one frame for an answer, checks a fetched tensor against its handle, and returns its own failures
+
+**Context.** libreflop runs inside somebody else's C or C++ program. It kept
+every frame of an answer to any request, though only a fetch has more than
+one. It read a field of the server's device list without checking that the
+device was there, and Go ends the whole program for a panic that leaves an
+exported function. A fetch was checked against the size the server declared
+but not against the handle, so a smaller tensor was a success that filled part
+of the caller's buffer. Without `HOME` the configuration was looked up under
+the current directory. A failed `reflop_op_end` left `*out` as it was.
+
+**Decision.**
+
+- A request other than a fetch ends at its first frame, which must be of the
+  kind that request has. A fetch follows ADR-193: a chunk below 4 KiB is
+  accepted only as the last one of the tensor.
+- The session keeps the dtype and shape of the handles it made (it kept their
+  sizes), and a fetched tensor must have them. About other handles it knows
+  nothing; the header says to compare `*nbytes`.
+- Every exported function that takes arguments turns a panic into an error
+  return. A panic inside an exchange also closes that session, whose stream
+  may stop in the middle of a frame.
+- Without `HOME` the home directory comes from the account database. One that
+  is not an absolute path is an error. `REFLOP_CLIENT_HOME` and
+  `XDG_CONFIG_HOME` are used as given, as in the Python client.
+- `reflop_op_end` sets `*out` to the value `reflop_graph_input` returns on an
+  error, which every call refuses.
+- A newline in the server's text becomes a space, as in ADR-193.
+
+**Alternatives.** A cap on the bytes of one answer: it needs a number, and
+one frame is all these answers have. Filling the rest of the caller's buffer
+with zeros after a short fetch: wrong results that still look like success.
+Clearing the outputs of every failed call: `reflop_execute` may be given the
+same array for inputs and outputs, and its caller still needs those handles.
+
+**Consequences.** A fetch from a server whose tensor differs from the graph's
+declaration is now an error; reflopd checks declarations when it registers the
+graph, so this does not happen with one. Go cannot recover from everything:
+running out of memory still ends the program. Tests: `clib/go/reply_test.go`,
+`clib/tests/api.cpp`.

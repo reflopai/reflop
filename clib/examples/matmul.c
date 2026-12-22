@@ -42,7 +42,7 @@ int main(void) {
   reflop_handle in[2] = {ha, hb}, out[1];
   CHECK(reflop_execute(s, id, in, 2, out, 1));
   size_t n = 0;
-  CHECK(reflop_fetch(s, out[0], c, sizeof c, &n));
+  CHECK(reflop_fetch(s, out[0], c, sizeof c, &n)); /* fails unless it is f32[M, N], so n == sizeof c */
 
   double err = 0;
   for (int i = 0; i < M * N; i++) err = fmax(err, fabs(c[i] - ref[i]));

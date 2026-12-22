@@ -18,6 +18,9 @@
 - Server messages appear on one line: a newline in one becomes a space.
 - `reflop pair` refuses an invite whose address holds spaces or control
   characters, or over TLS is not `host:port`.
+- libreflop: `reflop_fetch` fails when the tensor's dtype or shape is not that
+  of a handle the session made, and a failed `reflop_op_end` sets `*out` to a
+  value every call refuses.
 
 ### Security
 
@@ -37,6 +40,11 @@
   written only with records TunableOp could have written, `reflop.resume`
   deletes later copies only once the server's checkpoint has one, and more
   malformed replies and resume files raise `ReflopError`.
+- libreflop (ADR-194): an answer that is not a fetch is one frame of the
+  expected kind, a device entry without a device is skipped, a failure inside
+  the library is an error return and no longer ends the program, and without
+  `HOME` the configuration is found through the account database, never under
+  the current directory.
 
 ## 0.9.4 (2026-12-22)
 

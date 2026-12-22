@@ -33,9 +33,9 @@ reflop_fetch(s, out[0], c, sizeof c, &n);
 ```
 
 Every call returns 0 on success, and `reflop_last_error()` says why one
-failed; the example skips the checks for brevity. `reflop_graph_input`
-returns a value with `node < -1` on error, and every call that takes that
-value refuses it.
+failed; the example skips the checks for brevity. `reflop_graph_input` and
+`reflop_op_end` give a value with `node < -1` on error, and every call that
+takes that value refuses it.
 
 The C++ header wraps the same calls:
 
@@ -109,7 +109,13 @@ dtype and shape you give and rejects the graph on a mismatch.
 
 Every function returns 0 on success and a negative value on failure;
 `reflop_last_error()` describes the last failure on the calling thread. The
-pointer stays valid until the next failing call on that thread.
+pointer stays valid until the next failing call on that thread. An error
+inside libreflop itself is returned the same way ("internal error in
+libreflop") and does not end your program; a session it happened in is closed.
+
+The pairing and the key are read from `REFLOP_CLIENT_HOME`,
+`$XDG_CONFIG_HOME/reflop` or `~/.config/reflop`. Without `HOME`, the home
+directory comes from the account database.
 
 Threads may share a session or a graph builder. Calls on one session run one
 at a time, as with the Python client; open a session per thread to send
@@ -129,5 +135,7 @@ Over SSH, an error says what `ssh` printed (for example `Permission denied
 `reflop_upload` requires `nbytes` to equal the shape times the dtype size.
 `reflop_fetch` needs a non-NULL `nbytes`, which receives the tensor size. Pass
 `buf = NULL, cap = 0` to ask for the size only. If the tensor is larger than
-`cap`, nothing is copied and it returns `REFLOP_ERANGE`.
+`cap`, nothing is copied and it returns `REFLOP_ERANGE`. A tensor whose dtype
+or shape is not that of the handle is an error, if this session made the
+handle. For a handle from elsewhere, compare `nbytes` with the size you expect.
 The server validates the graph exactly as it does for the Python client.
