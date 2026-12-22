@@ -285,7 +285,8 @@ func runStdio(l paths.Layout, identity, runDir string) error {
 	}
 	run, err := stdioRunDir(runDir, l.Run)
 	if err != nil {
-		return exitWith(ExitUsage, err)
+		// The Guest reads this through ssh: the directory stays out of it.
+		return exitWith(ExitUsage, errors.New("the forced command's --run-dir is not valid; its Owner should invite this Guest again"))
 	}
 	l.Run = run
 	return server.ServeStdio(l, identity, os.Stdin, os.Stdout)

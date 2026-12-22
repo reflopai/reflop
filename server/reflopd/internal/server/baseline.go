@@ -5,8 +5,10 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -22,11 +24,22 @@ import (
 // does not change, so reflopd keeps every measurement in
 // <state>/native_baselines.json and answers later requests, from any Guest,
 // from there. It measures only while no other session uses the device: that
-// would skew the number and slow the other Guest down.
+// would skew the number and slow the other Guest down. A number goes into the
+// cache only when it says something about the device: the session never
+// changed its allocator, tuning or profiling, no other session opened
+// meanwhile, and the values are possible ones (ADR-196). Any other goes to
+// the Guest that asked, and to nobody else.
 
 // nativeZooVersion is testzoo.ZOO_VERSION (TestNativeZooVersionInSync). A
 // cached baseline from another version is never used.
 const nativeZooVersion = 1
+
+// nativeRepeats and nativeMaxSteps are testzoo.REPEATS and time_steps' largest
+// step count (TestNativeZooVersionInSync).
+const (
+	nativeRepeats  = 3
+	nativeMaxSteps = 200
+)
 
 var testWorkloads = map[string]bool{"mlp": true, "cnn": true, "resnet": true, "unet": true, "lstm": true,
 	"gru": true, "transformer": true, "gpt": true, "lora": true, "autoencoder": true, "padded": true}
@@ -38,6 +51,32 @@ type baselineEntry struct {
 	MsReps       []float64 `json:"ms_reps"`
 	Steps        uint32    `json:"steps"`
 	MeasuredUnix int64     `json:"measured_unix"`
+}
+
+// possible reports whether testzoo.time_steps could have returned e. The
+// worker is not trusted to.
+func (e baselineEntry) possible() bool {
+	ok := func(ms float64) bool { return ms > 0 && !math.IsInf(ms, 0) } // NaN is not > 0
+	return ok(e.MsPerStep) && len(e.MsReps) >= 1 && len(e.MsReps) <= nativeRepeats && e.Steps >= 1 &&
+		e.Steps <= nativeMaxSteps && !slices.ContainsFunc(e.MsReps, func(ms float64) bool { return !ok(ms) })
+}
+
+// keepsSpeed reports whether a SessionRuntime op leaves the speed of the
+// worker's later work as it was. An op not listed counts as changing it.
+func keepsSpeed(op pb.SessionRuntime_Op) bool {
+	switch op {
+	case pb.SessionRuntime_OP_RESET_PEAK_MEMORY, pb.SessionRuntime_OP_RESET_ACCUMULATED_MEMORY,
+		pb.SessionRuntime_OP_RESET_PEAK_HOST_MEMORY, pb.SessionRuntime_OP_RESET_ACCUMULATED_HOST_MEMORY,
+		pb.SessionRuntime_OP_EMPTY_CACHE, pb.SessionRuntime_OP_GET_RNG_STATE, pb.SessionRuntime_OP_SET_RNG_STATE,
+		pb.SessionRuntime_OP_RECORD_EVENT, pb.SessionRuntime_OP_EVENT_ELAPSED, pb.SessionRuntime_OP_FREE_EVENTS,
+		pb.SessionRuntime_OP_MEM_GET_INFO, pb.SessionRuntime_OP_GET_TUNING,
+		pb.SessionRuntime_OP_GET_TUNABLEOP_RESULTS, pb.SessionRuntime_OP_MEMORY_SNAPSHOT,
+		pb.SessionRuntime_OP_ANNOTATE_MEMORY, pb.SessionRuntime_OP_TAG_NEXT_EXECUTE,
+		pb.SessionRuntime_OP_TAG_NEXT_UPLOAD, pb.SessionRuntime_OP_FREE_TAGGED,
+		pb.SessionRuntime_OP_GREEN_CONTEXT_INFO, pb.SessionRuntime_OP_GENERATOR:
+		return true
+	}
+	return false
 }
 
 type baselineCache struct {
@@ -69,7 +108,7 @@ func (b *baselineCache) loadLocked() {
 	}
 	if json.Unmarshal(data, &f) == nil && f.Entries != nil {
 		for k, e := range f.Entries {
-			if e.MsPerStep > 0 {
+			if e.possible() {
 				b.entries[k] = e
 			}
 		}
@@ -200,6 +239,8 @@ func (s *Session) nativeBaseline(c *clientConn, env *pb.Envelope, req *pb.Native
 		s.reply(c, rid, result(e, true))
 		return nil
 	}
+	// Before the idle check: a session that opens after it then shows as a change.
+	opened := s.Device.opened.Load()
 	if srv.othersOn(s.Device, s) {
 		c.sendErr(rid, pb.ErrorCode_ERROR_BUSY, fmt.Sprintf("another session is using %s; reflopd measures a native "+
 			"baseline only while the device is otherwise idle (it has none for %s at batch %d yet). Try again later",
@@ -211,10 +252,16 @@ func (s *Session) nativeBaseline(c *clientConn, env *pb.Envelope, req *pb.Native
 		return nil
 	}
 	start := time.Now()
+	// Now, not when the worker answers: it runs the requests in order, so a
+	// setting sent after this one does not reach the measurement.
+	s.mu.Lock()
+	tuned := s.tuned
+	s.mu.Unlock()
 	id := s.newRoute(c, rid, "native_baseline", func(resp *pb.Envelope) {
 		defer srv.baselines.end(s.Device)
 		r := resp.GetNativeBaselineResult()
-		if r == nil || r.ZooVersion != nativeZooVersion || r.MsPerStep <= 0 || r.Workload != req.Workload {
+		e := baselineEntry{MsPerStep: r.GetMsPerStep(), MsReps: r.GetMsReps(), Steps: r.GetSteps(), MeasuredUnix: time.Now().Unix()}
+		if r == nil || r.ZooVersion != nativeZooVersion || r.Workload != req.Workload || r.Batch != req.Batch || !e.possible() {
 			if r != nil {
 				srv.logf("session %s: native baseline from the worker does not match the request (zoo %d, %q, %.3f ms); not cached",
 					s.hex()[:8], r.ZooVersion, r.Workload, r.MsPerStep)
@@ -224,12 +271,19 @@ func (s *Session) nativeBaseline(c *clientConn, env *pb.Envelope, req *pb.Native
 			s.reply(c, rid, resp) // the worker's error
 			return
 		}
-		e := baselineEntry{MsPerStep: r.MsPerStep, MsReps: r.MsReps, Steps: r.Steps, MeasuredUnix: r.MeasuredUnix}
-		if err := srv.baselines.put(key, e); err != nil {
-			srv.logf("native baselines: %v", err)
+		kept := ""
+		switch {
+		case tuned:
+			kept = "; not kept: the session changed its worker's settings"
+		case s.Device.opened.Load() != opened:
+			kept = "; not kept: another session opened meanwhile"
+		default:
+			if err := srv.baselines.put(key, e); err != nil {
+				srv.logf("native baselines: %v", err)
+			}
 		}
-		srv.logf("measured the native baseline of %s at batch %d on %s: %.3f ms/step (%.1f s, for %q)",
-			req.Workload, req.Batch, s.Device.Name, e.MsPerStep, time.Since(start).Seconds(), srv.shown(s.Identity.Name))
+		srv.logf("measured the native baseline of %s at batch %d on %s: %.3f ms/step (%.1f s, for %q)%s",
+			req.Workload, req.Batch, s.Device.Name, e.MsPerStep, time.Since(start).Seconds(), srv.shown(s.Identity.Name), kept)
 		record(false, e)
 		s.reply(c, rid, result(e, false))
 	})

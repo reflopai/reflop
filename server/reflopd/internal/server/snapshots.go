@@ -467,7 +467,7 @@ func (s *Session) finishWrite(c *clientConn, rid uint64, pw *pendingWrite, name 
 			code = pb.ErrorCode_ERROR_SESSION_LOST
 		}
 		s.reply(c, rid, &pb.Envelope{End: true, Body: &pb.Envelope_Error{Error: &pb.Error{Code: code,
-			Message: fmt.Sprintf("the %s was not saved: %v", what, err)}}})
+			Message: s.srv.hidePaths(fmt.Sprintf("the %s was not saved: %v", what, err))}}})
 		return
 	}
 	if pw.checkpoint {
@@ -523,7 +523,7 @@ func (s *Session) finishRAM(c *clientConn, rid uint64, pw *pendingWrite, resp *p
 			code = pb.ErrorCode_ERROR_SESSION_LOST
 		}
 		s.reply(c, rid, &pb.Envelope{End: true, Body: &pb.Envelope_Error{Error: &pb.Error{Code: code,
-			Message: fmt.Sprintf("the checkpoint was not saved: %v", err)}}})
+			Message: s.srv.hidePaths(fmt.Sprintf("the checkpoint was not saved: %v", err))}}})
 		return
 	}
 	rc := &ramCheckpoint{f: mf, gen: pw.generation, bytes: n, created: time.Now()}
