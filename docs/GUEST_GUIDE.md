@@ -41,7 +41,11 @@ reflop test --transformer       # optional: your speed over this connection
 where your training code runs, so `import reflop` works there. It needs Python
 3.10 or newer and PyTorch 2.10 or newer; a CPU-only PyTorch is enough. With an
 older PyTorch, `reflop.device()` raises an error that names the version it
-needs, and `reflop doctor` reports it. Every version on PyPI is uploaded from
+needs, and `reflop doctor` reports it. The client also accepts older releases
+of `protobuf` (5.29 and later) and `cryptography` (42 and later), so that it
+fits into existing environments; some of those have published security
+advisories. If yours pins one, update it:
+`pip install -U "protobuf<8" cryptography`. Every version on PyPI is uploaded from
 the signed GitHub release, after its signature is checked.
 
 The install script does the same from the GitHub release and checks the

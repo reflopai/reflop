@@ -16,8 +16,10 @@ Layers, cheapest to change last:
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -46,19 +48,44 @@ def commit_of(ref: str) -> str:
                           check=True, capture_output=True, text=True).stdout.strip()
 
 
+def cache_dir() -> Path:
+    """Where builds are kept between runs: a directory of this user's that no one else can write to. In the shared
+    temporary directory another user could put a tree under the expected name first, and the run would use it."""
+    d = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "reflop-modal"
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    st = d.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        raise SystemExit(f"{d} is not a directory of yours; remove it and try again")
+    if stat.S_IMODE(st.st_mode) & 0o077:
+        d.chmod(0o700)
+    return d
+
+
+def filled(out: Path, fill) -> Path:
+    """`out`, made by `fill(directory)` the first time. It gets its name only when it is complete."""
+    if not out.is_dir():
+        tmp = Path(tempfile.mkdtemp(prefix=out.name + ".", dir=out.parent))
+        try:
+            fill(tmp)
+            tmp.rename(out)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    return out
+
+
 def source_tree(version: str, commit: str | None = None) -> Path:
     """The files the in-container tests need, from the tag or from `commit` (--source), extracted to a cache dir."""
     rev, key = (commit, commit[:12]) if commit else (f"v{version}", f"v{version}")
-    out = Path(tempfile.gettempdir()) / f"reflop-modal-src-{key}"
-    if not (out / "spikes").is_dir():
-        out.mkdir(parents=True, exist_ok=True)
+
+    def fill(out: Path) -> None:
         archive = subprocess.run(
             ["git", "-C", str(REPO), "archive", rev, "--", "client", "server/worker", "tests",
              "opset", "proto", "codegen", "spikes", "install.sh", "server/reflopd/internal/selfupdate/testdata",
              "server/reflopd/internal/suspend/helper.py"],
             check=True, capture_output=True).stdout
         subprocess.run(["tar", "-x", "-C", str(out)], input=archive, check=True)
-    return out
+
+    return filled(cache_dir() / f"src-{key}", fill)
 
 
 def build_source(version: str, commit: str) -> tuple[Path, Path]:
@@ -73,19 +100,18 @@ def build_source(version: str, commit: str) -> tuple[Path, Path]:
     lock = "server/reflopd/internal/runtime/lock.json"
     if show_at(commit, lock) != show_at(f"v{version}", lock):
         raise SystemExit(f"--source {commit[:12]} changes the runtime lock; the Sandbox only has v{version}'s runtime")
-    out = Path(tempfile.gettempdir()) / f"reflop-modal-build-{commit[:12]}"
-    reflopd, dist = out / "bin" / "reflopd", out / "dist"
-    if not (reflopd.is_file() and any(dist.glob("reflop-*.whl"))):
-        shutil.rmtree(out, ignore_errors=True)
-        out.mkdir(parents=True)
+
+    def fill(out: Path) -> None:
         archive = subprocess.run(["git", "-C", str(REPO), "archive", commit], check=True, capture_output=True).stdout
         subprocess.run(["tar", "-x", "-C", str(out)], input=archive, check=True)
         describe = subprocess.run(["git", "-C", str(REPO), "describe", "--tags", "--always", commit], check=True,
                                   capture_output=True, text=True).stdout.strip()
         subprocess.run(["make", "-C", str(out), "build", f"VERSION={describe}", f"COMMIT={commit}"], check=True)
-        subprocess.run(["uv", "build", "-q", "--wheel", "--out-dir", str(dist), str(out / "client" / "python")],
+        subprocess.run(["uv", "build", "-q", "--wheel", "--out-dir", str(out / "dist"), str(out / "client" / "python")],
                        check=True)
-    return reflopd, next(dist.glob("reflop-*.whl"))
+
+    out = filled(cache_dir() / f"build-{commit[:12]}", fill)
+    return out / "bin" / "reflopd", next((out / "dist").glob("reflop-*.whl"))
 
 
 def show_at(rev: str, path: str) -> str:
