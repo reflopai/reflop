@@ -2006,12 +2006,15 @@ which prints its traceback before reFLOP exits.
 server and how to avoid the wait (see [Round trips](#round-trips)).
 
 **`this reflop client (…) and the server do not work together`, `this reflop client (…) is too old for this
-server`, or `server message has unknown fields`.** The Owner's
-reflopd is newer than your client and needs a newer one. Run `reflop update` (or `pip install -U reflop`) and try
-again. reflopd 0.9.1 and newer refuse clients older than 0.8.6 with the first message; a client older than 0.8.6
-against reflopd 0.8.6 to 0.9.0 gets the second
-([#356](https://github.com/reflopai/reflop/issues/356)). Newer clients word the first message themselves and quote
-what the server said: only follow update steps that come before the quote.
+server`, or `server message has unknown fields`.** Usually the Owner's reflopd needs a newer client. Run
+`reflop update` (or `pip install -U reflop`) and try again. If your client is already the latest release, the
+reflopd is the older one: ask the Owner to run `reflopd update`.
+
+Which of the three you see depends on the versions. reflopd 0.9.1 and newer refuse clients older than 0.8.6, and
+such a client prints "is too old for this server". A client older than 0.8.6 against reflopd 0.8.6 to 0.9.0 prints
+"server message has unknown fields" ([#356](https://github.com/reflopai/reflop/issues/356)). Clients since 0.9.5
+print "do not work together", say how to update in their own words, and quote what the server said after that. Only
+follow update steps that come before the quote.
 
 **`the server did not finish the handshake within 60 s`.** Something accepted the connection and then did not
 answer as reflopd does. Ask the Owner whether reflopd is running on that address. Over SSH the limit is 180 s, which
