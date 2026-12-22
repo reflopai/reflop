@@ -143,7 +143,10 @@ func TestDoctorChecksWhatSSHDPasses(t *testing.T) {
 	} {
 		var b strings.Builder
 		r := &report{out: &b}
-		sshdCheck(r, func(string) ([]string, error) { return c.findings, c.err })
+		sshdCheck(r, func(string) ([]string, error) { return c.findings, c.err }, c.err == nil)
+		if strings.Contains(b.String(), "They were not checked") != (c.err == nil) {
+			t.Errorf("%v: %q", c, b.String())
+		}
 		if r.warn != c.warn || r.critical != 0 || !strings.Contains(b.String(), c.want) {
 			t.Errorf("%v: warn %d, %q", c, r.warn, b.String())
 		}

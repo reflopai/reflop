@@ -7,7 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"os/user"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -74,6 +77,9 @@ func userSSHOptions(bin, target string, port *int, pinned bool) ([]string, error
 	var out []string
 	for _, k := range sshReach {
 		if v, ok := mine[k]; ok {
+			if k == "hostname" { // expanded again: "%" (an IPv6 zone) must be doubled
+				v = strings.ReplaceAll(v, "%", "%%")
+			}
 			out = append(out, "-o", k+"="+v)
 		}
 	}
@@ -83,6 +89,9 @@ func userSSHOptions(bin, target string, port *int, pinned bool) ([]string, error
 	}
 	for _, k := range keep {
 		if v, ok := mine[k]; ok && v != def[k] {
+			if strings.HasSuffix(k, "knownhostsfile") {
+				v = sshFiles(v)
+			}
 			out = append(out, "-o", k+"="+v)
 		}
 	}
@@ -92,6 +101,33 @@ func userSSHOptions(bin, target string, port *int, pinned bool) ([]string, error
 		out = append(out, "-o", "proxycommand="+v)
 	}
 	return out, nil
+}
+
+// sshFiles quotes the files of a list as `ssh -G` prints it: one space
+// between two, and no quotes around a name that has spaces itself. The files
+// that exist say where such a name ends.
+func sshFiles(value string) string {
+	var out []string
+	for words := strings.Split(value, " "); len(words) > 0; {
+		n := len(words)
+		for ; n > 1; n-- {
+			p := strings.Join(words[:n], " ")
+			if rest, ok := strings.CutPrefix(p, "~/"); ok {
+				if u, err := user.Current(); err == nil {
+					p = filepath.Join(u.HomeDir, rest)
+				}
+			}
+			if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+				break
+			}
+		}
+		name := strings.Join(words[:n], " ")
+		if n > 1 {
+			name = `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(name) + `"`
+		}
+		out, words = append(out, name), words[n:]
+	}
+	return strings.Join(out, " ")
 }
 
 func sshSettings(bin, target string, args []string) (map[string]string, error) {

@@ -282,7 +282,7 @@ func runDoctor(out io.Writer) error {
 			r.bad("%s line %d: %s", ak, f.Line, f.Msg)
 		}
 		if n, err := sshpipe.Managed(ak); err == nil && n > 0 {
-			sshdCheck(r, sshpipe.SSHDEnvironment)
+			sshdCheck(r, sshpipe.SSHDEnvironment, sshpipe.AddressRules())
 		}
 		if l.System {
 			otherKeysCheck(r, ak)
@@ -297,7 +297,7 @@ func runDoctor(out io.Writer) error {
 
 // sshdCheck warns about variables a Guest's ssh may set for the forced
 // command.
-func sshdCheck(r *report, ask func(string) ([]string, error)) {
+func sshdCheck(r *report, ask func(string) ([]string, error), addressRules bool) {
 	u, err := user.Current()
 	if err != nil {
 		r.info("sshd's settings were not checked: %v", err)
@@ -312,7 +312,13 @@ func sshdCheck(r *report, ask func(string) ([]string, error)) {
 	default:
 		r.w("%s", sshdWarning(fs))
 	}
+	if err == nil && addressRules {
+		r.info("%s", sshdPartial)
+	}
 }
+
+const sshdPartial = "sshd_config has Match rules for client or server addresses. They were not checked: see that none of " +
+	"them has AcceptEnv for more than language and colors, or PermitUserEnvironment"
 
 func sshdWarning(fs []string) string {
 	return fmt.Sprintf("sshd lets an ssh client set environment variables (%s). They act before the forced command "+

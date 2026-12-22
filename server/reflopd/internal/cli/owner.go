@@ -263,6 +263,9 @@ func inviteSSH(cmd *cobra.Command, l paths.Layout, name, key, target, hostKeyGlo
 		if fs, err := sshpipe.SSHDEnvironment(u.Username); err == nil && len(fs) > 0 {
 			fmt.Fprintf(out, "warning: %s\n\n", sshdWarning(fs))
 		}
+		if sshpipe.AddressRules() {
+			fmt.Fprintf(out, "note: %s\n\n", sshdPartial)
+		}
 	}
 	ok := yes
 	if !ok && isTerminal(os.Stdin) {

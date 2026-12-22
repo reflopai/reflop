@@ -56,15 +56,29 @@ def user_options(ssh: str, target: str, port: int | None, pinned: bool, timeout:
     out = []
     for k in _REACH:
         if k in mine:
-            out += ["-o", f"{k}={mine[k]}"]
+            # HostName is expanded again: "%" (an IPv6 zone) must be doubled.
+            out += ["-o", f"{k}={mine[k].replace('%', '%%') if k == 'hostname' else mine[k]}"]
     for k in _KEEP + (() if pinned else _KEEP_UNPINNED):
         if k in mine and mine[k] != default.get(k):
-            out += ["-o", f"{k}={mine[k]}"]
+            out += ["-o", f"{k}={_files(mine[k]) if k.endswith('knownhostsfile') else mine[k]}"]
     if mine.get("proxyjump", "none") != "none":
         out += ["-o", "proxycommand=" + _jump(ssh, mine["proxyjump"])]
     elif mine.get("proxycommand", "none") != "none":
         out += ["-o", "proxycommand=" + mine["proxycommand"]]
     return out
+
+
+def _files(value: str) -> str:
+    """The files of a list as `ssh -G` prints it: one space between two, and
+    no quotes around a name that has spaces itself. The files that exist say
+    where such a name ends."""
+    words, out = value.split(" "), []
+    while words:
+        n = next((n for n in range(len(words), 1, -1) if os.path.isfile(os.path.expanduser(" ".join(words[:n])))), 1)
+        name = " ".join(words[:n])
+        out.append('"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"' if n > 1 else name)
+        words = words[n:]
+    return " ".join(out)
 
 
 def _settings(cmd: list[str], target: str, timeout: float) -> dict[str, str]:

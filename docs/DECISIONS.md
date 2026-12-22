@@ -10531,7 +10531,9 @@ variables to the shell that starts the forced command.
 - `invite --via ssh` and `doctor` run `sshd -T` for the account and warn about
   `AcceptEnv` names beyond `LANG`, `LANGUAGE`, `LC_*`, `COLORTERM` and
   `NO_COLOR`, and about `PermitUserEnvironment`. sshd wants a host key for
-  this and gets a new one, so root is not needed.
+  this and gets a new one, so root is not needed. The answer is for a client
+  on this machine; if `sshd_config` has `Match` rules for addresses, both say
+  that those were not checked.
 - At Level 1, `doctor` names keys in the account's file that reflopd did not
   add, and the guide shows how to keep that file out of the service's reach.
 

@@ -281,6 +281,12 @@ Match User reflop
     AuthorizedKeysFile /etc/ssh/reflop_authorized_keys
 ```
 
+Check the file and make sshd read it, before you invite anyone:
+
+```sh
+sudo sshd -t && sudo systemctl reload ssh     # the unit is called sshd on Fedora and Arch
+```
+
 `sudo reflopd --system invite --via ssh` prints the line; answer no to its
 question and add the line to that file as root. `reflopd revoke` still ends the
 Guest's access, but the line stays until you remove it. If you leave the keys in

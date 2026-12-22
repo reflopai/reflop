@@ -60,3 +60,40 @@ func TestSSHDEnvironmentAsksSSHD(t *testing.T) {
 		t.Fatalf("findings %q", got)
 	}
 }
+
+// A rule for some addresses is not in the answer for this machine, so it has
+// to be reported as not checked.
+func TestAddressRules(t *testing.T) {
+	old := sshdConfig
+	t.Cleanup(func() { sshdConfig = old })
+	dir := t.TempDir()
+	sshdConfig = filepath.Join(dir, "sshd_config")
+	write := func(p, s string) {
+		if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for conf, want := range map[string]bool{
+		"AcceptEnv LANG\nMatch User alice\n  AcceptEnv X\n":          false,
+		"# Match Address 10.0.0.0/8\nListenAddress 10.0.0.1\n":       false,
+		"Match User alice Address 10.0.0.0/8\n AcceptEnv BASH_ENV\n": true,
+		"match localport=2222\n":                                     true,
+		"Match Host \"*.lan\"\n":                                     true,
+		"Include more.d/*.conf\n":                                    true,
+		"Include \"none.d/*.conf\"\n":                                false,
+		"Include sshd_config\n":                                      false, // itself, for ever
+	} {
+		if err := os.MkdirAll(filepath.Join(dir, "more.d"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		write(filepath.Join(dir, "more.d", "a.conf"), "Match LocalAddress 10.0.0.1\n")
+		write(sshdConfig, conf)
+		if got := AddressRules(); got != want {
+			t.Errorf("%q: %v", conf, got)
+		}
+	}
+	os.Remove(sshdConfig)
+	if AddressRules() {
+		t.Error("no configuration, but rules in it")
+	}
+}

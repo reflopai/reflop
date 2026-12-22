@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,7 +29,8 @@ var safeEnv = []string{"LANG", "LANGUAGE", "LC_*", "COLORTERM", "NO_COLOR"}
 // account's shell, so a variable such as LD_PRELOAD or BASH_ENV acts before
 // the command line is read, and neither `restrict` nor the line itself can
 // stop it (ADR-195). It asks sshd for its settings for user, which needs no
-// root: sshd only wants a host key, and gets a new one.
+// root: sshd only wants a host key, and gets a new one. The answer is for a
+// client on this machine; see AddressRules.
 func SSHDEnvironment(user string) ([]string, error) {
 	bin, err := sshd()
 	if err != nil {
@@ -63,6 +65,47 @@ func SSHDEnvironment(user string) ([]string, error) {
 		return nil, err
 	}
 	return envFindings(string(out)), nil
+}
+
+var sshdConfig = "/etc/ssh/sshd_config"
+
+// AddressRules reports whether sshd's configuration has Match rules that
+// depend on where a client connects from or to. Such a rule can allow more
+// than SSHDEnvironment sees.
+func AddressRules() bool { return addressRules(sshdConfig, 0) }
+
+func addressRules(file string, depth int) bool {
+	b, err := os.ReadFile(file)
+	if err != nil || depth > 8 {
+		return false
+	}
+	for line := range strings.Lines(string(b)) {
+		f := strings.FieldsFunc(strings.ToLower(line), func(r rune) bool { return strings.ContainsRune(" \t\r\n=\"", r) })
+		if len(f) < 2 {
+			continue
+		}
+		switch f[0] {
+		case "match":
+			for _, w := range f[1:] {
+				if slices.Contains([]string{"address", "localaddress", "host", "localport", "rdomain"}, w) {
+					return true
+				}
+			}
+		case "include":
+			for _, p := range strings.Fields(line)[1:] {
+				if p = strings.Trim(p, `"`); !filepath.IsAbs(p) {
+					p = filepath.Join(filepath.Dir(sshdConfig), p)
+				}
+				files, _ := filepath.Glob(p)
+				for _, inc := range files {
+					if addressRules(inc, depth+1) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 func sshd() (string, error) {

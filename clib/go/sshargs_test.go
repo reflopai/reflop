@@ -87,3 +87,22 @@ func TestOnlyWhatReachesTheHostIsKept(t *testing.T) {
 		t.Fatalf("a broken configuration: %v", err)
 	}
 }
+
+// ssh reads the values it printed a second time: a "%" in the host name and
+// a space in a file name must come through.
+func TestPrintedValuesAreReadBackAsTheyWere(t *testing.T) {
+	dir := t.TempDir()
+	bin, spaced, plain := filepath.Join(dir, "ssh"), filepath.Join(dir, "my known hosts"), filepath.Join(dir, "other")
+	script := "#!/bin/sh\ncase \" $* \" in *\" -F none \"*) ;; *) echo 'hostname fe80::1%eth0'; echo 'userknownhostsfile " +
+		plain + " " + spaced + " /not/there';; esac\n"
+	for p, s := range map[string]string{bin: script, spaced: "", plain: ""} {
+		if err := os.WriteFile(p, []byte(s), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := userSSHOptions(bin, "gpu", nil, false)
+	want := []string{"-o", "hostname=fe80::1%%eth0", "-o", "userknownhostsfile=" + plain + ` "` + spaced + `" /not/there`}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("got %q, %v, want %q", got, err, want)
+	}
+}
