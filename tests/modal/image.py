@@ -51,13 +51,13 @@ def commit_of(ref: str) -> str:
 def cache_dir() -> Path:
     """Where builds are kept between runs: a directory of this user's that no one else can write to. In the shared
     temporary directory another user could put a tree under the expected name first, and the run would use it."""
-    d = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "reflop-modal"
+    d = Path.home() / ".cache" / "reflop-modal"
     d.mkdir(mode=0o700, parents=True, exist_ok=True)
     st = d.lstat()
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
         raise SystemExit(f"{d} is not a directory of yours; remove it and try again")
-    if stat.S_IMODE(st.st_mode) & 0o077:
-        d.chmod(0o700)
+    if stat.S_IMODE(st.st_mode) & 0o022:  # what is in it may not be this harness's
+        raise SystemExit(f"others can write to {d}; remove it and try again")
     return d
 
 
@@ -67,7 +67,11 @@ def filled(out: Path, fill) -> Path:
         tmp = Path(tempfile.mkdtemp(prefix=out.name + ".", dir=out.parent))
         try:
             fill(tmp)
-            tmp.rename(out)
+            try:
+                tmp.rename(out)
+            except OSError:
+                if not out.is_dir():  # else another run finished the same build first
+                    raise
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
     return out
