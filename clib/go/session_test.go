@@ -177,7 +177,7 @@ func TestSSHFailureSaysWhy(t *testing.T) {
 	t.Setenv("REFLOP_CLIENT_HOME", dir)
 	t.Setenv("REFLOP_SERVER", "")
 	t.Setenv("REFLOP_SSH_COMMAND", fakeSSH(t, `printf 'me@gpu.example: Permission\007 denied (publickey).\r\n' >&2; exit 255`))
-	e := &serverEntry{Name: "lab", Transport: "ssh", Addresses: []string{"me@gpu.example"}, Fingerprint: strings.Repeat("ab", 32)}
+	e := &serverEntry{dir: dir, Name: "lab", Transport: "ssh", Addresses: []string{"me@gpu.example"}, Fingerprint: strings.Repeat("ab", 32)}
 	data, err := json.Marshal(map[string]any{"default": "lab", "servers": map[string]*serverEntry{"lab": e}})
 	if err != nil {
 		t.Fatal(err)
@@ -213,7 +213,7 @@ func TestSSHFailureSaysWhy(t *testing.T) {
 // controls, as the Python client does (sweep H-13).
 func TestSanitizeDropsBidiControls(t *testing.T) {
 	in := "a\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069b\x1b\u009b c\td\ne"
-	if got := sanitize(in); got != "ab c\td\ne" {
+	if got := sanitize(in); got != "ab c\td e" {
 		t.Fatalf("sanitize = %q", got)
 	}
 }

@@ -32,8 +32,6 @@ import (
 	"sync"
 	"unsafe"
 
-	"google.golang.org/protobuf/proto"
-
 	pb "github.com/reflopai/reflop/pkg/reflopv1"
 )
 
@@ -68,6 +66,17 @@ func failWith(code C.int, err error) C.int {
 
 func ok() C.int { return 0 }
 
+// guard turns a panic into an error return. Go ends the whole program for a
+// panic that leaves an exported function, and the program is the caller's.
+// Every exported function that takes arguments defers it (or its own form).
+func guard(rc *C.int) {
+	if p := recover(); p != nil {
+		*rc = fail(internal(p))
+	}
+}
+
+func internal(p any) error { return fmt.Errorf("internal error in libreflop: %v", p) }
+
 //export reflop_last_error
 func reflop_last_error() *C.char { return (*C.char)(unsafe.Pointer(C.reflop_get_error())) }
 
@@ -94,7 +103,8 @@ func newID() uint64 {
 }
 
 //export reflop_connect
-func reflop_connect(server *C.char, device *C.char, out *C.reflop_session) C.int {
+func reflop_connect(server *C.char, device *C.char, out *C.reflop_session) (rc C.int) {
+	defer guard(&rc)
 	if out == nil {
 		return fail(errNullOut)
 	}
@@ -118,7 +128,8 @@ func reflop_connect(server *C.char, device *C.char, out *C.reflop_session) C.int
 }
 
 //export reflop_close
-func reflop_close(s C.reflop_session) C.int {
+func reflop_close(s C.reflop_session) (rc C.int) {
+	defer guard(&rc)
 	// Forget the handle first: a second close, or a call that starts after
 	// this one, gets "invalid session handle". Calls already running finish
 	// before the close is sent, or fail with "the session is closed".
@@ -161,7 +172,8 @@ func meta(dtype C.reflop_dtype, ndim C.int, shape *C.int64_t) (*pb.TensorMeta, e
 
 //export reflop_upload
 func reflop_upload(s C.reflop_session, dtype C.reflop_dtype, ndim C.int, shape *C.int64_t, data unsafe.Pointer,
-	nbytes C.size_t, out *C.reflop_handle) C.int {
+	nbytes C.size_t, out *C.reflop_handle) (rc C.int) {
+	defer guard(&rc)
 	if out == nil {
 		return fail(errNullOut)
 	}
@@ -204,7 +216,8 @@ func reflop_upload(s C.reflop_session, dtype C.reflop_dtype, ndim C.int, shape *
 func handle(h C.reflop_handle) []byte { return C.GoBytes(unsafe.Pointer(&h.bytes[0]), 16) }
 
 //export reflop_fetch
-func reflop_fetch(s C.reflop_session, h C.reflop_handle, buf unsafe.Pointer, capacity C.size_t, nbytes *C.size_t) C.int {
+func reflop_fetch(s C.reflop_session, h C.reflop_handle, buf unsafe.Pointer, capacity C.size_t, nbytes *C.size_t) (rc C.int) {
+	defer guard(&rc)
 	c, found := sess(s)
 	if !found {
 		return fail(errBad("session"))
@@ -242,7 +255,8 @@ func reflop_fetch(s C.reflop_session, h C.reflop_handle, buf unsafe.Pointer, cap
 }
 
 //export reflop_free
-func reflop_free(s C.reflop_session, h C.reflop_handle) C.int {
+func reflop_free(s C.reflop_session, h C.reflop_handle) (rc C.int) {
+	defer guard(&rc)
 	c, found := sess(s)
 	if !found {
 		return fail(errBad("session"))
@@ -269,22 +283,32 @@ func reflop_graph_free(g C.reflop_graph) {
 	mu.Unlock()
 }
 
+// badValue is the value of a failed reflop_graph_input or reflop_op_end.
+// Every call that takes a value refuses it.
+var badValue = C.reflop_value{node: -2}
+
 //export reflop_graph_input
-func reflop_graph_input(g C.reflop_graph, dtype C.reflop_dtype, ndim C.int, shape *C.int64_t) C.reflop_value {
+func reflop_graph_input(g C.reflop_graph, dtype C.reflop_dtype, ndim C.int, shape *C.int64_t) (v C.reflop_value) {
+	defer func() {
+		if p := recover(); p != nil {
+			fail(internal(p))
+			v = badValue
+		}
+	}()
 	b, found := graph(g)
 	if !found {
 		fail(errBad("graph"))
-		return C.reflop_value{node: -2}
+		return badValue
 	}
 	m, err := meta(dtype, ndim, shape)
 	if err != nil {
 		fail(err)
-		return C.reflop_value{node: -2}
+		return badValue
 	}
 	b.mu.Lock()
-	v := b.input(m)
-	b.mu.Unlock()
-	return C.reflop_value{node: C.int32_t(v.node), index: C.uint32_t(v.index)}
+	defer b.mu.Unlock()
+	in := b.input(m)
+	return C.reflop_value{node: C.int32_t(in.node), index: C.uint32_t(in.index)}
 }
 
 func withGraph(g C.reflop_graph, f func(*builder) error) C.int {
@@ -293,9 +317,8 @@ func withGraph(g C.reflop_graph, f func(*builder) error) C.int {
 		return fail(errBad("graph"))
 	}
 	b.mu.Lock()
-	err := f(b)
-	b.mu.Unlock()
-	if err != nil {
+	defer b.mu.Unlock()
+	if err := f(b); err != nil {
 		return fail(err)
 	}
 	return ok()
@@ -304,12 +327,14 @@ func withGraph(g C.reflop_graph, f func(*builder) error) C.int {
 func gv(v C.reflop_value) value { return value{int32(v.node), uint32(v.index)} }
 
 //export reflop_op_begin
-func reflop_op_begin(g C.reflop_graph, op *C.char) C.int {
+func reflop_op_begin(g C.reflop_graph, op *C.char) (rc C.int) {
+	defer guard(&rc)
 	return withGraph(g, func(b *builder) error { return b.begin(C.GoString(op)) })
 }
 
 //export reflop_arg_tensor
-func reflop_arg_tensor(g C.reflop_graph, v C.reflop_value) C.int {
+func reflop_arg_tensor(g C.reflop_graph, v C.reflop_value) (rc C.int) {
+	defer guard(&rc)
 	return withGraph(g, func(b *builder) error {
 		r, err := ref(gv(v))
 		if err != nil {
@@ -320,7 +345,8 @@ func reflop_arg_tensor(g C.reflop_graph, v C.reflop_value) C.int {
 }
 
 //export reflop_arg_tensors
-func reflop_arg_tensors(g C.reflop_graph, vs *C.reflop_value, n C.int) C.int {
+func reflop_arg_tensors(g C.reflop_graph, vs *C.reflop_value, n C.int) (rc C.int) {
+	defer guard(&rc)
 	if n < 0 || (n > 0 && vs == nil) {
 		return fail(errors.New("invalid tensor list"))
 	}
@@ -338,12 +364,14 @@ func reflop_arg_tensors(g C.reflop_graph, vs *C.reflop_value, n C.int) C.int {
 }
 
 //export reflop_arg_int
-func reflop_arg_int(g C.reflop_graph, v C.int64_t) C.int {
+func reflop_arg_int(g C.reflop_graph, v C.int64_t) (rc C.int) {
+	defer guard(&rc)
 	return withGraph(g, func(b *builder) error { return b.push(&pb.Arg{Value: &pb.Arg_I{I: int64(v)}}) })
 }
 
 //export reflop_arg_ints
-func reflop_arg_ints(g C.reflop_graph, v *C.int64_t, n C.int) C.int {
+func reflop_arg_ints(g C.reflop_graph, v *C.int64_t, n C.int) (rc C.int) {
+	defer guard(&rc)
 	if n < 0 || (n > 0 && v == nil) {
 		return fail(errors.New("invalid int list"))
 	}
@@ -354,39 +382,49 @@ func reflop_arg_ints(g C.reflop_graph, v *C.int64_t, n C.int) C.int {
 }
 
 //export reflop_arg_float
-func reflop_arg_float(g C.reflop_graph, v C.double) C.int {
+func reflop_arg_float(g C.reflop_graph, v C.double) (rc C.int) {
+	defer guard(&rc)
 	return withGraph(g, func(b *builder) error { return b.push(&pb.Arg{Value: &pb.Arg_F{F: float64(v)}}) })
 }
 
 //export reflop_arg_bool
-func reflop_arg_bool(g C.reflop_graph, v C.int) C.int {
+func reflop_arg_bool(g C.reflop_graph, v C.int) (rc C.int) {
+	defer guard(&rc)
 	return withGraph(g, func(b *builder) error { return b.push(&pb.Arg{Value: &pb.Arg_B{B: v != 0}}) })
 }
 
 //export reflop_arg_dtype
-func reflop_arg_dtype(g C.reflop_graph, v C.reflop_dtype) C.int {
+func reflop_arg_dtype(g C.reflop_graph, v C.reflop_dtype) (rc C.int) {
+	defer guard(&rc)
 	return withGraph(g, func(b *builder) error { return b.push(&pb.Arg{Value: &pb.Arg_Dtype{Dtype: pb.DType(v)}}) })
 }
 
 //export reflop_arg_enum
-func reflop_arg_enum(g C.reflop_graph, v *C.char) C.int {
+func reflop_arg_enum(g C.reflop_graph, v *C.char) (rc C.int) {
+	defer guard(&rc)
 	return withGraph(g, func(b *builder) error { return b.enum(C.GoString(v)) })
 }
 
 //export reflop_arg_device
-func reflop_arg_device(g C.reflop_graph) C.int {
+func reflop_arg_device(g C.reflop_graph) (rc C.int) {
+	defer guard(&rc)
 	return withGraph(g, func(b *builder) error {
 		return b.push(&pb.Arg{Value: &pb.Arg_Device{Device: &pb.Device{}}}) // filled at register time
 	})
 }
 
 //export reflop_arg_none
-func reflop_arg_none(g C.reflop_graph) C.int {
+func reflop_arg_none(g C.reflop_graph) (rc C.int) {
+	defer guard(&rc)
 	return withGraph(g, func(b *builder) error { return b.push(&pb.Arg{Value: &pb.Arg_None{None: true}}) })
 }
 
 //export reflop_op_end
-func reflop_op_end(g C.reflop_graph, out *C.reflop_value) C.int {
+func reflop_op_end(g C.reflop_graph, out *C.reflop_value) (rc C.int) {
+	defer guard(&rc)
+	if out != nil {
+		*out = badValue // until the node is there, so an unchecked error cannot leave an older value
+	}
 	return withGraph(g, func(b *builder) error {
 		v, err := b.end()
 		if err == nil && out != nil {
@@ -397,7 +435,8 @@ func reflop_op_end(g C.reflop_graph, out *C.reflop_value) C.int {
 }
 
 //export reflop_graph_output
-func reflop_graph_output(g C.reflop_graph, v C.reflop_value, dtype C.reflop_dtype, ndim C.int, shape *C.int64_t) C.int {
+func reflop_graph_output(g C.reflop_graph, v C.reflop_value, dtype C.reflop_dtype, ndim C.int, shape *C.int64_t) (rc C.int) {
+	defer guard(&rc)
 	return withGraph(g, func(b *builder) error {
 		m, err := meta(dtype, ndim, shape)
 		if err != nil {
@@ -408,7 +447,8 @@ func reflop_graph_output(g C.reflop_graph, v C.reflop_value, dtype C.reflop_dtyp
 }
 
 //export reflop_register
-func reflop_register(s C.reflop_session, g C.reflop_graph, out *C.reflop_graph_id) C.int {
+func reflop_register(s C.reflop_session, g C.reflop_graph, out *C.reflop_graph_id) (rc C.int) {
+	defer guard(&rc)
 	if out == nil {
 		return fail(errNullOut)
 	}
@@ -420,13 +460,7 @@ func reflop_register(s C.reflop_session, g C.reflop_graph, out *C.reflop_graph_i
 	if !found {
 		return fail(errBad("graph"))
 	}
-	b.mu.Lock()
-	p := b.top()
-	var gr *pb.Graph
-	if p == nil {
-		gr = proto.Clone(b.g).(*pb.Graph)
-	}
-	b.mu.Unlock()
+	p, gr := b.snapshot()
 	if p != nil {
 		return fail(fmt.Errorf("%s is still open: call reflop_op_end before reflop_register", p.op.Name))
 	}
@@ -451,7 +485,8 @@ func reflop_register(s C.reflop_session, g C.reflop_graph, out *C.reflop_graph_i
 
 //export reflop_execute
 func reflop_execute(s C.reflop_session, id C.reflop_graph_id, inputs *C.reflop_handle, nIn C.int,
-	outputs *C.reflop_handle, nOut C.int) C.int {
+	outputs *C.reflop_handle, nOut C.int) (rc C.int) {
+	defer guard(&rc)
 	c, found := sess(s)
 	if !found {
 		return fail(errBad("session"))

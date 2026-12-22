@@ -36,7 +36,7 @@ func pinnedHostArgs(e *serverEntry) ([]string, error) {
 		}
 		fmt.Fprintf(&buf, "%s %s %s\n", alias, typ, base64.StdEncoding.EncodeToString(blob))
 	}
-	dir := filepath.Join(configDir(), "ssh_known_hosts")
+	dir := filepath.Join(e.dir, "ssh_known_hosts")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}

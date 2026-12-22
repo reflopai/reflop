@@ -19,7 +19,9 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -48,21 +50,40 @@ type serverEntry struct {
 	Extra       any      `json:"extra"`
 	GPUUUID     string   `json:"gpu_uuid"`
 	KeyID       string   `json:"key_id"`
+
+	dir string // the configuration directory it came from
 }
 
-func configDir() string {
+// configDir is the directory of the client's configuration, found as the
+// Python client finds it. Without HOME it is under the account's home
+// directory, never under the current one, where other users may write.
+func configDir() (string, error) {
 	if h := os.Getenv("REFLOP_CLIENT_HOME"); h != "" {
-		return h
+		return h, nil
 	}
 	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
-		return filepath.Join(x, "reflop")
+		return filepath.Join(x, "reflop"), nil
 	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".config", "reflop")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		u, uerr := user.Current()
+		if uerr != nil {
+			return "", fmt.Errorf("no home directory (%v; %v): set HOME or REFLOP_CLIENT_HOME", err, uerr)
+		}
+		home = u.HomeDir
+	}
+	if !filepath.IsAbs(home) {
+		return "", fmt.Errorf("the home directory %q is not an absolute path: set HOME or REFLOP_CLIENT_HOME", home)
+	}
+	return filepath.Join(home, ".config", "reflop"), nil
 }
 
 func loadServer(name string) (*serverEntry, error) {
-	b, err := os.ReadFile(filepath.Join(configDir(), "servers.json"))
+	dir, err := configDir()
+	if err != nil {
+		return nil, err
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "servers.json"))
 	if err != nil {
 		return nil, errors.New("no paired servers: run `reflop pair <invite-code>` first")
 	}
@@ -93,14 +114,15 @@ func loadServer(name string) (*serverEntry, error) {
 	if e == nil {
 		return nil, fmt.Errorf("no paired server named %q", name)
 	}
+	e.dir = dir
 	return e, nil
 }
 
 func (e *serverEntry) keyPath() string {
 	if e.KeyID == "" {
-		return filepath.Join(configDir(), "id_ed25519")
+		return filepath.Join(e.dir, "id_ed25519")
 	}
-	return filepath.Join(configDir(), "gpu-keys", e.KeyID)
+	return filepath.Join(e.dir, "gpu-keys", e.KeyID)
 }
 
 func loadKey(p string) (ed25519.PrivateKey, error) {
@@ -143,64 +165,81 @@ type conn struct {
 	// broken is why the connection can no longer be used (lost, timed out
 	// or closed); every later exchange returns it.
 	broken  error
+	dead    atomic.Bool // broken is set; read without mu
 	closing atomic.Bool // reflop_close has started
 
-	// Byte sizes of the handles this connection made (uploads and graph
-	// outputs), so a size-only reflop_fetch needs no request, and of each
-	// registered graph's declared outputs. The server checks declared
-	// output metas, so a graph's outputs have these sizes.
-	sizesMu  sync.Mutex
-	sizes    map[[16]byte]uint64
-	outSizes map[[32]byte][]uint64
+	// The dtype and shape of the handles this connection made (uploads and
+	// graph outputs), so a size-only reflop_fetch needs no request and a
+	// fetched tensor can be checked, and of each registered graph's
+	// declared outputs. The server checks declared output metas, so a
+	// graph's outputs are what it declares. Only metas tensorBytes takes
+	// are kept.
+	metasMu  sync.Mutex
+	metas    map[[16]byte]*pb.TensorMeta
+	outMetas map[[32]byte][]*pb.TensorMeta
 }
 
-func (c *conn) setSize(h [16]byte, n uint64) {
-	c.sizesMu.Lock()
-	defer c.sizesMu.Unlock()
-	if c.sizes == nil {
-		c.sizes = map[[16]byte]uint64{}
+func (c *conn) setMeta(h [16]byte, m *pb.TensorMeta) {
+	c.metasMu.Lock()
+	defer c.metasMu.Unlock()
+	if c.metas == nil {
+		c.metas = map[[16]byte]*pb.TensorMeta{}
 	}
-	c.sizes[h] = n
+	c.metas[h] = m
 }
 
-// size is a handle's byte size if this connection knows it.
-func (c *conn) size(h []byte) (uint64, bool) {
+// meta is a handle's dtype and shape, or nil if this connection does not
+// know them.
+func (c *conn) meta(h []byte) *pb.TensorMeta {
 	if len(h) != 16 {
+		return nil
+	}
+	c.metasMu.Lock()
+	defer c.metasMu.Unlock()
+	return c.metas[[16]byte(h)]
+}
+
+// size is a handle's byte size if this connection knows it and still works.
+func (c *conn) size(h []byte) (uint64, bool) {
+	if c.dead.Load() {
+		return 0, false // the caller then asks, and gets the reason
+	}
+	m := c.meta(h)
+	if m == nil {
 		return 0, false
 	}
-	c.sizesMu.Lock()
-	defer c.sizesMu.Unlock()
-	n, ok := c.sizes[[16]byte(h)]
-	return n, ok
+	n, err := tensorBytes(m)
+	return n, err == nil
 }
 
-// register registers a graph and remembers its declared output sizes.
+// register registers a graph and remembers its declared outputs.
 func (c *conn) register(g *pb.Graph) ([]byte, error) {
-	var sizes []uint64
-	for _, m := range g.OutputMeta {
-		n, err := tensorBytes(m)
-		if err != nil {
-			sizes = nil // unknown: size queries ask the server
+	metas := g.OutputMeta
+	for _, m := range metas {
+		if _, err := tensorBytes(m); err != nil {
+			metas = nil // unknown: size queries ask the server
 			break
 		}
-		sizes = append(sizes, n)
 	}
 	r, err := c.call(&pb.Envelope{Body: &pb.Envelope_RegisterGraph{RegisterGraph: &pb.RegisterGraph{Graph: g}}})
 	if err != nil {
 		return nil, err
 	}
+	if r.GetGraphRegistered() == nil {
+		return nil, c.reject(errReply)
+	}
 	h := r.GetGraphRegistered().GetGraphHash()
 	if len(h) == 32 {
-		c.sizesMu.Lock()
-		if c.outSizes == nil {
-			c.outSizes = map[[32]byte][]uint64{}
+		c.metasMu.Lock()
+		if c.outMetas == nil {
+			c.outMetas = map[[32]byte][]*pb.TensorMeta{}
 		}
-		if sizes != nil {
-			c.outSizes[[32]byte(h)] = sizes
+		if metas != nil {
+			c.outMetas[[32]byte(h)] = metas
 		} else {
-			delete(c.outSizes, [32]byte(h))
+			delete(c.outMetas, [32]byte(h))
 		}
-		c.sizesMu.Unlock()
+		c.metasMu.Unlock()
 	}
 	return h, nil
 }
@@ -217,31 +256,45 @@ func (c *conn) execute(graphHash []byte, inputs [][]byte, nOut int) ([][16]byte,
 		out[i] = c.newHandle()
 		ex.Outputs = append(ex.Outputs, &pb.OutputSpec{Kind: pb.OutputSpec_KIND_STORE, Handle: out[i][:]})
 	}
-	if _, err := c.call(&pb.Envelope{Body: &pb.Envelope_Execute{Execute: ex}}); err != nil {
+	r, err := c.call(&pb.Envelope{Body: &pb.Envelope_Execute{Execute: ex}})
+	if err != nil {
 		return nil, err
 	}
+	if r.GetExecuteResult() == nil {
+		return nil, c.reject(errReply)
+	}
 	if len(graphHash) == 32 {
-		c.sizesMu.Lock()
-		sizes := c.outSizes[[32]byte(graphHash)]
-		c.sizesMu.Unlock()
-		if len(sizes) == nOut {
+		c.metasMu.Lock()
+		metas := c.outMetas[[32]byte(graphHash)]
+		c.metasMu.Unlock()
+		if len(metas) == nOut {
 			for i, h := range out {
-				c.setSize(h, sizes[i])
+				c.setMeta(h, metas[i])
 			}
 		}
 	}
 	return out, nil
 }
 
-// free frees a handle on the server and forgets its size.
+// free frees a handle on the server and forgets its dtype and shape.
 func (c *conn) free(h []byte) error {
-	if len(h) == 16 {
-		c.sizesMu.Lock()
-		delete(c.sizes, [16]byte(h))
-		c.sizesMu.Unlock()
-	}
-	_, err := c.callTimeout(&pb.Envelope{Body: &pb.Envelope_Free{Free: &pb.Free{Handles: [][]byte{h}}}}, controlTimeout)
-	return err
+	return c.exchange(controlTimeout, func(id uint64) error {
+		r, err := c.roundTrip(id, &pb.Envelope{Body: &pb.Envelope_Free{Free: &pb.Free{Handles: [][]byte{h}}}})
+		if err != nil {
+			return err
+		}
+		if r.GetFreed() == nil {
+			return errReply
+		}
+		// Only now, still in this call's turn: a fetch that came first, or
+		// one after a refused free, checks what it gets.
+		if len(h) == 16 {
+			c.metasMu.Lock()
+			delete(c.metas, [16]byte(h))
+			c.metasMu.Unlock()
+		}
+		return nil
+	})
 }
 
 // pipeRW is an ssh child process. Its stdout and stderr are pipes this
@@ -458,11 +511,16 @@ func connect(server, device string) (*conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	opened := false
+	defer func() { // on an error, and on a panic, which reflop_connect recovers
+		if !opened {
+			rw.Close()
+		}
+	}()
 	c := &conn{rw: rw, r: wire.NewReader(rw, maxFrame+(1<<20)), w: wire.NewWriter(rw, maxFrame), chunk: 4 << 20}
 	hr, err := c.callTimeout(&pb.Envelope{Body: &pb.Envelope_Hello{Hello: &pb.Hello{ProtocolVersions: []uint32{1},
 		OpsetVersions: []uint32{1}, ClientKind: "c", ClientVersion: version}}}, handshakeTimeout)
 	if err != nil {
-		rw.Close()
 		var lost *lostError
 		if e.Transport == "ssh" && errors.As(err, &lost) && !lost.timedOut {
 			return nil, fmt.Errorf("ssh to %s closed before the reflop handshake%s. If sshd rejected this machine's "+
@@ -473,7 +531,6 @@ func connect(server, device string) (*conn, error) {
 	}
 	h := hr.GetHelloResponse()
 	if h == nil || subtle.ConstantTimeCompare(h.ServerKeyFingerprint, fp) != 1 {
-		rw.Close()
 		return nil, errors.New("server key mismatch")
 	}
 	pub := key.Public().(ed25519.PublicKey)
@@ -481,7 +538,6 @@ func connect(server, device string) (*conn, error) {
 	ar, err := c.callTimeout(&pb.Envelope{Body: &pb.Envelope_Authenticate{Authenticate: &pb.Authenticate{
 		PublicKey: pub, Signature: ed25519.Sign(key, msg)}}}, handshakeTimeout)
 	if err != nil {
-		rw.Close()
 		var re *remoteError
 		if errors.As(err, &re) && re.Code == pb.ErrorCode_ERROR_UNAUTHENTICATED {
 			return nil, fmt.Errorf("%w: %s no longer accepts this machine's key (the Owner revoked or unpaired %q); "+
@@ -492,31 +548,34 @@ func connect(server, device string) (*conn, error) {
 	result := ar.GetAuthResult()
 	if result == nil || result.GpuUuid != e.GPUUUID ||
 		(e.GPUUUID != "" && (len(result.IdentityId) != 16 || hex.EncodeToString(result.IdentityId) != e.IdentityID)) {
-		rw.Close()
 		return nil, errors.New("the authenticated identity or GPU does not match the pairing")
 	}
 	c.caps = result.Capabilities
 	c.chunk = uploadChunk(c.caps.GetLimits())
 	for _, want := range kinds(device, e.GPUUUID != "") {
 		for _, d := range c.caps.GetDevices() {
-			if d.Device.Kind == want && c.device == nil {
-				c.device = d.Device
+			// The server may leave the device out: d.Device is nil then.
+			if dev := d.GetDevice(); dev != nil && dev.Kind == want && c.device == nil {
+				c.device = dev
 			}
 		}
 	}
 	if c.device == nil {
-		rw.Close()
 		if e.GPUUUID != "" && device != "cpu" {
 			return nil, fmt.Errorf("the paired GPU %q is unavailable", e.Name)
 		}
 		return nil, fmt.Errorf("the server has no %s device", device)
 	}
 	// libreflop never predicts output layouts, so it cannot mispredict them (GH#237).
-	if _, err := c.callTimeout(&pb.Envelope{Body: &pb.Envelope_OpenSession{OpenSession: &pb.OpenSession{Device: c.device, CapabilityMetas: true}}},
-		openTimeout); err != nil {
-		rw.Close()
+	or, err := c.callTimeout(&pb.Envelope{Body: &pb.Envelope_OpenSession{OpenSession: &pb.OpenSession{Device: c.device, CapabilityMetas: true}}},
+		openTimeout)
+	if err != nil {
 		return nil, err
 	}
+	if or.GetSessionOpened() == nil {
+		return nil, c.reject(errReply)
+	}
+	opened = true
 	return c, nil
 }
 
@@ -557,6 +616,9 @@ func (e *lostError) Unwrap() error { return e.err }
 
 var errClosed = errors.New("the session is closed")
 
+// errReply is an answer of a kind the request does not have.
+var errReply = errors.New("the server sent an unexpected response")
+
 // exchange runs one request/response exchange with a fresh request id,
 // one at a time per connection (#96). With a timeout, a server that does
 // not answer in time gets its connection closed, which unblocks the read
@@ -575,19 +637,52 @@ func (c *conn) exchange(timeout time.Duration, f func(id uint64) error) error {
 		fired = make(chan struct{})
 		timer = time.AfterFunc(timeout, func() { c.rw.Close(); close(fired) })
 	}
+	done := false
+	defer func() {
+		if !done { // f panicked; the exported function recovers it
+			if timer != nil {
+				timer.Stop()
+			}
+			c.end(&lostError{err: errors.New("an earlier call failed inside libreflop")})
+		}
+	}()
 	err := f(c.nextID)
+	done = true
 	if timer != nil && !timer.Stop() {
 		<-fired
-		c.broken = &lostError{err: fmt.Errorf("the server did not answer within %s; the connection is closed", timeout),
-			timedOut: true}
-		return c.broken
+		return c.end(&lostError{err: fmt.Errorf("the server did not answer within %s; the connection is closed", timeout),
+			timedOut: true})
 	}
 	if l := (*lostError)(nil); errors.As(err, &l) {
-		c.broken = l
 		if c.closing.Load() {
-			c.broken = errClosed // reflop_close cut this call off
+			return c.end(errClosed) // reflop_close cut this call off
 		}
-		return c.broken
+		return c.end(l)
+	}
+	if r := (*remoteError)(nil); err != nil && !errors.As(err, &r) {
+		// f refused the answer. The rest of it may still be on its way, and
+		// a server that sends it does not read the next request.
+		c.end(&lostError{err: err})
+	}
+	return err
+}
+
+// end closes the connection; every later exchange returns why. The caller
+// holds c.mu.
+func (c *conn) end(why error) error {
+	c.broken = why
+	c.dead.Store(true)
+	c.rw.Close()
+	return why
+}
+
+// reject ends the connection after an answer that err says is wrong, and
+// returns err.
+func (c *conn) reject(err error) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.broken == nil {
+		c.end(&lostError{err: err})
 	}
 	return err
 }
@@ -607,8 +702,7 @@ func (c *conn) lost(err error) error {
 func (c *conn) shutdown() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.broken = errClosed
-	c.rw.Close()
+	c.end(errClosed)
 }
 
 // closeSession ends the server session and closes the connection. It
@@ -623,50 +717,62 @@ func (c *conn) closeSession() {
 	c.shutdown()
 }
 
-// call sends a request and waits for its (single or stream) response.
+// call sends a request and waits for its response, which is one frame for
+// every request but a fetch.
 func (c *conn) call(env *pb.Envelope) (*pb.Envelope, error) { return c.callTimeout(env, 0) }
 
 func (c *conn) callTimeout(env *pb.Envelope, timeout time.Duration) (*pb.Envelope, error) {
-	var frames []*pb.Envelope
-	err := c.exchange(timeout, func(id uint64) error {
-		env.RequestId = id
-		var err error
-		frames, err = c.stream(env)
+	var reply *pb.Envelope
+	err := c.exchange(timeout, func(id uint64) (err error) {
+		reply, err = c.roundTrip(id, env)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	return frames[len(frames)-1], nil
+	return reply, nil
 }
 
-// stream sends env and reads its response frames; the caller holds c.mu.
-func (c *conn) stream(env *pb.Envelope) ([]*pb.Envelope, error) {
+// roundTrip sends env as request id and reads its answer; the caller holds
+// c.mu.
+func (c *conn) roundTrip(id uint64, env *pb.Envelope) (*pb.Envelope, error) {
+	env.RequestId = id
 	if err := c.w.Write(env); err != nil {
 		return nil, c.lost(err)
 	}
-	var out []*pb.Envelope
+	r, err := c.next(id)
+	if err == nil && r.GetGuardsPassed() != nil && env.GetExecute() != nil {
+		return c.next(id) // the graph's guards all held (ADR-124); its result follows
+	}
+	return r, err
+}
+
+// next reads the next frame that answers request id; the caller holds c.mu.
+// One frame is kept at a time, so a reply costs no more than a frame.
+func (c *conn) next(id uint64) (*pb.Envelope, error) {
 	for {
 		r := &pb.Envelope{}
 		if err := c.r.Read(r); err != nil {
 			return nil, c.lost(err)
 		}
-		if r.GetEvent() != nil || r.RequestId != env.RequestId {
+		if r.GetEvent() != nil || r.RequestId != id {
 			continue // events are informational; unknown ids are ignored
 		}
 		if e := r.GetError(); e != nil {
 			return nil, &remoteError{Code: e.Code, Msg: sanitize(e.Message)}
 		}
-		out = append(out, r)
-		if r.End || r.GetFetchChunk() == nil {
-			return out, nil
-		}
+		return r, nil
 	}
 }
 
+// minFetchChunk is the smallest upload_chunk_bytes reflopd takes, the size
+// of its fetch chunks. Only a tensor's last chunk is smaller.
+const minFetchChunk = 4 << 10
+
 // fetch downloads one tensor. Every chunk is checked against the size its
 // metadata declares, so a hostile server cannot make the caller buffer
-// without bound or pass off a partial tensor (SEC_SWEEP M3).
+// without bound or pass off a partial tensor (SEC_SWEEP M3). The metadata
+// must be the handle's own, if this connection made it.
 func (c *conn) fetch(h []byte) ([]byte, error) {
 	var data []byte
 	err := c.exchange(0, func(id uint64) error {
@@ -684,15 +790,9 @@ func (c *conn) fetchLocked(id uint64, h []byte) ([]byte, error) {
 	var data []byte
 	want := int64(-1)
 	for {
-		r := &pb.Envelope{}
-		if err := c.r.Read(r); err != nil {
-			return nil, c.lost(err)
-		}
-		if r.GetEvent() != nil || r.RequestId != id {
-			continue
-		}
-		if e := r.GetError(); e != nil {
-			return nil, fmt.Errorf("[%s] %s", e.Code.String(), sanitize(e.Message))
+		r, err := c.next(id)
+		if err != nil {
+			return nil, err
 		}
 		fc := r.GetFetchChunk()
 		if fc == nil || fc.Index != 0 {
@@ -705,6 +805,10 @@ func (c *conn) fetchLocked(id uint64, h []byte) ([]byte, error) {
 			n, err := tensorBytes(fc.Meta)
 			if err != nil {
 				return nil, fmt.Errorf("server tensor: %w", err)
+			}
+			if m := c.meta(h); m != nil && (m.Dtype != fc.Meta.Dtype || !slices.Equal(m.Shape, fc.Meta.Shape)) {
+				return nil, fmt.Errorf("the server sent a tensor of %s %v for a handle of %s %v",
+					fc.Meta.Dtype, fc.Meta.Shape, m.Dtype, m.Shape)
 			}
 			if n > maxResponseBytes {
 				return nil, fmt.Errorf("the server's tensor has %d bytes; the limit is %d", n, uint64(maxResponseBytes))
@@ -721,11 +825,17 @@ func (c *conn) fetchLocked(id uint64, h []byte) ([]byte, error) {
 			return nil, errors.New("the server sent more data than the tensor's metadata declares")
 		}
 		data = append(data, fc.Data...)
+		if len(fc.Data) < minFetchChunk && int64(len(data)) != want {
+			return nil, errors.New("the server sent a fetch chunk that is too small")
+		}
 		if r.End {
 			if int64(len(data)) != want {
 				return nil, errors.New("the server's fetch response ended before the tensor was complete")
 			}
 			return data, nil
+		}
+		if int64(len(data)) == want {
+			return nil, errors.New("the server's fetch response goes on after the tensor is complete")
 		}
 	}
 }
@@ -806,26 +916,26 @@ func (c *conn) uploadLocked(id uint64, h [16]byte, meta *pb.TensorMeta, data []b
 			break
 		}
 	}
-	for {
-		r := &pb.Envelope{}
-		if err := c.r.Read(r); err != nil {
-			return c.lost(err)
-		}
-		if r.RequestId != id {
-			continue
-		}
-		if e := r.GetError(); e != nil {
-			return fmt.Errorf("[%s] %s", e.Code.String(), sanitize(e.Message))
-		}
-		c.setSize(h, uint64(len(data)))
-		return nil
+	r, err := c.next(id)
+	if err != nil {
+		return err
 	}
+	if r.GetUploaded() == nil {
+		return errReply
+	}
+	c.setMeta(h, meta)
+	return nil
 }
 
+// sanitize makes text from the server safe to print, on one line: control
+// and bidi characters are removed, and a newline becomes a space.
 func sanitize(s string) string {
 	out := make([]rune, 0, len(s))
 	for _, r := range s {
-		if r == '\n' || r == '\t' || (r >= 0x20 && r != 0x7f && !(r >= 0x80 && r <= 0x9f) && !isBidi(r)) {
+		if r == '\n' {
+			r = ' '
+		}
+		if r == '\t' || (r >= 0x20 && r != 0x7f && !(r >= 0x80 && r <= 0x9f) && !isBidi(r)) {
 			out = append(out, r)
 		}
 	}

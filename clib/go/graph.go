@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/reflopai/reflop/pkg/opset"
 	pb "github.com/reflopai/reflop/pkg/reflopv1"
 )
@@ -40,6 +42,16 @@ func (b *builder) top() *pending {
 	return b.open[len(b.open)-1]
 }
 
+// snapshot is a copy of the finished graph, or the node still open.
+func (b *builder) snapshot() (*pending, *pb.Graph) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if p := b.top(); p != nil {
+		return p, nil
+	}
+	return nil, proto.Clone(b.g).(*pb.Graph)
+}
+
 func newBuilder() *builder { return &builder{g: &pb.Graph{OpsetVersion: opset.Version}} }
 
 func (b *builder) input(meta *pb.TensorMeta) value {
@@ -48,12 +60,12 @@ func (b *builder) input(meta *pb.TensorMeta) value {
 }
 
 // ref turns a value into a reference. node is -1 for a graph input and the
-// node index otherwise; anything below -1 is the error value
-// reflop_graph_input returns, which would otherwise read as input 0.
+// node index otherwise; anything below -1 is the error value of
+// reflop_graph_input and reflop_op_end, which would otherwise read as input 0.
 func ref(v value) (*pb.ValueRef, error) {
 	switch {
 	case v.node < -1:
-		return nil, fmt.Errorf("invalid value (node %d): reflop_graph_input failed", v.node)
+		return nil, fmt.Errorf("invalid value (node %d): the reflop_graph_input or reflop_op_end that made it failed", v.node)
 	case v.node == -1:
 		return &pb.ValueRef{Ref: &pb.ValueRef_GraphInput{GraphInput: v.index}}, nil
 	}

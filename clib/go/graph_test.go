@@ -104,10 +104,10 @@ func TestTensorBytes(t *testing.T) {
 // SEC_SWEEP L6: pinned host keys become a reflop-owned known_hosts file and
 // options that override the user's ssh_config.
 func TestPinnedHostArgs(t *testing.T) {
-	t.Setenv("REFLOP_CLIENT_HOME", t.TempDir()+"/a b%c")
+	dir := t.TempDir() + "/a b%c"
 	fp := strings.Repeat("ab", 32)
 	key := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILs7graug4rm/Iz4hvKqazO5MLF8HcSzVedtFmkYjbTH"
-	args, err := pinnedHostArgs(&serverEntry{Fingerprint: fp, SSHHostKeys: []string{key}})
+	args, err := pinnedHostArgs(&serverEntry{dir: dir, Fingerprint: fp, SSHHostKeys: []string{key}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestPinnedHostArgs(t *testing.T) {
 			t.Errorf("args %q lack %q", joined, want)
 		}
 	}
-	b, err := os.ReadFile(filepath.Join(configDir(), "ssh_known_hosts", fp))
+	b, err := os.ReadFile(filepath.Join(dir, "ssh_known_hosts", fp))
 	if err != nil || string(b) != "reflop-"+fp+" "+key+"\n" {
 		t.Fatalf("known_hosts %q, %v", b, err)
 	}
