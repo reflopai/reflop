@@ -13,7 +13,7 @@ the session with what the request should have done:
 - uploads: a stored handle holds exactly the bytes sent; a failed stream
   is dropped; streams in progress never reserve more than the host budget;
 - fetch: chunks are well formed and carry the handle's bytes, and a fetch
-  holds at most one tensor copy at a time;
+  holds at most one tensor copy at a time (one on each side with a GPU);
 - execute: results have the registered metas, memory stays within V5, a
   failed execute leaves the handle table as it was, and a gather returns
   the rows of the dataset (an out-of-range index never succeeds);
@@ -23,6 +23,12 @@ the session with what the request should have done:
   the cut's bytes, or nothing if refused; snapshot_read raises only
   ReflopError, closes its descriptor, and restores the file's tensors or
   changes nothing;
+- session_runtime changes only what its op names: a refused RNG or
+  generator state leaves the old one, only a tagged free drops handles, and
+  gpu-info, sleep and TunableOp need the Owner's allowance at that moment;
+- a failed guard fences the session: device work is refused, unchanged,
+  until ClearGuardFence, and nothing else fences it or clears it;
+- an execute over the quota the Owner has set by then is refused;
 - the session's handles stay within its limits, and no descriptor or
   mapping of a case file is left once the case ends.
 
@@ -45,9 +51,11 @@ from reflop_worker import wire
 from reflop_worker._pb import compute_pb2 as cpb
 from reflop_worker._pb import graph_pb2 as gpb
 from reflop_worker._pb import worker_pb2 as wpb
-from reflop_worker.checkpoint import META_KEY, RNG_CPU_KEY, RNG_CUDA_KEY
+from reflop_worker.checkpoint import META_KEY, RNG_CPU_KEY, RNG_CUDA_KEY, RNG_GEN_PREFIX
+from reflop_worker.core import EVENTS_MAX, UNFENCED
 from reflop_worker.dtypes import PB_TO_TORCH, TORCH_TO_PB
 from reflop_worker.errors import FatalError, ReflopError
+from reflop_worker.generators import GENERATORS_MAX
 from reflop_worker.handles import check_new
 from reflop_worker.safetensors import NAMES, tensor_bytes
 from seqgen import HOST_BUDGET, frames, make_session, sequence
@@ -55,6 +63,7 @@ from seqgen import HOST_BUDGET, frames, make_session, sequence
 FILE, PREV = b"FILE", b"PREV"
 GATHER = "reflop.dataset_gather.default"
 K = cpb.OutputSpec
+S = cpb.SessionRuntime
 BY_NAME = {v: k for k, v in NAMES.items()}
 
 
@@ -223,6 +232,8 @@ class Runner:
             if t.dim() > lim.max_dims or t.numel() > lim.max_tensor_numel:
                 raise Finding(f"handle {h.hex()[:8]} holds {t.dtype}{list(t.shape)}, beyond the session's limits")
         reserved = sum(len(o["buf"]) for o in s.uploads.values())
+        if len(s.generators.t) > GENERATORS_MAX or 0 in s.generators.t or len(s.events) > EVENTS_MAX:
+            raise Finding(f"{len(s.generators.t)} generators and {len(s.events)} events, beyond the session's limits")
         if reserved > HOST_BUDGET:
             raise Finding(f"uploads in progress reserve {reserved} bytes; the budget is {HOST_BUDGET}")
         if set(s.uploads) != set(self.uploads):
@@ -238,6 +249,9 @@ class Runner:
             req.execute.graph_hash = self.registered[0].graph_hash
         before = dict(s.handles.t)
         ctx = {}
+        fenced = s.fenced
+        if which == "session_runtime":
+            ctx["rng"] = self.rng_states()
         if which == "fetch":
             ctx["want"] = [(_meta(s.handles.t[h]), tensor_bytes(s.handles.t[h])) if h in s.handles.t else None
                            for h in req.fetch.handles]
@@ -266,15 +280,23 @@ class Runner:
             raise Finding(f"{which}: final responses at {finals} of {len(out)}")
         r = out[-1]
         body = r.WhichOneof("body")
+        code = r.error.code if body == "error" else 0
+        if fenced and which not in UNFENCED:
+            if code != cpb.ERROR_GUARD_FENCED or not s.fenced:
+                raise Finding(f"{which}: a fenced session answered {body} {cpb.ErrorCode.Name(code)}")
+        elif code == cpb.ERROR_GUARD_FENCED:
+            raise Finding(f"{which}: refused as fenced, but the session is not")
+        elif s.fenced != (which != "clear_guard_fence" and (fenced or code == cpb.ERROR_GUARD_FAILED)):
+            raise Finding(f"{which}: the fence is {s.fenced} after {body} {cpb.ErrorCode.Name(code)}")
         if body == "error":
             e = r.error
             self.events.add(f"{which}:error:{cpb.ErrorCode.Name(e.code)}")
             if e.code == cpb.ERROR_INTERNAL:
                 raise Finding(f"{which}: INTERNAL error: {e.message[:300]}")
             if (which in ("register_graph", "execute") and e.stage == cpb.STAGE_NONE
-                    and e.code not in (cpb.ERROR_PROTOCOL, cpb.ERROR_UNKNOWN_GRAPH)):
+                    and e.code not in (cpb.ERROR_PROTOCOL, cpb.ERROR_UNKNOWN_GRAPH, cpb.ERROR_GUARD_FENCED)):
                 raise Finding(f"{which}: error without a stage: {cpb.ErrorCode.Name(e.code)} {e.message[:200]}")
-            if which in ("execute", "upload_tensor", "fetch") and not _same(s.handles.t, before):
+            if which in ("execute", "upload_tensor", "fetch", "native_baseline") and not _same(s.handles.t, before):
                 raise Finding(f"{which}: failed with {cpb.ErrorCode.Name(e.code)} but changed the handle table")
             if which == "register_graph":
                 self.registered = None
@@ -286,6 +308,9 @@ class Runner:
                 self.fetch_failed(req.fetch, e, ctx)
             elif which == "execute":
                 self.execute_failed(req.execute, e)
+            elif which == "session_runtime" and self.rng_states(but=req.session_runtime.released_generators) != {
+                    k: v for k, v in ctx["rng"].items() if k not in req.session_runtime.released_generators}:
+                raise Finding(f"session_runtime {S.Op.Name(req.session_runtime.op)}: refused, but an RNG state changed")
             return
         self.events.add(f"{which}:ok")
         getattr(self, which)(req, r, ctx, out=out, meter=meter, before=before)
@@ -354,13 +379,60 @@ class Runner:
             raise Finding("fetch: the bytes differ from the handles'")
         self.events.add("fetch:multi-chunk" if len(out) > len(want) else "fetch:one-chunk")
         largest = max(len(b) for _m, b in want)
-        if meter.peak > largest + 4096:
+        # A view on the GPU is copied contiguous there, then to the host.
+        copies = 2 if self.sess.device.type == "cuda" else 1
+        if meter.peak > copies * largest + 4096:
             raise Finding(f"fetch held {meter.peak} bytes of tensors; the largest is {largest}")
 
     def fetch_failed(self, f, e, ctx) -> None:
         want = ctx["want"]
-        if None not in want and sum(len(b) for _m, b in want) <= self.sess.limits.max_fetch_bytes:
+        if e.code != cpb.ERROR_GUARD_FENCED and None not in want and sum(len(b) for _m, b in want) <= self.sess.limits.max_fetch_bytes:
             raise Finding(f"fetch of known handles failed: {e.message[:200]}")
+
+    def rng_states(self, but=()) -> dict:
+        """The state of the session's default generator (None) and explicit ones."""
+        gen = (torch.cuda.default_generators[self.sess.device.index or 0] if self.sess.device.type == "cuda"
+               else torch.default_generator)
+        out = {k: bytes(g.get_state().numpy()) for k, g in self.sess.generators.t.items() if k not in but}
+        return out | {None: bytes(gen.get_state().numpy())}
+
+    def session_runtime(self, req, r, ctx, before, **_):
+        if r.WhichOneof("body") != "session_runtime_reply":
+            raise Finding(f"session_runtime answered {r.WhichOneof('body')}")
+        m, rep, s = req.session_runtime, r.session_runtime_reply, self.sess
+        op = S.Op.Name(m.op) if m.op in S.Op.values() else str(m.op)
+        self.events.add(f"session_runtime:{op}")
+        gone = set(m.free_handles) if m.op == S.OP_FREE_TAGGED else set()
+        if set(s.handles.t) != set(before) - gone or any(s.handles.t[h] is not before[h] for h in s.handles.t):
+            raise Finding(f"session_runtime {op} changed the handle table")
+        now = self.rng_states()
+        events_only = bool(m.free_events)  # answered before op is read
+        if m.op == S.OP_SET_RNG_STATE and not events_only:
+            g = torch.Generator(s.device)
+            g.set_state(torch.frombuffer(bytearray(m.rng_state), dtype=torch.uint8))
+            if now[None] != bytes(g.get_state().numpy()) or rep.initial_seed != g.initial_seed():
+                raise Finding("OP_SET_RNG_STATE set another state")
+        elif now[None] != ctx["rng"][None]:
+            raise Finding(f"session_runtime {op} changed the default generator")
+        if m.op == S.OP_GET_RNG_STATE and not events_only and rep.rng_state != now[None]:
+            raise Finding("OP_GET_RNG_STATE returned another state")
+        if m.op != S.OP_GENERATOR and {k for k in ctx["rng"] if k not in m.released_generators} != set(now):
+            raise Finding(f"session_runtime {op} changed which generators exist")
+        if m.released_generators and any(i in s.generators.t for i in m.released_generators) \
+                and m.op != S.OP_GENERATOR:
+            raise Finding("a released generator is still held")
+        need = {S.OP_MEM_GET_INFO: "gpu-info", S.OP_SLEEP: "sleep"}.get(m.op)
+        if m.op == S.OP_SET_TUNING and m.tuning.tunableop_enabled:
+            need = "tuning"
+        if need is not None and not events_only and need not in s.owner_allowed:
+            raise Finding(f"session_runtime {op} ran without the Owner's {need} allowance")
+
+    def clear_guard_fence(self, req, r, ctx, **_):
+        if r.WhichOneof("body") != "guard_fence_cleared":
+            raise Finding(f"clear_guard_fence answered {r.WhichOneof('body')}")
+
+    def native_baseline(self, req, r, ctx, **_):
+        raise Finding(f"native_baseline ran {req.native_baseline.workload!r} at {req.native_baseline.batch}")
 
     def free(self, req, r, ctx, before, **_):
         left = set(before) - set(req.free.handles)
@@ -380,6 +452,10 @@ class Runner:
             raise Finding(f"execute answered {r.WhichOneof('body')}")
         reg, g = self.registered
         ex, res = req.execute, r.execute_result
+        quota, flops = self.sess.init.device_memory_quota_bytes, self.sess.init.execute_flops_quota
+        if (quota and reg.peak_memory_bytes > quota) or (flops and reg.flops > flops):
+            raise Finding(f"an execute of {reg.peak_memory_bytes} bytes and {reg.flops} operations ran; the Owner's "
+                          f"quotas are {quota} and {flops}")
         metas = [(m.dtype, tuple(m.shape)) for m in reg.output_meta]
         ret = [m for m, o in zip(metas, ex.outputs) if o.kind == K.KIND_RETURN]
         if [(t.meta.dtype, tuple(t.meta.shape)) for t in res.returned] != ret:
@@ -440,6 +516,13 @@ class Runner:
         st = self.sess.stats()
         if st.handles != len(self.sess.handles):
             raise Finding(f"stats reports {st.handles} handles, the table has {len(self.sess.handles)}")
+
+    def owner_allowed(self, msg: wpb.OwnerAllowed) -> None:
+        self.sess.set_owner_allowed(msg.allowed)
+        self.sess.set_quotas(msg)
+        if self.sess.owner_allowed != frozenset(msg.allowed):
+            raise Finding(f"the Owner allows {sorted(msg.allowed)}, the session {sorted(self.sess.owner_allowed)}")
+        self.events.add("owner_allowed")
 
     def dataset_open(self, msg: wpb.DatasetOpen) -> None:
         s = self.sess
@@ -502,6 +585,9 @@ class Runner:
         if msg.checkpoint:
             want = {h.hex(): (_meta(t), tensor_bytes(t)) for h, t in s.handles.t.items()}
             want[RNG_CPU_KEY] = ((gpb.DTYPE_UINT8, (torch.get_rng_state().numel(),)), tensor_bytes(torch.get_rng_state()))
+            for gid, g in s.generators.t.items():
+                t = g.get_state()
+                want[f"{RNG_GEN_PREFIX}{gid:016x}"] = (_meta(t), tensor_bytes(t))
         else:
             want = {k: (_meta(s.handles.t[h]), tensor_bytes(s.handles.t[h]))
                     for h, k in zip(msg.handles, msg.keys) if h in s.handles.t}
@@ -604,7 +690,7 @@ class Runner:
             src = bytes(data)
         fd, ident = self.file(src)
         before = dict(s.handles.t)
-        rng = torch.get_rng_state()
+        rng, fenced = self.rng_states(), s.fenced
         try:
             s.snapshot_read(msg, fd)
             ok = True
@@ -619,9 +705,11 @@ class Runner:
             raise Finding(f"snapshot_read raised {type(e).__name__}: {str(e)[:300]}") from None
         self.closed(fd, ident, "snapshot_read")
         if not ok:
-            if not _same(s.handles.t, before) or not torch.equal(torch.get_rng_state(), rng):
+            if not _same(s.handles.t, before) or self.rng_states() != rng:
                 raise Finding("a failed snapshot_read changed the session")
             return
+        if fenced:
+            raise Finding("snapshot_read restored into a fenced session")
         parsed = ref_parse(src)
         if parsed is None:
             raise Finding("snapshot_read accepted a file the reference reader rejects")
@@ -640,18 +728,48 @@ class Runner:
             g.set_state(_rows(torch.uint8, (-1,), parsed[RNG_CPU_KEY][2]).clone())
             if not torch.equal(torch.get_rng_state(), g.get_state()):
                 raise Finding("snapshot_read did not restore the RNG state")
+            gens = {int(k[len(RNG_GEN_PREFIX):], 16) for k in parsed if k.startswith(RNG_GEN_PREFIX)}
+            if gens | set(rng) != set(self.rng_states()):
+                raise Finding(f"snapshot_read left the generators {sorted(s.generators.t)}; the file has {sorted(gens)}")
+        elif self.rng_states() != rng:
+            raise Finding("snapshot_read changed an RNG state it was not asked to restore")
         self.events.add("snapshot_read:ok" + (":roundtrip" if roundtrip else "") + (":rng" if msg.restore_rng else ""))
 
     # -------------------------------------------------------------- end of a case
 
+    def reset_process(self) -> None:
+        """Undo the settings that are the whole process's. A worker process
+        serves one session; here the next case's session follows in it."""
+        s = self.sess
+        if s.device.type != "cuda":
+            return
+        for m in (S(op=S.OP_SET_MEMORY_FRACTION, memory_fraction=1.0),
+                  S(op=S.OP_SET_CACHING_ALLOCATOR, caching_enabled=True),
+                  S(op=S.OP_RECORD_MEMORY_HISTORY),
+                  S(op=S.OP_CLEAR_TUNABLEOP_RESULTS),
+                  S(op=S.OP_SET_TUNING, tuning=cpb.TuningSettings(
+                      tunableop_enabled=False, tunableop_rotating_buffer_mb=0, tunableop_numerical_check=False,
+                      tunableop_atol=1e-5, tunableop_rtol=1e-8, cudnn_benchmark_limit=10, reset_cublas_workspace=True, reset_cublaslt_workspace=True))):
+            s.runtime(m)
+        try:
+            s.runtime(S(op=S.OP_PROFILE_STOP))
+        except ReflopError:
+            pass  # not started
+
     def finish(self) -> None:
         s = self.sess
+        self.reset_process()
         for rid in list(s.writer.go):
             p = self.pending.pop(rid, None)
             s.writer.on_go(wpb.SnapshotGo(request_id=rid, proceed=False, code=cpb.ERROR_SAFETY_RAIL))
             if p is not None:
                 self.answered(rid, p["n_done"])
                 self.closed(p["fd"], p["ident"], "the snapshot writer")
+        # The last quotas and a fence may refuse any graph: lift them, as the
+        # Owner and the client would.
+        s.fenced = False
+        s.set_owner_allowed(())
+        s.set_quotas(wpb.OwnerAllowed(device_memory_quota_bytes=0, execute_flops_quota=0, execute_wall_ms=0))
         err = still_serving(s)
         if err:
             raise Finding(err)
@@ -666,6 +784,7 @@ class Runner:
     def abandon(self) -> None:
         """After a finding: release what the case holds so the next case starts clean."""
         s = self.sess
+        self.reset_process()
         for rid in list(s.writer.go):
             s.writer.on_go(wpb.SnapshotGo(request_id=rid, proceed=False))
         s.writer.close()
@@ -697,6 +816,12 @@ def run_sequence(sess, frames: list[bytes], tmp: Path) -> tuple[list[str], set[s
     r = Runner(sess, tmp)
     findings = r.run(frames)
     return findings, r.events
+
+
+# Every case ends with a collection, to find what it leaves open. What the
+# imports made (PyTorch's operator tables) is never garbage: without this,
+# walking it took 60 ms of the 70 a case takes.
+gc.freeze()
 
 
 def run_fresh(device: str, frs: list[bytes], tmp: Path) -> tuple[list[str], set[str]]:

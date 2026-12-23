@@ -94,11 +94,13 @@ def main(kind: str, device: str, seed: str, start: str, end: str, progress: str,
         _write(Path(progress), i)
 
     if kind == "graph":
-        from fuzzrun import fuzz_graphs, still_serving
+        from fuzzrun import fuzz_graphs, still_serving, tuned
         from graphgen import make_session
 
-        sess = make_session(device)
-        failures = fuzz_graphs(sess, int(seed), int(start), int(end), first=True, progress=report)
+        on = tuned(int(seed))
+        sess = make_session(device, on)
+        failures = fuzz_graphs(sess, int(seed), int(start), int(end), first=True, progress=report,
+                               suffix="-tuned" if on else "")
         if not failures:
             gone = still_serving(sess)
             failures = [f"seed {seed} after case {int(end) - 1}: {gone}"] if gone else []

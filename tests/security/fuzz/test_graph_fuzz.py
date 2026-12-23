@@ -11,7 +11,10 @@ one from a fresh seed:
 
 REFLOP_FUZZ_DEVICE=cuda runs the same cases on CUDA, each seed in child
 processes (isolated.py), and replays the corpus with its graphs moved to
-CUDA. CI has no GPU; run it on an Owner machine.
+CUDA. CI has no GPU; run it on an Owner machine. Odd seeds run with cuDNN's
+benchmark mode, TunableOp and a memory fraction on (their replay files end
+in -tuned); REFLOP_FUZZ_TUNED=1 or 0 sets that for every seed and for the
+corpus.
 
 Before each case its replay file is written to REFLOP_FUZZ_OUT (if set),
 so a case that crashes the process is on disk. Add a failing case to
@@ -23,7 +26,18 @@ import os
 
 import pytest
 import torch
-from fuzzrun import CORPUS, decode, frames, fuzz_device, fuzz_graphs, load, retarget, run_frames, still_serving
+from fuzzrun import (
+    CORPUS,
+    decode,
+    frames,
+    fuzz_device,
+    fuzz_graphs,
+    load,
+    retarget,
+    run_frames,
+    still_serving,
+    tuned,
+)
 from graphgen import case, make_session
 from isolated import run_isolated
 
@@ -34,7 +48,7 @@ DEVICE = fuzz_device()
 
 @pytest.fixture(scope="module")
 def sess():
-    return make_session(DEVICE)
+    return make_session(DEVICE, DEVICE == "cuda" and tuned(0))
 
 
 @pytest.mark.parametrize("seed", SEEDS)
@@ -58,6 +72,7 @@ def test_corpus(sess, path):
     assert still_serving(sess) is None
 
 
+@pytest.mark.skipif("REFLOP_FUZZ_GEN" in os.environ, reason="one generator does not reach every stage")
 def test_generators_reach_every_stage(sess):
     """The cases are not all rejected at the first stage: some register,
     some fail in each validation stage."""
