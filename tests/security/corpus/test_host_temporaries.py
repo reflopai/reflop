@@ -2,7 +2,9 @@
 """V5 counts the host memory CPU kernels take for themselves (ADR-199).
 
 Each kernel runs alone in a forked process, whose resident memory at its
-highest is compared with what V5 charges for the node."""
+highest is compared with what V5 charges for the node. Pages of PyTorch's own
+code are left out: a kernel (Linux) that maps files in large pieces adds 16 MiB
+of them on the first call."""
 
 from __future__ import annotations
 
@@ -22,7 +24,7 @@ from reflop_worker import cost, validators
 N = 1 << 21
 SQ = 6144  # a column of SQ resized to a row of SQ passes through SQ x SQ
 LIBC = ctypes.CDLL(None)
-NOISE = 6 << 20  # pages of code and small blocks the allocator keeps
+NOISE = 6 << 20  # small blocks the allocator keeps
 KINDS = {"upsample_nearest1d": 1, "upsample_nearest2d": 2, "upsample_nearest3d": 3, "_upsample_nearest_exact2d": 2,
          "upsample_linear1d": 1, "upsample_bilinear2d": 2, "upsample_bicubic2d": 2, "upsample_trilinear3d": 3,
          "_upsample_bilinear2d_aa": 2}
@@ -30,26 +32,28 @@ FLOATS = [torch.float32, torch.float64, torch.float16, torch.bfloat16]
 HALF = FLOATS[2:]
 
 
-def _hwm() -> int:
+def _status(field: str) -> int:
     with open("/proc/self/status") as f:
-        return next(int(line.split()[1]) << 10 for line in f if line.startswith("VmHWM"))
+        return next(int(line.split()[1]) << 10 for line in f if line.startswith(field))
 
 
-def _held(fn, x_shape, dt) -> int:
-    """Bytes fn holds beyond its input, at most, measured in a fork."""
+def _held(fn, warm, x_shape, dt) -> int:
+    """Bytes fn holds beyond its input, at most, measured in a fork. warm runs
+    the same kernel on a few elements first."""
     r, w = os.pipe()
     pid = os.fork()
     if pid == 0:
         try:
             torch.set_num_threads(1)
             x = torch.ones(x_shape, dtype=dt)
+            warm()
             if hasattr(LIBC, "malloc_trim"):  # free pages of earlier tests would hide what fn takes
                 LIBC.malloc_trim(0)
             with open("/proc/self/clear_refs", "w") as f:
                 f.write("5")
-            before = _hwm()
+            peak, code = _status("VmHWM"), _status("RssFile")
             fn(x)
-            os.write(w, str(_hwm() - before).encode())
+            os.write(w, str(_status("VmHWM") - peak - (_status("RssFile") - code)).encode())
         except BaseException as e:
             os.write(w, repr(e)[:500].encode())
         finally:
@@ -105,7 +109,9 @@ def test_resize_tables_are_charged(case):
     y = fn(x, *rest)
     node = SimpleNamespace(op=SimpleNamespace(name=op), args=[None, *rest])
     charged = cost.WORKSPACE[op](node, [x, *rest], [y], "cpu") + y.numel() * y.element_size()
-    held = _held(lambda t: fn(t, *rest), shape, case[1])
+    name, dt, backward, _, src, _ = case
+    small, few, _ = _call(name, dt, backward, 1, [2] * len(src), [3] * len(src))
+    held = _held(lambda t: fn(t, *rest), lambda: fn(torch.ones(small, dtype=dt), *few), shape, dt)
     assert held <= charged + NOISE, f"holds {held >> 20} MiB, charged {charged >> 20} MiB"
     # The charge is a bound, not a guess far above it.
     assert charged <= 3 * held + 4 * NOISE + 16 * x.numel() * x.element_size(), (held, charged)
