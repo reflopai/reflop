@@ -8,6 +8,10 @@
   session that kept registering new graphs grew until its worker was killed. The
   worker now unloads the oldest ones and validates one again when it is used
   (ADR-202).
+- With a Guest's `torch.backends.cudnn.benchmark` on, the first run of a
+  convolution could take most of the GPU's free memory for a moment, so that
+  other sessions ran out. The search is now held to twice the convolution's
+  tensors plus 512 MiB, unless the convolution cannot run in that (ADR-203).
 
 ### Tests
 

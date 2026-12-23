@@ -263,9 +263,11 @@ The executor frees an unused output before the next kernel, as V5 counts
 it, and the runtime checks reduce without full-size temporaries. The graph
 fuzzer checks that no execute holds more; on CUDA it also reads the
 allocator's peak, which counts what a kernel allocates inside (ADR-112).
-cuDNN's convolution workspaces are not counted: with the Guest's
-`cudnn_benchmark` on, one convolution's search can take most of the GPU's
-free memory for a moment (deferred, ADR-189). No setting turns a rail off: the minimums are 1% and 1 GiB of disk,
+cuDNN's convolution workspaces are not counted, since only cuDNN knows their
+size. With the Guest's `cudnn_benchmark` on, the search a convolution's first
+run makes is held to twice the convolution's tensors plus 512 MiB; one that
+cannot run in that gets four times as much, and then what the GPU has
+(ADR-203). No setting turns a rail off: the minimums are 1% and 1 GiB of disk,
 512 MiB of RAM and 64 processes, going below the defaults needs `--force`,
 and every protocol limit has a range that excludes 0. If host memory cannot
 be read, worker memory is frozen and no new worker starts.

@@ -16,7 +16,7 @@ import time
 import torch
 from torch.utils._pytree import tree_flatten
 
-from . import cost, dtypes, memdebug, meta, natives, rewrites, validators, writes
+from . import cost, cudnn_search, dtypes, memdebug, meta, natives, rewrites, validators, writes
 from ._pb import compute_pb2 as cpb
 from ._pb import graph_pb2 as gpb
 from .errors import FatalError, ReflopError
@@ -830,6 +830,7 @@ class Executor:
         self.limits = limits
         self.flops_quota = flops_quota
         self.device_memory_quota = device_memory_quota
+        self.searches = cudnn_search.Searches(device)
         self.graphs = None  # cudagraphs.GraphCache (ADR-076)
         self.memory = None  # memdebug.MemoryDebug of a CUDA session (ADR-169)
         self.generators = None  # the session's explicit generators: id -> torch.Generator (ADR-171)
@@ -1191,6 +1192,8 @@ class Executor:
                 plans.append((FULL, node, fn, native, ptmpl, ktmpl, tuple(dyn), tuple(outs), check,
                               uninit, free, pre, post, wplan, ranged, don, att))
         _batch_precopies(prog, plans, donors)
+        if self.device.type == "cuda" and torch.backends.cudnn.benchmark:  # set once, when the session starts
+            self.searches.bound(prog, plans)
         prog._donors = tuple(sorted(donors))
         prog._direct, prog._viewed = _input_reads(prog)
         # Direct inputs with a size-1 or empty dim, whose strides
