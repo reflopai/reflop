@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.5 (2026-12-23)
 
 ### Upgrade notes
 
@@ -27,6 +27,11 @@
   ciphers). A `REFLOP_SSH_COMMAND` program must answer `ssh -G`.
 - reflopd refuses a key registered with `invite --via ssh` on its TLS address.
   The reFLOP clients never use one there.
+- Owners who use SSH pipe mode at Level 1: move the Guests' key lines to a file
+  that only root can write, as the Owner guide now shows ("Level 1").
+- Most of the Security changes below are in the client and libreflop. Guests get
+  them with `reflop update` or `pip install -U reflop`, and C++ programs when
+  libreflop is built again.
 - `sudo reflopd uninstall --system --purge` keeps a `reflop` account that an
   earlier version created and prints the `userdel` command: only accounts
   created from this version on carry a note that says so.
@@ -54,10 +59,10 @@
   deletes later copies only once the server's checkpoint has one, and more
   malformed replies and resume files raise `ReflopError`.
 - libreflop (ADR-194): an answer that is not a fetch is one frame of the
-  expected kind, an answer that is refused ends the session, a device entry without a device is skipped, a failure inside
-  the library is an error return and no longer ends the program, and without
-  `HOME` the configuration is found through the account database, never under
-  the current directory.
+  expected kind, an answer that is refused ends the session, a device entry
+  without a device is skipped, a failure inside the library is an error return
+  and no longer ends the program, and without `HOME` the configuration is
+  found through the account database, never under the current directory.
 - SSH pipe mode (ADR-195): the server is offered only the reFLOP key and gets
   no environment variables; settings such as `KnownHostsCommand` or a shared
   connection cannot replace the pinned host key; a key registered for ssh
@@ -68,10 +73,9 @@
   reflopd's directories or the Owner's home directory; a pairing attempt
   while the identity file cannot be read, and SSH pipe mode without a running
   daemon, get a fixed message; a checkpoint or restore that does not fit no
-  longer names the GPU's free memory; and a native
-  baseline is kept for other Guests only when the session's settings and
-  other sessions could not have changed it.
-
+  longer names the GPU's free memory; and a native baseline is kept for other
+  Guests only when the session's settings and other sessions could not have
+  changed it.
 - Runtime installation (ADR-198,
   [#366](https://github.com/reflopai/reflop/issues/366)): `lock.json` gives each
   file's size, and a download stops there, is refused when the server offers
@@ -89,7 +93,8 @@
   `reflop:0` raises when several sessions are open, and
   `clip_grad_norm_` no longer sends the clip coefficient to another session.
   With a loss computed on the client (`out.cpu()`), each gradient goes back to
-  the session its tensor came from; it went to device 0 or the session opened last.
+  the session its tensor came from; it went to device 0 or the session opened
+  last.
   Backward calls made at the same time in different sessions keep apart.
   The optimizers' foreach implementations now also work on parameters in
   several sessions.
