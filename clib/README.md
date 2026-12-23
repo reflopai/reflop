@@ -72,8 +72,9 @@ dependencies beyond libc.
 ## Connecting
 
 `reflop_connect` reads the servers you paired with the Python client
-(`reflop pair`), from `~/.config/reflop/servers.json` and the key in
-`~/.config/reflop/id_ed25519`. On macOS the Python client stores the key in the
+(`reflop pair`), from `~/.config/reflop/servers.json`. A GPU pairing has its own
+key in `~/.config/reflop/gpu-keys/`; a host-wide pairing uses
+`~/.config/reflop/id_ed25519`. On macOS the Python client stores the latter in the
 Keychain; run `reflop key --write-file` once to also store it as that file.
 `REFLOP_SERVER` selects a server by name; `device` is `"auto"`, `"cuda"` or
 `"cpu"` (the server's CPU). The server key is pinned as in the Python client.

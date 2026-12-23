@@ -10782,3 +10782,35 @@ ran. CI spends about two more minutes on the Go fuzzers. Tests:
 `test_host_temporaries.py`, `test_resize_bounds.py`, `test_tunableop.py`,
 `test_kernel_bounds.py`,
 `test_client_traffic.py`, `state_fuzz_test.go`.
+
+## ADR-200: A memory quota stays per graph, the GPU's UUID stays in pairings, and releases carry install.sh
+
+**Context.** [#370](https://github.com/reflopai/reflop/issues/370) lists places
+where the guides said something the code does not do. Two of them could be
+solved in the code instead.
+
+**Decision.**
+
+- `--device-memory` stays a limit on one graph's estimated peak. The guides now
+  say so, and that it reserves nothing for others.
+- The invite and every login keep carrying the paired GPU's UUID. The guides now
+  say that the Guest learns it.
+- Each release carries `install.sh`, covered by the signed `checksums.txt`.
+  `verify-release.sh` compares it with the tag's before signing. The README
+  shows how to check it with `ssh-keygen` and then run it, for people who do not
+  want to trust the web host behind `curl … | sh`.
+- The guides say that a TLS invite is a bearer secret, and that an SSH invite
+  holds none and is valid for 365 days.
+- `scripts/release_notes.py` takes a release's text from CHANGELOG.md. The
+  release job fails if the draft does not hold it
+  ([#403](https://github.com/reflopai/reflop/issues/403)).
+
+**Alternatives.** A limit on everything an identity holds: allocations inside an
+execute would have to be counted across sessions and workers, and a running step
+could fail halfway. It is a feature of its own, not a correction. A hash of the
+UUID per Owner: a protocol change that breaks existing pairings, while a paired
+Guest can already tell a card by its name and properties and by the server's key.
+
+**Consequences.** `install.sh` in a release is the version of that tag. It
+installs the latest release unless `--version` is given. Tests:
+`test_release_pipeline.py`, `test_release_notes.py`.

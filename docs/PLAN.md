@@ -13,6 +13,9 @@
 | One opset entry per op name, overloads by `overload_id` (§7.1, §8.2) | One entry per fully qualified overload | [ADR-003](DECISIONS.md#adr-003-opset-v1-adjustments) |
 | gRPC over TLS 1.3 (§4.4, §5, §6.2) | Length-framed protobuf over TLS 1.3 or the SSH pipe | [ADR-005](DECISIONS.md#adr-005-framed-protobuf-instead-of-grpc) |
 | Node inputs plus keyed attributes (§7.1) | Positional, fully explicit node arguments | [ADR-011](DECISIONS.md#adr-011-node-argument-encoding) |
+| Level 1 account without a home (§9.4) | Its home is the state directory, `/var/lib/reflop`; SSH pipe mode also needs a shell | [Owner guide](OWNER_GUIDE.md#ssh-pipe-mode) |
+| Host RAM floor of 4 GiB or 10% (§9.6) | 4 GiB, and at most half of the RAM | [Owner guide](OWNER_GUIDE.md) |
+| `pause --now` kills running workers (§9.7) | It suspends them | [ADR-030](DECISIONS.md) |
 | `MemoryDenyWriteExecute=yes` on the Level 1 unit (§9.8) | Not set | [ADR-013](DECISIONS.md#adr-013-level-1-unit-without-memorydenywriteexecute) |
 | `libreflop` C ABI (§18 M7), language unspecified | A Go `c-shared` library | [ADR-017](DECISIONS.md#adr-017-libreflop-in-go) |
 

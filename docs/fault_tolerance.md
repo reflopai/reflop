@@ -208,7 +208,10 @@ server turns recovery off (I11).
   `state_dict` paths. Non-tensor parts of an optimizer `state_dict` stay on the
   Guest machine.
 
-### Owner configuration
+### Owner configuration (as planned)
+
+What was built is the `[checkpoints]` section of `reflopd.toml`, described in the
+[Owner guide](OWNER_GUIDE.md); reflopd refuses the keys below.
 
 ```toml
 [session.checkpoint]

@@ -58,14 +58,14 @@ python3 train.py
 
 > [!IMPORTANT]
 > **The server never runs Guest code.** Requests can only use a closed set of
-> 596 operators (571 PyTorch overloads, 25 reFLOP-native). Each request is
+> 598 operators (566 PyTorch overloads, 32 reFLOP-native). Each request is
 > validated, then run in a sandboxed worker. There is no request for
 > "delete a file", "open a socket" or "start a process".
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/opset-dark.png">
-    <img alt="Guest requests reach a wall of 596 operators. Operator calls such as aten.mm, aten.convolution and aten.relu pass through, are validated, and run in a sandboxed worker on the Owner's machine. Things like rm -rf /, exec or socket() are not operators, so no request can express them." src="docs/images/opset-light.png" width="840">
+    <img alt="Guest requests reach a wall of 598 operators. Operator calls such as aten.mm, aten.convolution and aten.relu pass through, are validated, and run in a sandboxed worker on the Owner's machine. Things like rm -rf /, exec or socket() are not operators, so no request can express them." src="docs/images/opset-light.png" width="840">
   </picture>
 </p>
 
@@ -93,6 +93,7 @@ curl -fsSL https://reflop.ai/install.sh | sh
 
 - You get the Python library (`import reflop`) and the `reflop` command.
 - The install script uses the active virtual environment, or creates its own.
+  You can [check it before you run it](#check-the-install-script-first).
 
 **Owner**
 
@@ -142,6 +143,20 @@ sha256sum --check --ignore-missing checksums.txt
 ```
 
 Then put `reflopd` on your `PATH` or `pip install` the wheel.
+
+#### Check the install script first
+
+`curl … | sh` trusts the web host that serves the script. Since 0.9.6 each release
+also holds `install.sh`, covered by the same signature. Download it with
+`checksums.txt` and `checksums.txt.sig`, run the three commands above, and if
+both checks pass:
+
+```sh
+sh install.sh              # Guest
+sh install.sh --server     # Owner
+```
+
+Take the key from this page on GitHub, not from the host that serves the script.
 
 </details>
 

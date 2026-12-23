@@ -11,9 +11,10 @@
 # in scripts/release-build-requirements.txt) and its go build of reflopd for
 # linux/amd64 and linux/arm64, with the same flags and the go.mod toolchain.
 # Then it checks that:
-#   - checksums.txt lists exactly the two reflopd archives and the rebuilt
-#     Python files, and every asset matches it;
-#   - the wheel and the sdist are the rebuilt files byte for byte;
+#   - checksums.txt lists exactly the two reflopd archives, the rebuilt
+#     Python files and install.sh, and every asset matches it;
+#   - the wheel and the sdist are the rebuilt files byte for byte, and
+#     install.sh is the tag's (releases before 0.9.6 have none);
 #   - each reflopd archive is, byte for byte, the archive .goreleaser.yaml
 #     makes of the rebuilt binary and the tag's LICENSE, NOTICE, README.md
 #     and CHANGELOG.md. The archives are read and written with the code
@@ -24,8 +25,8 @@
 #
 # REBUILT_DIR skips the rebuild and compares against a directory laid out as
 # the rebuild leaves it: bin/reflopd_linux_{amd64,arm64}, python/ (the wheel
-# and the sdist), tag/ (LICENSE, NOTICE, README.md, CHANGELOG.md) and date
-# (the tag commit's date, as GoReleaser's CommitDate).
+# and the sdist), tag/ (LICENSE, NOTICE, README.md, CHANGELOG.md), install.sh
+# and date (the tag commit's date, as GoReleaser's CommitDate).
 set -eu
 export LC_ALL=C
 
@@ -60,6 +61,7 @@ rebuild() {
 	git -C "$src" -c advice.detachedHead=false checkout -q "$commit"
 	mkdir -p "$out/bin" "$out/python" "$out/tag"
 	for f in $docs; do cp "$src/$f" "$out/tag/"; done
+	if grep -q 'glob: ./install.sh$' "$src/.goreleaser.yaml"; then cp "$src/install.sh" "$out/"; fi
 
 	# The hooks of .goreleaser.yaml, in order. They also leave dist-python/
 	# untracked in the checkout, which go build records as vcs.modified=true
@@ -99,6 +101,7 @@ ls "$rebuilt"/python/reflop-* >/dev/null 2>&1 || die "the rebuild made no Python
 want=$({
 	for a in $archs; do echo "reflopd_${v}_linux_$a.tar.gz"; done
 	for p in "$rebuilt"/python/*; do basename "$p"; done
+	if [ -e "$rebuilt/install.sh" ]; then echo install.sh; fi
 } | sort)
 got=$(awk '{print $2}' "$assets/checksums.txt" | sort)
 [ "$got" = "$want" ] || die "checksums.txt lists
@@ -110,6 +113,10 @@ for p in "$rebuilt"/python/*; do
 	n=$(basename "$p")
 	cmp -s "$p" "$assets/$n" || die "$n is not what $tag builds"
 done
+
+if [ -e "$rebuilt/install.sh" ]; then
+	cmp -s "$rebuilt/install.sh" "$assets/install.sh" || die "install.sh is not the tag's"
+fi
 
 # The archives: first read as `reflopd update` reads them, for a precise
 # message, then compared byte for byte with the archive the tag builds.
