@@ -390,10 +390,13 @@ class Runner:
             raise Finding(f"fetch of known handles failed: {e.message[:200]}")
 
     def rng_states(self, but=()) -> dict:
-        """The state of the session's default generator (None) and explicit ones."""
+        """The state of the session's default generator (None), of the
+        CPU's beside it on CUDA ("cpu"), and of explicit ones."""
         gen = (torch.cuda.default_generators[self.sess.device.index or 0] if self.sess.device.type == "cuda"
                else torch.default_generator)
         out = {k: bytes(g.get_state().numpy()) for k, g in self.sess.generators.t.items() if k not in but}
+        if self.sess.device.type == "cuda":
+            out["cpu"] = bytes(torch.get_rng_state().numpy())
         return out | {None: bytes(gen.get_state().numpy())}
 
     def session_runtime(self, req, r, ctx, before, **_):
@@ -412,7 +415,7 @@ class Runner:
             g.set_state(torch.frombuffer(bytearray(m.rng_state), dtype=torch.uint8))
             if now[None] != bytes(g.get_state().numpy()) or rep.initial_seed != g.initial_seed():
                 raise Finding("OP_SET_RNG_STATE set another state")
-        elif now[None] != ctx["rng"][None]:
+        elif (now[None], now.get("cpu")) != (ctx["rng"][None], ctx["rng"].get("cpu")):
             raise Finding(f"session_runtime {op} changed the default generator")
         if m.op == S.OP_GET_RNG_STATE and not events_only and rep.rng_state != now[None]:
             raise Finding("OP_GET_RNG_STATE returned another state")
@@ -738,11 +741,12 @@ class Runner:
                 g = torch.Generator(s.device)
                 g.set_state(_rows(torch.uint8, (-1,), parsed[RNG_CUDA_KEY][2]).clone())
                 gens[None] = bytes(g.get_state().numpy())
+                gens["cpu"] = bytes(torch.get_rng_state().numpy())  # compared above
             else:
                 gens[None] = bytes(torch.get_rng_state().numpy())
             if self.rng_states() != rng | gens:
                 raise Finding(f"snapshot_read left the generators {sorted(s.generators.t)}, or their states, "
-                              f"other than the file's {sorted(g for g in gens if g is not None)}")
+                              f"other than the file's {sorted(g for g in gens if isinstance(g, int))}")
         elif self.rng_states() != rng:
             raise Finding("snapshot_read changed an RNG state it was not asked to restore")
         self.events.add("snapshot_read:ok" + (":roundtrip" if roundtrip else "") + (":rng" if msg.restore_rng else ""))

@@ -216,7 +216,8 @@ func FuzzPackBegin(f *testing.F) {
 	f.Add([]byte{0, 1, 1, 10, 0, 1, 1, 10})
 	f.Add([]byte{0, 3, 1, 10, 1, 10, 2, 200, 1, 0, 0, 0, 1, 0, 1, 0})
 	f.Add([]byte{0, 1, 1, 251, 0, 1, 2, 252, 0, 2, 3, 253, 4, 253})
-	f.Add([]byte{0, 1, 9, 10, 1, 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 2, 2, 0, 0, 1, 9, 10})
+	// Two shards sent and committed; begun again, they are stored already.
+	f.Add([]byte{0, 1, 9, 10, 7, 20, 1, 0, 0, 0, 1, 0, 1, 0, 2, 0, 0, 1, 9, 10, 7, 20, 2, 1})
 	f.Fuzz(func(t *testing.T, b []byte) {
 		if len(b) > 512 {
 			return
@@ -243,13 +244,14 @@ func FuzzPackBegin(f *testing.F) {
 				var shards []ManifestShard
 				for i := range next()%6 + 1 {
 					c, v := next(), next()
-					size := int64(v) + 9
+					size, samples := int64(v)+9, v%4+1
 					sum := sha256.Sum256([]byte{byte(c), byte(v)})
 					switch {
 					case v >= 250: // around the limits
 						size = []int64{chunk * MaxBeginChunks, chunk*MaxBeginChunks + 1, 1 << 40, quota, quota - 2000, 1<<40 - 1}[v-250]
 					case c%2 == 1: // a real file
-						data := stFile(fmt.Sprintf(`{"x":{"dtype":"U8","shape":[1,%d],"data_offsets":[0,%d]}}`, c, c), make([]byte, c))
+						data := stFile(fmt.Sprintf(`{"x":{"dtype":"U8","shape":[%d,2],"data_offsets":[0,%d]}}`, samples, 2*samples),
+							bytes.Repeat([]byte{byte(c)}, 2*samples))
 						sum, size = sha256.Sum256(data), int64(len(data))
 						content[hex.EncodeToString(sum[:])] = data
 						if v%16 == 15 {
@@ -257,7 +259,7 @@ func FuzzPackBegin(f *testing.F) {
 						}
 					}
 					shards = append(shards, ManifestShard{File: fmt.Sprintf("shard-%05d.safetensors", i),
-						SHA256: hex.EncodeToString(sum[:]), SizeBytes: size, NumSamples: 1})
+						SHA256: hex.EncodeToString(sum[:]), SizeBytes: size, NumSamples: uint64(samples)})
 				}
 				raw := manifest(t, shards...)
 				before := s.Reserved("id1")
