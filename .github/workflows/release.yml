@@ -51,8 +51,7 @@ jobs:
       - run: go test ./...
       - name: Release notes from CHANGELOG.md
         run: |
-          awk -v v="${GITHUB_REF_NAME#v}" '$0 ~ "^## "v"( |$)" {f=1; next} /^## / && f {exit} f' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
-          test -s "$RUNNER_TEMP/notes.md" || { echo "CHANGELOG.md has no section for $GITHUB_REF_NAME"; exit 1; }
+          python3 scripts/release_notes.py "${GITHUB_REF_NAME#v}" > "$RUNNER_TEMP/notes.md"
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: "v2.20.3"
@@ -73,3 +72,8 @@ jobs:
           v=${TAG#v}
           v=${v/-/} # the Python files carry the PEP 440 version: 0.9.0-rc1 -> 0.9.0rc1
           ls "reflop-$v-py3-none-any.whl" "reflop-$v.tar.gz"
+      - name: Verify the release text
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body | python3 scripts/release_notes.py "${TAG#v}" --check

@@ -101,6 +101,17 @@ a one-time secret. The address is `--address` (host:port, repeatable), else
 address without a port or with an empty one, and makes no invite when there is no address. The Guest runs `reflop pair <code>` and registers the key for
 that pairing. Existing host-wide and CPU-only pairings continue to work.
 
+Treat the code like a password. Until it is used or expires, whoever runs
+`reflop pair` with it first becomes that Guest. Send it over a private channel,
+and make it short-lived (`--expires 1h`) if you can. If a Guest is told that
+their code was already used, look at `reflopd users` and `reflopd audit --name
+alice` to see whether somebody else paired with it. If so, `reflopd revoke
+alice` and make a new invite.
+
+The code and every login tell the Guest the UUID of the GPU they are paired
+with. It identifies the card, so a Guest can recognize it under another name or
+address.
+
 ### Sharing multiple GPUs
 
 ```sh
@@ -120,7 +131,8 @@ and `quota clear` need it only for a Guest paired with several GPUs. A full
 UUID can target a pairing after its card is removed.
 
 An invite works once. A failed attempt (wrong secret, tampered code) also
-consumes it, so a leaked code cannot be brute-forced. To see or remove access:
+consumes it, so nobody can guess the secret of a code by trying. To see or
+remove access:
 
 ```sh
 reflopd users
@@ -184,8 +196,10 @@ For the default port, run this on the Owner's machine.
 sudo ufw allow 7460/tcp
 ```
 
-Use the port from `--listen` if you changed it. To limit access to a specific
-Guest, use `sudo ufw allow proto tcp from <guest-ip> to any port 7460`.
+Use the port from `--listen` if you changed it. This rule admits every
+address. To limit access to a specific Guest, use
+`sudo ufw allow proto tcp from <guest-ip> to any port 7460`, and for a tailnet
+`sudo ufw allow in on tailscale0 to any port 7460 proto tcp`.
 If you're using SSH pipe mode, Guests only need to reach the SSH port.
 [Ubuntu's firewall guide](https://ubuntu.com/server/docs/how-to/security/firewalls/)
 
@@ -223,6 +237,10 @@ others, whatever the Guest's own `known_hosts` or `ssh_config` say. If the
 Guest reaches an sshd somewhere else (a container, a port forward to another
 host), pass that sshd's public keys with `--ssh-host-keys '<glob>'`. If you
 replace the host keys, Guests need a new invite.
+
+An SSH invite holds no secret: only the key you registered can use it. It is
+valid for 365 days, and `--expires` does not apply to it. It does tell the
+Guest your account name and host (`--ssh-target`).
 
 Inside the pipe, the client still authenticates with its key, and the key must
 belong to the identity named in the forced command. `reflopd doctor` scans
@@ -366,13 +384,20 @@ one detached session every 30 seconds. A graph rejected because it needs more
 memory than the whole GPU never ends another session either. If you need limits:
 
 ```sh
-reflopd quota set alice --device-memory 6GiB --max-sessions 1
+reflopd quota set alice --device-memory 6GiB --max-sessions 1   # memory: for one graph, see below
 reflopd quota set alice --execute-wall-ms 60000      # longer executes kill the worker
 reflopd quota set alice --storage 50GiB --upload-bandwidth 20MiB
 reflopd quota set alice --storage unlimited          # remove one quota
 reflopd quota show
 reflopd quota clear alice                            # remove all of them
 ```
+
+`--device-memory` limits one graph, not what a Guest holds. reflopd refuses a
+graph whose estimated peak is over it. Tensors the Guest keeps on the GPU
+between graphs (a model's weights, uploads, results) are not added up against
+it, so it does not reserve the rest of the card for others. To bound what a
+Guest can hold, limit their sessions and use `reflopd status` and `reflopd
+kill`.
 
 Quotas reach running sessions too: a new device-memory or FLOP quota binds a
 session's next graph as soon as reflopd has reloaded. `--max-sessions` counts
@@ -879,6 +904,11 @@ running binary: a latest release older than the running one means the
 release host named the wrong release. To go back to an older release on purpose, name it:
 `reflopd update --version v0.9.0`.
 
+`install.sh` itself carries the release key. With `curl … | sh` you trust the
+web host that serves the script (reflop.ai, or GitHub for the raw file). To
+avoid that, [check the script before you run
+it](../README.md#check-the-install-script-first).
+
 ## Benchmarking the GPU
 
 The [live suite](../benchmark/README.md) runs from a Guest. With your
@@ -946,9 +976,9 @@ if something is unsafe.
 | reflopd stops when you log out | `loginctl enable-linger $USER` |
 | self-test: `skipped: the GPU has no free memory for a worker`; `reflopd status` shows the GPU as `not served` | other programs hold the GPU's memory; `nvidia-smi` lists them. A `gnome-shell` holding gigabytes is usually a compositor leak: log out and back in, or if it belongs to the login screen (user `gdm`), `sudo systemctl restart gdm` while nobody is logged in to the desktop. Until then Guests see only the other devices. reflopd checks every 30 seconds and serves the GPU once memory is free |
 | a Guest gets `SESSION_LOST` | `reflopd audit --name <guest>` shows why: killed, rail, watchdog, or a worker crash |
-| a Guest's `reflop pair` fails with `invalid, expired or already used invite` | the Guest is not told which, on purpose. The daemon log (`journalctl --user -u reflopd`) and `reflopd audit` (event `pair_failed`, field `reason`) say it: expired (and when), already used (any earlier attempt uses an invite up, even a failed one), unknown to this server, or a wrong secret. Make a new invite with `reflopd invite` |
+| a Guest's `reflop pair` fails with `invalid, expired or already used invite` | the Guest is not told which, on purpose. The daemon log (`journalctl --user -u reflopd`) and `reflopd audit` (event `pair_failed`, field `reason`) say it: expired (and when), already used (any earlier attempt uses an invite up, even a failed one), unknown to this server, or a wrong secret. If it was already used and the Guest did not do it, somebody else may have paired with the code: check `reflopd users` and `reflopd audit`, and `reflopd revoke` that identity. Then make a new invite with `reflopd invite` |
 | `reflop pair` on the Guest says the invite expired although you made it recently | the message shows the invite's expiry and the Guest's clock, both in UTC. If the Guest's clock is wrong, the Guest has to fix it; compare `date -u` on both machines |
 | `another reflopd is already running` | `reflopd status`, then `reflopd stop` |
 | `... belongs to uid N, not to you (uid M); reflopd will not use it` | one of reflopd's directories belongs to another account. If it is your own leftover (for example from running reflopd as root), `chown` it back. If it is a `/tmp/reflop-...` run directory you did not make, another user created it first: set `XDG_RUNTIME_DIR` (or use a shorter `REFLOP_HOME`) and remove it. Clients refuse a daemon socket served by another user for the same reason |
-| `the daemon is only partly sandboxed` | reflopd confined itself only in part and stopped instead of serving that way. Run `reflopd doctor`; `--no-self-sandbox` starts it without its own sandbox |
+| `the daemon is only partly sandboxed` | reflopd confined itself only in part and stopped instead of serving that way. Run `reflopd doctor`; `--no-self-sandbox` starts it without its own sandbox: workers stay sandboxed, but a flaw in reflopd itself then has your account's access to files and the network. Use it only until the cause is fixed |
 | CUDA errors after a driver update | `reflopd selftest`; if the variant changed, `reflopd runtime install` |

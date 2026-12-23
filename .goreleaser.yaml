@@ -60,6 +60,7 @@ release:
   target_commitish: "{{ .FullCommit }}"
   extra_files:
     - glob: ./dist-python/reflop-*
+    - glob: ./install.sh
   footer: |
     ## Install
 
@@ -68,6 +69,7 @@ release:
     uv add reflop=={{ .Version }}    # or: pip install reflop=={{ .Version }}
     # Guest: or with the installer (verifies this release's signature)
     curl -fsSL https://raw.githubusercontent.com/reflopai/reflop/main/install.sh | sh
+    # To check install.sh before you run it, see the README's Install section.
     # Owner (Linux, the machine with the GPU): reflopd
     curl -fsSL https://raw.githubusercontent.com/reflopai/reflop/main/install.sh | sh -s -- --server
     ```
@@ -79,9 +81,10 @@ checksum:
   algorithm: sha256
   extra_files:
     - glob: ./dist-python/reflop-*
+    - glob: ./install.sh
 
 snapshot:
   version_template: "{{ incpatch .Version }}-next"
 
-changelog:
-  disable: true
+# No changelog section: release.yml gives the release text with
+# --release-notes, and `changelog: disable: true` would drop it (GH#403).

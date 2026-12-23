@@ -59,6 +59,10 @@ signature on your machine:
 curl -fsSL https://reflop.ai/install.sh | sh
 ```
 
+The script brings the release key it checks with, so this trusts the web host
+that serves it. You can also
+[check the script before you run it](../README.md#check-the-install-script-first).
+
 It installs into the active virtual environment if one is active. Otherwise it
 installs the `reflop` command into its own environment (a `uv tool` when uv is
 installed, else `~/.local/share/reflop/client-venv`) and prints the line to add
@@ -66,11 +70,13 @@ the library to your project. To choose the Python, set `REFLOP_PYTHON`: a
 virtual environment's Python gets the client in that environment, and any other
 Python is used to make the private one. `sh -s -- --help` lists the options.
 
-An invite works once, until it expires (24 hours unless the Owner chose
-otherwise). If `reflop pair` says it expired, the message shows the expiry time
-and this machine's clock, both in UTC. If the Owner made the invite recently,
-this machine's date or time is probably wrong: compare `date -u` here and on
-the Owner's machine.
+An invite works once, until it expires: after 24 hours unless the Owner chose
+otherwise, or 365 days for an SSH invite. Keep a TLS invite private, like a
+password: until you use it, whoever has the code can pair in your place. If it
+was already used when you try it, tell the Owner. If `reflop pair` says it
+expired, the message shows the expiry time and this machine's clock, both in
+UTC. If the Owner made the invite recently, this machine's date or time is
+probably wrong: compare `date -u` here and on the Owner's machine.
 
 If TLS pairing says “connection refused,” ask the Owner to check that
 `reflopd` is listening on the address and port in the invite and that the
@@ -1056,13 +1062,14 @@ batches report `is_pinned()` as false, because page-locked memory needs a
 local CUDA driver. An explicit `tensor.pin_memory()` outside a loader
 raises `ReflopError`.
 
-`torch.cuda.get_device_properties()` returns a read-only object with the
-Owner GPU's name, compute capability, total memory, SM count, warp size,
-cache and shared-memory sizes, clock rates and bus width. reFLOP does not
-share the GPU's UUID or PCI ids: reading them raises `ReflopError`, which is
-also an `AttributeError`, so `hasattr()` and `getattr()` defaults work. An
-older Owner reports only the name, capability and memory. On a CPU Owner the
-call raises `ReflopError`.
+`torch.cuda.get_device_properties()` returns a read-only object with the Owner
+GPU's name, compute capability, total memory, SM count, warp size, cache and
+shared-memory sizes, clock rates and bus width. The object does not have the
+GPU's UUID or PCI ids: reading them raises `ReflopError`, which is also an
+`AttributeError`, so `hasattr()` and `getattr()` defaults work. An older Owner
+reports only the name, capability and memory. (Your pairing does store the
+card's UUID: the invite carries it, to bind the pairing to that card.) On a CPU
+Owner the call raises `ReflopError`.
 
 `torch.cuda.get_rng_state()` and `set_rng_state()` (and the `_all` forms
 and `torch.accelerator.random.get_rng_state()`) read and set the state of

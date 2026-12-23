@@ -17,7 +17,9 @@
 - `_embedding_bag_backward` refuses a gradient without rows for a bag that has
   indices, before the kernel runs (ADR-199).
 - The CI check that keeps code loading out of the worker is now an allowlist of
-  modules and members (ADR-199).
+  modules, members and builtins (ADR-199).
+- Each release carries its `install.sh`, covered by the signed `checksums.txt`.
+  The README shows how to check the script before running it (ADR-200).
 
 ### Fixed
 
@@ -27,6 +29,17 @@
 - A refused generator request could leave a generator's state changed.
 - `torch.fft.rfft` of a bfloat16 tensor on an Owner's CPU gives an error, as in
   PyTorch. An empty one returned a dtype PyTorch cannot use.
+- The page of a release on GitHub shows the text of this file, upgrade notes
+  included. It held a list of commits until edited by hand
+  ([#403](https://github.com/reflopai/reflop/issues/403)).
+
+### Documentation
+
+- The guides now say what the code does: a `--device-memory` quota limits one
+  graph's estimated peak and not all the memory a Guest holds, a Guest learns
+  the UUID of the GPU they are paired with, a TLS invite is a bearer secret, and
+  an SSH invite is valid for 365 days. The README counts 598 operators
+  ([#370](https://github.com/reflopai/reflop/issues/370)).
 
 ### Tests
 
@@ -45,6 +58,9 @@
   symbolic links, or whose manifest names a file other than the pack's
   `shard-NNNNN.safetensors`. Packs built by `reflop data build` or
   `write_pack` are not affected.
+- Owners: speed baselines measured before 0.9.5 stay in use. To have them
+  measured again, stop reflopd, delete `native_baselines.json` in its state
+  directory (`~/.local/share/reflop` by default) and start it again.
 - `reflop init` refuses to write `.reflop.toml` when it is a symbolic link,
   and `auto` placement ignores one that is a link or over 64 KiB.
 - `ds.loader(shuffle=True)` refuses a dataset whose index permutation

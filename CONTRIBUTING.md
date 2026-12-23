@@ -145,7 +145,7 @@ line with its own description (`gh pr create --body`) does not get the
 template: copy the section in.
 
 A maintainer approves CI for fork PRs. CodeRabbit starts when GitHub starts
-CI. Changes to security-sensitive paths require code owner approval. See
+CI. Changes to security-sensitive paths need a code owner's approval. See
 [CODEOWNERS](.github/CODEOWNERS).
 
 ## Layout
