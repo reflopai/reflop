@@ -220,10 +220,12 @@ func TestDriverListenerAsLinuxPrintsIt(t *testing.T) {
 	if i < 0 {
 		t.Fatalf("fd %d is not listed as a socket", fd)
 	}
-	if got := extraSockets("/proc/self", all[i:i+1], os.Getpid(), true); len(got) != 0 {
+	// Not under its own fd: alone in the process it could get 3 or 4, which are the inherited sockets' and always pass.
+	socks := []workerSocket{{FD: 18, Inode: all[i].Inode}}
+	if got := extraSockets("/proc/self", socks, os.Getpid(), true); len(got) != 0 {
 		t.Errorf("the driver's listener is reported: %s", describeSocket("/proc/self", got[0].Inode))
 	}
-	if got := extraSockets("/proc/self", all[i:i+1], os.Getpid()+1, true); len(got) != 1 {
+	if got := extraSockets("/proc/self", socks, os.Getpid()+1, true); len(got) != 1 {
 		t.Error("a listener named after another pid is accepted")
 	}
 }

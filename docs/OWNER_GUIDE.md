@@ -828,6 +828,8 @@ worker reports for a protocol feature (`session_generators`, `sdpa_flash`,
 
 `reflopd doctor` lists what `[ops]` switches off: the operators, each group with
 the number of operators it removes, and the capabilities hidden from Guests.
+The number is out of all of reFLOP's operators: it includes the ones your GPU
+would not run anyway and the ones another setting also switches off.
 
 A worker gets its operator set when its session starts. After you change
 `[ops]` and restart reflopd (or send it `SIGHUP`, which reloads its
