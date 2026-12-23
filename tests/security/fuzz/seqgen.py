@@ -789,12 +789,12 @@ class Gen:
 
     # -- snapshots and checkpoints
 
-    def snapshot_write(self) -> None:
+    def snapshot_write(self, checkpoint: bool = False) -> None:
         r = self.r
         rid = self.next_rid()
         msg = wpb.SnapshotWrite(request_id=rid)
         keys: dict[str, tuple] = {}
-        if r.random() < 0.3:
+        if checkpoint or r.random() < 0.3:
             msg.checkpoint = True
             msg.tag = r.randbytes(r.choice((0, 5, 4096, 4097)))
             msg.generation = r.getrandbits(64)
@@ -825,10 +825,23 @@ class Gen:
         if go.proceed:
             self.snap = keys
 
-    def snapshot_read(self) -> None:
+    def rewind(self) -> None:
+        """A generator, a checkpoint, another state of the generator or none,
+        and the checkpoint again."""
+        r = self.r
+        g = G(action=G.ACTION_CREATE, id=r.choice((1, 2)), seed=r.choice(U64))
+        self.client(session_runtime=S(op=S.OP_GENERATOR, generator=g))
+        self.snapshot_write(checkpoint=True)
+        for _ in range(r.choice((1, 1, 2))):
+            m = S(op=S.OP_GENERATOR)
+            self._generator(m.generator)
+            self.client(session_runtime=m)
+        self.snapshot_read(rng=True)
+
+    def snapshot_read(self, rng: bool = False) -> None:
         r = self.r
         files, keys = [], {}
-        if self.snap is not None and r.random() < 0.6:
+        if self.snap is not None and (rng or r.random() < 0.6):
             damage = []
             if r.random() < 0.3:
                 damage = [r.choice((["flip", r.random(), 1 << r.randrange(8)], ["cut", r.random()],
@@ -859,7 +872,7 @@ class Gen:
             msg.handles[1] = msg.handles[0]
         elif roll < 0.14 and msg.handles:
             msg.handles[0] = self.bad_handle()
-        msg.restore_rng = r.random() < 0.2
+        msg.restore_rng = rng or r.random() < 0.2
         self.internal(files=files, snapshot_read=msg)
         if roll >= 0.14:
             for h, k in zip(msg.handles, msg.keys):
@@ -875,7 +888,7 @@ def _dt(pb: int):
 
 ACTIONS = (("upload_start", 16), ("upload_continue", 10), ("graph", 18), ("fetch", 10), ("free", 5),
            ("reseed", 1), ("ping", 1), ("stats", 1), ("unknown_graph", 1), ("dataset_open", 7), ("gather", 7),
-           ("dataset_close", 2), ("snapshot_write", 8), ("snapshot_read", 8), ("fill", 3),
+           ("dataset_close", 2), ("snapshot_write", 8), ("snapshot_read", 8), ("rewind", 2), ("fill", 3),
            ("runtime", 14), ("guard", 5), ("owner", 4), ("native_baseline", 1))
 
 

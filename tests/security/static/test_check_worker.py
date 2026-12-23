@@ -78,7 +78,9 @@ BANNED = [
     "getattr(x, '__globals__')",
     "getattr(x, 'write_bytes')(b)",
     "getattr(*a)",
-    "'{0.__class__}'.format(x) and fmt.format(x)",
+    "'{0.__class__}'.format(x)",
+    "fmt.format(x)",
+    "'{:x}'.format(3)",
     "fmt.format_map(x)",
     # Builtins and the interpreter.
     "eval(x)",
@@ -187,7 +189,6 @@ def test_banned_forms_are_found(src):
     "getattr(obj, 'name', None)",
     "input = x\ny = input + 1",
     "self.compile(prog)",
-    "'{:x}'.format(3)",
     "import json\njson.dumps(x)",
     "import os\nos.environ.get('X')",
 ])

@@ -21,6 +21,7 @@ import ssl
 import struct
 import sys
 import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -181,6 +182,22 @@ class Server:
         return self._caps
 
 
+def client_hello(conn: socket.socket) -> bytes:
+    """The TLS records that hold the ClientHello, all of it, left in conn for
+    the handshake. It may come in several segments and records."""
+    end = time.monotonic() + 10
+    while time.monotonic() < end:
+        data, at, message = conn.recv(1 << 18, socket.MSG_PEEK), 0, b""
+        while at + 5 <= len(data):
+            size = int.from_bytes(data[at + 3:at + 5], "big")
+            message += data[at + 5:at + 5 + size]
+            at += 5 + size
+        if len(message) >= 4 and len(message) >= 4 + int.from_bytes(message[1:4], "big"):
+            return data
+        time.sleep(0.005)
+    raise TimeoutError("no whole ClientHello")
+
+
 def main() -> None:
     sys.path[:0] = [str(ROOT / "client/python"), str(ROOT / "server/worker")]
     directory, tls = Path(sys.argv[1]), sys.argv[2] == "tls"
@@ -198,7 +215,7 @@ def main() -> None:
 
         def run(conn=conn, n=n) -> None:
             if tls:
-                (directory / f"hello-{n}.bin").write_bytes(conn.recv(65536, socket.MSG_PEEK))
+                (directory / f"hello-{n}.bin").write_bytes(client_hello(conn))
                 try:
                     conn = ctx.wrap_socket(conn, server_side=True)
                 except OSError:

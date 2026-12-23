@@ -158,8 +158,8 @@ DUNDERS = {"__all__", "__annotations__", "__enter__", "__exit__", "__init__", "_
 FRAMES = {"f_back", "f_builtins", "f_code", "f_globals", "f_locals", "tb_frame", "gi_frame", "gi_code", "cr_frame",
           "cr_code", "ag_frame", "ag_code"}
 # Methods that write a file by name, pickle, or format through attribute
-# lookups ("{0.__class__}".format(x)).
-METHODS = {"write_text", "write_bytes", "tofile", "dump", "dumps", "format_map",
+# lookups ("{0.__class__}".format(x)): the worker uses f-strings.
+METHODS = {"write_text", "write_bytes", "tofile", "dump", "dumps", "format", "format_map",
            "export_chrome_trace", "export_stacks"}
 
 # What protoc writes, and nothing else (_pb/*_pb2.py).
@@ -399,7 +399,7 @@ class Checker(ast.NodeVisitor):
         if id(node) not in self.seen and _chain(node) is not None:
             self._judge(node)
         if not self.package.resolve(self.module, node):
-            if node.attr in METHODS or node.attr == "format" and _literal(node.value) is None:
+            if node.attr in METHODS:
                 self.bad(node, f".{node.attr}: writes a file by name, pickles, or formats through attribute lookups")
         self.generic_visit(node)
 

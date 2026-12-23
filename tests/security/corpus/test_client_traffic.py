@@ -53,26 +53,43 @@ FIELDS = {
     "TunableOpValidator.value",
 }
 
+# The sitecustomize of every Python process of the run: the client, and the
+# script `reflop run` starts, whose own sitecustomize runs this one first. It
+# reports the files the process wrote and the names it unpickled.
+AUDIT = r'''
+import atexit, json, os, sys
+
+def install(directory):
+    writes, unpickled = [], []
+
+    def audit(event, args):
+        if event == "open" and isinstance(args[0], (str, bytes)):
+            mode, flags = args[1], args[2] or 0
+            if (isinstance(mode, str) and set(mode) & set("wax+")) or flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT):
+                writes.append(os.path.abspath(os.fsdecode(args[0])))
+        elif event in ("os.rename", "os.mkdir", "os.symlink", "os.link"):
+            writes.append(os.path.abspath(os.fsdecode(args[0] if event == "os.mkdir" else args[1])))
+        elif event == "pickle.find_class":
+            unpickled.append(".".join(map(str, args)))
+
+    def report():  # registered first, so it runs last
+        out = json.dumps({"argv": sys.orig_argv[1:], "unpickled": unpickled,
+                          "writes": [w for w in writes if "__pycache__" not in w]})
+        with open(os.path.join(directory, f"{os.getpid()}.json"), "w") as f:
+            f.write(out)
+
+    atexit.register(report)
+    sys.addaudithook(audit)
+
+install(os.environ["TRAFFIC_AUDIT"])
+'''
+
 CLIENT = r'''
-import json, os, pathlib, sys, time
-writes, unpickled = [], []
-report = os.environ.pop("TRAFFIC_REPORT")
-
-def audit(event, args):
-    if event == "open" and isinstance(args[0], (str, bytes)):
-        mode, flags = args[1], args[2] or 0
-        if (isinstance(mode, str) and set(mode) & set("wax+")) or flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT):
-            writes.append(os.path.abspath(os.fsdecode(args[0])))
-    elif event in ("os.rename", "os.mkdir", "os.symlink", "os.link"):
-        writes.append(os.path.abspath(os.fsdecode(args[0] if event == "os.mkdir" else args[1])))
-    elif event == "pickle.find_class":
-        unpickled.append(".".join(map(str, args)))
-
+import pathlib, sys, time
 import torch
 import reflop
 from reflop.cli.main import main
 from reflop.data import write_pack
-sys.addaudithook(audit)
 
 def cli(*argv):
     rc = main(list(argv))
@@ -128,9 +145,6 @@ print("ran", private_variable.grad.sum().item())
 """)
 cli("run", sys.executable, str(script), "--private-argument")
 cli("unpair", "privatepairing", "--yes")
-own = [w for w in writes if "__pycache__" not in w]
-pathlib.Path(report).write_text(json.dumps({"writes": own, "unpickled": unpickled, "evil": sorted(
-    p for p in pathlib.Path(sys.argv[2]).rglob("*server-chose*"))}))
 '''
 
 
@@ -152,8 +166,10 @@ def traffic(request, tmp_path_factory):
 
     tmp = tmp_path_factory.mktemp("traffic-" + request.param)
     server_dir, home, cwd, temp = tmp / "server", tmp / "private-home", tmp / "private-cwd", tmp / "private-tmp"
-    for d in (server_dir, home, cwd, temp):
+    audit = tmp / "audit"
+    for d in (server_dir, home, cwd, temp, audit):
         d.mkdir()
+    (audit / "sitecustomize.py").write_text(AUDIT)
     base = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "LD_LIBRARY_PATH")}
     base |= {"CUDA_VISIBLE_DEVICES": "", "OMP_NUM_THREADS": "2", "REFLOP_NO_KEYCHAIN": "1",
              "PYTHONPATH": str(ROOT / "client/python")}
@@ -165,7 +181,8 @@ def traffic(request, tmp_path_factory):
                              expires_unix=int(time.time()) + 600)
         env = base | {"HOME": str(home), "REFLOP_CLIENT_HOME": str(home / "reflop"), "USER": "private-user",
                       "LOGNAME": "private-user", "TMPDIR": str(temp), "AWS_SECRET_ACCESS_KEY": "private-secret",
-                      "HF_TOKEN": "private-token", "TRAFFIC_REPORT": str(tmp / "report.json")}
+                      "HF_TOKEN": "private-token", "TRAFFIC_AUDIT": str(audit),
+                      "PYTHONPATH": os.pathsep.join((base["PYTHONPATH"], str(audit)))}
         if request.param == "tls":
             inv.transport, inv.invite_id, inv.secret = apb.TRANSPORT_TLS, b"v" * 16, b"s" * 32
             inv.addresses.append(f"127.0.0.1:{at['port']}")
@@ -175,7 +192,7 @@ def traffic(request, tmp_path_factory):
             inv.ssh_host_keys.append("ssh-ed25519 " + base64.b64encode(
                 struct.pack(">I", 11) + b"ssh-ed25519" + struct.pack(">I", 32) + b"k" * 32).decode())
             fake = tmp / "ssh"
-            fake.write_text(f"""#!{sys.executable}
+            fake.write_text(f"""#!{sys.executable} -I
 import json, os, socket, sys, threading
 with open({str(server_dir / 'ssh.jsonl')!r}, "a") as f:
     f.write(json.dumps({{"argv": sys.argv[1:], "env": dict(os.environ)}}) + "\\n")
@@ -193,7 +210,7 @@ while data := s.recv(1 << 16):
             fake.chmod(0o700)
             env["REFLOP_SSH_COMMAND"] = str(fake)
         code = "reflop1-" + base64.b32encode(inv.SerializeToString()).decode().rstrip("=").lower()
-        p = subprocess.run([sys.executable, "-c", CLIENT, code, str(tmp)], env=env, cwd=cwd, capture_output=True,
+        p = subprocess.run([sys.executable, "-c", CLIENT, code], env=env, cwd=cwd, capture_output=True,
                            text=True, timeout=240)
         assert p.returncode == 0, p.stdout + p.stderr
         assert "ran " in p.stdout, p.stdout + p.stderr  # the script under reflop run
@@ -213,7 +230,7 @@ while data := s.recv(1 << 16):
     return {"transport": request.param, "tmp": tmp, "own": (cwd, home, temp), "frames": frames, "streams": streams,
             "hellos": [f.read_bytes() for f in server_dir.glob("hello-*.bin")],
             "ssh": [json.loads(x) for x in ssh.read_text().splitlines()] if ssh.exists() else [],
-            "report": json.loads((tmp / "report.json").read_text())}
+            "audits": [json.loads(f.read_text()) for f in audit.glob("*.json")]}
 
 
 def text_fields(msg):
@@ -294,12 +311,13 @@ def test_the_server_chooses_no_file_and_no_code(traffic):
     """The server named everything it could "../../../../reflop-server-chose-this"
     (I9). The client wrote only where the Guest or its own configuration says,
     and unpickled nothing."""
-    r = traffic["report"]
-    assert r["evil"] == [] and not [w for w in r["writes"] if "server-chose" in w]
+    audits = traffic["audits"]
+    assert any("-c" in a["argv"][:1] for a in audits), "the client process left no report"
+    assert any("--private-argument" in a["argv"] and "-c" not in a["argv"] for a in audits), "reflop run's child left none"
+    assert not list(traffic["tmp"].rglob("*server-chose*"))
     allowed = (*(str(d) + os.sep for d in traffic["own"]), "/dev/", "/proc/self/")
-    outside = [w for w in r["writes"] if not w.startswith(allowed)]
-    assert outside == []
-    assert r["unpickled"] == []
+    assert [w for a in audits for w in a["writes"] if "server-chose" in w or not w.startswith(allowed)] == []
+    assert [u for a in audits for u in a["unpickled"]] == []
 
 
 # ---- a server with another key (real TLS) -----------------------------------

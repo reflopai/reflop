@@ -402,11 +402,11 @@ class Runner:
         m, rep, s = req.session_runtime, r.session_runtime_reply, self.sess
         op = S.Op.Name(m.op) if m.op in S.Op.values() else str(m.op)
         self.events.add(f"session_runtime:{op}")
-        gone = set(m.free_handles) if m.op == S.OP_FREE_TAGGED else set()
+        events_only = bool(m.free_events)  # answered before op is read
+        gone = set(m.free_handles) if m.op == S.OP_FREE_TAGGED and not events_only else set()
         if set(s.handles.t) != set(before) - gone or any(s.handles.t[h] is not before[h] for h in s.handles.t):
             raise Finding(f"session_runtime {op} changed the handle table")
         now = self.rng_states()
-        events_only = bool(m.free_events)  # answered before op is read
         if m.op == S.OP_SET_RNG_STATE and not events_only:
             g = torch.Generator(s.device)
             g.set_state(torch.frombuffer(bytearray(m.rng_state), dtype=torch.uint8))
@@ -728,9 +728,21 @@ class Runner:
             g.set_state(_rows(torch.uint8, (-1,), parsed[RNG_CPU_KEY][2]).clone())
             if not torch.equal(torch.get_rng_state(), g.get_state()):
                 raise Finding("snapshot_read did not restore the RNG state")
-            gens = {int(k[len(RNG_GEN_PREFIX):], 16) for k in parsed if k.startswith(RNG_GEN_PREFIX)}
-            if gens | set(rng) != set(self.rng_states()):
-                raise Finding(f"snapshot_read left the generators {sorted(s.generators.t)}; the file has {sorted(gens)}")
+            gens = {}
+            for k in parsed:
+                if k.startswith(RNG_GEN_PREFIX):
+                    g = torch.Generator(s.device)
+                    g.set_state(_rows(torch.uint8, (-1,), parsed[k][2]).clone())
+                    gens[int(k[len(RNG_GEN_PREFIX):], 16)] = bytes(g.get_state().numpy())
+            if s.device.type == "cuda":
+                g = torch.Generator(s.device)
+                g.set_state(_rows(torch.uint8, (-1,), parsed[RNG_CUDA_KEY][2]).clone())
+                gens[None] = bytes(g.get_state().numpy())
+            else:
+                gens[None] = bytes(torch.get_rng_state().numpy())
+            if self.rng_states() != rng | gens:
+                raise Finding(f"snapshot_read left the generators {sorted(s.generators.t)}, or their states, "
+                              f"other than the file's {sorted(g for g in gens if g is not None)}")
         elif self.rng_states() != rng:
             raise Finding("snapshot_read changed an RNG state it was not asked to restore")
         self.events.add("snapshot_read:ok" + (":roundtrip" if roundtrip else "") + (":rng" if msg.restore_rng else ""))

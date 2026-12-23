@@ -7,6 +7,8 @@ highest is compared with what V5 charges for the node."""
 from __future__ import annotations
 
 import os
+import select
+import signal
 import sys
 from types import SimpleNamespace
 
@@ -50,7 +52,10 @@ def _held(fn, x_shape, dt) -> int:
             os._exit(0)
     os.close(w)
     with os.fdopen(r) as f:
-        out = f.read()
+        # A fork can hang on a lock another thread held; fail, do not wait.
+        if not select.select([f], [], [], 120)[0]:
+            os.kill(pid, signal.SIGKILL)
+        out = f.read() or "the fork wrote nothing within 120 s"
     os.waitpid(pid, 0)
     assert out.lstrip("-").isdigit(), out
     return int(out)
