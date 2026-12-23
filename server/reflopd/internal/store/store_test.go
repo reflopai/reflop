@@ -211,7 +211,8 @@ func FuzzManifest(f *testing.F) {
 // FuzzPackBegin begins and fills uploads whose manifests list shards of any
 // size, with repeated and stored contents. An accepted PackBegin stays
 // within the quota, the pending uploads and the chunks it may list; its
-// lists name each missing chunk once; a refused one reserves nothing.
+// lists name each missing chunk once and no other; a refused one reserves
+// nothing.
 func FuzzPackBegin(f *testing.F) {
 	f.Add([]byte{0, 1, 1, 10, 0, 1, 1, 10})
 	f.Add([]byte{0, 3, 1, 10, 1, 10, 2, 200, 1, 0, 0, 0, 1, 0, 1, 0})
@@ -238,6 +239,12 @@ func FuzzPackBegin(f *testing.F) {
 		}
 		var ups []upload
 		content := map[string][]byte{} // sha256 -> bytes, for the shards that can be stored
+		type chunkOf struct {
+			sha string
+			c   int
+		}
+		sent := map[chunkOf]bool{}
+		ended := map[string]bool{} // in a Commit since: the store may have dropped its chunks
 		for len(b) > 0 {
 			switch next() % 3 {
 			case 0:
@@ -276,6 +283,7 @@ func FuzzPackBegin(f *testing.F) {
 				if n := s.pendingCount("id1"); n > MaxPendingUploads {
 					t.Fatalf("%d uploads pending", n)
 				}
+				missing := make([]map[int]bool, len(shards))
 				listed, last := 0, -1
 				for _, ss := range st.Shards {
 					if int(ss.Shard) <= last || int(ss.Shard) >= len(shards) || len(ss.MissingChunks) == 0 {
@@ -283,15 +291,27 @@ func FuzzPackBegin(f *testing.F) {
 					}
 					last = int(ss.Shard)
 					n := s.chunks(shards[last].SizeBytes)
+					missing[last] = map[int]bool{}
 					for i, c := range ss.MissingChunks {
 						if int(c) >= n || i > 0 && c <= ss.MissingChunks[i-1] {
 							t.Fatalf("shard %d of %d chunks lists chunk %d", last, n, c)
 						}
+						missing[last][int(c)] = true
 					}
 					listed += len(ss.MissingChunks)
 				}
 				if listed > MaxBeginChunks {
 					t.Fatalf("%d chunks listed", listed)
+				}
+				for i, sh := range shards {
+					_, err := os.Stat(s.dir("id1", "blobs", sh.SHA256))
+					stored := err == nil
+					for c := range s.chunks(sh.SizeBytes) {
+						have := stored || sent[chunkOf{sh.SHA256, c}]
+						if missing[i][c] && have && (stored || !ended[sh.SHA256]) || !missing[i][c] && !have {
+							t.Fatalf("shard %d chunk %d: listed as missing %v, the store has it %v", i, c, missing[i][c], have)
+						}
+					}
 				}
 				m, err := ParseManifest(raw, 1<<40)
 				if err != nil {
@@ -317,10 +337,15 @@ func FuzzPackBegin(f *testing.F) {
 					}
 					d := data[c*chunk : min((c+1)*chunk, len(data))]
 					h := sha256.Sum256(d)
-					_ = s.PutChunk("id1", &pb.PackChunk{PackId: up.id, Shard: uint32(shard), Chunk: uint32(c), Data: d, Sha256: h[:]})
+					if s.PutChunk("id1", &pb.PackChunk{PackId: up.id, Shard: uint32(shard), Chunk: uint32(c), Data: d, Sha256: h[:]}) == nil {
+						sent[chunkOf{sh.SHA256, c}] = true
+					}
 				}
 			case 2:
 				if u := next(); len(ups) > 0 {
+					for _, sh := range ups[u%len(ups)].m.Shards {
+						ended[sh.SHA256] = true
+					}
 					if _, err := s.Commit("id1", ups[u%len(ups)].id); err == nil {
 						for _, sh := range ups[u%len(ups)].m.Shards {
 							if got, err := os.ReadFile(s.dir("id1", "blobs", sh.SHA256)); err != nil || !bytes.Equal(got, content[sh.SHA256]) {

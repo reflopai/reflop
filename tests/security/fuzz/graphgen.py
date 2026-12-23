@@ -568,6 +568,8 @@ def sdpa_case(r: random.Random, sess, most: int = 1 << 18) -> Case:
     backward = r.random() < 0.5
     if backward:
         shapes.insert(0, [b, h, L, Ev] if r.random() < 0.95 else [b, h, L, Ev + 1])
+    if big:
+        most = max(most, 1 << 22)  # 65536 * 8 elements an input: halved, they would miss the limit
     while sum(math.prod(t) for t in shapes) > most:  # keep inline bindings small
         t = max(shapes, key=math.prod)  # halve its largest dim; terminates, every step shrinks the total
         d = max(range(len(t)), key=t.__getitem__)

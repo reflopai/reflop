@@ -6,6 +6,7 @@ highest is compared with what V5 charges for the node."""
 
 from __future__ import annotations
 
+import ctypes
 import os
 import select
 import signal
@@ -20,6 +21,7 @@ from reflop_worker import cost, validators
 
 N = 1 << 21
 SQ = 6144  # a column of SQ resized to a row of SQ passes through SQ x SQ
+LIBC = ctypes.CDLL(None)
 NOISE = 6 << 20  # pages of code and small blocks the allocator keeps
 KINDS = {"upsample_nearest1d": 1, "upsample_nearest2d": 2, "upsample_nearest3d": 3, "_upsample_nearest_exact2d": 2,
          "upsample_linear1d": 1, "upsample_bilinear2d": 2, "upsample_bicubic2d": 2, "upsample_trilinear3d": 3,
@@ -41,6 +43,8 @@ def _held(fn, x_shape, dt) -> int:
         try:
             torch.set_num_threads(1)
             x = torch.ones(x_shape, dtype=dt)
+            if hasattr(LIBC, "malloc_trim"):  # free pages of earlier tests would hide what fn takes
+                LIBC.malloc_trim(0)
             with open("/proc/self/clear_refs", "w") as f:
                 f.write("5")
             before = _hwm()

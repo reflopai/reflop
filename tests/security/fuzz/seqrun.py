@@ -410,19 +410,21 @@ class Runner:
         if set(s.handles.t) != set(before) - gone or any(s.handles.t[h] is not before[h] for h in s.handles.t):
             raise Finding(f"session_runtime {op} changed the handle table")
         now = self.rng_states()
+        want = {k: v for k, v in ctx["rng"].items() if k not in m.released_generators}
         if m.op == S.OP_SET_RNG_STATE and not events_only:
             g = torch.Generator(s.device)
             g.set_state(torch.frombuffer(bytearray(m.rng_state), dtype=torch.uint8))
             if now[None] != bytes(g.get_state().numpy()) or rep.initial_seed != g.initial_seed():
                 raise Finding("OP_SET_RNG_STATE set another state")
-        elif (now[None], now.get("cpu")) != (ctx["rng"][None], ctx["rng"].get("cpu")):
+            want[None] = now[None]
+        if (now[None], now.get("cpu")) != (want[None], want.get("cpu")):
             raise Finding(f"session_runtime {op} changed the default generator")
         if m.op == S.OP_GET_RNG_STATE and not events_only and rep.rng_state != now[None]:
             raise Finding("OP_GET_RNG_STATE returned another state")
-        if m.op != S.OP_GENERATOR and {k for k in ctx["rng"] if k not in m.released_generators} != set(now):
-            raise Finding(f"session_runtime {op} changed which generators exist")
+        if (m.op != S.OP_GENERATOR or events_only) and now != want:
+            raise Finding(f"session_runtime {op} changed which generators exist, or the state of one")
         if m.released_generators and any(i in s.generators.t for i in m.released_generators) \
-                and m.op != S.OP_GENERATOR:
+                and (m.op != S.OP_GENERATOR or events_only):
             raise Finding("a released generator is still held")
         need = {S.OP_MEM_GET_INFO: "gpu-info", S.OP_SLEEP: "sleep"}.get(m.op)
         if m.op == S.OP_SET_TUNING and m.tuning.tunableop_enabled:
@@ -800,7 +802,10 @@ class Runner:
     def abandon(self) -> None:
         """After a finding: release what the case holds so the next case starts clean."""
         s = self.sess
-        self.reset_process()
+        try:
+            self.reset_process()
+        except Exception:  # noqa: BLE001 - a broken device: the finding says so
+            pass
         for rid in list(s.writer.go):
             s.writer.on_go(wpb.SnapshotGo(request_id=rid, proceed=False))
         s.writer.close()

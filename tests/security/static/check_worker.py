@@ -339,7 +339,8 @@ class Checker(ast.NodeVisitor):
     def _builtins(self, tree: ast.AST) -> None:
         """Names no scope of the file binds, which Python looks up in
         builtins. A module or a class that binds one may still read the
-        builtin (before the binding, or without it), a function may not."""
+        builtin (before the binding, or without it), a function may not.
+        Dunder names are visit_Name's."""
         top = symtable.symtable(ast.unparse(tree), self.name, "exec")
         bound = {s.get_name() for s in top.get_symbols() if s.is_assigned() or s.is_imported()}
         bad, tables = set(), [top]
@@ -349,8 +350,9 @@ class Checker(ast.NodeVisitor):
             local = str(t.get_type()).endswith("function")
             for s in t.get_symbols():
                 name = s.get_name()
-                if s.is_referenced() and not (local and (s.is_local() or s.is_free())) and name not in BUILTINS \
-                        and (name not in bound or hasattr(builtins, name)):
+                if not s.is_referenced() or name in BUILTINS or name in DUNDERS or local and s.is_local() or s.is_free():
+                    continue
+                if name not in bound and not s.is_local() or hasattr(builtins, name):
                     bad.add(name)
         for name in sorted(bad):
             at = next((n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == name), tree)
@@ -570,6 +572,10 @@ def check(paths: list[Path]) -> list[str]:
     out: list[str] = []
     for root in paths:
         folder = root.parent if root.is_file() else root
+        if folder.name == "_pb":
+            for p in [root] if root.is_file() else sorted(root.glob("*.py")):
+                out.extend(_protoc_output(p, ast.parse(p.read_text(), filename=str(p))))
+            continue
         trees = {p.stem: ast.parse(p.read_text(), filename=str(p)) for p in sorted(folder.glob("*.py"))}
         package = Package(trees)
         for name, tree in trees.items():

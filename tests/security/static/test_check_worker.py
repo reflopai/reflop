@@ -222,6 +222,7 @@ def test_banned_forms_are_found(src):
     "def f(input):\n    return [input + i for i in range(2)]",
     "def f(x):\n    input = x\n    def g():\n        return input\n    return g",
     "class A:\n    def compile(self):\n        return 1",
+    "if __name__ == '__main__':\n    pass",
     "from __future__ import annotations\nimport socket\ndef f(s: socket.socket) -> socket.socket:\n    return s",
     "import socket\nsocket.socket(fileno=3)",
     "self.compile(prog)",
@@ -309,6 +310,14 @@ def test_every_file_is_checked(tmp_path):
     assert cw.check([w])
 
 
+def test_protoc_output_is_checked_as_such_when_named_directly(tmp_path):
+    pb = cw.DEFAULT[0] / "_pb"
+    assert cw.check([pb]) == cw.check([pb / "graph_pb2.py"]) == []
+    (tmp_path / "_pb").mkdir()
+    (tmp_path / "_pb" / "graph_pb2.py").write_text(f"{PB}\neval(x)\n")
+    assert cw.check([tmp_path / "_pb"]) and cw.check([tmp_path / "_pb" / "graph_pb2.py"])
+
+
 def test_worker_is_clean():
     assert cw.check(cw.DEFAULT) == []
 
@@ -335,6 +344,12 @@ def test_allowed_members_are_not_modules():
 def test_a_name_nobody_defines_is_a_finding():
     assert cw.Checker(cw.ROOT / "x.py").run(ast.parse("def f(a):\n    return a + undefined_name"))
     assert not cw.Checker(cw.ROOT / "x.py").run(ast.parse("def f(a):\n    return a + g()\ndef g():\n    return 1"))
+
+
+def test_a_class_reads_its_own_names_and_its_functions():
+    run = cw.Checker(cw.ROOT / "x.py").run
+    assert run(ast.parse("class A:\n    x = 1\n    y = x")) == []
+    assert run(ast.parse("def f(a):\n    class A:\n        y = a\n    return A")) == []
 
 
 def test_allowed_builtins_are_used():

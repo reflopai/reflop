@@ -31,7 +31,7 @@ PREFIX = "FINDING "
 def run_isolated(kind: str, device: str, seed: int, cases: int) -> list[str]:
     """Cases 0..cases of a seed ("graph" or "seq"), in child processes; the
     failures, up to MAX_FAILURES."""
-    from fuzzrun import artifact_dir
+    from fuzzrun import artifact_dir, tuned
 
     out = artifact_dir()
     current = None
@@ -58,7 +58,8 @@ def run_isolated(kind: str, device: str, seed: int, cases: int) -> list[str]:
                 what = f"hung for {CASE_TIMEOUT} s" if rc is None else f"died (exit {rc})"
                 failures.append(f"seed {seed} case {i}: the worker process {what}: {stderr[-600:]}")
                 if current is not None and current.exists():
-                    shutil.copy(current, current.with_name(current.name.replace("current", f"seed{seed}-case{i}")))
+                    name = f"seed{seed}-case{i}" + ("-tuned" if kind == "graph" and tuned(seed) else "")
+                    shutil.copy(current, current.with_name(current.name.replace("current", name)))
             start = i + 1
     return failures
 
