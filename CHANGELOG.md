@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased
+
+### Upgrade notes
+
+- V5 now charges the memory PyTorch's CPU resize kernels and TunableOp's
+  trial runs of small matrix products take. A graph close to its memory
+  limit (the free memory, or a `--device-memory` quota) can be refused where it
+  ran before.
+
+### Security
+
+- The worker counts the memory of CPU resizes (`upsample_*`), including the
+  antialiased ones, and of TunableOp's copies for small matrix products inside
+  an operator, against the graph's limits (ADR-199).
+- `_embedding_bag_backward` refuses a gradient without rows for a bag that has
+  indices, before the kernel runs (ADR-199).
+- The CI check that keeps code loading out of the worker is now an allowlist of
+  modules and members (ADR-199).
+
+### Fixed
+
+- `torch.addmv` with an empty matrix and `beta` other than 0 returned an error.
+  So did some elementwise operators on a transposed tensor with dimensions of
+  size 1.
+- A refused generator request could leave a generator's state changed.
+- `torch.fft.rfft` of a bfloat16 tensor on an Owner's CPU gives an error, as in
+  PyTorch. An empty one returned a dtype PyTorch cannot use.
+
+### Tests
+
+- New Go fuzzers for the handshake, held requests, `PackBegin` and decoded
+  sizes. The worker fuzzers cover more sizes, dtypes, integers and the optional
+  CUDA features (ADR-199).
+- Client tests record what leaves the Guest over TLS and ssh, and connect to a
+  server whose key is not the pinned one
+  ([#369](https://github.com/reflopai/reflop/issues/369)).
+
 ## 0.9.5 (2026-12-23)
 
 ### Upgrade notes

@@ -15,10 +15,12 @@ practice": the main agent must stop and ask the user.
 - [ ] **I1, no client code on the server.** No `eval`, `exec`, `compile`,
       pickle family, `torch.load`, `importlib`/`__import__` with a runtime
       name, subprocess, JIT or `torch.compile` reachable from Guest input in
-      `server/worker/`. `tests/security/static/check_worker.py` bans the
-      obvious forms; look for the indirect ones it cannot see (a table of
-      callables indexed by a Guest string, `getattr(module, name_from_wire)`).
-      Adding an exception to the static check is always blocking.
+      `server/worker/`. `tests/security/static/check_worker.py` lets
+      worker code name only the members in its `ALLOWED` list. Review a new
+      entry like new code: it must not load code, start a process, open a file
+      or socket by name, or unpickle. Look for what the check cannot see: what
+      a listed function does with its arguments, a table of callables indexed
+      by a Guest string. An exception beside the list is always blocking.
 - [ ] **I2, static dispatch.** Op id → generated table (`ops_generated.py`).
       Worker code never uses `getattr`/`setattr` with a runtime name, protobuf
       fields included (frame checks are generated: `wire_generated.py`). This

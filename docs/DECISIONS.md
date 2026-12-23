@@ -10711,3 +10711,63 @@ runtime. `--purge` keeps accounts of earlier installs and prints the command.
 The hash still decides what is installed; a wrong size only stops a download.
 Tests: `fetch_test.go`, `untar_test.go`, `TestDoctorSaysWhereReflopdListens`,
 `TestDoctorAsksTheDaemon`, `TestTheServiceAccountIsChecked`.
+
+## ADR-199: The worker check is an allowlist, and the fuzzers reach the features they skipped
+
+**Context.** `check_worker.py`, the CI gate for I1 and I2, listed what worker
+code must not do. A list like that knows only the forms somebody thought of. The
+fuzzers had gaps of the same kind: integers stayed near their seed, a size of 0
+came only last, several dtypes and all optional CUDA features were never used,
+and nothing in Go fuzzed the handshake, the held requests or `PackBegin`.
+[#369](https://github.com/reflopai/reflop/issues/369) lists tests of the client
+that prove less than the threat model said.
+
+**Decision.**
+
+- A worker file may import only the modules in `ALLOWED` and name only the
+  members listed there. A module is never a value, so it cannot reach a variable,
+  a container or an argument under a name the check does not see. The list is
+  reviewed like code. There are no exceptions beside it. The unused
+  `semgrep.yml` mirror is gone.
+- The graph fuzzer draws integers up to the ends of their types, 0 in any
+  position, and every wire dtype. On CUDA, odd seeds run with cuDNN
+  benchmarking, TunableOp and a memory fraction. The sequence fuzzer sends
+  `SessionRuntime`, `ClearGuardFence`, refused `NativeBaseline` requests and
+  the Owner's changes of allowances and quotas, and checks the state they may
+  change.
+- Go fuzzers run whole handshakes and held queues against a model of the right
+  answers, and check the invariants of `PackBegin` and of the decoded-size
+  estimate.
+- The client tests run real client processes against a recording server, over
+  TLS and ssh.
+
+What the wider fuzzers found is fixed here:
+
+- V5 counts what PyTorch's CPU resize kernels allocate: tables for each axis,
+  and the image between the two passes. The FLOP estimate covers what an
+  antialiased resize computes, which grows with input height x output width.
+- V5 sizes TunableOp's copies by the smallest GEMM an op runs (ADR-189 used all
+  of the op's inputs). `matrix_exp` of a 3 x 3 matrix took 749 MB, charged 93.
+- `_embedding_bag_backward` refuses a gradient without rows when there are
+  indices, and `_fft_r2c` refuses bfloat16 on the CPU.
+- The integer range of a bool tensor is measured on its bytes, not on an int64
+  copy.
+- `addmv` with an empty matrix has the shape PyTorch gives it. An input whose
+  strides differ from a new tensor's only in a dimension of size 1 is laid out
+  again, since kernels copy those strides to their outputs.
+- A refused generator request changes no generator.
+
+**Alternatives.** More banned forms in the old check: each evasion needs its own
+rule. An import hook in the worker at run time: PyTorch itself imports lazily.
+For the client, a proxy in front of a real reflopd: it sees only TLS records.
+Measuring TunableOp's memory instead of bounding it: V5 answers before anything
+is allocated.
+
+**Consequences.** Using a new PyTorch function in the worker takes a line in
+`ALLOWED`. A new text field in a client message fails
+`test_every_text_field_a_client_can_send_is_listed` until somebody writes down
+why it may leave the Guest. Large CPU resizes and small tuned GEMMs are charged
+more than before, so a graph near a device-memory quota can be refused where it
+ran. CI spends about two more minutes on the Go fuzzers. Tests:
+`test_host_temporaries.py`, `test_tunableop.py`, `test_kernel_bounds.py`,
+`test_client_traffic.py`, `state_fuzz_test.go`.

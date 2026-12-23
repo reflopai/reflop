@@ -32,8 +32,11 @@ would make a probe skip or pass without testing the sandbox is a failure. See
 
 ## Rules
 
-- Server-side Python passes `tests/security/static/check_worker.py`. Do not add
-  exceptions to it.
+- Server-side Python passes `tests/security/static/check_worker.py`, an
+  allowlist: worker code may use only the modules and members it lists. A new
+  entry in `ALLOWED` is a reviewed decision (the name must not load code, start
+  a process, open a file or socket by name, or unpickle). There are no other
+  exceptions.
 - Adding an operator
   ([PLAN.md §8.8](docs/PLAN.md#88-adding-an-operator-procedure-r5)) takes, in
   one change: the `opset.yaml` entry with a new id, a validator for any `IDX`,
@@ -56,7 +59,12 @@ would make a probe skip or pass without testing the sandbox is a failure. See
   `REFLOP_FUZZ_CASES` and `REFLOP_FUZZ_OUT` (failing cases are written
   there) and run it in a memory-capped scope (`systemd-run --user --scope -p
   MemoryMax=8G -p MemorySwapMax=0 -- ...`). Add each failing case to
-  `tests/security/fuzz/corpus/`.
+  `tests/security/fuzz/corpus/`. `REFLOP_FUZZ_GEN=sdpa` or `rnn` builds only
+  attention or recurrent graphs, and `REFLOP_FUZZ_DEVICE=cuda` uses the GPU,
+  with the optional tuning features on for odd seeds.
+- The Go fuzzers run for 20 s each in CI and 5 minutes nightly. To run one:
+  `go test -run='^$' -fuzz='^FuzzHandshake$' -fuzztime=1m
+  ./server/reflopd/internal/server`.
 - CI runs `tests/e2e` twice: against the in-process worker, and through a
   throwaway `reflopd` serving the runner's CPU (`REFLOP_E2E=1`). CI has no
   GPU, so after a change to the worker run `make test-cuda` on a free GPU,

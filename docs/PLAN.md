@@ -887,11 +887,11 @@ Security tests are first-class and mandatory in CI. Every bug fix includes a reg
 | SSH mode | Missing `restrict`/`command=` detection, `SSH_ORIGINAL_COMMAND` abuse, attempts to get a PTY or port forward |
 | Client protection | ANSI/OSC sequences in server strings, oversized responses, unexpected message types |
 
-**Fuzzing:** atheris for the worker decoder/validator, Go native fuzzing for `reflopd` message handling and safetensors/manifest parsing. Short runs in CI, long runs nightly.
+**Fuzzing:** atheris for the worker decoder/validator, Go native fuzzing for `reflopd` message handling (frames, the handshake, held requests) and safetensors/manifest parsing. Short runs in CI, long runs nightly.
 
 ### 17.4 Static analysis
 
-AST rules over server-side Python (`tests/security/static/check_worker.py`, authoritative; `semgrep.yml` next to it is an optional mirror): ban I1 APIs; ban `getattr`/`__getattribute__`/`importlib` with non-literal arguments in worker code; ban `subprocess`, `os.system`, `os.exec*`, `pty`; ban `pickle`-family imports; ban `torch.load`. CI fails on any match.
+AST rules over server-side Python (`tests/security/static/check_worker.py`): an allowlist of modules and of their members that worker code may name (ADR-199). Everything else is a finding: I1 APIs, `getattr`/`__getattribute__`/`importlib`, `subprocess`, `os.system`, `os.exec*`, `pty`, `pickle`-family imports, `torch.load`. CI fails on any finding.
 
 ### 17.5 Isolation tests (I5)
 
