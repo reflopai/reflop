@@ -14,7 +14,8 @@ again with more room, and last with no limit but the session's own, so nothing
 that ran before fails.
 
 A program's shapes are fixed, so its searches happen in its first execute: a
-wrapper around the kernel sets the limit and takes itself out of the plan.
+wrapper around the kernel sets the limit and, once the kernel ran, takes itself
+out of the plan.
 Later executes run the plan as compiled, and find cuDNN's choice in PyTorch's
 cache. That cache drops the least recently used of 10,000 convolutions, so
 the wrappers go back in after REARM calls of them: a convolution without its
@@ -74,10 +75,15 @@ class _FirstCall:
         self.fn, self.searches, self.prog, self.index, self.room = fn, searches, prog, index, room
 
     def __call__(self, *args, **kw):
+        out = self._search(args, kw)
+        # Only now: a call that failed may search again the next time.
         plans = self.prog()._compiled[0]  # the program that is running
         p = plans[self.index]
         plans[self.index] = (*p[:2], self.fn, *p[3:])
         self.searches.ran(self.prog, self.index, self.room)
+        return out
+
+    def _search(self, args, kw):
         dev = self.searches.device
         total = torch.cuda.get_device_properties(dev).total_memory
         own = torch.cuda.get_per_process_memory_fraction(dev)  # the Guest's limit, or 1.0

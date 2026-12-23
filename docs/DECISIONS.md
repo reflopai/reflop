@@ -10896,7 +10896,7 @@ room, and then with no limit but the Guest's own.
 
 Shapes are fixed in a program, so its searches happen in its first execute. The
 limit is set by a wrapper around the kernel (`cudnn_search.py`) that takes itself
-out of the plan when it is first called. PyTorch keeps the choices of the 10,000
+out of the plan after its first call that succeeds. PyTorch keeps the choices of the 10,000
 convolutions used last and searches again for the others, so after every 4,000
 such first calls the wrappers go back into the plans that ran. A convolution
 without one was used since then, and at most 8,000 others were.

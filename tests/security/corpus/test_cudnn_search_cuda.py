@@ -111,12 +111,17 @@ def test_a_convolution_that_does_not_fit_runs_with_more_room(sess):
     with pytest.raises(RuntimeError, match="another"):
         plans[0][2]()
     assert len(seen) == 4 and torch.cuda.get_per_process_memory_fraction() == 1.0
+    # A call that failed leaves the limit in place for the next one.
+    assert isinstance(plans[0][2], cudnn_search._FirstCall) and len(searches.done) == 1
+    assert plans[0][2]() == "ran" and seen[4] < 1.0
+    assert plans[0][2] is kernel and len(searches.done) == 2
 
 
 @pytest.mark.parametrize("room", [0, 16 * MIB])
 def test_a_real_convolution_with_too_little_room(sess, monkeypatch, room):
-    """cuDNN's own errors when nothing fits lead to the next attempt."""
-    x, w = torch.randn(8, 32, 60 + room // MIB, 60), torch.randn(32, 32, 3, 3)
+    """The output (32 MiB) does not fit at first; with 16 MiB of room it fits
+    in the second attempt, with none only without a limit."""
+    x, w = torch.randn(8, 64, 128 + room // (16 * MIB), 128), torch.randn(64, 64, 3, 3)
     monkeypatch.setattr(cudnn_search.Searches, "_wrap", lambda self, prog, plans, i, _, wrap=cudnn_search.Searches._wrap:
                         wrap(self, prog, plans, i, room))
     g = graph(sess, [(F32, x.shape), (F32, w.shape)],
@@ -127,8 +132,12 @@ def test_a_real_convolution_with_too_little_room(sess, monkeypatch, room):
     torch.cuda.empty_cache()
     ex = cpb.Execute(graph_hash=h, bindings=[cpb.Binding(handle=b"x" * 16), tensor_binding(w)],
                      outputs=[cpb.OutputSpec(kind=cpb.OutputSpec.KIND_STORE, handle=b"y" * 16)])
+    limits, real = [], torch.cuda.set_per_process_memory_fraction
+    monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", lambda f, d=None: (limits.append(f), real(f, d)))
     e = call(sess, cpb.Envelope(request_id=2, execute=ex))[0]
     assert e.WhichOneof("body") == "execute_result", e
+    assert len(limits) == 4, limits  # set and restored twice: the first attempt did not fit
+    assert (limits[0] < limits[2]) == (room > 0) and limits[1] == limits[3] == 1.0
     assert torch.allclose(sess.handles.t[b"y" * 16].cpu(), torch.nn.functional.conv2d(x, w, padding=1), atol=1e-2)
 
 
