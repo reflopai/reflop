@@ -73,7 +73,8 @@ buffers. Issue #2 suggests asynchronous checkpoints or fully replicated state.
 - **RNG state.** The worker uses torch's global generators, seeded in
   `core.py` at init and on `Reseed`.
 - **Registered graphs.** The client can register them again; it tracks them in
-  `Session.registered`.
+  `Session.registered`. Past a RAM budget the worker keeps the oldest ones only
+  as encoded graphs and validates one again when it is used (ADR-202).
 - **Opened datasets.** They are on disk per identity and survive.
 
 ## The two options in the issue
