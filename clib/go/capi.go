@@ -35,7 +35,7 @@ import (
 	pb "github.com/reflopai/reflop/pkg/reflopv1"
 )
 
-const version = "0.9.5"
+const version = "0.9.6"
 
 // Return codes besides 0 (include/reflop.h).
 const (
