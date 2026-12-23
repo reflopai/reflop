@@ -27,7 +27,8 @@ from reflop import session as S
 
 @pytest.fixture
 def owner(tmp_path, monkeypatch):
-    monkeypatch.setenv("REFLOP_LOCAL_CHECKPOINT_S", "1")
+    # Only take_checkpoint() makes one: at 1 s, a slow machine took its own in between.
+    monkeypatch.setenv("REFLOP_LOCAL_CHECKPOINT_S", "3600")
     monkeypatch.setenv("REFLOP_LOCAL_STATE_DIR", str(tmp_path / "owner"))
     os.makedirs(tmp_path / "owner")
     monkeypatch.setattr(R, "_crashed", False)
@@ -70,10 +71,12 @@ def train(dev, m, opt, loader, n):
 
 
 def take_checkpoint():
-    ck = S.current().checkpoints
+    sess = S.current()
+    sess.conn._last_ckpt = None  # the in-process server's interval
+    ck = sess.checkpoints
     n = ck.saved
     ck.start -= 10_000
-    ck.last_ok, ck.last_try = None, 0.0
+    ck.last_ok, ck.last_try = None, float("-inf")
     reflop.step_boundary()
     reflop.synchronize()
     t0 = time.time()
