@@ -85,10 +85,9 @@ def _guarded(libc, shape, dt):
     return t.fill_(1)
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="forks PyTorch")
-@pytest.mark.parametrize("seed", range(4))
-def test_no_accepted_resize_reads_past_its_input(seed):
-    libc, r, ran = ctypes.CDLL(None, use_errno=True), random.Random(seed), 0
+def _accepted(seed: int) -> list:
+    """Random resizes that V4 accepts, as (operator, dtype, input shape, arguments)."""
+    r, out = random.Random(seed), []
     for _ in range(250):
         kind = AA[5:] if r.random() < 0.5 else r.choice(list(KINDS))
         k, dt = KINDS[kind], r.choice([torch.float32, torch.float64, torch.uint8])
@@ -97,21 +96,37 @@ def test_no_accepted_resize_reads_past_its_input(seed):
         scales = [r.choice([None, m / n, m / n * 0.99, m / n * 0.7, m / (n + m) * 1.001, m / (n + m) * 5])
                   for n, m in zip(src, dst)]
         args = [dst, *([] if "nearest" in kind else [r.random() < 0.4]), *scales]
-        shape, op = [1, r.choice([1, 3, 5]), *src], getattr(A, kind).default
+        shape = [1, r.choice([1, 3, 5]), *src]
         try:
             _check(f"aten.{kind}.default", [torch.empty(shape, dtype=dt, device="meta"), *args])
         except RuntimeError:
             continue
-        pid = os.fork()
-        if pid == 0:
-            try:
-                torch.set_num_threads(1)
-                op(_guarded(libc, shape, dt), *args)
-            except (RuntimeError, NotImplementedError):
-                pass  # no kernel for the dtype
-            except BaseException:
-                os._exit(1)
-            os._exit(0)
-        assert os.waitpid(pid, 0)[1] == 0, (kind, dt, shape, args)
-        ran += 1
-    assert ran > 100
+        out.append((kind, dt, shape, args))
+    return out
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="forks PyTorch")
+@pytest.mark.parametrize("seed", range(4))
+def test_no_accepted_resize_reads_past_its_input(seed):
+    libc, cases = ctypes.CDLL(None, use_errno=True), _accepted(seed)
+    assert len(cases) > 100
+    r, w = os.pipe()
+    pid = os.fork()  # one for all cases: a read past the input ends it
+    if pid == 0:
+        try:
+            torch.set_num_threads(1)
+            for i, (kind, dt, shape, args) in enumerate(cases):
+                os.write(w, i.to_bytes(2, "big"))
+                try:
+                    getattr(A, kind).default(_guarded(libc, shape, dt), *args)
+                except (RuntimeError, NotImplementedError):
+                    pass  # no kernel for the dtype
+        except BaseException:
+            os._exit(1)
+        os._exit(0)
+    os.close(w)
+    with os.fdopen(r, "rb") as f:
+        started = f.read()
+    status = os.waitpid(pid, 0)[1]
+    assert status == 0, (status, cases[int.from_bytes(started[-2:], "big")])
+    assert len(started) == 2 * len(cases)
