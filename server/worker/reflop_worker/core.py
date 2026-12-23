@@ -380,7 +380,7 @@ class Session:
             if which == "register_graph":
                 send(cpb.Envelope(request_id=rid, end=True, graph_registered=self.register(env.register_graph.graph)))
             elif which == "execute":
-                with self._gpu_watched(rid):
+                with self._gpu_watched(rid, env.execute.graph_hash):
                     result = self.execute(env.execute, rid, send)
                 send(cpb.Envelope(request_id=rid, end=True, execute_result=result))
             elif which == "upload_tensor":
@@ -1138,7 +1138,7 @@ class Session:
     gpuwatch = None
 
     @contextlib.contextmanager
-    def _gpu_watched(self, rid: int):
+    def _gpu_watched(self, rid: int, graph: bytes):
         """With the Owner's execute_wall_ms set on a CUDA session, events
         around the execute let GpuWatch time its GPU work (ADR-184)."""
         ms = self.limits.quota_execute_wall_ms
@@ -1147,6 +1147,11 @@ class Session:
             return
         if self.gpuwatch is None:
             self.gpuwatch = GpuWatch(ms, self.on_gpu_over, self.on_gpu_error)
+        # Host work before the first kernel would count as GPU time: do it now.
+        prog = self.programs.get(graph) or self._reload(graph)
+        if prog.charge_version != cost.charge_version():
+            self._analyze(prog)
+        self.executor.compile(prog)
         start = torch.cuda.Event(enable_timing=True)
         began = time.monotonic()
         start.record()

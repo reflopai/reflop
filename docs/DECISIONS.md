@@ -10852,7 +10852,8 @@ program whose shapes keep changing does it by accident.
 worker's host RAM budget, and at least 256 MiB. Past that the worker unloads the
 oldest ones and keeps only their encoded graphs, a fiftieth of the size or less.
 An execute of an unloaded program validates the graph again, V1 to V5, and then
-runs. Its CUDA graph is dropped with it and recorded again. The encoded graphs
+runs. That is done before the GPU timer of an `execute_wall_ms` quota starts
+(ADR-184). Its CUDA graph is dropped with it and recorded again. The encoded graphs
 have a budget too, a quarter of the first; past it, or past the count, the oldest
 is forgotten and its execute gets `ERROR_UNKNOWN_GRAPH`, as before.
 
