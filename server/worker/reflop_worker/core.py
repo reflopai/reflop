@@ -300,6 +300,7 @@ class Session:
         # Programs unloaded for that budget: hash -> encoded graph (ADR-202).
         self.unloaded: collections.OrderedDict[bytes, bytes] = collections.OrderedDict()
         self.unloaded_bytes = 0
+        self._reload_error: ReflopError | None = None  # of the execute being handled (_gpu_watched)
         self.uploads: dict[int, dict] = {}
         self.executes = 0
         self.dev_info = device_info(self.device, self.gdevice)
@@ -498,6 +499,8 @@ class Session:
 
     def _reload(self, h: bytes):
         """An execute's program that is not loaded."""
+        if self._reload_error is not None:
+            raise self._reload_error
         data = self.unloaded.get(h)
         if data is None:
             raise ReflopError(cpb.ERROR_UNKNOWN_GRAPH, "graph is not registered in this session", cpb.STAGE_E1_BINDINGS)
@@ -1148,16 +1151,22 @@ class Session:
         if self.gpuwatch is None:
             self.gpuwatch = GpuWatch(ms, self.on_gpu_over, self.on_gpu_error)
         # Host work before the first kernel would count as GPU time: do it now.
-        prog = self.programs.get(graph) or self._reload(graph)
-        if prog.charge_version != cost.charge_version():
-            self._analyze(prog)
-        self.executor.compile(prog)
+        # An error is raised by the execute, where it also takes the request's
+        # tags, and not by validating a second time.
+        try:
+            prog = self.programs.get(graph) or self._reload(graph)
+            if prog.charge_version != cost.charge_version():
+                self._analyze(prog)
+            self.executor.compile(prog)
+        except ReflopError as e:
+            self._reload_error = e
         start = torch.cuda.Event(enable_timing=True)
         began = time.monotonic()
         start.record()
         try:
             yield
         finally:
+            self._reload_error = None
             end = torch.cuda.Event(enable_timing=True)
             end.record()
             self.gpuwatch.watch(start, end, f"execute {rid}", began)
