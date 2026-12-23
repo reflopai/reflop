@@ -202,9 +202,9 @@ func TestGPUTelemetry(t *testing.T) {
 		t.Fatalf("samples went on after disallow: %d → %d", before, after)
 	}
 	srv.telemetry.mu.Lock()
-	n := len(srv.telemetry.byGPU)
+	running := srv.telemetry.byGPU["GPU-a"].running
 	srv.telemetry.mu.Unlock()
-	if n != 0 {
+	if running {
 		t.Fatal("the sampler still runs with no Guest left")
 	}
 
@@ -257,6 +257,43 @@ func TestTelemetryCountsFailedRuns(t *testing.T) {
 		}
 		if e := (<-got).GetError(); e.GetCode() != pb.ErrorCode_ERROR_INTERNAL {
 			t.Fatalf("request %d: %v", i, e)
+		}
+	}
+	if n := runs.Load(); n != 1 {
+		t.Fatalf("%d nvidia-smi runs in one interval", n)
+	}
+}
+
+// GH#378: the sampler's own round can end its wait before the first request's
+// run is noted, and then look for followers after that request failed and
+// left. The next request must still find that run. The test takes the
+// sampler's rounds itself, so the order does not depend on timing.
+func TestTelemetryKeepsTheLastRunWithNobodyLeft(t *testing.T) {
+	srv, sess, _, _ := snapFixture(t)
+	var runs atomic.Int32
+	h := newTelemetryHub()
+	srv.telemetry = h
+	h.interval = time.Hour
+	h.sample = func(gpu.GPU) (gpu.Sample, bool) { runs.Add(1); return gpu.Sample{}, false }
+	sess.Device = &DeviceSlot{Name: "cuda:0", GPU: &gpu.GPU{UUID: "GPU-a"}}
+	srv.cfgMu.Lock()
+	srv.config.Allow = map[string][]string{"alice": {"gpu-info"}}
+	srv.cfgMu.Unlock()
+	// Marked running, so the request starts no run of its own.
+	sm := &gpuSampler{key: "GPU-a", g: *sess.Device.GPU, subs: map[*clientConn]bool{}, running: true}
+	h.byGPU["GPU-a"] = sm
+	c, got := telemetryConn(t, srv, sess)
+	for i := range 2 {
+		if err := c.gpuTelemetry(uint64(i + 1)); err != nil {
+			t.Fatal(err)
+		}
+		if e := (<-got).GetError(); e.GetCode() != pb.ErrorCode_ERROR_INTERNAL {
+			t.Fatalf("request %d: %v", i, e)
+		}
+		if i == 0 {
+			if _, more := h.round(srv, sm, nil); more {
+				t.Fatal("the sampler goes on with nobody left")
+			}
 		}
 	}
 	if n := runs.Load(); n != 1 {

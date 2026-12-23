@@ -26,6 +26,10 @@
   because the driver opens a listening socket of its own in each GPU worker. The
   check accepts exactly that socket and is now called `only the expected sockets
   are open` ([#382](https://github.com/reflopai/reflop/issues/382), ADR-204).
+- When `nvidia-smi` failed, a Guest that asked for GPU telemetry again could make
+  `reflopd` run it more often than once per interval. The time of the last run is
+  now kept when the last subscriber leaves
+  ([#378](https://github.com/reflopai/reflop/issues/378)).
 
 ### Tests
 
