@@ -10753,6 +10753,10 @@ What the wider fuzzers found is fixed here:
   of the op's inputs). `matrix_exp` of a 3 x 3 matrix took 749 MB, charged 93.
 - `_embedding_bag_backward` refuses a gradient without rows when there are
   indices, and `_fft_r2c` refuses bfloat16 on the CPU.
+- V4 refuses an antialiased resize on the CPU when the window of its last output
+  starts past the input: the kernel reads there. A `scales` argument that does
+  not fit the sizes causes it, and float32 rounding between two large sizes.
+  `F.interpolate` never passes such a scale.
 - The integer range of a bool tensor is measured on its bytes, not on an int64
   copy.
 - `addmv` with an empty matrix has the shape PyTorch gives it, which depends on
@@ -10775,5 +10779,6 @@ is allocated.
 why it may leave the Guest. Large CPU resizes and small tuned GEMMs are charged
 more than before, so a graph near a device-memory quota can be refused where it
 ran. CI spends about two more minutes on the Go fuzzers. Tests:
-`test_host_temporaries.py`, `test_tunableop.py`, `test_kernel_bounds.py`,
+`test_host_temporaries.py`, `test_resize_bounds.py`, `test_tunableop.py`,
+`test_kernel_bounds.py`,
 `test_client_traffic.py`, `state_fuzz_test.go`.

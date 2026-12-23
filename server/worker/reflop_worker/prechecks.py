@@ -18,6 +18,7 @@ raises RuntimeError, which V4 reports as ERROR_SHAPE_MISMATCH."""
 from __future__ import annotations
 
 import math
+import struct
 
 import torch
 
@@ -183,6 +184,41 @@ def _scales(k, backward):
     return check
 
 
+def _float32(x: float) -> float:
+    return struct.unpack("f", struct.pack("f", x))[0]
+
+
+def _antialias(vec):
+    # The antialiased CPU kernel reads the input at the start of every
+    # output's window, even when the window has no element of the input. The
+    # last window starts past the end when out / s > in, and in float32 also
+    # when the sizes are large (from about 2**24) and close to each other.
+    # This computes that start as the kernel does (UpSampleKernel.cpp,
+    # _compute_indices_min_size_weights_aa); starts never decrease.
+    def check(a, cuda):
+        x = a["input" if vec else "self"]
+        if cuda or _dim(x) != 4:
+            return
+        given = (a["scale_factors"] if vec else (a["scales_h"], a["scales_w"])) or (None, None)
+        size = a["output_size"]
+        if size is None:
+            size = [math.floor(n * s) for n, s in zip(x.shape[2:], given)]
+        cast = _float32 if x.dtype == torch.float32 else float
+        for n, m, s in zip(x.shape[2:], size, given):
+            s = s if s is not None and s > 0 else None
+            if n < 1 or m < 1 or n == m and s is None:
+                continue
+            if a["align_corners"]:
+                scale = cast(cast(n - 1) / cast(m - 1)) if m > 1 else 0.0
+            else:
+                scale = cast(1 / s) if s is not None else cast(cast(n) / cast(m))
+            start = cast(cast(scale * (m - 0.5)) - max(scale, 1.0)) + 0.5
+            if start >= n:
+                _fail(f"the last of {m} outputs would read past the input's {n} elements" + (f" at scale {s}" if s else ""))
+
+    return check
+
+
 def _upsampling(name, k):
     """The CHECKS entries for upsampling op `name` with k spatial dims."""
     fwd, bwd = _scales(k, False), _scales(k, True)
@@ -205,6 +241,8 @@ _UPSAMPLING = {
     **_upsampling("upsample_bicubic2d", 2),
     **_upsampling("upsample_trilinear3d", 3),
     **_upsampling("_upsample_bilinear2d_aa", 2),
+    "aten._upsample_bilinear2d_aa.default": _all(_scales(2, False), _antialias(False)),
+    "aten._upsample_bilinear2d_aa.vec": _antialias(True),
 }
 
 

@@ -16,6 +16,8 @@
   an operator, against the graph's limits (ADR-199).
 - `_embedding_bag_backward` refuses a gradient without rows for a bag that has
   indices, before the kernel runs (ADR-199).
+- On an Owner's CPU, an antialiased resize whose scale points past the input is
+  refused before the kernel runs (ADR-199).
 - The CI check that keeps code loading out of the worker is now an allowlist of
   modules and members (ADR-199).
 
