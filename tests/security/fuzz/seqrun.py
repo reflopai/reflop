@@ -764,6 +764,8 @@ class Runner:
         s = self.sess
         if s.device.type != "cuda":
             return
+        if s.tuning is not None and s.tuning.mask:
+            s.tuning._set_mask(0)  # the stack is the thread's; no request, which a refusal could stop
         for m in (S(op=S.OP_SET_MEMORY_FRACTION, memory_fraction=1.0),
                   S(op=S.OP_SET_CACHING_ALLOCATOR, caching_enabled=True),
                   S(op=S.OP_RECORD_MEMORY_HISTORY),

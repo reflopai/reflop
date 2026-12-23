@@ -588,6 +588,8 @@ def _protoc_output(path: Path, tree: ast.Module) -> list[str]:
                 out.append(f"{where}:{n.lineno}: assignment to {pair[0]} in protoc's output")
         elif isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load) and id(n) not in inner:
             out.append(f"{where}:{n.lineno}: {n.id} bound in protoc's output")
+        elif isinstance(n, ast.Subscript) and not isinstance(n.ctx, ast.Load):
+            out.append(f"{where}:{n.lineno}: assignment to {ast.unparse(n)} in protoc's output")
         elif isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store):
             base = n.value
             if not (n.attr in ("_loaded_options", "_serialized_options", "_serialized_start", "_serialized_end")

@@ -308,7 +308,8 @@ PB = (cw.DEFAULT[0] / "_pb/graph_pb2.py").read_text()
     "_descriptor_pool.Default().AddSerializedFile(x)", "_globals[x]._serialized_start = 1", "f = _builder.f",
     "globals = globals()['__builtins__']['eval']\nglobals('1 + 1')", "_sym_db = globals()", "_globals = _globals['x']",
     "_builder = _globals", "DESCRIPTOR = _sym_db", "DESCRIPTOR = _globals = globals()", "(globals := 1)",
-    "[0 for globals in ()]",
+    "[0 for globals in ()]", "_globals['globals'] = _globals['__builtins__']['eval']\nglobals('1 + 1')",
+    "_globals['x'], y = 1, 2", "DESCRIPTOR = _globals['x'] = _descriptor_pool.Default().AddSerializedFile(b'')",
 ])
 def test_protoc_output_holds_nothing_else(tmp_path, extra):
     assert package(tmp_path, _pb__graph_pb2=PB) == []

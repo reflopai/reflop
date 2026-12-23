@@ -66,8 +66,26 @@ def test_fuzz(request, seed):
 CORPUS_FILES = sorted(CORPUS.glob("*.bin"))
 
 
+def corpus_tuned(path) -> bool:
+    """A failure saved from a tuned session (-tuned) is replayed in one."""
+    if "REFLOP_FUZZ_TUNED" in os.environ:
+        return tuned(0)
+    return path.stem.endswith("-tuned")
+
+
+def test_a_saved_failure_keeps_its_tuning(monkeypatch):
+    monkeypatch.delenv("REFLOP_FUZZ_TUNED", raising=False)
+    assert corpus_tuned(CORPUS / "seed1-case2-tuned.bin") and not corpus_tuned(CORPUS / "seed1-case2.bin")
+    monkeypatch.setenv("REFLOP_FUZZ_TUNED", "0")
+    assert not corpus_tuned(CORPUS / "seed1-case2-tuned.bin")
+
+
 @pytest.mark.parametrize("path", CORPUS_FILES, ids=[p.stem for p in CORPUS_FILES])
-def test_corpus(sess, path):
+def test_corpus(request, path):
+    if DEVICE == "cuda" and corpus_tuned(path) != tuned(0):
+        sess = make_session(DEVICE, corpus_tuned(path))
+    else:
+        sess = request.getfixturevalue("sess")
     assert run_frames(sess, retarget(load(path), sess.gdevice)) == []
     assert still_serving(sess) is None
 

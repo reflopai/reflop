@@ -16,6 +16,8 @@
   an operator, against the graph's limits (ADR-199).
 - `_embedding_bag_backward` refuses a gradient without rows for a bag that has
   indices, before the kernel runs (ADR-199).
+- On an Owner's CPU, an antialiased resize whose scale points past the input is
+  refused before the kernel runs (ADR-199).
 - The CI check that keeps code loading out of the worker is now an allowlist of
   modules, members and builtins (ADR-199).
 - Each release carries its `install.sh`, covered by the signed `checksums.txt`.
@@ -23,9 +25,9 @@
 
 ### Fixed
 
-- `torch.addmv` with an empty matrix and `beta` other than 0 returned an error.
-  So did some elementwise operators on a transposed tensor with dimensions of
-  size 1.
+- `torch.addmv` with an empty matrix and `beta` other than 0 returned an error
+  (Guest and Owner both need this version). So did some elementwise operators on
+  a transposed tensor with dimensions of size 1.
 - A refused generator request could leave a generator's state changed.
 - `torch.fft.rfft` of a bfloat16 tensor on an Owner's CPU gives an error, as in
   PyTorch. An empty one returned a dtype PyTorch cannot use.

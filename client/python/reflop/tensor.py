@@ -605,15 +605,15 @@ def device_meta(func, args, kwargs, cuda: tuple[int, int] | None):
 
 
 # Meta inference cache for non-view ops. Output shapes/dtypes depend on input
-# metas and on int/bool/dtype arguments, never on float values (ALLOC ops,
-# whose sizes can depend on floats, are not cached). Python meta kernels
+# metas and on int/bool/dtype arguments, and of a float only on whether it is
+# 0 (addmv's beta). ALLOC ops, whose sizes can depend on floats, are not cached. Python meta kernels
 # dominate client time, so this is the main eager-mode speedup.
 _META_CACHE: dict = {}
 _META_CACHE_MAX = 1 << 16
 _UNCACHED_FLAGS = None
 
 
-_F_SIG = ("f",)
+_F_SIG, _F0_SIG = ("f",), ("f", 0)
 _PLAIN_SIG = frozenset({int, bool, str, type(None), torch.dtype, torch.memory_format, torch.layout, complex})
 
 
@@ -626,7 +626,7 @@ def _sig(x):
     if t in _PLAIN_SIG:
         return (t.__name__, x)
     if t is float:
-        return _F_SIG
+        return _F_SIG if x != 0 else _F0_SIG
     if t is list or t is tuple:
         return (t.__name__, tuple([_sig(y) for y in x]))
     if isinstance(x, RemoteTensor):
@@ -635,7 +635,7 @@ def _sig(x):
     if isinstance(x, torch.Tensor):
         return ("C", x.dtype, tuple(x.shape), x.stride(), x.device.type)
     if isinstance(x, float):
-        return ("f",)
+        return _F_SIG if x != 0 else _F0_SIG
     if isinstance(x, (list, tuple)):
         return (type(x).__name__, tuple(_sig(y) for y in x))
     if isinstance(x, torch.device):

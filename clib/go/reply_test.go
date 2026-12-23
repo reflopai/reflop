@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -320,7 +321,7 @@ func pairedWith(t *testing.T, reply func(env *pb.Envelope, fp []byte, send func(
 
 // pairedServer is pairedWith, and a function that waits until the server has
 // read a connection to its end: then reply has seen every frame it carried.
-func pairedServer(t *testing.T, reply func(env *pb.Envelope, fp []byte, send func(*pb.Envelope) bool)) (string, func()) {
+func pairedServer(t *testing.T, reply func(env *pb.Envelope, fp []byte, send func(*pb.Envelope) bool)) (string, func() int64) {
 	t.Helper()
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -343,6 +344,7 @@ func pairedServer(t *testing.T, reply func(env *pb.Envelope, fp []byte, send fun
 	}
 	t.Cleanup(func() { l.Close() })
 	served := make(chan struct{}, 16)
+	var got atomic.Int64
 	go func() {
 		for {
 			c, err := l.Accept()
@@ -351,7 +353,7 @@ func pairedServer(t *testing.T, reply func(env *pb.Envelope, fp []byte, send fun
 			}
 			go func() {
 				defer c.Close()
-				serve(c, func(env *pb.Envelope, send func(*pb.Envelope) bool) { reply(env, fp[:], send) })
+				serve(counted{c, &got}, func(env *pb.Envelope, send func(*pb.Envelope) bool) { reply(env, fp[:], send) })
 				served <- struct{}{}
 			}()
 		}
@@ -376,14 +378,27 @@ func pairedServer(t *testing.T, reply func(env *pb.Envelope, fp []byte, send fun
 	}
 	t.Setenv("REFLOP_CLIENT_HOME", dir)
 	t.Setenv("REFLOP_SERVER", "")
-	return dir, func() {
+	return dir, func() int64 {
 		t.Helper()
 		select {
 		case <-served:
 		case <-time.After(20 * time.Second):
 			t.Fatal("the client did not close its connection")
 		}
+		return got.Load()
 	}
+}
+
+// counted adds up the bytes read from a connection, whole frames or not.
+type counted struct {
+	net.Conn
+	n *atomic.Int64
+}
+
+func (c counted) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.n.Add(int64(n))
+	return n, err
 }
 
 // handshake answers a client that connects, with the given devices.
@@ -431,9 +446,8 @@ func TestAServerWithAnotherKeyIsSentNothing(t *testing.T) {
 	if _, err := connect("", "auto"); err == nil || !strings.Contains(err.Error(), "a different key than the one pinned") {
 		t.Fatalf("connected to a server with another key: %v", err)
 	}
-	wait()
-	if n := frames.Load(); n != 0 {
-		t.Fatalf("the server received %d frames", n)
+	if n := wait(); n != 0 || frames.Load() != 0 {
+		t.Fatalf("the server received %d bytes, %d frames", n, frames.Load())
 	}
 }
 
@@ -441,20 +455,25 @@ func TestAServerWithAnotherKeyIsSentNothing(t *testing.T) {
 // is not authenticated to.
 func TestAServerThatNamesAnotherKeyIsNotAuthenticatedTo(t *testing.T) {
 	var after atomic.Int32
+	var hello atomic.Int64
 	_, wait := pairedServer(t, func(env *pb.Envelope, _ []byte, send func(*pb.Envelope) bool) {
 		if env.GetHello() == nil {
 			after.Add(1)
 			return
 		}
+		var b bytes.Buffer
+		if err := wire.NewWriter(&b, maxFrame).Write(env); err != nil {
+			t.Error(err)
+		}
+		hello.Store(int64(b.Len()))
 		send(&pb.Envelope{End: true, Body: &pb.Envelope_HelloResponse{HelloResponse: &pb.HelloResponse{
 			ServerKeyFingerprint: make([]byte, 32), ServerNonce: make([]byte, 32)}}})
 	})
 	if _, err := connect("", "auto"); err == nil || !strings.Contains(err.Error(), "server key mismatch") {
 		t.Fatalf("connected: %v", err)
 	}
-	wait()
-	if after.Load() != 0 {
-		t.Fatal("the client sent more than Hello")
+	if n := wait(); after.Load() != 0 || n != hello.Load() {
+		t.Fatalf("the client sent %d bytes and %d frames after a Hello of %d", n, after.Load(), hello.Load())
 	}
 }
 

@@ -10743,16 +10743,26 @@ that prove less than the threat model said.
 
 What the wider fuzzers found is fixed here:
 
-- V5 counts what PyTorch's CPU resize kernels allocate: tables for each axis,
-  and the image between the two passes. The FLOP estimate covers what an
+- V5 counts what PyTorch's CPU resize kernels allocate: tables for each axis
+  that changes, the antialiased filters at the scale the kernel uses
+  (`align_corners` nearly doubles it for two outputs), and the image between the
+  two passes. The antialiased backward has a filter in every thread. The FLOP
+  estimate covers what an
   antialiased resize computes, which grows with input height x output width.
 - V5 sizes TunableOp's copies by the smallest GEMM an op runs (ADR-189 used all
   of the op's inputs). `matrix_exp` of a 3 x 3 matrix took 749 MB, charged 93.
 - `_embedding_bag_backward` refuses a gradient without rows when there are
   indices, and `_fft_r2c` refuses bfloat16 on the CPU.
+- V4 refuses an antialiased resize on the CPU when the window of its last output
+  starts past the input: the kernel reads there. A `scales` argument that does
+  not fit the sizes causes it, and float32 rounding between two large sizes.
+  `F.interpolate` never passes such a scale.
 - The integer range of a bool tensor is measured on its bytes, not on an int64
   copy.
-- `addmv` with an empty matrix has the shape PyTorch gives it. An input whose
+- `addmv` with an empty matrix has the shape PyTorch gives it, which depends on
+  whether `beta` is 0. The client sends `beta` as a literal there, since the
+  worker checks a runtime input as 1.0. A client before 0.9.6 that passes
+  `beta=0.0` gets an error in this case. An input whose
   strides differ from a new tensor's only in a dimension of size 1 is laid out
   again, since kernels copy those strides to their outputs.
 - A refused generator request changes no generator.
@@ -10769,7 +10779,8 @@ is allocated.
 why it may leave the Guest. Large CPU resizes and small tuned GEMMs are charged
 more than before, so a graph near a device-memory quota can be refused where it
 ran. CI spends about two more minutes on the Go fuzzers. Tests:
-`test_host_temporaries.py`, `test_tunableop.py`, `test_kernel_bounds.py`,
+`test_host_temporaries.py`, `test_resize_bounds.py`, `test_tunableop.py`,
+`test_kernel_bounds.py`,
 `test_client_traffic.py`, `state_fuzz_test.go`.
 
 ## ADR-200: A memory quota stays per graph, the GPU's UUID stays in pairings, and releases carry install.sh
