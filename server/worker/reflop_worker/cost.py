@@ -1039,6 +1039,18 @@ def _fft_workspace(real_input, c2r=False):
     return ws
 
 
+def _aa_weights(n: int, m: int, align: bool, given: bool) -> int:
+    """Weights the antialiased (linear) filter has for m outputs of n inputs:
+    2 ceil(scale) + 1 for each, where scale is n / m, or (n - 1) / (m - 1) with
+    align_corners, or at most 1 + n / m when given (prechecks._scales)."""
+    m = max(m, 1)
+    if align:
+        scale = (n - 1) / (m - 1) if m > 1 else 0
+    else:
+        scale = n / m + given
+    return m * (2 * math.ceil(max(scale, 1) * (1 + 2**-22)) + 1)  # the kernel divides in float32
+
+
 def _resize_workspace(node, ins, outs, device_type) -> int:
     # The CPU kernels build tables of the input positions and weights of
     # every output index along each axis, whatever the batch: a batch of 0
@@ -1048,8 +1060,13 @@ def _resize_workspace(node, ins, outs, device_type) -> int:
         return 0
     name, x = node.op.name, ins[0]
     aa, size = "_aa" in name, x.element_size()
-    src, dst, _given = _resize_sizes(node, ins, outs)
-    if "_backward" in name and not aa:
+    src, dst, given = _resize_sizes(node, ins, outs)
+    align = any(a is True for a in node.args)
+    if "_backward" in name and aa:
+        # One filter for each axis in every thread; threads split the images.
+        threads = min(torch.get_num_threads(), max(x.shape[0] * x.shape[1], 1))
+        return threads * size * sum(_aa_weights(n, m, align, given) // max(m, 1) for n, m in zip(src, dst)) + _SLACK
+    if "_backward" in name:
         # A float32 copy of what a half-precision backward accumulates.
         return 4 * _numel(outs[0]) + _SLACK if x.dtype in (torch.float16, torch.bfloat16) else _SLACK
     # Axis at a time, with the image between the two passes in memory:
@@ -1058,16 +1075,21 @@ def _resize_workspace(node, ins, outs, device_type) -> int:
     if not passes:
         points = 1 if "nearest" in name else 4 if "bicubic" in name else 2
         return points * (8 + max(size, 4)) * sum(dst) + _SLACK
-    # Five int64 tables, and a filter of 2 ceil(r w) + 1 weights with r = 1
-    # (linear) or 2 (cubic) and w = 1, or up to 1 + n / m when antialiased.
-    weights = sum(2 * n + 5 * m if aa else (5 if "bicubic" in name else 3) * m for n, m in zip(src, dst))
+    # An axis that keeps its size takes no pass. A scale in the call may ask
+    # for one all the same.
+    given = given or (name.endswith(".vec") and len(node.args) > 3 and node.args[3] is not None)
+    axes = [(n, m) for n, m in zip(src, dst) if n != m or given]
+    # Five int64 tables, and a filter: 2 ceil(r) + 1 weights with r = 1
+    # (linear) or 2 (cubic), more when antialiased.
+    weights = sum(_aa_weights(n, m, align, given) if aa else (5 if "bicubic" in name else 3) * m for n, m in axes)
+    tables = 40 * sum(m for _, m in axes)
     n, c = x.shape[:2]
     if x.dtype == torch.uint8:
         # Weights in float64 and in int16; pixels unpacked to four channels.
         between = n * max(c, 4) * (math.prod(src) + src[0] * dst[1] + math.prod(dst))
-        return 10 * weights + 40 * sum(dst) + between + _SLACK
-    between = 0 if "_backward" in name else n * c * src[0] * dst[1] * size
-    return size * weights + 40 * sum(dst) + between + _SLACK
+        return 10 * weights + tables + between + _SLACK
+    between = n * c * src[0] * dst[1] * size if len(axes) > 1 else 0
+    return size * weights + tables + between + _SLACK
 
 
 _RESIZE = tuple(f"aten.{base}{k}{end}" for base, dims in

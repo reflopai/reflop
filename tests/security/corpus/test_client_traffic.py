@@ -304,7 +304,7 @@ def test_ssh_gets_the_pinned_options_and_no_message(traffic):
         assert run["argv"][-3:] == ["--", "owner@gpu.example", "reflop-stdio"]
         joined = " ".join(run["argv"])
         assert "StrictHostKeyChecking=yes" in joined and "private-secret" not in joined
-        assert "sendenv" not in joined.lower().replace("sendenv=-*", ""), joined
+        assert "sendenv" not in joined.lower().replace("sendenv=-*", "") and "setenv" not in joined.lower(), joined
 
 
 def test_the_server_chooses_no_file_and_no_code(traffic):
@@ -355,7 +355,8 @@ def wrong_key(tmp_path, monkeypatch):
             got.append(data)
             accepted.release()
 
-    threading.Thread(target=serve, daemon=True).start()
+    server = threading.Thread(target=serve, daemon=True)
+    server.start()
 
     def received(connections: int = 1) -> bytes:
         for _ in range(connections):
@@ -367,7 +368,12 @@ def wrong_key(tmp_path, monkeypatch):
                         fingerprint=(b"\x07" * 32).hex(), identity="guest")
     ClientConfig(servers={"lab": entry}, default="lab").save()
     yield entry, fp, received
+    try:
+        listener.shutdown(socket.SHUT_RDWR)  # close() alone does not end accept()
+    except OSError:
+        pass  # macOS: not connected
     listener.close()
+    server.join(timeout=20)
 
 
 def test_a_server_with_another_key_is_sent_nothing(wrong_key):

@@ -83,15 +83,22 @@ def _cases():
                 shapes.append((1, small, [N] + [2] * (k - 1)))
             if planar:
                 shapes += [(1, [SQ, 1], [1, SQ]), (1, [1, SQ], [SQ, 1])]
+            if aa or dt == torch.uint8 and planar:  # one pass, and none
+                shapes += [(1, [1, N], [1, N - 1]), (1, [N, 1], [N - 1, 1]), (1, [1, N], [1, N])]
             for b, src, dst in shapes:
-                yield name, dt, False, b, src, dst
+                yield name, dt, False, b, src, dst, False
+            if aa:  # the widest filter an output can have
+                yield name, dt, False, 1, [1, 4 * N], [1, 2], True
+                yield name, dt, False, 1, [4 * N, 1], [3, 1], True
             if dt != torch.uint8:
-                yield name, dt, True, 1, small, wide
-                yield name, dt, True, 1, [3] * (k - 1) + [N], [2] * k
+                yield name, dt, True, 1, small, wide, False
+                yield name, dt, True, 1, [3] * (k - 1) + [N], [2] * k, False
+                if aa:
+                    yield name, dt, True, 1, [1, 4 * N], [1, 2], True
 
 
-def _call(name, dt, backward, b, src, dst):
-    linear = [] if "nearest" in name else [False]
+def _call(name, dt, backward, b, src, dst, align):
+    linear = [] if "nearest" in name else [align]
     if backward:
         return (b, 1, *dst), [dst, [b, 1, *src], *linear], f"aten.{name}_backward.default"
     return (b, 1, *src), [dst, *linear], f"aten.{name}.default"
@@ -109,8 +116,8 @@ def test_resize_tables_are_charged(case):
     y = fn(x, *rest)
     node = SimpleNamespace(op=SimpleNamespace(name=op), args=[None, *rest])
     charged = cost.WORKSPACE[op](node, [x, *rest], [y], "cpu") + y.numel() * y.element_size()
-    name, dt, backward, _, src, _ = case
-    small, few, _ = _call(name, dt, backward, 1, [2] * len(src), [3] * len(src))
+    name, dt, backward, _, src, _, align = case
+    small, few, _ = _call(name, dt, backward, 1, [2] * len(src), [3] * len(src), align)
     held = _held(lambda t: fn(t, *rest), lambda: fn(torch.ones(small, dtype=dt), *few), shape, dt)
     assert held <= charged + NOISE, f"holds {held >> 20} MiB, charged {charged >> 20} MiB"
     # The charge is a bound, not a guess far above it.
@@ -132,6 +139,20 @@ def test_an_empty_batch_is_charged_its_tables():
     for op in ("aten.upsample_bilinear2d.vec", "aten._upsample_bilinear2d_aa.vec"):
         peak, _ = _peak(Call(op, [torch.zeros(0, 2, 3, 4), [2, 2**24], False, None]))
         assert peak >= 24 * 2**24, (op, peak)
+
+
+def test_a_resize_to_the_same_size_is_charged_as_the_copy_it_is():
+    x = torch.zeros(1, 1, 1, 2**20)
+    peak, _ = _peak(Call("aten._upsample_bilinear2d_aa.vec", [x, [1, 2**20], False, None]))
+    assert peak <= 3 * 4 * 2**20, peak
+
+
+def test_antialiased_backward_is_charged_a_filter_for_each_thread(monkeypatch):
+    op = "aten._upsample_bilinear2d_aa_backward.default"
+    node = SimpleNamespace(op=SimpleNamespace(name=op), args=[None, [1, 2], [1, 8, 1, 2**20], False, None, None])
+    ins, outs = [torch.empty(1, 8, 1, 2, device="meta")], [torch.empty(1, 8, 1, 2**20, device="meta")]
+    monkeypatch.setattr(torch, "get_num_threads", lambda: 4)
+    assert cost.WORKSPACE[op](node, ins, outs, "cpu") >= 4 * 4 * 2**20
 
 
 def test_antialiased_work_counts_both_passes():

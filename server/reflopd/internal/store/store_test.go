@@ -244,7 +244,11 @@ func FuzzPackBegin(f *testing.F) {
 			c   int
 		}
 		sent := map[chunkOf]bool{}
-		ended := map[string]bool{} // in a Commit since: the store may have dropped its chunks
+		unsure := map[string]bool{} // in a refused Commit since: the store may have dropped its chunks
+		stored := func(sha string) bool {
+			_, err := os.Stat(s.dir("id1", "blobs", sha))
+			return err == nil
+		}
 		for len(b) > 0 {
 			switch next() % 3 {
 			case 0:
@@ -304,14 +308,20 @@ func FuzzPackBegin(f *testing.F) {
 					t.Fatalf("%d chunks listed", listed)
 				}
 				for i, sh := range shards {
-					_, err := os.Stat(s.dir("id1", "blobs", sh.SHA256))
-					stored := err == nil
+					blob := stored(sh.SHA256)
 					for c := range s.chunks(sh.SizeBytes) {
-						have := stored || sent[chunkOf{sh.SHA256, c}]
-						if missing[i][c] && have && (stored || !ended[sh.SHA256]) || !missing[i][c] && !have {
+						k := chunkOf{sh.SHA256, c}
+						have := blob || sent[k]
+						if missing[i][c] == have && !(have && !blob && unsure[sh.SHA256]) {
 							t.Fatalf("shard %d chunk %d: listed as missing %v, the store has it %v", i, c, missing[i][c], have)
 						}
 					}
+				}
+				for i, sh := range shards { // what it lists is what it has from here on
+					for c := range missing[i] {
+						delete(sent, chunkOf{sh.SHA256, c})
+					}
+					delete(unsure, sh.SHA256)
 				}
 				m, err := ParseManifest(raw, 1<<40)
 				if err != nil {
@@ -337,16 +347,21 @@ func FuzzPackBegin(f *testing.F) {
 					}
 					d := data[c*chunk : min((c+1)*chunk, len(data))]
 					h := sha256.Sum256(d)
-					if s.PutChunk("id1", &pb.PackChunk{PackId: up.id, Shard: uint32(shard), Chunk: uint32(c), Data: d, Sha256: h[:]}) == nil {
+					if s.PutChunk("id1", &pb.PackChunk{PackId: up.id, Shard: uint32(shard), Chunk: uint32(c), Data: d, Sha256: h[:]}) == nil &&
+						!stored(sh.SHA256) {
 						sent[chunkOf{sh.SHA256, c}] = true
 					}
 				}
 			case 2:
 				if u := next(); len(ups) > 0 {
+					_, err := s.Commit("id1", ups[u%len(ups)].id)
 					for _, sh := range ups[u%len(ups)].m.Shards {
-						ended[sh.SHA256] = true
+						unsure[sh.SHA256] = err != nil
+						for c := 0; err == nil && c < s.chunks(sh.SizeBytes); c++ {
+							delete(sent, chunkOf{sh.SHA256, c}) // a blob now
+						}
 					}
-					if _, err := s.Commit("id1", ups[u%len(ups)].id); err == nil {
+					if err == nil {
 						for _, sh := range ups[u%len(ups)].m.Shards {
 							if got, err := os.ReadFile(s.dir("id1", "blobs", sh.SHA256)); err != nil || !bytes.Equal(got, content[sh.SHA256]) {
 								t.Fatalf("a committed shard is not stored as sent: %v", err)

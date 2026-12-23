@@ -120,7 +120,14 @@ class Trace:
 
 
 def _is_alloc(entry) -> bool:
+    """Whether the op's scalars are sent as they are, not as runtime inputs:
+    its output's size depends on them. So does addmv's with an empty matrix
+    (outmeta._addmv)."""
     return bool(entry[1] & opset.FLAG_ALLOC)
+
+
+def _numel(x) -> int:
+    return (x.meta if isinstance(x, Value) else x).numel()
 
 
 @dataclass
@@ -399,7 +406,7 @@ class ArgEncoder:
     def encode(self, name: str, entry, vals: list) -> list:
         out = []
         enums = entry[5]
-        alloc = _is_alloc(entry)
+        alloc = _is_alloc(entry) or name == "aten.addmv.default" and _numel(vals[1]) == 0
         for (aname, atype, opt, core), v in zip(_arg_types(name, entry), vals, strict=True):
             if v is None and core == "str" and "none" in enums.get(aname, []):
                 out.append(("enum", enums[aname].index("none")))
