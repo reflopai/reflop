@@ -31,7 +31,7 @@ PREFIX = "FINDING "
 def run_isolated(kind: str, device: str, seed: int, cases: int) -> list[str]:
     """Cases 0..cases of a seed ("graph" or "seq"), in child processes; the
     failures, up to MAX_FAILURES."""
-    from fuzzrun import artifact_dir
+    from fuzzrun import artifact_dir, tuned
 
     out = artifact_dir()
     current = None
@@ -39,6 +39,8 @@ def run_isolated(kind: str, device: str, seed: int, cases: int) -> list[str]:
         current = out / (f"{device}-current.bin" if kind == "graph" else f"seq-{device}-current.bin")
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([*map(str, PATHS), os.environ.get("PYTHONPATH", "")]),
                PYTHONWARNINGS="ignore")  # keep the stderr tail of a crash readable
+    if out is not None:
+        env["REFLOP_FUZZ_OUT"] = str(out.resolve())  # the child runs in tmp
     failures: list[str] = []
     start = 0
     with tempfile.TemporaryDirectory() as tmp:
@@ -56,7 +58,8 @@ def run_isolated(kind: str, device: str, seed: int, cases: int) -> list[str]:
                 what = f"hung for {CASE_TIMEOUT} s" if rc is None else f"died (exit {rc})"
                 failures.append(f"seed {seed} case {i}: the worker process {what}: {stderr[-600:]}")
                 if current is not None and current.exists():
-                    shutil.copy(current, current.with_name(current.name.replace("current", f"seed{seed}-case{i}")))
+                    name = f"seed{seed}-case{i}" + ("-tuned" if kind == "graph" and tuned(seed) else "")
+                    shutil.copy(current, current.with_name(current.name.replace("current", name)))
             start = i + 1
     return failures
 
@@ -64,7 +67,9 @@ def run_isolated(kind: str, device: str, seed: int, cases: int) -> list[str]:
 def _child(cmd: list[str], env: dict, progress: Path, tmp: Path) -> tuple[int | None, str, str]:
     so, se = tmp / "stdout", tmp / "stderr"
     with open(so, "w") as fo, open(se, "w") as fe:
-        proc = subprocess.Popen(cmd, env=env, stdout=fo, stderr=fe)
+        # In tmp: with TunableOp on, PyTorch writes its results file into the
+        # working directory when the process ends.
+        proc = subprocess.Popen(cmd, env=env, stdout=fo, stderr=fe, cwd=tmp)
         seen, since = None, time.monotonic()
         while True:
             try:
@@ -94,11 +99,13 @@ def main(kind: str, device: str, seed: str, start: str, end: str, progress: str,
         _write(Path(progress), i)
 
     if kind == "graph":
-        from fuzzrun import fuzz_graphs, still_serving
+        from fuzzrun import fuzz_graphs, still_serving, tuned
         from graphgen import make_session
 
-        sess = make_session(device)
-        failures = fuzz_graphs(sess, int(seed), int(start), int(end), first=True, progress=report)
+        on = tuned(int(seed))
+        sess = make_session(device, on)
+        failures = fuzz_graphs(sess, int(seed), int(start), int(end), first=True, progress=report,
+                               suffix="-tuned" if on else "")
         if not failures:
             gone = still_serving(sess)
             failures = [f"seed {seed} after case {int(end) - 1}: {gone}"] if gone else []

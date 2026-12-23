@@ -14,6 +14,8 @@ properties of GH#4 (ADR-044):
    within a small allowance for transient copies (see `allowance`). On
    CUDA the caching allocator's own peak is checked too (`DeviceBytes`):
    it also sees what a kernel allocates inside, which `LiveBytes` cannot.
+   Not for a convolution under cuDNN's benchmark mode, which may pick an
+   algorithm with a larger workspace than V5 counts.
 5. The worker keeps serving after every case.
 6. On CUDA, no request leaves an asynchronous kernel fault behind (the
    device is synchronized after each one, so a fault is pinned to the
@@ -44,11 +46,13 @@ from reflop_worker._pb import graph_pb2 as gpb
 from reflop_worker._pb import worker_pb2 as wpb
 from reflop_worker.dtypes import PB_TO_TORCH, TORCH_TO_PB
 from reflop_worker.errors import FatalError
+from reflop_worker.ops_generated import OPS
 from reflop_worker.safetensors import tensor_bytes
 from torch.utils._python_dispatch import TorchDispatchMode
 from torch.utils._pytree import tree_flatten
 
 CORPUS = Path(__file__).resolve().parent / "corpus"
+CONVOLUTIONS = frozenset(op_id for op_id, spec in OPS.items() if "convolution" in spec.name)
 
 
 class LiveBytes(TorchDispatchMode):
@@ -287,7 +291,8 @@ def run_frames(sess, frs: list[bytes]) -> list[str]:
             limit = registered.peak_memory_bytes + allowance(registered, req.execute)
             if meter.peak > limit:
                 findings.append(f"execute held {meter.peak} bytes; V5 computed {registered.peak_memory_bytes}")
-            if dmeter is not None and dmeter.peak > limit + dmeter.slack(nodes, tensors):
+            searched = torch.backends.cudnn.benchmark and any(n.op_id in CONVOLUTIONS for n in g.nodes)
+            if dmeter is not None and not searched and dmeter.peak > limit + dmeter.slack(nodes, tensors):
                 findings.append(f"execute allocated {dmeter.peak} device bytes; V5 computed "
                                 f"{registered.peak_memory_bytes}")
             _free_stored(sess, req.execute)
@@ -353,7 +358,8 @@ def device_fault(sess) -> str | None:
     return None
 
 
-def fuzz_graphs(sess, seed: int, start: int, end: int, *, first: bool = False, progress=None) -> list[str]:
+def fuzz_graphs(sess, seed: int, start: int, end: int, *, first: bool = False, progress=None,
+                suffix: str = "") -> list[str]:
     """Cases start..end of a seed on one session; the failures. With first,
     stop at the first one (a CUDA child process, whose context a fault may
     have killed). progress(i) is called before case i runs."""
@@ -373,7 +379,7 @@ def fuzz_graphs(sess, seed: int, start: int, end: int, *, first: bool = False, p
         if findings:
             failures.append(f"seed {seed} case {i} ({c.kind}): " + "; ".join(findings))
             if out is not None:
-                save(c, out / f"{tag}seed{seed}-case{i}.bin")
+                save(c, out / f"{tag}seed{seed}-case{i}{suffix}.bin")
             if first:
                 break
     return failures
@@ -405,6 +411,14 @@ def retarget(frs: list[bytes], device: gpb.Device) -> list[bytes]:
                     a.device.CopyFrom(device)
         out.append(env.SerializeToString())
     return out
+
+
+def tuned(seed: int) -> bool:
+    """Whether a seed's CUDA session has the optional features on
+    (graphgen.make_session): every other seed, or as REFLOP_FUZZ_TUNED says
+    (0 or 1), which also sets it for the corpus replay."""
+    v = os.environ.get("REFLOP_FUZZ_TUNED")
+    return seed % 2 == 1 if v is None else v == "1"
 
 
 def fuzz_device() -> str:

@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"reflect"
 	"runtime"
 	"testing"
 
@@ -61,6 +62,10 @@ func TestFrameLimit(t *testing.T) {
 		t.Fatalf("want ErrFrameTooLarge, got %v", err)
 	}
 }
+
+// maxCostRatio is how far DecodedCost may be below the real size: it counts
+// every message as 128 bytes, and the largest ones are bigger.
+const maxCostRatio = 4
 
 func FuzzUnmarshalEnvelope(f *testing.F) {
 	b, _ := Marshal(&pb.Envelope{RequestId: 1, Body: &pb.Envelope_Hello{Hello: &pb.Hello{ProtocolVersions: []uint32{1}}}})
@@ -256,4 +261,73 @@ func TestWriteConcurrent(t *testing.T) {
 	if seen != writers*each {
 		t.Fatalf("read %d frames, want %d", seen, writers*each)
 	}
+}
+
+// decodedSize is the memory a decoded message holds: every struct, slice,
+// string and byte slice reachable from it.
+func decodedSize(v reflect.Value) int64 {
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		if v.IsNil() {
+			return 0
+		}
+		e := v.Elem()
+		if v.Kind() == reflect.Interface {
+			return decodedSize(e)
+		}
+		return int64(e.Type().Size()) + decodedSize(e)
+	case reflect.Struct:
+		var n int64
+		for i := range v.NumField() {
+			// Not protobuf's own state, which points at shared type data.
+			if f := v.Type().Field(i); f.Name != "state" && f.Name != "sizeCache" && f.Name != "extensionFields" {
+				n += decodedSize(v.Field(i))
+			}
+		}
+		return n
+	case reflect.Slice:
+		n := int64(v.Cap()) * int64(v.Type().Elem().Size())
+		switch v.Type().Elem().Kind() {
+		case reflect.Pointer, reflect.Slice, reflect.String:
+			for i := range v.Len() {
+				n += decodedSize(v.Index(i))
+			}
+		}
+		return n
+	case reflect.String:
+		return int64(v.Len())
+	}
+	return 0
+}
+
+// FuzzDecodedCost: what a decoded message really holds stays within a fixed
+// multiple of the estimate frames are refused by.
+func FuzzDecodedCost(f *testing.F) {
+	for _, env := range []*pb.Envelope{
+		{Body: &pb.Envelope_Snapshot{Snapshot: &pb.Snapshot{Handles: [][]byte{nil, {1}}, Keys: []string{"", "k"}}}},
+		{Body: &pb.Envelope_Snapshot{Snapshot: &pb.Snapshot{Handles: make([][]byte, 100)}}},
+		{Body: &pb.Envelope_SessionRuntime{SessionRuntime: &pb.SessionRuntime{ReleasedPools: []uint64{1, 2, 3}}}},
+		{Body: &pb.Envelope_RegisterGraph{RegisterGraph: &pb.RegisterGraph{Graph: &pb.Graph{Nodes: []*pb.Node{{}, {}}}}}},
+		{Body: &pb.Envelope_AuthResult{AuthResult: &pb.AuthResult{Capabilities: &pb.ServerCapabilities{Devices: []*pb.DeviceInfo{{}, {}}}}}},
+	} {
+		b, err := Marshal(env)
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(b)
+	}
+	md := (&pb.Envelope{}).ProtoReflect().Descriptor()
+	f.Fuzz(func(t *testing.T, b []byte) {
+		env := &pb.Envelope{}
+		if Unmarshal(b, env) != nil {
+			return
+		}
+		cost, err := DecodedCost(b, md)
+		if err != nil {
+			t.Fatalf("a message that decodes has no cost: %v", err)
+		}
+		if got := decodedSize(reflect.ValueOf(env)); got > maxCostRatio*cost {
+			t.Fatalf("%d bytes decode to %d, estimated as %d", len(b), got, cost)
+		}
+	})
 }

@@ -167,6 +167,10 @@ class Generators:
         the rest. Returns each live one's seed, in order."""
         if len(live) != len(seeds) or len(live) > GENERATORS_MAX:
             raise ReflopError(cpb.ERROR_BINDING, "a generator sync names each live generator with its seed")
+        if 0 in live:
+            # Refused before anything is dropped or made: a refused request
+            # leaves the session's generators as they were.
+            raise ReflopError(cpb.ERROR_BINDING, "generator 0x0 cannot be made")
         want = dict(zip(live, seeds, strict=True))
         for gid in [g for g in self.t if g not in want]:
             del self.t[gid]

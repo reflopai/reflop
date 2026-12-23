@@ -18,13 +18,15 @@ corpus/seq/ as a regression; every file there replays on every run."""
 from __future__ import annotations
 
 import os
+import random
 
 import pytest
+import torch
 from fuzzrun import CORPUS, fuzz_device, load, retarget
 from helpers import NAME
 from isolated import run_isolated
 from reflop_worker._pb import graph_pb2 as gpb
-from seqgen import frames, sequence
+from seqgen import Gen, frames, sequence
 from seqrun import fuzz_sequences, run_fresh
 
 SEEDS = [int(s) for s in os.environ.get("REFLOP_FUZZ_SEED", "1,2,3,4").split(",")]
@@ -53,21 +55,23 @@ def test_seq_corpus(path, tmp_path):
 
 
 def test_an_output_dtype_the_wire_cannot_carry(tmp_path):
-    # Seed 101, case 260: add(<0-dim complex64>, <float16 [3, 0]>) infers
-    # complex32, which has no wire dtype, and building the graph raised
-    # KeyError before any request reached the worker. The generator now
-    # declares the input's meta and the worker refuses the graph in V4.
-    # corpus/seq/complex32-promoted-output.bin replays the same sequence
-    # whatever the generator does later.
-    case = sequence(101, 260, DEVICE)
+    # add(<0-dim complex64>, <float16 [3, 0]>) infers complex32, which has no
+    # wire dtype, and building the graph raised KeyError before any request
+    # reached the worker. The generator now declares the input's meta and the
+    # worker refuses the graph in V4. corpus/seq/complex32-promoted-output.bin
+    # replays a sequence with it whatever the generator does later.
     C64, F16 = gpb.DTYPE_COMPLEX64, gpb.DTYPE_FLOAT16
-    promoted = [g for g in (s.env.client.register_graph.graph for s in case.steps
-                            if s.env.client.WhichOneof("body") == "register_graph")
-                if [i.meta.dtype for i in g.inputs] == [C64, F16]
-                and [n.op_id for n in g.nodes] == [NAME["aten.add.Tensor"]]]
-    assert promoted, "the generator no longer makes this graph here; find a seed that does"
-    assert [m.dtype for m in promoted[0].output_meta] == [C64]
-    failures, seen = run_fresh(DEVICE, frames(case), tmp_path)
+    for k in range(2000):
+        gen = Gen(random.Random(k), DEVICE)
+        gen.live = {gen.new_handle(): (torch.complex64, ()), gen.new_handle(): (torch.float16, (3, 0))}
+        gen.graph()
+        g = gen.case.steps[0].env.client.register_graph.graph
+        if [i.meta.dtype for i in g.inputs] == [C64, F16] and [n.op_id for n in g.nodes] == [NAME["aten.add.Tensor"]]:
+            break
+    else:
+        pytest.fail("the generator never adds these two")
+    assert {m.dtype for m in g.output_meta} == {C64}
+    failures, seen = run_fresh(DEVICE, frames(gen.case), tmp_path)
     assert failures == []
     assert "register_graph:error:ERROR_SHAPE_MISMATCH" in seen
 
@@ -87,12 +91,17 @@ REQUIRED = {
     "snapshot_write:ok", "snapshot_write:ok:checkpoint", "snapshot_write:refused", "snapshot_write:error:ERROR_BUSY",
     "snapshot_read:ok:roundtrip", "snapshot_read:ok:roundtrip:rng", "snapshot_read:error:ERROR_PROTOCOL",
     "snapshot_read:error:ERROR_RESOURCE_LIMIT", "snapshot_read:error:ERROR_HANDLE_EXISTS",
+    "session_runtime:OP_GENERATOR", "session_runtime:OP_GET_RNG_STATE", "session_runtime:OP_SET_RNG_STATE",
+    "session_runtime:OP_RECORD_EVENT", "session_runtime:OP_EVENT_ELAPSED", "session_runtime:OP_FREE_TAGGED",
+    "session_runtime:error:ERROR_BINDING", "session_runtime:error:ERROR_GUARD_FENCED",
+    "execute:error:ERROR_GUARD_FAILED", "execute:error:ERROR_GUARD_FENCED", "fetch:error:ERROR_GUARD_FENCED",
+    "clear_guard_fence:ok", "owner_allowed", "execute:error:ERROR_QUOTA", "native_baseline:error:ERROR_PROTOCOL",
 }
 
 
 def test_sequences_reach_every_path(tmp_path):
     seen: set[str] = set()
-    for i in range(400):
+    for i in range(1500):
         d = tmp_path / str(i)
         d.mkdir()
         seen |= run_fresh(DEVICE, frames(sequence(99, i, DEVICE)), d)[1]

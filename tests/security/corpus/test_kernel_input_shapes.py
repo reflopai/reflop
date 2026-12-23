@@ -333,3 +333,11 @@ def test_held_input_copies_are_charged_with_the_relayout():
     # The inputs, the query's copy, then both outputs and their relaid-out copy.
     assert r.graph_registered.peak_memory_bytes >= 4 * (NB * L * H * E + 2 * NB * H * S * E + NB * H * L * E
                                                         + 2 * (NB * H * L * E + NB * H * L))
+
+
+# ---------------------------------------- _fft_r2c of bfloat16 on the CPU
+
+
+@pytest.mark.parametrize("shape", [(1, 3, 0), (0, 4), (2, 4)])
+def test_cpu_fft_of_bfloat16_refused(shape):
+    _refused_v4(make_session("cpu"), Call("aten._fft_r2c.default", [torch.zeros(shape, dtype=torch.bfloat16), [1], 0, False]))

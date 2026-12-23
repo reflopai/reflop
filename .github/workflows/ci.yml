@@ -31,9 +31,15 @@ jobs:
         run: go test -race -shuffle=on ./...
       - name: fuzz (short)
         run: |
-          go test -run=^$ -fuzz=FuzzUnmarshalEnvelope -fuzztime=20s ./pkg/wire
-          go test -run=^$ -fuzz=FuzzSafetensors -fuzztime=20s ./server/reflopd/internal/store
-          go test -run=^$ -fuzz=FuzzManifest -fuzztime=20s ./server/reflopd/internal/store
+          fuzz() { go test -run=^$ -fuzz="^$1\$" -fuzztime=20s -fuzzminimizetime=5s "$2"; }
+          fuzz FuzzUnmarshalEnvelope ./pkg/wire
+          fuzz FuzzDecodedCost ./pkg/wire
+          fuzz FuzzParseFrame ./server/reflopd/internal/server
+          fuzz FuzzHandshake ./server/reflopd/internal/server
+          fuzz FuzzHeldQueue ./server/reflopd/internal/server
+          fuzz FuzzSafetensors ./server/reflopd/internal/store
+          fuzz FuzzManifest ./server/reflopd/internal/store
+          fuzz FuzzPackBegin ./server/reflopd/internal/store
       - name: build (amd64, arm64)
         run: |
           for a in amd64 arm64; do CGO_ENABLED=0 GOARCH=$a go build -trimpath -o /tmp/reflopd-$a ./server/reflopd/cmd/reflopd; done

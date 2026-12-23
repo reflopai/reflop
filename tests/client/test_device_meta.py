@@ -4,6 +4,8 @@ other shapes than PyTorch's meta kernel (#25 E), cached or not."""
 
 from types import SimpleNamespace
 
+import pytest
+import reflop
 import torch
 from reflop._pb import capabilities_pb2 as kpb
 from reflop._pb import graph_pb2 as gpb
@@ -41,3 +43,16 @@ def test_bf16_conv_layout_follows_the_server_gpu():
         out = meta_cached(A.convolution.default, args, {}, cuda=cap)
         assert out.is_contiguous(memory_format=cl) is want
         assert out.is_contiguous() is not want
+
+
+@pytest.mark.parametrize("betas", [(0.0, 1.0), (1.0, 0.0), (0, 2), (2.5, -0.0)])
+def test_addmv_of_an_empty_matrix_has_the_shape_its_beta_gives(betas, request):
+    """Its shape depends on whether beta is 0, so beta is sent as it is, and
+    the cache of shapes tells the two apart."""
+    request.addfinalizer(reflop.close)
+    dev = reflop.device(local="cpu")
+    v, m, x = torch.ones(1), torch.zeros(3, 0), torch.zeros(0)
+    for beta in betas:
+        want = torch.addmv(v, m, x, beta=beta)
+        got = torch.addmv(v.to(dev), m.to(dev), x.to(dev), beta=beta)
+        assert got.shape == want.shape and torch.equal((got + 1).cpu(), want + 1), beta

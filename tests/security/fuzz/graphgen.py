@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Structure-aware generators for worker graph fuzzing (GH#4, ADR-044).
 
-Three kinds of case, each a worker request (and its execute, if any):
+The kinds of case, each a worker request (and its execute, if any):
 
 - `random_case`: a Graph built from the opset by schema type, with unknown
   and out-of-range op ids, wrong arities, wrong argument kinds, dangling and
@@ -10,7 +10,12 @@ Three kinds of case, each a worker request (and its execute, if any):
 - `composed_case`: one to four parity seeds (recorded PyTorch calls and
   their mutations) chained into one graph, a later node reading an earlier
   node's output where dtype and shape allow. Passes V4 often enough to
-  exercise V5, bindings, runtime checks and execution.
+  exercise V5, bindings, runtime checks and execution. Some calls are varied
+  first (`_vary`): integers out of the seed's range, a size of zero or a
+  larger one in any position, other dtypes, long lists.
+- `sdpa_case`, `rnn_case`, `rnn_stack_case`, `rnn_bidir_case`: the worker's
+  own attention and recurrent operators around their limits. A few in every
+  run; REFLOP_FUZZ_GEN=sdpa or rnn makes nothing else, with larger sizes.
 - `bytes_case`: a serialized worker envelope with bytes flipped, inserted,
   dropped or truncated (V1 decode).
 
@@ -25,7 +30,7 @@ import random
 from dataclasses import dataclass, field
 
 import torch
-from parity import SPEC, Call, encode, infer_outputs
+from parity import SPEC, Call, _retensor, encode, infer_outputs
 from reflop_worker._pb import capabilities_pb2 as kpb
 from reflop_worker._pb import compute_pb2 as cpb
 from reflop_worker._pb import graph_pb2 as gpb
@@ -39,24 +44,49 @@ from reflop_worker.ops_generated import OPS
 # quota error, so a fuzzed size never reaches the allocator.
 DEVICE_QUOTA = 256 << 20
 OP_IDS = sorted(OPS)
-DTYPES = [d for d in PB_TO_TORCH if PB_TO_TORCH[d] in (torch.float32, torch.float64, torch.float16,
-                                                      torch.bfloat16, torch.int64, torch.int32, torch.bool,
-                                                      torch.uint8, torch.complex64)]
+# Every dtype the wire has; the common ones more often.
+DTYPES = sorted(PB_TO_TORCH) + 2 * [TORCH_TO_PB[d] for d in (
+    torch.float32, torch.float64, torch.float16, torch.bfloat16, torch.int64, torch.int32, torch.bool, torch.uint8,
+    torch.complex64)]
+INT_DTYPES = (torch.int64, torch.int32, torch.int16, torch.int8, torch.uint8)
+FLOAT_DTYPES = (torch.float32, torch.float64, torch.float16, torch.bfloat16, torch.complex64, torch.complex128,
+                torch.float8_e4m3fn, torch.float8_e5m2)
 DIMS = (0, 1, 1, 2, 3, 4, 5)
+# At DIMS' sizes every kernel temporary fits in the allowance of property 4
+# (fuzzrun.allowance); at these it does not.
+WIDE = (17, 64, 257, 1025)
+MAX_BOUND = 1 << 16  # elements of a tensor the fuzzer sends
 INTS = (-(2**63), -(2**31), -5, -2, -1, 0, 0, 1, 1, 2, 3, 4, 7, 2**31, 2**62)
 FLOATS = (0.0, 1.0, -1.0, 0.5, 1e-12, 1e30, math.inf, -math.inf, math.nan)
 
 
-def make_session(device: str = "cpu") -> Session:
+def make_session(device: str = "cpu", tuned: bool = False) -> Session:
+    """tuned (CUDA only): a session with what a Guest can turn on, given the
+    Owner's allowances: cuDNN's benchmark mode, TunableOp (which times
+    candidate GEMMs on copies of the operands) and a memory fraction."""
     from reflop.connection import default_limits
 
     init = wpb.WorkerInit(seed=0, device_memory_quota_bytes=DEVICE_QUOTA, host_memory_budget_bytes=DEVICE_QUOTA)
+    if tuned:
+        init.numerics.cudnn_benchmark = True
+        init.owner_allowed.extend(("gpu-info", "sleep", "tuning"))
+        init.tuning_key = bytes(range(32))
     init.device.kind = gpb.DEVICE_CPU if device == "cpu" else gpb.DEVICE_CUDA
     init.limits.CopyFrom(default_limits(kpb))
     # Returned outputs are copied to host bytes whole (V5 counts the device
     # side only); keep that host copy small too.
     init.limits.max_fetch_bytes = 64 << 20
-    return Session(init)
+    sess = Session(init)
+    if tuned:
+        S = cpb.SessionRuntime
+        for m in (S(op=S.OP_SET_MEMORY_FRACTION, memory_fraction=0.5),
+                  S(op=S.OP_SET_TUNING, tuning=cpb.TuningSettings(
+                      tunableop_enabled=True, tunableop_tuning=True, tunableop_max_tuning_duration_ms=2,
+                      tunableop_max_tuning_iterations=2, tunableop_rotating_buffer_mb=2,
+                      tunableop_numerical_check=True, tunableop_atol=1e-2, tunableop_rtol=1e-2,
+                      cudnn_benchmark_limit=2))):
+            sess.runtime(m)
+    return sess
 
 
 @dataclass
@@ -79,6 +109,8 @@ def _meta(r: random.Random) -> gpb.TensorMeta:
     dt = r.choice(DTYPES) if r.random() < 0.97 else r.choice((0, 99, 2**20))
     rank = r.choice((0, 1, 1, 2, 2, 3, 4))
     shape = [r.choice(DIMS) for _ in range(rank)]
+    if rank and r.random() < 0.1:
+        shape[r.randrange(rank)] = r.choice(WIDE)
     if r.random() < 0.03:
         shape.append(r.choice((-1, 2**40, 2**63 - 1)))
     if r.random() < 0.02:
@@ -123,7 +155,10 @@ def _arg(r: random.Random, spec_type: str, n_inputs: int, n_nodes: int, sess) ->
     if core in ("int", "SymInt"):
         return gpb.Arg(i=r.choice(INTS))
     if core.startswith(("int[", "SymInt[")):
-        return gpb.Arg(ints=gpb.Int64List(values=[r.choice(INTS[2:-2]) for _ in range(r.choice((0, 1, 2, 3, 4)))]))
+        if r.random() < 0.02:  # as long as a list gets, and past it
+            return gpb.Arg(ints=gpb.Int64List(values=[r.choice((0, 1, 2))] * r.choice((17, 1000, 65536, 65537))))
+        ints = INTS if r.random() < 0.1 else INTS[2:-2]
+        return gpb.Arg(ints=gpb.Int64List(values=[r.choice(ints) for _ in range(r.choice((0, 1, 2, 3, 4)))]))
     if core == "float":
         return gpb.Arg(f=r.choice(FLOATS))
     if core.startswith("float["):
@@ -228,11 +263,12 @@ def _sources_for(r, g):
     integer values around index bounds), a scalar, or None (no binding)."""
     out = []
     K = gpb.GraphInput
+    sizes = [n for gi in g.inputs for n in gi.meta.shape]
     for gi in g.inputs:
         if gi.kind == K.KIND_TENSOR and gi.meta.dtype in PB_TO_TORCH:
             shape = tuple(gi.meta.shape)
-            if all(0 <= n <= 64 for n in shape) and len(shape) <= 8 and math.prod(shape) <= 4096:
-                out.append(_tensor(r, PB_TO_TORCH[gi.meta.dtype], shape))
+            if all(n >= 0 for n in shape) and len(shape) <= 8 and math.prod(max(n, 1) for n in shape) <= MAX_BOUND:
+                out.append(_tensor(r, PB_TO_TORCH[gi.meta.dtype], shape, sizes))
                 continue
         if gi.kind == K.KIND_SCALAR:
             out.append(r.choice((1, -1, 0, 2.5, math.nan, True, complex(1, 2), 2**40)))
@@ -241,7 +277,29 @@ def _sources_for(r, g):
     return out
 
 
-def _tensor(r, dt, shape):
+def _edges(dt: torch.dtype, sizes) -> list[int]:
+    """Integers around every bound a kernel may have for dt: the dtype's
+    limits, int32's (an index a kernel narrows wraps there), and the sizes of
+    the operands."""
+    info = torch.iinfo(dt)
+    vals = {info.min, info.min + 1, info.max - 1, info.max, -1, -2, 0, -(2**31) - 1, -(2**31), 2**31 - 1, 2**31, 2**32,
+            2**32 + 1, 2**62}
+    for n in sizes:
+        vals |= {n - 1, n, n + 1, 2 * n, -n, -n - 1}
+    return sorted(v for v in vals if info.min <= v <= info.max)
+
+
+def _with_edge(r: random.Random, t: torch.Tensor, sizes) -> torch.Tensor:
+    """t, a tensor of integers, with one element or all of them at an edge."""
+    v = r.choice(_edges(t.dtype, sizes))
+    if r.random() < 0.3:
+        return torch.full_like(t, v)
+    t = t.clone()
+    t.view(-1)[r.choice((0, -1, r.randrange(t.numel())))] = v
+    return t
+
+
+def _tensor(r, dt, shape, sizes=()):
     g = torch.Generator().manual_seed(r.randrange(2**31))
     if dt == torch.bool:
         return torch.rand(shape, generator=g) > 0.5
@@ -252,10 +310,12 @@ def _tensor(r, dt, shape):
         return t.to(dt)
     if dt.is_complex:
         return torch.randn(shape, generator=g, dtype=dt)
-    lo, hi = r.choice(((0, 3), (-3, 6), (0, 1), (-2**31, 2**31 - 1)))
-    if dt == torch.uint8:
-        lo, hi = 0, 255
-    return torch.randint(lo, hi + 1, shape, generator=g).to(dt)
+    info = torch.iinfo(dt)
+    lo, hi = r.choice(((0, 3), (-3, 6), (0, 1), (info.min, info.max)))
+    if hi == info.max:  # randint's own bounds are int64
+        lo, hi = lo // 2, hi // 2
+    t = torch.randint(max(lo, info.min), hi + 1, shape, generator=g).to(dt)
+    return _with_edge(r, t, sizes) if t.numel() and r.random() < 0.2 else t
 
 
 def _output_kinds(r, n):
@@ -285,6 +345,55 @@ def _pool() -> _Pool:
     return _POOL
 
 
+def _tensors_in(v) -> list:
+    return [t for x in v for t in (x if isinstance(x, list) else [x]) if isinstance(t, torch.Tensor)]
+
+
+def _map_tensors(v, fn):
+    return [_map_tensors(x, fn) if isinstance(x, list) else fn(x) if isinstance(x, torch.Tensor) else x for x in v]
+
+
+def _vary(r: random.Random, call: Call) -> Call:
+    """call with one property changed that the parity mutations keep: they
+    draw integers from the seed's own range, put a zero only in the last
+    dimension, and stay at the seed's sizes and mostly its dtype. A size
+    changes wherever it appears, so the call stays consistent often enough
+    to reach the kernel."""
+    ts = _tensors_in(call.args)
+    sizes = [n for t in ts for n in t.shape]
+    kind = r.choice(("ints", "ints", "size", "size", "one size", "dtype", "list"))
+    args = call.args
+    if kind == "ints":
+        picked = [t for t in ts if t.dtype in INT_DTYPES and t.numel()]
+        if picked:
+            it = r.choice(picked)
+            args = _map_tensors(args, lambda t: _with_edge(r, t, sizes) if t is it else t)
+    elif kind in ("size", "one size") and sizes:
+        old, new = r.choice(sizes), r.choice((0, 0, 1, 2, 7, *WIDE))
+        only = r.choice([t for t in ts if old in t.shape]) if kind == "one size" else None
+
+        def resize(t):
+            shape = [new if n == old else n for n in t.shape]
+            if shape == list(t.shape) or only is not None and t is not only or math.prod(shape) > MAX_BOUND:
+                return t
+            return _retensor(t, shape)
+
+        args = _map_tensors(args, resize)
+        if only is None and r.random() < 0.5:  # a size argument (view, expand, output_size) with it
+            args = [[new if type(x) is int and x == old else x for x in v] if isinstance(v, list) else v for v in args]
+    elif kind == "dtype" and ts:
+        old = r.choice(ts).dtype
+        new = r.choice(INT_DTYPES if old in INT_DTYPES else FLOAT_DTYPES)
+        args = _map_tensors(args, lambda t: t.to(new) if t.dtype == old and old != torch.bool else t)
+    elif kind == "list":
+        at = [k for k, v in enumerate(args) if isinstance(v, list) and v and all(type(x) is int for x in v)]
+        if at:
+            k = r.choice(at)
+            args = list(args)
+            args[k] = args[k] * r.choice((2, 17, 1000)) if r.random() < 0.5 else [r.choice(INTS)] + args[k][1:]
+    return Call(call.op, args, f"{call.label} varied", transposed=call.transposed, lifted=call.lifted)
+
+
 def composed_case(r: random.Random, sess) -> Case:
     """Chain parity seeds, natives too: node j's tensor arguments come from
     graph inputs (the seed's own tensors), from a strided view of a graph
@@ -297,6 +406,8 @@ def composed_case(r: random.Random, sess) -> Case:
     sources: list = []
     produced: list = []  # (node index, output index, dtype, shape)
     for call in calls:
+        if r.random() < 0.25:
+            call = _vary(r, call)
         try:
             inputs, nodes = encode(sess, call)
         except Exception:  # noqa: BLE001 - a seed the encoder cannot express
@@ -423,7 +534,7 @@ _HEAD = (0, 1, 7, 8, 12, 16, 24, 40, 64, 72, 128, 136, 248, 256, 257, 264)
 _SDPA_SCALES = (0.125, 1.0, 1e-30, 0.0, -0.5, 1e30, math.inf, -math.inf, math.nan)
 
 
-def sdpa_case(r: random.Random, sess) -> Case:
+def sdpa_case(r: random.Random, sess, most: int = 1 << 18) -> Case:
     """reflop.sdpa and its backward (ADR-070, ADR-071) around the CUDA
     allowlist's edges: head dims either side of a multiple of 8 and of 256,
     sequences either side of the kernels' block sizes, batch or heads at the
@@ -457,7 +568,9 @@ def sdpa_case(r: random.Random, sess) -> Case:
     backward = r.random() < 0.5
     if backward:
         shapes.insert(0, [b, h, L, Ev] if r.random() < 0.95 else [b, h, L, Ev + 1])
-    while sum(math.prod(t) for t in shapes) > (1 << 25):  # keep inline bindings small
+    if big:
+        most = max(most, 1 << 22)  # 65536 * 8 elements an input: halved, they would miss the limit
+    while sum(math.prod(t) for t in shapes) > most:  # keep inline bindings small
         t = max(shapes, key=math.prod)  # halve its largest dim; terminates, every step shrinks the total
         d = max(range(len(t)), key=t.__getitem__)
         t[d] //= 2
@@ -754,17 +867,22 @@ def rnn_case(r: random.Random, sess) -> Case:
 
 def case(seed: int, index: int, sess) -> Case:
     r = rng_for(seed, index)
-    if os.environ.get("REFLOP_FUZZ_GEN") == "sdpa":
-        return sdpa_case(r, sess)
-    if os.environ.get("REFLOP_FUZZ_GEN") == "rnn":
+    only = os.environ.get("REFLOP_FUZZ_GEN")
+    if only not in (None, "", "sdpa", "rnn"):
+        raise ValueError(f"REFLOP_FUZZ_GEN={only!r}: expected sdpa or rnn")
+    if only == "sdpa":
+        return sdpa_case(r, sess, 1 << 25)
+    roll = r.random()
+    if only == "rnn" or roll >= 0.96:
         roll = r.random()
         return rnn_stack_case(r, sess) if roll < 0.35 else rnn_bidir_case(r, sess) if roll < 0.7 else rnn_case(r, sess)
-    roll = r.random()
-    if roll < 0.45:
+    if roll < 0.42:
         return random_case(r, sess)
-    if roll < 0.85:
+    if roll < 0.82:
         return composed_case(r, sess)
-    return bytes_case(r, sess)
+    if roll < 0.93:
+        return bytes_case(r, sess)
+    return sdpa_case(r, sess)
 
 
 _ = Call  # re-exported for corpus tools

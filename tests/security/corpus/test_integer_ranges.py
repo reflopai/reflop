@@ -217,3 +217,9 @@ def test_out_of_range_integers(sess, device, op):
             bad.append(f"{c.label}: {why}")
     assert not bad, f"{len(bad)} of {len(BY_OP[op])} cases:\n" + "\n".join(bad[:10])
     ok_after(sess)
+
+
+def test_a_bool_is_measured_as_true_or_false():
+    # Whatever byte stands for True: measure() reads the bytes.
+    for raw, want in (([0, 255], (0, 1)), ([255, 2], (1, 1)), ([0, 0], (0, 0)), ([1, 0, 1], (0, 1))):
+        assert validators.measure(torch.frombuffer(bytearray(raw), dtype=torch.bool)) == want, raw

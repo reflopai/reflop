@@ -18,7 +18,7 @@ import collections
 import pytest
 import torch
 from helpers import make_session
-from parity import FLOAT8, SPEC, STRICT, all_cases, check, kind_of
+from parity import FLOAT8, SPEC, STRICT, Call, all_cases, check, kind_of
 from reflop_worker import prechecks
 from reflop_worker.ops_generated import FLAG_FP8, PINNED_TORCH
 from test_corpus import ok_after
@@ -145,6 +145,7 @@ ONE_DEVICE = {
     "aten._embedding_bag_backward.default": "cpu",
     "aten._embedding_bag_dense_backward.default": "cpu",
     "aten.nansum.default": "cpu",
+    "aten._fft_r2c.default": "cpu",
     "aten._upsample_bilinear2d_aa.vec": "cuda",  # batch 0: the CUDA kernel's launch fails
 }
 # A CUDA session does not enable the CPU flash attention ops, so their rule
@@ -162,6 +163,9 @@ FP8_RULES = {"aten.cat.default", "aten.stack.default", "aten.where.self", "aten.
 ONE_DEVICE.update(dict.fromkeys(FP8_RULES, "cuda"))
 
 CASES = all_cases(cuda=torch.cuda.is_available())
+# Runs on CUDA; the CPU kernel takes no bfloat16. Not among the seeds: cuFFT
+# rounds a strided bfloat16 input and its copy differently.
+CASES.append(Call("aten._fft_r2c.default", [torch.randn(3, 4, dtype=torch.bfloat16), [1], 0, True], "bfloat16"))
 BY_OP = collections.defaultdict(list)
 for c in CASES:
     BY_OP[c.op].append(c)

@@ -20,7 +20,7 @@ const daemonChildEnv = "REFLOP_DAEMON_SANDBOX_CHILD"
 func runDaemonChild(t *testing.T, mode string) string {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^$")
-	cmd.Env = append(os.Environ(), daemonChildEnv+"="+mode)
+	cmd.Env = append(os.Environ(), daemonChildEnv+"="+mode, "TMPDIR="+t.TempDir())
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("child %s failed: %v\n%s", mode, err, out)

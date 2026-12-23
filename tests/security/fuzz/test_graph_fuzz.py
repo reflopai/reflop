@@ -11,7 +11,10 @@ one from a fresh seed:
 
 REFLOP_FUZZ_DEVICE=cuda runs the same cases on CUDA, each seed in child
 processes (isolated.py), and replays the corpus with its graphs moved to
-CUDA. CI has no GPU; run it on an Owner machine.
+CUDA. CI has no GPU; run it on an Owner machine. Odd seeds run with cuDNN's
+benchmark mode, TunableOp and a memory fraction on (their replay files end
+in -tuned); REFLOP_FUZZ_TUNED=1 or 0 sets that for every seed and for the
+corpus.
 
 Before each case its replay file is written to REFLOP_FUZZ_OUT (if set),
 so a case that crashes the process is on disk. Add a failing case to
@@ -23,7 +26,18 @@ import os
 
 import pytest
 import torch
-from fuzzrun import CORPUS, decode, frames, fuzz_device, fuzz_graphs, load, retarget, run_frames, still_serving
+from fuzzrun import (
+    CORPUS,
+    decode,
+    frames,
+    fuzz_device,
+    fuzz_graphs,
+    load,
+    retarget,
+    run_frames,
+    still_serving,
+    tuned,
+)
 from graphgen import case, make_session
 from isolated import run_isolated
 
@@ -34,7 +48,7 @@ DEVICE = fuzz_device()
 
 @pytest.fixture(scope="module")
 def sess():
-    return make_session(DEVICE)
+    return make_session(DEVICE, DEVICE == "cuda" and tuned(0))
 
 
 @pytest.mark.parametrize("seed", SEEDS)
@@ -52,12 +66,31 @@ def test_fuzz(request, seed):
 CORPUS_FILES = sorted(CORPUS.glob("*.bin"))
 
 
+def corpus_tuned(path) -> bool:
+    """A failure saved from a tuned session (-tuned) is replayed in one."""
+    if "REFLOP_FUZZ_TUNED" in os.environ:
+        return tuned(0)
+    return path.stem.endswith("-tuned")
+
+
+def test_a_saved_failure_keeps_its_tuning(monkeypatch):
+    monkeypatch.delenv("REFLOP_FUZZ_TUNED", raising=False)
+    assert corpus_tuned(CORPUS / "seed1-case2-tuned.bin") and not corpus_tuned(CORPUS / "seed1-case2.bin")
+    monkeypatch.setenv("REFLOP_FUZZ_TUNED", "0")
+    assert not corpus_tuned(CORPUS / "seed1-case2-tuned.bin")
+
+
 @pytest.mark.parametrize("path", CORPUS_FILES, ids=[p.stem for p in CORPUS_FILES])
-def test_corpus(sess, path):
+def test_corpus(request, path):
+    if DEVICE == "cuda" and corpus_tuned(path) != tuned(0):
+        sess = make_session(DEVICE, corpus_tuned(path))
+    else:
+        sess = request.getfixturevalue("sess")
     assert run_frames(sess, retarget(load(path), sess.gdevice)) == []
     assert still_serving(sess) is None
 
 
+@pytest.mark.skipif(bool(os.environ.get("REFLOP_FUZZ_GEN")), reason="one generator does not reach every stage")
 def test_generators_reach_every_stage(sess):
     """The cases are not all rejected at the first stage: some register,
     some fail in each validation stage."""

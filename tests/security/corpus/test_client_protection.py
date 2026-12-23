@@ -30,11 +30,30 @@ def test_events_never_act(capsys):
 
 
 def test_unsolicited_responses_ignored():
+    """A response to no request changes nothing, and does not answer the
+    request that is waiting."""
     from reflop._pb import compute_pb2 as cpb
     from reflop.connection import Connection
 
     c = Connection()
-    c._deliver(cpb.Envelope(request_id=12345, end=True, pong=cpb.Pong()))  # nothing pending: no effect
+    c._send = lambda env: None
+    waiting = c.request(cpb.Envelope(ping=cpb.Ping(nonce=1)))
+    rid = next(iter(c._pending))
+
+    def state():
+        return {k: (dict(v) if isinstance(v, dict) else set(v) if isinstance(v, set) else v)
+                for k, v in vars(c).items() if k != "_ids"}
+
+    before = state()
+    for env in (cpb.Envelope(request_id=rid + 12345, end=True, pong=cpb.Pong(nonce=1)),
+                cpb.Envelope(request_id=rid + 12345, execute_result=cpb.ExecuteResult()),
+                cpb.Envelope(end=True, error=cpb.Error(code=cpb.ERROR_SESSION_LOST, message="x"))):
+        c._deliver(env)
+        assert state() == before and not waiting.done()
+    c._deliver(cpb.Envelope(request_id=rid, end=True, pong=cpb.Pong(nonce=1)))
+    assert waiting.result(1).pong.nonce == 1 and rid not in c._pending
+    c._deliver(cpb.Envelope(request_id=rid, end=True, pong=cpb.Pong(nonce=2)))  # a second answer
+    assert waiting.result(1).pong.nonce == 1
 
 
 def test_client_never_sends_environment(monkeypatch):

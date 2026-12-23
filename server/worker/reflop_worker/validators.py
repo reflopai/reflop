@@ -89,7 +89,12 @@ def measure(t: torch.Tensor):
     """Exact (min, max) of an integer tensor (one sync if on the device)."""
     if t.numel() == 0:
         return None
-    mn, mx = torch.aminmax(t.reshape(-1).to(torch.int64) if t.dtype == torch.bool else t.reshape(-1))
+    if t.dtype == torch.bool:
+        # As its bytes: a cast would allocate memory V5 does not count. Any
+        # byte but 0 is True.
+        mn, mx = torch.aminmax(t.reshape(-1).view(torch.uint8))
+        return min(int(mn), 1), min(int(mx), 1)
+    mn, mx = torch.aminmax(t.reshape(-1))
     return int(mn), int(mx)
 
 

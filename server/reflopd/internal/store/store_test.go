@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -205,6 +206,175 @@ func FuzzSafetensors(f *testing.F) {
 func FuzzManifest(f *testing.F) {
 	f.Add([]byte(`{"format_version":1}`))
 	f.Fuzz(func(t *testing.T, data []byte) { ParseManifest(data, 1<<40) })
+}
+
+// FuzzPackBegin begins and fills uploads whose manifests list shards of any
+// size, with repeated and stored contents. An accepted PackBegin stays
+// within the quota, the pending uploads and the chunks it may list; its
+// lists name each missing chunk once and no other; a refused one reserves
+// nothing.
+func FuzzPackBegin(f *testing.F) {
+	f.Add([]byte{0, 1, 1, 10, 0, 1, 1, 10})
+	f.Add([]byte{0, 3, 1, 10, 1, 10, 2, 200, 1, 0, 0, 0, 1, 0, 1, 0})
+	f.Add([]byte{0, 1, 1, 251, 0, 1, 2, 252, 0, 2, 3, 253, 4, 253})
+	// Two shards sent and committed; begun again, they are stored already.
+	f.Add([]byte{0, 1, 9, 10, 7, 20, 1, 0, 0, 0, 1, 0, 1, 0, 2, 0, 0, 1, 9, 10, 7, 20, 2, 1})
+	f.Fuzz(func(t *testing.T, b []byte) {
+		if len(b) > 512 {
+			return
+		}
+		const quota, chunk = 1 << 20, 8
+		next := func() int {
+			if len(b) == 0 {
+				return 0
+			}
+			v := b[0]
+			b = b[1:]
+			return int(v)
+		}
+		s := New(t.TempDir(), chunk, 1<<40, func() config.Rails { return config.Rails{} }, func(string) uint64 { return quota })
+		type upload struct {
+			id []byte
+			m  *Manifest
+		}
+		var ups []upload
+		content := map[string][]byte{} // sha256 -> bytes, for the shards that can be stored
+		type chunkOf struct {
+			sha string
+			c   int
+		}
+		sent := map[chunkOf]bool{}
+		unsure := map[string]bool{} // in a refused Commit since: the store may have dropped its chunks
+		stored := func(sha string) bool {
+			_, err := os.Stat(s.dir("id1", "blobs", sha))
+			return err == nil
+		}
+		for len(b) > 0 {
+			switch next() % 3 {
+			case 0:
+				var shards []ManifestShard
+				for i := range next()%6 + 1 {
+					c, v := next(), next()
+					size, samples := int64(v)+9, v%4+1
+					sum := sha256.Sum256([]byte{byte(c), byte(v)})
+					switch {
+					case v >= 250: // around the limits
+						size = []int64{chunk * MaxBeginChunks, chunk*MaxBeginChunks + 1, 1 << 40, quota, quota - 2000, 1<<40 - 1}[v-250]
+					case c%2 == 1: // a real file
+						data := stFile(fmt.Sprintf(`{"x":{"dtype":"U8","shape":[%d,2],"data_offsets":[0,%d]}}`, samples, 2*samples),
+							bytes.Repeat([]byte{byte(c)}, 2*samples))
+						sum, size = sha256.Sum256(data), int64(len(data))
+						content[hex.EncodeToString(sum[:])] = data
+						if v%16 == 15 {
+							size++ // declared wrong
+						}
+					}
+					shards = append(shards, ManifestShard{File: fmt.Sprintf("shard-%05d.safetensors", i),
+						SHA256: hex.EncodeToString(sum[:]), SizeBytes: size, NumSamples: uint64(samples)})
+				}
+				raw := manifest(t, shards...)
+				before := s.Reserved("id1")
+				st, err := s.Begin("id1", &pb.PackBegin{Name: "d", Manifest: raw}, 1<<20)
+				if err != nil {
+					if got := s.Reserved("id1"); got != before {
+						t.Fatalf("a refused PackBegin (%v) changed what is reserved from %d to %d", err, before, got)
+					}
+					continue
+				}
+				if got := s.Reserved("id1"); got > quota {
+					t.Fatalf("%d bytes reserved, the quota is %d", got, quota)
+				}
+				if n := s.pendingCount("id1"); n > MaxPendingUploads {
+					t.Fatalf("%d uploads pending", n)
+				}
+				missing := make([]map[int]bool, len(shards))
+				listed, last := 0, -1
+				for _, ss := range st.Shards {
+					if int(ss.Shard) <= last || int(ss.Shard) >= len(shards) || len(ss.MissingChunks) == 0 {
+						t.Fatalf("bad shard list: %v after %d of %d", ss.Shard, last, len(shards))
+					}
+					last = int(ss.Shard)
+					n := s.chunks(shards[last].SizeBytes)
+					missing[last] = map[int]bool{}
+					for i, c := range ss.MissingChunks {
+						if int(c) >= n || i > 0 && c <= ss.MissingChunks[i-1] {
+							t.Fatalf("shard %d of %d chunks lists chunk %d", last, n, c)
+						}
+						missing[last][int(c)] = true
+					}
+					listed += len(ss.MissingChunks)
+				}
+				if listed > MaxBeginChunks {
+					t.Fatalf("%d chunks listed", listed)
+				}
+				for i, sh := range shards {
+					blob := stored(sh.SHA256)
+					for c := range s.chunks(sh.SizeBytes) {
+						k := chunkOf{sh.SHA256, c}
+						have := blob || sent[k]
+						if missing[i][c] == have && !(have && !blob && unsure[sh.SHA256]) {
+							t.Fatalf("shard %d chunk %d: listed as missing %v, the store has it %v", i, c, missing[i][c], have)
+						}
+					}
+				}
+				for i, sh := range shards { // what it lists is what it has from here on
+					for c := range missing[i] {
+						delete(sent, chunkOf{sh.SHA256, c})
+					}
+					delete(unsure, sh.SHA256)
+				}
+				m, err := ParseManifest(raw, 1<<40)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ups = append(ups, upload{st.PackId, m})
+			case 1: // send one shard's chunks, or all but the last
+				u, shard, skip := next(), next(), next()
+				if len(ups) == 0 {
+					continue
+				}
+				up := ups[u%len(ups)]
+				shard %= len(up.m.Shards)
+				sh := up.m.Shards[shard]
+				data := content[sh.SHA256]
+				n := s.chunks(sh.SizeBytes)
+				if data == nil || int64(len(data)) != sh.SizeBytes {
+					continue
+				}
+				for c := range n {
+					if skip%4 == 3 && c == n-1 {
+						break
+					}
+					d := data[c*chunk : min((c+1)*chunk, len(data))]
+					h := sha256.Sum256(d)
+					if s.PutChunk("id1", &pb.PackChunk{PackId: up.id, Shard: uint32(shard), Chunk: uint32(c), Data: d, Sha256: h[:]}) == nil &&
+						!stored(sh.SHA256) {
+						sent[chunkOf{sh.SHA256, c}] = true
+					}
+				}
+			case 2:
+				if u := next(); len(ups) > 0 {
+					_, err := s.Commit("id1", ups[u%len(ups)].id)
+					for _, sh := range ups[u%len(ups)].m.Shards {
+						unsure[sh.SHA256] = err != nil
+						for c := 0; err == nil && c < s.chunks(sh.SizeBytes); c++ {
+							delete(sent, chunkOf{sh.SHA256, c}) // a blob now
+						}
+					}
+					if err == nil {
+						for _, sh := range ups[u%len(ups)].m.Shards {
+							if got, err := os.ReadFile(s.dir("id1", "blobs", sh.SHA256)); err != nil || !bytes.Equal(got, content[sh.SHA256]) {
+								t.Fatalf("a committed shard is not stored as sent: %v", err)
+							}
+						}
+					}
+				}
+			}
+			if got := s.Reserved("id1"); got > quota {
+				t.Fatalf("%d bytes reserved, the quota is %d", got, quota)
+			}
+		}
+	})
 }
 
 // SEC_SWEEP L4: parallel uploads used to be checked one at a time against

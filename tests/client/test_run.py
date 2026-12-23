@@ -215,12 +215,13 @@ def test_ctrl_c_does_not_kill_reflop_before_the_child(child_path, capfd):
     """A terminal sends SIGINT to reflop and the child together. Here the
     child sends it to reflop alone and then finishes its work: reflop must
     wait for it rather than die and take the child down."""
+    before = signal.getsignal(signal.SIGINT)  # ignored when a script started pytest with "&"
     rc = main(["run", sys.executable, "-c",
                "import os, signal, time\nos.kill(os.getppid(), signal.SIGINT)\ntime.sleep(0.3)\nprint('finished')"])
 
     assert rc == 0
     assert "finished" in capfd.readouterr().out
-    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler  # restored afterwards
+    assert signal.getsignal(signal.SIGINT) is before  # restored afterwards
 
 
 @posix_only

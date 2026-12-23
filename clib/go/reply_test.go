@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -313,6 +315,13 @@ func TestFetchChunksCarryData(t *testing.T) {
 // pairedWith writes a configuration paired with a TLS server that answers
 // as reply does, and returns its directory.
 func pairedWith(t *testing.T, reply func(env *pb.Envelope, fp []byte, send func(*pb.Envelope) bool)) string {
+	dir, _ := pairedServer(t, reply)
+	return dir
+}
+
+// pairedServer is pairedWith, and a function that waits until the server has
+// read a connection to its end: then reply has seen every frame it carried.
+func pairedServer(t *testing.T, reply func(env *pb.Envelope, fp []byte, send func(*pb.Envelope) bool)) (string, func() int64) {
 	t.Helper()
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -334,6 +343,8 @@ func pairedWith(t *testing.T, reply func(env *pb.Envelope, fp []byte, send func(
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.Close() })
+	served := make(chan struct{}, 16)
+	var got atomic.Int64
 	go func() {
 		for {
 			c, err := l.Accept()
@@ -342,7 +353,8 @@ func pairedWith(t *testing.T, reply func(env *pb.Envelope, fp []byte, send func(
 			}
 			go func() {
 				defer c.Close()
-				serve(c, func(env *pb.Envelope, send func(*pb.Envelope) bool) { reply(env, fp[:], send) })
+				serve(counted{c, &got}, func(env *pb.Envelope, send func(*pb.Envelope) bool) { reply(env, fp[:], send) })
+				served <- struct{}{}
 			}()
 		}
 	}()
@@ -366,7 +378,27 @@ func pairedWith(t *testing.T, reply func(env *pb.Envelope, fp []byte, send func(
 	}
 	t.Setenv("REFLOP_CLIENT_HOME", dir)
 	t.Setenv("REFLOP_SERVER", "")
-	return dir
+	return dir, func() int64 {
+		t.Helper()
+		select {
+		case <-served:
+		case <-time.After(20 * time.Second):
+			t.Fatal("the client did not close its connection")
+		}
+		return got.Load()
+	}
+}
+
+// counted adds up the bytes read from a connection, whole frames or not.
+type counted struct {
+	net.Conn
+	n *atomic.Int64
+}
+
+func (c counted) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.n.Add(int64(n))
+	return n, err
 }
 
 // handshake answers a client that connects, with the given devices.
@@ -384,6 +416,64 @@ func handshake(devices []*pb.DeviceInfo) func(env *pb.Envelope, fp []byte, send 
 			out.Body = &pb.Envelope_SessionClosed{SessionClosed: &pb.SessionClosed{}}
 		}
 		send(out)
+	}
+}
+
+// A server whose key is not the pinned one gets nothing after the TLS
+// handshake: not the Hello, and no signature.
+func TestAServerWithAnotherKeyIsSentNothing(t *testing.T) {
+	var frames atomic.Int32
+	dir, wait := pairedServer(t, func(*pb.Envelope, []byte, func(*pb.Envelope) bool) { frames.Add(1) })
+	path := filepath.Join(dir, "servers.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Default string                  `json:"default"`
+		Servers map[string]*serverEntry `json:"servers"`
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Servers["lab"].Fingerprint = strings.Repeat("07", 32)
+	if data, err = json.Marshal(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connect("", "auto"); err == nil || !strings.Contains(err.Error(), "a different key than the one pinned") {
+		t.Fatalf("connected to a server with another key: %v", err)
+	}
+	if n := wait(); n != 0 || frames.Load() != 0 {
+		t.Fatalf("the server received %d bytes, %d frames", n, frames.Load())
+	}
+}
+
+// A server that passes the pin on TLS but names another key in the protocol
+// is not authenticated to.
+func TestAServerThatNamesAnotherKeyIsNotAuthenticatedTo(t *testing.T) {
+	var after atomic.Int32
+	var hello atomic.Int64
+	_, wait := pairedServer(t, func(env *pb.Envelope, _ []byte, send func(*pb.Envelope) bool) {
+		if env.GetHello() == nil {
+			after.Add(1)
+			return
+		}
+		var b bytes.Buffer
+		if err := wire.NewWriter(&b, maxFrame).Write(env); err != nil {
+			t.Error(err)
+		}
+		hello.Store(int64(b.Len()))
+		send(&pb.Envelope{End: true, Body: &pb.Envelope_HelloResponse{HelloResponse: &pb.HelloResponse{
+			ServerKeyFingerprint: make([]byte, 32), ServerNonce: make([]byte, 32)}}})
+	})
+	if _, err := connect("", "auto"); err == nil || !strings.Contains(err.Error(), "server key mismatch") {
+		t.Fatalf("connected: %v", err)
+	}
+	if n := wait(); after.Load() != 0 || n != hello.Load() {
+		t.Fatalf("the client sent %d bytes and %d frames after a Hello of %d", n, after.Load(), hello.Load())
 	}
 }
 
