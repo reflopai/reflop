@@ -39,6 +39,8 @@ def run_isolated(kind: str, device: str, seed: int, cases: int) -> list[str]:
         current = out / (f"{device}-current.bin" if kind == "graph" else f"seq-{device}-current.bin")
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([*map(str, PATHS), os.environ.get("PYTHONPATH", "")]),
                PYTHONWARNINGS="ignore")  # keep the stderr tail of a crash readable
+    if out is not None:
+        env["REFLOP_FUZZ_OUT"] = str(out.resolve())  # the child runs in tmp
     failures: list[str] = []
     start = 0
     with tempfile.TemporaryDirectory() as tmp:
@@ -64,7 +66,9 @@ def run_isolated(kind: str, device: str, seed: int, cases: int) -> list[str]:
 def _child(cmd: list[str], env: dict, progress: Path, tmp: Path) -> tuple[int | None, str, str]:
     so, se = tmp / "stdout", tmp / "stderr"
     with open(so, "w") as fo, open(se, "w") as fe:
-        proc = subprocess.Popen(cmd, env=env, stdout=fo, stderr=fe)
+        # In tmp: with TunableOp on, PyTorch writes its results file into the
+        # working directory when the process ends.
+        proc = subprocess.Popen(cmd, env=env, stdout=fo, stderr=fe, cwd=tmp)
         seen, since = None, time.monotonic()
         while True:
             try:
