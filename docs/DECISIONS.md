@@ -10814,3 +10814,26 @@ Guest can already tell a card by its name and properties and by the server's key
 **Consequences.** `install.sh` in a release is the version of that tag. It
 installs the latest release unless `--version` is given. Tests:
 `test_release_pipeline.py`, `test_release_notes.py`.
+
+## ADR-201: The isolation probes run on every PR and are required
+
+**Context.** `isolation.yml` ran for PRs that touch reflopd, the worker or
+`go.mod`, and on every push to `main`. A PR could be merged with the probes red,
+because the ruleset on `main` did not name them. GitHub keeps a required check
+that a path filter skips as "expected", so naming them would have blocked every
+other PR.
+
+**Decision.** The workflow has no path filter. Its two jobs, "Sandbox probes (user
+namespaces on)" and "(off)", are required checks on `main`. This replaces the
+choice in ADR-186 not to run them on every PR.
+
+**Alternatives.** Keep the filter and add a job that reports success when the
+probes do not apply: the list of paths is then part of what protects `main`, and
+it has missed a file before. Leave them optional: a sandbox regression could be
+merged and found after.
+
+**Consequences.** Every PR runs two more jobs of about two and a half minutes,
+beside the longer Python job, so a PR does not take longer. A runner image
+that cannot run the probes under the full sandbox blocks merging until it is
+fixed, since strict mode fails there. Test:
+`tests/security/static/test_required_checks.py`.

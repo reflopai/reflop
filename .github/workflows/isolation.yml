@@ -13,17 +13,10 @@ name: Isolation
 # it into a silent no-op.
 
 on:
+  # Every PR, with no path filter: the two jobs are made to be required checks
+  # on main, and a required check that a filter skips blocks its PR forever
+  # (ADR-201).
   pull_request:
-    # Anything in reflopd can change how a worker is confined (spawnWorker's
-    # layers, the file-size limit, device nodes, cgroups, config defaults,
-    # the daemon's own rules), and so can the worker and x/sys.
-    paths:
-      - server/reflopd/**
-      - server/worker/**
-      - server/bundle*.go
-      - go.mod
-      - go.sum
-      - .github/workflows/isolation.yml
   push:
     branches: [main]
   schedule:
