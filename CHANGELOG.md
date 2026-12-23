@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Tests
+
+- The isolation probes run on every pull request and are required before a merge
+  (ADR-201).
+
 ## 0.9.6 (2026-12-23)
 
 ### Upgrade notes
