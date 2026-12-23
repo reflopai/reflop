@@ -131,7 +131,8 @@ environment, its open sockets (naming each one a worker should not hold,
 ADR-150), a Landlock domain (failing on a kernel without Landlock), and its
 own user, network namespaces and cgroup when reflopd gives it them. In a GPU
 worker it accepts one socket reflopd did not open: the listener the CUDA driver
-opens before the seccomp filter is installed. No other worker can connect to it
+opens before the seccomp filter is installed. No other worker can connect to it,
+unless user namespaces, seccomp and Landlock's scoping (ABI 6) are all missing
 (ADR-204).
 
 ## Repository automation

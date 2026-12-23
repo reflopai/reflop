@@ -10952,7 +10952,9 @@ at the end. It compares the fields of the socket's row in `/proc/net/unix`, not
 the printed description, because a name can hold any bytes. Both spellings of the
 last NUL count (`@` on Linux, the byte itself under gVisor). A second such socket,
 one in a CPU worker, or an inode with two rows (a newline in a name can forge a
-row) fails, as does every other socket. The two sockets reflopd passes on are now
+row) fails, as does every other socket. The kernel must also name the socket
+`UNIX` (`system.sockprotoname`; gVisor has no such name): another process of the
+network namespace could forge the one row of, say, a TCP socket. The two sockets reflopd passes on are now
 known by their fd: before, any two sockets passed.
 
 The listener gives a Guest nothing. With user namespaces it is in the worker's own
@@ -10969,4 +10971,5 @@ denies.
 a driver changes the name, the check fails again until reflopd knows the new one.
 Verified on an RTX 5070 with driver 595.71.05. Tests:
 `TestExtraSocketsAcceptsOnlyTheDriversListener`,
-`TestExtraSocketsAcceptsOneDriverListener`, `TestDriverListenerAsLinuxPrintsIt`.
+`TestExtraSocketsAcceptsOneDriverListener`, `TestDriverListenerAsLinuxPrintsIt`,
+`TestForgedRowDoesNotExcuseATCPSocket`.

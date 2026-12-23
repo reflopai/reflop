@@ -16,6 +16,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/reflopai/reflop/server/reflopd/internal/sandbox"
 )
 
@@ -65,13 +67,26 @@ func extraSockets(procDir string, socks []workerSocket, pid int, gpu bool) []wor
 		if s.FD == sandbox.FDControl || s.FD == sandbox.FDPass {
 			continue
 		}
-		if gpu && !driver && isDriverListener(unixRows(procDir, s.Inode), pid) {
+		if gpu && !driver && isUnix(procDir, s.FD) && isDriverListener(unixRows(procDir, s.Inode), pid) {
 			driver = true
 			continue
 		}
 		out = append(out, s)
 	}
 	return out
+}
+
+// isUnix reports whether an fd is a Unix socket and not a stream, as the kernel
+// itself names it. A row of /proc/net/unix does not prove that: it goes by
+// inode, and any process of the network namespace can forge one for, say, a TCP
+// socket with a newline in a name. gVisor does not name sockets.
+func isUnix(procDir string, fd int) bool {
+	var b [32]byte
+	n, err := unix.Getxattr(filepath.Join(procDir, "fd", strconv.Itoa(fd)), "system.sockprotoname", b[:])
+	if err != nil {
+		return errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.ENODATA)
+	}
+	return strings.TrimRight(string(b[:n]), "\x00") == "UNIX"
 }
 
 // isDriverListener reports whether a socket's /proc/net/unix rows are those of
