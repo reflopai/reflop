@@ -7,7 +7,9 @@ and other ways to the same calls."""
 from __future__ import annotations
 
 import ast
+import builtins
 import importlib.util
+import re
 import sys
 import types
 from pathlib import Path
@@ -21,8 +23,15 @@ sys.modules[_spec.name] = cw
 _spec.loader.exec_module(cw)
 
 
+def defined(out: list[str]) -> list[str]:
+    """Without the findings about the snippets' own undefined names (f, x),
+    which would make every snippet fail whatever else it does."""
+    names = [(line, re.search(r": use of (\w+), which is not in BUILTINS", line)) for line in out]
+    return [line for line, m in names if not m or hasattr(builtins, m[1]) or m[1].startswith("__")]
+
+
 def findings(src: str, name: str = "snippet.py") -> list[str]:
-    return cw.Checker(Path("/nonexistent") / name).run(ast.parse(src))
+    return defined(cw.Checker(Path("/nonexistent") / name).run(ast.parse(src)))
 
 
 BANNED = [
@@ -82,7 +91,30 @@ BANNED = [
     "fmt.format(x)",
     "'{:x}'.format(3)",
     "fmt.format_map(x)",
+    # Members whose arguments are checked, under another name.
+    "import socket\nfactory = socket.socket\nfactory()",
+    "from socket import socket as s\nt = s\nt()",
+    "import socket\nmap(socket.socket, x)",
+    "import socket\nclass S(socket.socket):\n    pass",
+    "import socket\ngetattr(socket, 'socket')()",
+    "import socket\nsocket.socket(fileno=None)",
+    "import socket\ndef f(s: socket.socket):\n    return s",  # evaluated without the __future__ import
+    "match f:\n    case object(__globals__=g):\n        g['__builtins__']['eval'](x)",
+    "match f:\n    case object(gi_frame=g):\n        pass",
+    "match p:\n    case object(write_bytes=w):\n        w(b)",
+    "import torch\nmatch torch:\n    case object(load=load):\n        load(f)",
     # Builtins and the interpreter.
+    "bp = breakpoint\nbp()",
+    "f = input\nf()",
+    "d = dir\nd(x)",
+    "def f():\n    return input",
+    "class A:\n    input = input",
+    "if x:\n    input = 1\nf = input",
+    "def f():\n    global input\n    input = 1\nf(input)",
+    "help()",
+    "exit()",
+    "print(x)",
+    "f = __loader__",
     "eval(x)",
     "x = eval",
     "f = [exec][0]",
@@ -187,7 +219,11 @@ def test_banned_forms_are_found(src):
     "import torch\nx.to(torch.float32).view(-1)",
     "try:\n    from cuda.bindings import driver as drv\nexcept ImportError:\n    drv = None\nif drv is not None:\n    pass",
     "getattr(obj, 'name', None)",
-    "input = x\ny = input + 1",
+    "def f(input):\n    return [input + i for i in range(2)]",
+    "def f(x):\n    input = x\n    def g():\n        return input\n    return g",
+    "class A:\n    def compile(self):\n        return 1",
+    "from __future__ import annotations\nimport socket\ndef f(s: socket.socket) -> socket.socket:\n    return s",
+    "import socket\nsocket.socket(fileno=3)",
     "self.compile(prog)",
     "import json\njson.dumps(x)",
     "import os\nos.environ.get('X')",
@@ -203,7 +239,7 @@ def package(tmp_path, **files):
         p = d / f"{name.replace('__', '/')}.py"
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(src)
-    return cw.check([d])
+    return defined(cw.check([d]))
 
 
 @pytest.mark.parametrize("src", [
@@ -236,6 +272,8 @@ def test_names_from_another_worker_file_may_be_used(tmp_path):
     "import ctypes\ndef _libc():\n    return ctypes.CDLL(None)\nother = _libc()",
     "import ctypes\ndef _libc():\n    return ctypes.CDLL(None)\nlibc = _libc()\ngetattr(libc, name)",
     "import ctypes\nctypes.pythonapi",
+    "import ctypes\nC = ctypes.CDLL\nC('libssl.so')",
+    "import ctypes\ndef _libc():\n    return ctypes.CDLL(None)\nf = _libc\nf().system(b'id')",
 ])
 def test_sandbox_uses_libc_for_two_calls(tmp_path, src):
     assert package(tmp_path, sandbox=src)
@@ -248,6 +286,9 @@ PB = (cw.DEFAULT[0] / "_pb/graph_pb2.py").read_text()
     "eval(x)", "import os", "from google.protobuf import text_format", "from . import evil", "def f(): pass",
     "_builder.sys.modules", "_globals['x']('y')", "DESCRIPTOR.x = 1", "x = globals()['os'].system('id')",
     "_descriptor_pool.Default().AddSerializedFile(x)", "_globals[x]._serialized_start = 1", "f = _builder.f",
+    "globals = globals()['__builtins__']['eval']\nglobals('1 + 1')", "_sym_db = globals()", "_globals = _globals['x']",
+    "_builder = _globals", "DESCRIPTOR = _sym_db", "DESCRIPTOR = _globals = globals()", "(globals := 1)",
+    "[0 for globals in ()]",
 ])
 def test_protoc_output_holds_nothing_else(tmp_path, extra):
     assert package(tmp_path, _pb__graph_pb2=PB) == []
@@ -289,6 +330,16 @@ def test_allowed_members_are_not_modules():
             assert not isinstance(v, types.ModuleType), f"{mod}.{name}"
             checked += v is not None
     assert checked > 200
+
+
+def test_a_name_nobody_defines_is_a_finding():
+    assert cw.Checker(cw.ROOT / "x.py").run(ast.parse("def f(a):\n    return a + undefined_name"))
+    assert not cw.Checker(cw.ROOT / "x.py").run(ast.parse("def f(a):\n    return a + g()\ndef g():\n    return 1"))
+
+
+def test_allowed_builtins_are_used():
+    used = {n.id for p in cw.DEFAULT[0].glob("*.py") for n in ast.walk(ast.parse(p.read_text())) if isinstance(n, ast.Name)}
+    assert sorted(cw.BUILTINS - used) == []
 
 
 def test_allowed_members_are_used():

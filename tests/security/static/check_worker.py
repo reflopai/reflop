@@ -12,7 +12,7 @@ the package is a finding, whether or not somebody thought of it. A module is
 never a value: it can be the start of a dotted name or be given a shorter
 name (tun = torch.cuda.tunable, which is followed), and nothing else, so it
 cannot reach a variable, a container, an attribute or a function under a name
-this file does not see. Builtins that run code or look names up, the
+this file does not see. The builtins are a list too (BUILTINS). The
 interpreter's own attributes (__globals__, f_builtins, ...) and methods that
 write a file or unpickle are findings wherever they appear.
 
@@ -31,6 +31,8 @@ there.
 from __future__ import annotations
 
 import ast
+import builtins
+import symtable
 import sys
 from pathlib import Path
 
@@ -146,11 +148,22 @@ OPTIONAL = {"_probes"}
 # What sandbox.py may look up in libc.
 LIBC = {"prctl", "syscall"}
 
+# The builtins that worker code may use.
+BUILTINS = set("""
+    AssertionError AttributeError BaseException BufferError EOFError Exception FileNotFoundError ImportError
+    IndexError KeyError NotImplementedError OSError OverflowError PermissionError RecursionError RuntimeError
+    StopIteration TypeError UserWarning ValueError ZeroDivisionError abs all any bool bytearray bytes complex dict
+    enumerate float frozenset getattr hasattr id int isinstance iter len list map max memoryview min next object open
+    range reversed set slice sorted staticmethod str sum super tuple type zip""".split())
+# Members with a condition on their arguments (visit_Call), so they are only
+# called, or named in an annotation: never passed on or given another name.
+CALLED_ONLY = {"socket.socket", "ctypes.CDLL"}
+
 BANNED_CALLS = {"eval", "exec", "compile", "__import__", "breakpoint", "input", "vars", "globals", "locals", "dir"}
 ATTR_FUNCS = {"getattr", "setattr", "delattr", "hasattr"}
 # Names that are calls in disguise when referenced without a call
 # (g = getattr; g(obj, name)).
-NO_ALIAS = (BANNED_CALLS | ATTR_FUNCS | {"open"}) - {"input", "breakpoint", "dir"}
+NO_ALIAS = (BANNED_CALLS | ATTR_FUNCS | {"open"}) - {"input"}  # a name for tensors; _builtins sees the builtin
 # Every other __name__ is reflection.
 DUNDERS = {"__all__", "__annotations__", "__enter__", "__exit__", "__init__", "__lshift__", "__name__", "__rshift__",
            "__slots__", "__version__"}
@@ -172,6 +185,7 @@ PB_CALLS = {
     "_runtime_version.ValidateProtobufRuntimeVersion", "_symbol_database.Default", "_descriptor_pool.Default",
     "_builder.BuildMessageAndEnumDescriptors", "_builder.BuildTopDescriptorsAndMessages", "globals",
 }
+PB_ASSIGNS = {("_sym_db", "_symbol_database.Default()"), ("_globals", "globals()")}
 PB_NAMES = {"_runtime_version.Domain.PUBLIC", "_descriptor._USE_C_DESCRIPTORS", "DESCRIPTOR", "_globals"}
 
 
@@ -300,11 +314,18 @@ class Checker(ast.NodeVisitor):
         self.members = _expand(ALLOWED) | _expand(scoped)
         self.modules = set(ALLOWED) | set(scoped)
         self.seen: set[int] = set()  # nodes a parent has judged
+        self.annotations: set[int] = set()
 
     def run(self, tree: ast.AST) -> list[str]:
         if self.package is None:
             self.package = Package({self.path.stem: tree})
         self.module = self.package.modules[self.path.stem]
+        if any(isinstance(n, ast.ImportFrom) and n.module == "__future__" for n in tree.body):
+            for n in ast.walk(tree):  # annotations stay text
+                for a in (getattr(n, "annotation", None), getattr(n, "returns", None)):
+                    if a is not None:
+                        self.annotations.update(id(x) for x in ast.walk(a))
+        self._builtins(tree)
         self.visit(tree)
         return self.findings
 
@@ -314,6 +335,26 @@ class Checker(ast.NodeVisitor):
         except ValueError:
             where = self.path
         self.findings.append(f"{where}:{getattr(node, 'lineno', 0)}: {msg}")
+
+    def _builtins(self, tree: ast.AST) -> None:
+        """Names no scope of the file binds, which Python looks up in
+        builtins. A module or a class that binds one may still read the
+        builtin (before the binding, or without it), a function may not."""
+        top = symtable.symtable(ast.unparse(tree), self.name, "exec")
+        bound = {s.get_name() for s in top.get_symbols() if s.is_assigned() or s.is_imported()}
+        bad, tables = set(), [top]
+        while tables:
+            t = tables.pop()
+            tables += t.get_children()
+            local = str(t.get_type()).endswith("function")
+            for s in t.get_symbols():
+                name = s.get_name()
+                if s.is_referenced() and not (local and (s.is_local() or s.is_free())) and name not in BUILTINS \
+                        and (name not in bound or hasattr(builtins, name)):
+                    bad.add(name)
+        for name in sorted(bad):
+            at = next((n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == name), tree)
+            self.bad(at, f"use of {name}, which is not in BUILTINS or defined here (I1/I2)")
 
     # ------------------------------------------------------------ imports
 
@@ -348,10 +389,11 @@ class Checker(ast.NodeVisitor):
 
     # ------------------------------------------------------------ names
 
-    def _judge(self, node: ast.AST, renamed: bool = False, member: str | None = None) -> None:
+    def _judge(self, node: ast.AST, renamed: bool = False, member: str | None = None, called: bool = False) -> None:
         """A dotted name, once, at its outermost node. renamed: a module may
-        stand here, since its value goes to a followed name or nowhere; member: a literal that getattr and the like look
-        up in it."""
+        stand here, since its value goes to a followed name or nowhere; member:
+        a literal that getattr and the like look up in it; called: it is what
+        a call calls."""
         v = node
         while isinstance(v, ast.Attribute):
             self.seen.add(id(v))
@@ -371,7 +413,8 @@ class Checker(ast.NodeVisitor):
                 elif mod in INTERNAL and rest[0] not in INTERNAL[mod].get(self.name, "").split():
                     self.bad(node, f"use of {q[1:]}, which is not for {self.name}")
             elif _under(q, self.members):
-                continue
+                if q in CALLED_ONLY and not called and id(node) not in self.annotations:
+                    self.bad(node, f"{q} outside a direct call: its arguments could not be checked")
             elif q.startswith(OPERATORS + ".") and q.split(".")[3] not in BANNED_OPERATORS:
                 continue
             elif self.package.is_module(q):
@@ -401,6 +444,13 @@ class Checker(ast.NodeVisitor):
         if not self.package.resolve(self.module, node):
             if node.attr in METHODS:
                 self.bad(node, f".{node.attr}: writes a file by name, pickles, or formats through attribute lookups")
+        self.generic_visit(node)
+
+    def visit_MatchClass(self, node: ast.MatchClass) -> None:
+        for attr in node.kwd_attrs:  # case C(attr=x) reads the attribute
+            self._attr(node, attr)
+            if attr in METHODS:
+                self.bad(node, f"{attr} in a pattern: writes a file by name, pickles, or formats")
         self.generic_visit(node)
 
     def _renames(self, node) -> None:
@@ -444,7 +494,9 @@ class Checker(ast.NodeVisitor):
                 self.visit(child)
             return
         qs = self.package.resolve(self.module, f)
-        if "socket.socket" in qs and not any(k.arg == "fileno" for k in node.keywords):
+        if qs & CALLED_ONLY:
+            self._judge(f, called=True)
+        if "socket.socket" in qs and not any(k.arg == "fileno" and ast.unparse(k.value) != "None" for k in node.keywords):
             self.bad(node, "creating a new socket (only inherited fds may be wrapped)")
         if "ctypes.CDLL" in qs and not (node.args and isinstance(node.args[0], ast.Constant)
                                         and node.args[0].value is None):
@@ -455,7 +507,7 @@ class Checker(ast.NodeVisitor):
 def _libc_uses(path: Path, tree: ast.AST) -> list[str]:
     """In sandbox.py, libc is reached only as _libc().<name>, or through a
     local libc = _libc(), and only for the names of LIBC."""
-    ok = set()
+    ok = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}  # _libc itself is only called
     for n in ast.walk(tree):
         if isinstance(n, ast.Attribute) and n.attr in LIBC:
             ok.add(id(n.value))
@@ -466,7 +518,7 @@ def _libc_uses(path: Path, tree: ast.AST) -> list[str]:
     return [f"{path.name}:{n.lineno}: libc is used only for {', '.join(sorted(LIBC))} (ADR-004)"
             for n in ast.walk(tree)
             if id(n) not in ok and (isinstance(n, ast.Call) and ast.unparse(n.func) in ("_libc", "ctypes.CDLL")
-                                    or isinstance(n, ast.Name) and n.id == "libc" and isinstance(n.ctx, ast.Load))]
+                                    or isinstance(n, ast.Name) and n.id in ("libc", "_libc") and isinstance(n.ctx, ast.Load))]
 
 
 def _protoc_output(path: Path, tree: ast.Module) -> list[str]:
@@ -490,6 +542,15 @@ def _protoc_output(path: Path, tree: ast.Module) -> list[str]:
             elif name not in PB_CALLS:
                 out.append(f"{where}:{n.lineno}: call to {name} in protoc's output")
             inner.update(id(x) for x in ast.walk(n.func))
+        elif isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name):
+            pair = (ast.unparse(n.targets[0]), ast.unparse(n.value))
+            if pair in PB_ASSIGNS or pair[0] == "DESCRIPTOR" and isinstance(n.value, ast.Call) \
+                    and ast.unparse(n.value.func) == "_descriptor_pool.Default().AddSerializedFile":
+                inner.add(id(n.targets[0]))
+            else:
+                out.append(f"{where}:{n.lineno}: assignment to {pair[0]} in protoc's output")
+        elif isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load) and id(n) not in inner:
+            out.append(f"{where}:{n.lineno}: {n.id} bound in protoc's output")
         elif isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store):
             base = n.value
             if not (n.attr in ("_loaded_options", "_serialized_options", "_serialized_start", "_serialized_end")

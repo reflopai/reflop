@@ -10726,9 +10726,9 @@ that prove less than the threat model said.
 
 - A worker file may import only the modules in `ALLOWED` and name only the
   members listed there. A module is never a value, so it cannot reach a variable,
-  a container or an argument under a name the check does not see. The list is
-  reviewed like code. There are no exceptions beside it. The unused
-  `semgrep.yml` mirror is gone.
+  a container or an argument under a name the check does not see. The builtins a
+  worker file may use are a list too. Both lists are reviewed like code. There
+  are no exceptions beside them. The unused `semgrep.yml` mirror is gone.
 - The graph fuzzer draws integers up to the ends of their types, 0 in any
   position, and every wire dtype. On CUDA, odd seeds run with cuDNN
   benchmarking, TunableOp and a memory fraction. The sequence fuzzer sends

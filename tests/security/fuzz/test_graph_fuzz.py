@@ -72,7 +72,7 @@ def test_corpus(sess, path):
     assert still_serving(sess) is None
 
 
-@pytest.mark.skipif("REFLOP_FUZZ_GEN" in os.environ, reason="one generator does not reach every stage")
+@pytest.mark.skipif(bool(os.environ.get("REFLOP_FUZZ_GEN")), reason="one generator does not reach every stage")
 def test_generators_reach_every_stage(sess):
     """The cases are not all rejected at the first stage: some register,
     some fail in each validation stage."""
