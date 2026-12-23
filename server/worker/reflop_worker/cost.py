@@ -153,6 +153,27 @@ def _cubic_flops(node, ins, outs) -> int:
     return bt * n ** 3 + 2 * n * sum(_numel(t) for t in rhs)
 
 
+
+def _resize_sizes(node, ins, outs):
+    """(input, output) spatial sizes of a resize or its backward, and
+    whether scales were given with the sizes."""
+    x, y = ins[0], outs[0]
+    if "_backward" in node.op.name:
+        x, y = y, x
+    given = not node.op.name.endswith(".vec") and any(isinstance(a, float) for a in node.args)
+    return tuple(x.shape[2:]), tuple(y.shape[2:]), given
+
+
+def _antialias_flops(node, ins, outs) -> int:
+    """The antialiased resize works one axis at a time, so its work grows
+    with input height x output width, which neither tensor has: a column of
+    8192 resized to a row of 8192 visits 2**26 elements. The filter covers
+    about 2 max(1, n / m) of the n inputs for each of the m outputs; a given
+    scale can widen it to n + m (prechecks._scales)."""
+    src, dst, given = _resize_sizes(node, ins, outs)
+    return 4 * math.prod(ins[0].shape[:2]) * math.prod(n + m if given else max(n, m) for n, m in zip(src, dst))
+
+
 # Ops that cost more than the elements they read and write (each is also
 # charged at least _linear).
 FLOPS = {"aten.convolution.default": _conv_forward_flops,
@@ -172,6 +193,7 @@ FLOPS = {"aten.convolution.default": _conv_forward_flops,
          "aten._fft_r2c.default": _fft_flops, "aten._fft_c2r.default": _fft_flops,
          "aten._fft_c2c.default": _fft_flops,
          "aten.linalg_matrix_exp.default": _matrix_exp_flops,
+         **{f"aten._upsample_bilinear2d_aa{o}": _antialias_flops for o in (".vec", ".default", "_backward.default")},
          # Every tensor of the list, not the largest one.
          "aten._foreach_norm.Scalar": lambda node, ins, outs: sum(_numel(t) for t in ins)}
 
@@ -395,6 +417,33 @@ CUBLAS = frozenset({
     "aten._linalg_det.default", "aten._linalg_slogdet.default", "aten.linalg_qr.default", "aten._linalg_svd.default",
     "aten._linalg_eigh.default", "aten.linalg_pinv.atol_rtol_tensor", "aten.linalg_matrix_exp.default",
 })
+
+
+def _smallest_gemm(node, ins, outs) -> int:
+    """A lower bound on the operands and result, together, of the GEMMs a
+    CUBLAS op runs, for tuning_bytes: 0 for the factorizations and solves,
+    whose cuSOLVER and cuBLAS calls TunableOp does not tune. The op's own
+    inputs can be more than a GEMM's: addmm's self is not an operand,
+    addbmm multiplies one matrix of the batch at a time, and matrix_exp
+    groups its batch by norm, down to one matrix."""
+    name = node.op.name.split(".")[1]
+    t = [x for x in ins if isinstance(x, torch.Tensor)]
+    out = sum(_bytes(m) for m in outs)
+    if name in ("mm", "bmm", "_int_mm", "_scaled_mm"):
+        return _bytes(t[0]) + _bytes(t[1]) + out
+    if name in ("addmm", "_addmm_activation", "baddbmm"):
+        return _bytes(t[1]) + _bytes(t[2]) + out
+    if name == "addbmm":
+        return (_bytes(t[1]) + _bytes(t[2])) // max(t[1].shape[0], 1) + out
+    if name == "affine_grid_generator":
+        k = outs[0].shape[-1]
+        return out // k * (k + 1) + _bytes(t[0]) + out  # the base grid, theta and the grid
+    if name == "linalg_matrix_exp":
+        return 3 * t[0].shape[-1] ** 2 * t[0].element_size()
+    if name == "linalg_pinv":
+        m, n = t[0].shape[-2:]
+        return (min(m, n) * (m + n) + m * n) * math.prod(t[0].shape[:-2]) * t[0].element_size()
+    return 0
 
 
 def _mats(t):
@@ -990,7 +1039,45 @@ def _fft_workspace(real_input, c2r=False):
     return ws
 
 
+def _resize_workspace(node, ins, outs, device_type) -> int:
+    # The CPU kernels build tables of the input positions and weights of
+    # every output index along each axis, whatever the batch: a batch of 0
+    # resized to a width of 2**31 has an empty output and 50 GB of tables.
+    # The CUDA kernels compute them as they go.
+    if device_type == "cuda":
+        return 0
+    name, x = node.op.name, ins[0]
+    aa, size = "_aa" in name, x.element_size()
+    src, dst, _given = _resize_sizes(node, ins, outs)
+    if "_backward" in name and not aa:
+        # A float32 copy of what a half-precision backward accumulates.
+        return 4 * _numel(outs[0]) + _SLACK if x.dtype in (torch.float16, torch.bfloat16) else _SLACK
+    # Axis at a time, with the image between the two passes in memory:
+    # input height x output width, which can exceed both by any factor.
+    passes = aa or (x.dtype == torch.uint8 and "2d" in name and "nearest" not in name)
+    if not passes:
+        points = 1 if "nearest" in name else 4 if "bicubic" in name else 2
+        return points * (8 + max(size, 4)) * sum(dst) + _SLACK
+    # Five int64 tables, and a filter of 2 ceil(r w) + 1 weights with r = 1
+    # (linear) or 2 (cubic) and w = 1, or up to 1 + n / m when antialiased.
+    weights = sum(2 * n + 5 * m if aa else (5 if "bicubic" in name else 3) * m for n, m in zip(src, dst))
+    n, c = x.shape[:2]
+    if x.dtype == torch.uint8:
+        # Weights in float64 and in int16; pixels unpacked to four channels.
+        between = n * max(c, 4) * (math.prod(src) + src[0] * dst[1] + math.prod(dst))
+        return 10 * weights + 40 * sum(dst) + between + _SLACK
+    between = 0 if "_backward" in name else n * c * src[0] * dst[1] * size
+    return size * weights + 40 * sum(dst) + between + _SLACK
+
+
+_RESIZE = tuple(f"aten.{base}{k}{end}" for base, dims in
+                (("upsample_nearest", "123"), ("_upsample_nearest_exact", "123"), ("upsample_linear", "1"),
+                 ("upsample_bilinear", "2"), ("upsample_bicubic", "2"), ("upsample_trilinear", "3"))
+                for k in (d + "d" for d in dims) for end in (".vec", ".default", "_backward.default")) + tuple(
+                    f"aten._upsample_bilinear2d_aa{end}" for end in (".vec", ".default", "_backward.default"))
+
 KERNEL_TEMPORARIES = {
+    **{name: _resize_workspace for name in _RESIZE},
     "aten.index_put.default": _index_put_workspace, "aten._unsafe_index_put.default": _index_put_workspace,
     "aten.mse_loss.default": _loss_workspace(2), "aten.smooth_l1_loss.default": _loss_workspace(2),
     "aten.huber_loss.default": _loss_workspace(1),
@@ -1069,10 +1156,23 @@ def held_copy_bytes(node, metas) -> int:
     return n
 
 
+def _row_major(t) -> bool:
+    """Whether t has the strides of a new contiguous tensor. is_contiguous
+    ignores those of size-1 dims, which TensorIterator reads: [5, 1, 1]
+    transposed to [1, 1, 5] has strides 1, 1, 1, and a [4, 5] tensor times
+    it comes out column by column."""
+    n = 1
+    for size, stride in zip(reversed(t.shape), reversed(t.stride())):
+        if stride != n:
+            return False
+        n *= max(size, 1)
+    return True
+
+
 def relayouts(node, metas) -> bool:
     """Whether the executor may copy this node's outputs into the layouts V4
     inferred (GH#123, ADR-088): a node that returns new tensors and reads a
-    tensor that is not contiguous. Kernels follow their inputs' layouts
+    tensor that is not contiguous, or has other strides than a new one. Kernels follow their inputs' layouts
     (channels_last convolutions, pads, pixel_shuffle, ...) where the meta
     kernels often do not; with contiguous inputs they agree (outmeta.py
     covers the exceptions), and a mismatch there is an error. The FFT
@@ -1087,7 +1187,7 @@ def relayouts(node, metas) -> bool:
         for r in (a if isinstance(a, list) else (a,)):
             if isinstance(r, Ref):
                 m = metas.get(r)
-                if isinstance(m, torch.Tensor) and not m.is_contiguous():
+                if isinstance(m, torch.Tensor) and not _row_major(m):
                     return True
     return False
 
@@ -1151,12 +1251,16 @@ def analyze(prog: Program, input_bytes: int = 0) -> None:
             # and its output, an RNN backward's weight gradients): charge as
             # if all of them were one GEMM's.
             # Inside such an op the sizes above bound its GEMMs from above;
-            # the op's gemm_floor (what every one of its GEMMs holds) from
-            # below.
+            # _smallest_gemm, or the op's gemm_floor (what every one of its
+            # GEMMs holds), from below.
             floor = getattr(w, "gemm_floor", None)
+            if cublas:
+                smallest = _smallest_gemm(node, ins, outs) if _tuning is not None else 0
+            else:
+                smallest = floor(node, ins, outs, device_type) if floor else 0
             ws += (gemm if cublas else 0) + tuning_bytes(
                 temps + sum(_bytes(t) for t in ins if isinstance(t, torch.Tensor)),
-                temps + sum(_bytes(m) for m in outs), floor(node, ins, outs, device_type) if floor and not cublas else 0)
+                temps + sum(_bytes(m) for m in outs), smallest)
         if relayouts(node, metas):
             # The executor's copies of outputs laid out other than V4 says,
             # made after the kernel has freed its workspace but while the

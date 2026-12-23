@@ -381,6 +381,13 @@ def _im2col(a, cuda):
         _fail(f"padding {list(a['padding'])} must be non-negative")
 
 
+def _fft_r2c(a, cuda):
+    # The CPU kernel has no bfloat16 transform, but for an empty tensor it
+    # returns before saying so, in a dtype V4 does not infer.
+    if not cuda and a["self"].dtype == torch.bfloat16:
+        _fail("the CPU has no FFT of torch.bfloat16")
+
+
 def _fft_c2r(a, cuda):
     n, dims = a["last_dim_size"], list(a["dim"])
     if n <= 0 or not dims:
@@ -1259,7 +1266,7 @@ CHECKS = {
     "aten._unsafe_index_put.default": _index_put,
     "aten._pdist_forward.default": _pdist,
     "aten.im2col.default": _im2col,
-    "aten._fft_c2r.default": _fft_c2r,
+    "aten._fft_r2c.default": _fft_r2c, "aten._fft_c2r.default": _fft_c2r,
     "aten.bitwise_not.default": _bitwise_not,
     **{f"aten.bitwise_{op}.{ov}": _bitwise(False) for op in ("and", "or", "xor") for ov in ("Tensor", "Scalar")},
     **{f"aten.bitwise_{op}_shift.{ov}": _bitwise(True) for op in ("left", "right")

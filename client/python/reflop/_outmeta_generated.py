@@ -338,6 +338,12 @@ def _native_dropout_backward(out, a, cuda):
     return _fix(out, dtype=dt if dt.is_floating_point or dt.is_complex else torch.float32)
 
 
+def _addmv(out, a, cuda):
+    # With an empty mat there is nothing to add: the kernels return beta *
+    # self in self's own shape, not broadcast to mat's rows.
+    return _fix(out, shape=a["self"].shape) if a["mat"].numel() == 0 and a["beta"] != 0 else out
+
+
 def _like_self(out, a, cuda):
     # The kernels fill empty_like(self): contiguous for an expanded or
     # strided self, where the meta kernel keeps self's strides (found by
@@ -396,6 +402,7 @@ FIXUPS = {
     "aten._log_softmax_backward_data.default": _softmax_backward,
     "aten.native_dropout.default": _native_dropout,
     "aten.native_dropout_backward.default": _native_dropout_backward,
+    "aten.addmv.default": _addmv,
     "aten.randperm.default": _randperm,
     "aten.uniform.default": _like_self,
     "aten.pow.Tensor_Scalar": _pow_tensor_scalar,

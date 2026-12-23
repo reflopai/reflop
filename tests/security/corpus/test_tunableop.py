@@ -463,6 +463,53 @@ def test_tuning_allocates_little_beyond_v5():
     # cuBLAS handle, 36 MiB, which V5 does not count).
     assert over < 64, f"V5 charged {over} MiB more than the cdist used"
 
+
+SMALL_GEMMS = {
+    "matrix_exp": ("aten.linalg_matrix_exp.default", lambda: [torch.eye(3) * 0.1]),
+    "matrix_exp of a batch, by norm": ("aten.linalg_matrix_exp.default", lambda: [
+        torch.eye(3).repeat(3, 1, 1) * torch.tensor([1e-3, 1.0, 50.0]).view(3, 1, 1)]),
+    "addmm": ("aten.addmm.default", lambda: [torch.ones(16, 16), torch.ones(16, 1), torch.ones(1, 16), 1, 1]),
+    "baddbmm": ("aten.baddbmm.default", lambda: [torch.ones(2, 6, 6), torch.ones(2, 6, 1), torch.ones(2, 1, 6), 1, 1]),
+    "addbmm": ("aten.addbmm.default", lambda: [torch.ones(2, 2), torch.ones(8, 2, 9), torch.ones(8, 9, 2), 1, 1]),
+    "affine_grid": ("aten.affine_grid_generator.default", lambda: [torch.ones(1, 2, 3), [1, 1, 2, 2], False]),
+    "pinv": ("aten.linalg_pinv.atol_rtol_tensor", lambda: [torch.eye(3, 2), None, None, False]),
+}
+
+
+@cuda
+@pytest.mark.parametrize("name", SMALL_GEMMS)
+def test_v5_charges_the_copies_of_a_small_gemm_inside_an_op(name):
+    # Measured as the allocator's peak. V5 sized the copies by all of the
+    # op's inputs, more than its smallest GEMM has: matrix_exp of 3 x 3 took
+    # 749 MB, charged 93 (the graph fuzzer with TunableOp on).
+    from parity import Call, encode, graph_of, infer_outputs
+
+    sess = _session(("tuning",))
+    _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=cpb.TuningSettings(
+        tunableop_enabled=True, tunableop_max_tuning_iterations=2, tunableop_rotating_buffer_mb=4,
+        cublas_workspace_bytes=1 << 20)))
+    _ok(_rt(sess, op=S.OP_CLEAR_TUNABLEOP_RESULTS))
+    op, args = SMALL_GEMMS[name]
+    call_ = Call(op, args())
+    outs, err = infer_outputs(sess, call_)
+    assert err is None, err
+    inputs, nodes = encode(sess, call_)
+    r = register(sess, graph_of(sess, inputs, nodes, outs))
+    assert r.WhichOneof("body") == "graph_registered", r
+    ex = cpb.Execute(graph_hash=r.graph_registered.graph_hash)
+    ex.bindings.extend(tensor_binding(t) for t in inputs)
+    ex.outputs.extend(cpb.OutputSpec(kind=cpb.OutputSpec.KIND_DISCARD) for _ in outs)
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    before = torch.cuda.memory_allocated()
+    got = call(sess, cpb.Envelope(request_id=2, execute=ex))[0]
+    assert got.WhichOneof("body") == "execute_result", got.error
+    torch.cuda.synchronize()
+    used = torch.cuda.max_memory_allocated() - before
+    assert torch.cuda.tunable.get_results(), "nothing was tuned"
+    assert used <= r.graph_registered.peak_memory_bytes + (64 << 10), (used, r.graph_registered.peak_memory_bytes)
+
+
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     print(_tuning_memory(sys.argv[1]))

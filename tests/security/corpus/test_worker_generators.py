@@ -143,6 +143,16 @@ def test_sync_keeps_live_generators_and_drops_others():
     assert set(t) == {2, 3} and t[2].initial_seed() == 50 and t[3].initial_seed() == 30
 
 
+def test_a_refused_sync_leaves_the_generators():
+    # An id of 0 was refused only when its turn came, after the others had
+    # been dropped or made (the sequence fuzzer).
+    sess = make_session("cpu")
+    for gid in (1, 2):
+        _ok(sess, action=A.ACTION_CREATE, id=gid, seed=gid)
+    _refused(_gen(sess, action=A.ACTION_SYNC, live=[3, 0], live_seeds=[3, 4]))
+    assert {k: g.initial_seed() for k, g in sess.generators.t.items()} == {1: 1, 2: 2}
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 def test_a_worker_cuda_graph_never_keeps_a_generator():
     sess = make_session("cuda")

@@ -117,6 +117,8 @@ CASES = {
     "bce_logits target f64": (A.binary_cross_entropy_with_logits.default, [T(3, 4), T(3, 4, dt=f64), None, None, 1]),
     "bce_logits pos_weight f64": (A.binary_cross_entropy_with_logits.default,
                                   [T(3, 4), T(3, 4), None, T(4, dt=f64), 0]),
+    **{f"addmv mat {m} self {x} beta {b}": (A.addmv.default, [T(*x), T(*m), T(m[1]), {"beta": b}])
+       for m in ((3, 0), (0, 4), (0, 0), (1, 0), (3, 4)) for x in ((), (1,), (m[0],)) for b in (0, 2)},
     "mish_bw f64,f32": (A.mish_backward.default, [T(3, 4, dt=f64), T(3, 4)]),
     "mish_bw f32,f64": (A.mish_backward.default, [T(3, 4), T(3, 4, dt=f64)]),
     "mish_bw 0-d f64,f32": (A.mish_backward.default, [T(dt=f64), T(3, 4)]),

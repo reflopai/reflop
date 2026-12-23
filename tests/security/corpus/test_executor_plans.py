@@ -297,6 +297,20 @@ def test_strides_of_size_one_dims_are_not_a_difference(sess):
     assert torch.equal(decode(r.returned[0]), torch.relu(x).reshape(-1))
 
 
+@pytest.mark.parametrize("op", ["mul", "add"])
+def test_a_size_1_stride_that_reorders_the_output(op):
+    # [5, 1, 1] transposed to [1, 1, 5] is contiguous to is_contiguous but
+    # has strides 1, 1, 1: the kernel lays the product out column by column,
+    # which V4 did not infer and nothing had budgeted a copy for.
+    sess = make_session("cpu")
+    x, y = torch.randn(4, 5), torch.randn(5, 1, 1)
+    args = [tin(0), tnode(0)] + ([I(1)] if op == "add" else [])
+    r = run(sess, graph(sess, [(F32, (4, 5)), (F32, (5, 1, 1))],
+                        [("aten.transpose.int", [tin(1), I(0), I(-1)]), (f"aten.{op}.Tensor", args)], [(F32, (1, 4, 5))]), [x, y])
+    assert isinstance(r, cpb.ExecuteResult), r
+    assert torch.equal(decode(r.returned[0]), getattr(torch, op)(x, y.transpose(0, -1)))
+
+
 def test_the_peak_counts_the_copies_of_outputs():
     from reflop_worker import cost
 

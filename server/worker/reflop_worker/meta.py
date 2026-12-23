@@ -219,6 +219,10 @@ def _embedding_bag_backward(node, pos, kw):
     if grad.shape[1] == 0:
         # The CUDA kernel reads out of bounds; the CPU forward rejects it.
         raise RuntimeError("grad has an empty embedding dimension")
+    if bags == 0 and n != 0:
+        # Every index belongs to a bag. An empty offset2bag, or one of
+        # zeros, puts them all in bag 0, which grad does not have.
+        raise RuntimeError(f"grad has no bags but indices has {n} entries")
     if a["mode"] not in (0, 1, 2):
         raise RuntimeError(f"mode {a['mode']} is not sum (0), mean (1) or max (2)")
     for name in ("offset2bag", "bag_size", "maximum_indices") + (("offsets",) if "offsets" in a else ()):
