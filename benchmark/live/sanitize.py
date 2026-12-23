@@ -62,12 +62,13 @@ PATTERNS = {"IP address": IPV4, "IPv6 address": IPV6, "short IPv6 address": IPV6
             "SSH key fingerprint": SSH_FINGERPRINT, "key fingerprint": KEY_FINGERPRINT, "invite code": INVITE,
             "MagicDNS name": MAGICDNS, "email address": EMAIL}
 
+# The reports are built from these fields and values, so they are never replaced in a text. A server with such a name is
+# replaced in the settings only.
+REPORT_WORDS = {"pass", "fail", "xfail", "skip", "settings", "suites", "suite", "description", "meta", "cases", "metrics",
+                "counts", "status", "detail", "group", "seconds", "name"}
 # Names that are not private and appear everywhere: the suite's own pairing and identity names, the client's default
 # pairing name, and account names that say nothing.
-GENERIC = {"e2e", "local", "guest", "default", "localhost", "gpu", "root", "reflop", "user",
-           # The reports are built from these fields and values. As an account's name they say nothing either.
-           "pass", "fail", "xfail", "skip", "settings", "suites", "suite", "description", "meta", "cases", "metrics",
-           "counts", "status", "detail", "group", "seconds", "name"}
+GENERIC = {"e2e", "local", "guest", "default", "localhost", "gpu", "root", "reflop", "user"} | REPORT_WORDS
 DROP_RUN_KEYS = ("reflop_status", "reflopd_status_start", "reflopd_status_end")
 
 
@@ -156,16 +157,24 @@ def patterns(text: str) -> str:
     return RUN_USER.sub(lambda m: m.group(1) + "<uid>", text)
 
 
+def names_rx(names: list[str]) -> re.Pattern:
+    return re.compile(r"(?<![\w])(?:" + "|".join(map(re.escape, names)) + r")(?![\w])", re.I)
+
+
 def scrub(text: str, names: list[str]) -> str:
-    # Names last: a name such as "gpu" or "fd7a" could otherwise cut a UUID, a key or an address in two and leave the
-    # rest readable.
+    # A name with an address or an identifier in it ("box-100.64.0.1.lan") goes first and whole: the patterns would
+    # replace its middle and leave the rest readable.
+    if whole := [n for n in names if (p := patterns(n)) != n and not PLACEHOLDER.fullmatch(p)]:
+        text = names_rx(whole).sub("<server>", text)
+    # The other names last: a name such as "gpu" or "fd7a" could otherwise cut a UUID, a key or an address in two and
+    # leave the rest readable.
     text = patterns(text)
     # Literal "\n" text (a quoted log): its "n" hides the start of an address. Not before the pass above, which needs
     # "C:\Users\nick" whole.
     if ESCAPE.search(text):
         text = "".join(p if i % 2 else patterns(p) for i, p in enumerate(ESCAPE.split(text)))
     if names:
-        rx = re.compile(r"(?<![\w])(?:" + "|".join(map(re.escape, names)) + r")(?![\w])", re.I)
+        rx = names_rx(names)
         parts = PLACEHOLDER.split(text)     # odd entries are placeholders already
         text = "".join(p if i % 2 else rx.sub("<server>", p) for i, p in enumerate(parts))
     return text
@@ -186,6 +195,15 @@ def keys(obj) -> set[str]:
     return set()
 
 
+def renamed_values(obj, names: list[str], key: str = "") -> set[str]:
+    """The fields whose whole value is one of the names: a user name can also be a measurement's label."""
+    if isinstance(obj, dict):
+        return {f for k, v in obj.items() for f in renamed_values(v, names, k)}
+    if isinstance(obj, list):
+        return {f for x in obj for f in renamed_values(x, names, key)}
+    return {f"{key}={obj}"} if isinstance(obj, str) and key != "server" and obj.lower() in map(str.lower, names) else set()
+
+
 def walk(obj, names):
     if isinstance(obj, str):
         return scrub(obj, names)
@@ -202,6 +220,8 @@ def sanitize_run_json(run: dict) -> dict:
     for k in ("owner_ssh", "owner"):
         if s.get(k):
             s[k] = "local" if str(s[k]).startswith("local") else "<owner>"
+    if str(s.get("server")).lower() in REPORT_WORDS:
+        s["server"] = "<server>"
     run["settings"] = s
     for k in ("owner_gpu_start", "owner_gpu_end"):
         g = run.get(k)
@@ -235,17 +255,22 @@ def sanitize_run(src: Path, dst: Path) -> list[str]:
     dst.mkdir(parents=True, exist_ok=True)
     run = sanitize_run_json(run)
     (dst / "run.json").write_text(json.dumps(walk(run, names), separators=(",", ":")) + "\n")
-    fields = keys(run)
+    fields, values = keys(run), set()
     for f in sorted(src.glob("*.json")):
         if f.name != "run.json":
             d = json.loads(f.read_text())
             (dst / f.name).write_text(json.dumps(walk(d, names), separators=(",", ":")) + "\n")
             fields |= keys(d)
+            values |= renamed_values(d, names)
     # A field can be a name (results by server), so names are replaced there too. If a name is also a field of the
     # suite's own ("status"), the copy has lost that field: say so.
     if lost := sorted(k for k in fields if scrub(k, names) != scrub(k, [])):
         print(f"warning: replaced as field names too: {', '.join(lost)}; check that the reports still read {dst}",
               file=sys.stderr)
+    # The same for a value the reports select by ("policy": "resident").
+    if values:
+        print(f"warning: replaced as whole values too: {', '.join(sorted(values))}; check that the reports still read "
+              f"{dst}", file=sys.stderr)
     return names
 
 

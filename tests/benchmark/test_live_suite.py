@@ -215,6 +215,23 @@ def test_only_the_sanitizers_own_placeholders_are_kept(live):
     assert live.sanitize.scrub(f"at <atlas> <Atlas>.ts.net {kept}", ["atlas", *own]) == f"at <<server>> <<server>>.ts.net {kept}"
 
 
+def test_a_name_that_holds_an_address_goes_whole(live):
+    names = live.sanitize.names_of({"settings": {"server": "carol-100.64.12.34.internal.example", "owner_ssh": "100.64.0.9"}})
+    text = "to carol-100.64.12.34.internal.example (carol-100) at 100.64.0.9 and 100.64.12.34"
+    assert live.sanitize.scrub(text, names) == "to <server> (<server>) at <ip> and <ip>"
+
+
+@pytest.mark.parametrize("server", ["metrics", "Status"])
+def test_a_server_named_like_a_report_word_is_replaced_in_the_settings(live, tmp_path, server):
+    raw = {"suite": "a01", "cases": [], "metrics": [{"status": "pass"}]}
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "run.json").write_text(json.dumps({"settings": {"server": server}}))
+    (tmp_path / "raw" / "a01.json").write_text(json.dumps(raw))
+    live.sanitize.sanitize_run(tmp_path / "raw", tmp_path / "pub")
+    assert json.loads((tmp_path / "pub" / "run.json").read_text()) == {"settings": {"server": "<server>"}}
+    assert json.loads((tmp_path / "pub" / "a01.json").read_text()) == raw
+
+
 @pytest.mark.parametrize("user", ["pass", "status", "Fail"])
 def test_the_reports_own_words_stay(live, tmp_path, user):
     raw = {"suite": "a01", "cases": [{"id": "c", "status": "pass", "detail": "ownerbox: pass"}]}
@@ -245,6 +262,16 @@ def test_a_name_that_is_also_a_field_is_reported(live, tmp_path, capsys, user, w
     (tmp_path / "raw" / "a01.json").write_text(json.dumps({"cases": [{"workload": "x"}]}))
     live.sanitize.sanitize_run(tmp_path / "raw", tmp_path / "pub")
     assert ("replaced as field names too: workload;" in capsys.readouterr().err) == warned
+
+
+@pytest.mark.parametrize("user, warned", [("carol", False), ("Resident", True)])
+def test_a_name_that_is_also_a_value_is_reported(live, tmp_path, capsys, user, warned):
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "run.json").write_text(json.dumps({"settings": {"server": "gpu", "owner_ssh": f"{user}@ownerbox"}}))
+    (tmp_path / "raw" / "b01.json").write_text(json.dumps(
+        {"metrics": [{"policy": "resident", "server": "ownerbox", "note": "carol said so"}]}))
+    live.sanitize.sanitize_run(tmp_path / "raw", tmp_path / "pub")
+    assert ("replaced as whole values too: policy=resident;" in capsys.readouterr().err) == warned
 
 
 @pytest.mark.parametrize("name", sorted(p.name for p in (BENCH / "report").iterdir() if p.is_dir()))
