@@ -10189,7 +10189,7 @@ Charging only on CUDA: the CPU budget is host RAM and the CPU kernels also
 allocate, less.
 
 **Deferred (no option reached 4 on correctness, security and
-performance).** cuDNN convolution workspaces: with
+performance; the search is bounded since ADR-203).** cuDNN convolution workspaces: with
 the Guest's `cudnn_benchmark` the search takes most of the free memory
 (8.6 GiB for one convolution on a 12 GiB card, measured), and
 `CUDNN_CONV_WSCAP_DBG` does not cap it in this PyTorch. Requiring an Owner
@@ -10878,3 +10878,50 @@ that cycles through more programs than the budget holds pays the validation
 again for each; before, it had the RAM or lost its worker. Tests:
 `tests/security/corpus/test_program_budget.py`,
 `test_an_unloaded_program_drops_its_graph_and_records_again`.
+
+## ADR-203: cuDNN's convolution search runs in bounded memory
+
+**Context.** With the Guest's `cudnn_benchmark` on, PyTorch times cuDNN's
+algorithms the first time it sees a convolution. It gives them the largest
+workspace any of them can use and the GPU still has: 8.6 GiB for one convolution
+on a 12 GiB card (ADR-189). For that moment other sessions and the Owner's
+programs can run out of memory. V5 does not count it, because only cuDNN knows
+the size.
+
+**Decision.** A session with `cudnn_benchmark` on makes each search under a
+lower limit on its own allocator: what the worker reserves at that moment, plus
+twice the convolution's tensors, plus 512 MiB. cuDNN's algorithms that need more
+are left out. A convolution that does not fit runs again with four times the
+room, and then with no limit but the Guest's own.
+
+Shapes are fixed in a program, so its searches happen in its first execute. The
+limit is set by a wrapper around the kernel (`cudnn_search.py`) that takes itself
+out of the plan when it is first called. PyTorch keeps the choices of the 10,000
+convolutions used last and searches again for the others, so after every 4,000
+such first calls the wrappers go back into the plans that ran. A convolution
+without one was used since then, and at most 8,000 others were.
+
+"Does not fit" is an out-of-memory error, or the plain `RuntimeError` PyTorch
+raises when each algorithm ran out of memory. Any other error is the kernel's
+answer.
+
+**Alternatives.** A limit on the whole session, at its memory quota: the quota
+is per graph (ADR-200), so sessions that hold more would fail. An Owner allowance
+for `cudnn_benchmark`: Guests lose the speed until the Owner acts. Counting the
+free memory in V5: every convolution under a quota would be refused. 256 MiB
+instead of 512: a 5x5 convolution then ran in 1.58 ms instead of 0.93.
+
+**Consequences.** Measured on an RTX 5070 with torch 2.15, 11 convolutions from
+ResNet, U-Net, VAE and 3D models in float32 and float16, forward and backward:
+the search reserved at most 978 MiB, against up to 4,332 MiB where the test itself
+stopped it at 4,500. The algorithm chosen was as fast: in seven shuffled rounds
+of new processes, three backward convolutions took 4.593, 1.786 and 14.274 ms with
+the limit and 4.593, 1.786 and 14.269 ms without. Where the limit leaves an
+algorithm out, another one can be chosen, whose results differ a little (at most
+5e-4 of the largest value in three cases measured). A benchmark can already
+choose differently from one process to the next. A convolution whose every
+algorithm needs more than the room still takes what the GPU has, and so does one
+whose chosen algorithm no longer fits later: PyTorch then searches again inside
+the kernel. Sessions without `cudnn_benchmark` run as before, and so do executes
+after a program's first, except the one after the wrappers go back.
+Test: `tests/security/corpus/test_cudnn_search_cuda.py`.
