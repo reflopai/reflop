@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -384,6 +385,59 @@ func handshake(devices []*pb.DeviceInfo) func(env *pb.Envelope, fp []byte, send 
 			out.Body = &pb.Envelope_SessionClosed{SessionClosed: &pb.SessionClosed{}}
 		}
 		send(out)
+	}
+}
+
+// A server whose key is not the pinned one gets nothing after the TLS
+// handshake: not the Hello, and no signature.
+func TestAServerWithAnotherKeyIsSentNothing(t *testing.T) {
+	var frames atomic.Int32
+	dir := pairedWith(t, func(*pb.Envelope, []byte, func(*pb.Envelope) bool) { frames.Add(1) })
+	path := filepath.Join(dir, "servers.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Default string                  `json:"default"`
+		Servers map[string]*serverEntry `json:"servers"`
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Servers["lab"].Fingerprint = strings.Repeat("07", 32)
+	if data, err = json.Marshal(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connect("", "auto"); err == nil || !strings.Contains(err.Error(), "a different key than the one pinned") {
+		t.Fatalf("connected to a server with another key: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond) // what was sent before the error arrives
+	if n := frames.Load(); n != 0 {
+		t.Fatalf("the server received %d frames", n)
+	}
+}
+
+// A server that passes the pin on TLS but names another key in the protocol
+// is not authenticated to.
+func TestAServerThatNamesAnotherKeyIsNotAuthenticatedTo(t *testing.T) {
+	var after atomic.Int32
+	pairedWith(t, func(env *pb.Envelope, _ []byte, send func(*pb.Envelope) bool) {
+		if env.GetHello() == nil {
+			after.Add(1)
+			return
+		}
+		send(&pb.Envelope{End: true, Body: &pb.Envelope_HelloResponse{HelloResponse: &pb.HelloResponse{
+			ServerKeyFingerprint: make([]byte, 32), ServerNonce: make([]byte, 32)}}})
+	})
+	if _, err := connect("", "auto"); err == nil || !strings.Contains(err.Error(), "server key mismatch") {
+		t.Fatalf("connected: %v", err)
+	}
+	if after.Load() != 0 {
+		t.Fatal("the client sent more than Hello")
 	}
 }
 

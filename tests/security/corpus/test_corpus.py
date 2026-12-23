@@ -946,6 +946,19 @@ def test_empty_is_zero(sess, op, args, out):
     assert decode(r.returned[0]).abs().sum().item() == 0.0
 
 
+@pytest.mark.parametrize("op,args", [
+    ("aten.new_empty.default", [INTS(64, 64), NONE, NONE, NONE, NONE]),
+    ("aten.new_empty_strided.default", [INTS(64, 64), INTS(64, 1), NONE, NONE, NONE, NONE]),
+])
+def test_new_empty_is_zero(sess, op, args):
+    out = (64, 64)
+    junk = graph(sess, [(torch.float32, out)], [("aten.mul.Tensor", [tin(0), F(7.0)])], [(torch.float32, out)])
+    run(sess, junk, [torch.full(out, 3.0)])
+    g = graph(sess, [(torch.float32, (2,))], [(op, [tin(0), *args])], [(torch.float32, out)])
+    r = run(sess, g, [torch.full((2,), 5.0)])
+    assert decode(r.returned[0]).abs().sum().item() == 0.0
+
+
 def test_empty_like_is_zero(sess):
     g = graph(sess, [(torch.float32, (32,))], [("aten.empty_like.default", [tin(0), NONE, NONE, NONE, NONE, NONE])],
               [(torch.float32, (32,))])
