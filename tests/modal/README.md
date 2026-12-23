@@ -111,13 +111,10 @@ lag. Later runs are still reserved at their worst case.
   probe fails because `/proc/sys/kernel/seccomp/actions_avail` is absent.
   `reflopd up` and `selftest` therefore need `--accept-weak-isolation`. That
   flag is a test-only override here; never use it on a machine that serves
-  real Guests. `selftest_security` fails on Modal for this reason, and also
-  on "only the two inherited sockets are open": each worker holds one extra
-  AF_UNIX socket, opened after the NVIDIA device files, inside its own network
-  namespace. Since ADR-150 the selftest names each extra socket under that
-  check. On a T4 (2026-12-14) it was `unix seqpacket, listening, path
-  @cuda-uvmfd-5-119`: the CUDA driver's listener under an abstract name, not
-  a connection to a host daemon. The `lifecycle` stage saves `worker_fds.txt` with the workers'
+  real Guests. `selftest_security` fails on Modal for this reason. Before
+  ADR-204 it also failed on the socket check: each GPU worker holds the CUDA
+  driver's listener (`unix seqpacket, listening, path @cuda-uvmfd-5-119` on a
+  T4, 2026-12-14), which the check now accepts. The `lifecycle` stage saves `worker_fds.txt` with the workers'
   open files and namespaces.
 - gVisor shows cgroup v1 with no controllers, so reflopd falls back to
   `RLIMIT_NPROC` and memory polling, and `/proc/meminfo` reports host memory,

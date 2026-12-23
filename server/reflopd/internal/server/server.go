@@ -772,6 +772,47 @@ func filterOps(cfg config.Config, slot *DeviceSlot) []uint32 {
 	return out
 }
 
+// SwitchedOffGroup is a Tier 2 group the Owner turned off, and what a Guest
+// loses with it.
+type SwitchedOffGroup struct {
+	Name      string
+	Operators int  // how many operators go with it on a GPU
+	OnCPU     int  // and on the CPU
+	Dtypes    bool // tensors of its dtypes are refused too
+}
+
+// SwitchedOff is what [ops.capabilities] turns off, for `reflopd doctor`
+// (GH#389): the Tier 2 groups, and the protocol capabilities that are only
+// hidden from Guests (ADR-171). filterOps does the counting, so the numbers
+// are what a session loses.
+func SwitchedOff(cfg config.Config) (groups []SwitchedOffGroup, hidden []string) {
+	all := opset.All()
+	ids := make([]uint32, len(all))
+	for i, o := range all {
+		ids[i] = o.ID
+	}
+	removed := func(c string, kind pb.DeviceKind) int {
+		var only config.Config
+		only.Ops.Capabilities = map[string]bool{c: false}
+		return len(ids) - len(filterOps(only, &DeviceSlot{PB: &pb.Device{Kind: kind}, Enabled: ids}))
+	}
+	off := capabilitiesOff(cfg)
+	for _, c := range off {
+		g := SwitchedOffGroup{Name: c, Operators: removed(c, pb.DeviceKind_DEVICE_CUDA), OnCPU: removed(c, pb.DeviceKind_DEVICE_CPU)}
+		for _, d := range dtypeCapability {
+			g.Dtypes = g.Dtypes || d == c
+		}
+		groups = append(groups, g)
+	}
+	for c, on := range cfg.Ops.Capabilities {
+		if !on && !slices.Contains(off, c) {
+			hidden = append(hidden, c)
+		}
+	}
+	sort.Strings(hidden)
+	return groups, hidden
+}
+
 // cudaGraphs is whether a worker on this slot may replay captured programs
 // as CUDA graphs: GPU slots only, on unless the Owner turned it off (ADR-076).
 func (s *Server) cudaGraphs(slot *DeviceSlot) bool {

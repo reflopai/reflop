@@ -7448,7 +7448,8 @@ socket: `fd 18: unix seqpacket, listening, path @cuda-uvmfd-5-119`. It is
 the CUDA driver's listener under an abstract name, not a connection to the
 host. On Linux, abstract names belong to a network namespace, and each
 worker has its own. On a host with reflopd's seccomp filter the driver cannot create it
-and runs without it. A Unix client socket that connected without binding
+and runs without it. (Superseded by ADR-204: newer drivers create it before the
+filter is installed, and the check accepts it.) A Unix client socket that connected without binding
 would still show no peer. The Owner guide says gVisor-based hosts give
 weaker isolation and must not serve Guests. Tests:
 `TestDescribeSocketNamesEachKind`, `TestExtraSocketsSkipsTheInheritedPair`,
@@ -9989,7 +9990,7 @@ a normal user or install Level 1. On a kernel with both layers the flag
 changes nothing. Making the isolation job a required check is a repository
 setting, left to the Owner. With NVIDIA driver 595 the CUDA driver opens a
 listening `@cuda-uvmfd` socket in every GPU worker, which fails the
-self-test's socket check on `main` too: GH#382. Tests:
+self-test's socket check on `main` too: GH#382 (accepted since ADR-204). Tests:
 `server/selftest_test.go` (`TestWorkerLayers`, `TestSelftestLandlockCheck`),
 `cli/doctor_test.go` (`TestDoctorWeakIsolation`, `TestRefuseRoot`),
 `sandbox/sandbox_test.go` (`TestHelperPassesOnlyTheWorkerFDs`), the probe
@@ -10934,3 +10935,41 @@ the addresses costs about 0.2 us per convolution: in six shuffled rounds of new
 processes, 20 convolutions of 8x64x56x56 took 2,840 us (2,838 before) and 20 of
 1x4x9x9, 126.9 us (122.6). A replayed CUDA graph does not run it.
 Test: `tests/security/corpus/test_cudnn_search_cuda.py`.
+
+## ADR-204: The security self-test accepts the CUDA driver's own listener
+
+**Context.** `reflopd selftest --security` failed on NVIDIA driver 595.71.05 with
+every sandbox layer in place (GH#382). `cuInit` opens a listening Unix seqpacket
+socket with an abstract name, `cuda-uvmfd-<n>-<pid>` and a NUL, and a worker
+initializes CUDA before its seccomp filter is installed. `<n>` is the inode of the
+pid namespace, or -1 when the process cannot read it, as in a worker under
+Landlock. The check allowed two sockets, the ones reflopd passes on, so it failed
+on each host with such a driver. A check that always fails hides a real failure.
+
+**Decision.** In a GPU worker the check accepts one more socket: a listening Unix
+seqpacket socket whose name is exactly the driver's, with the worker's own pid
+at the end. It compares the fields of the socket's row in `/proc/net/unix`, not
+the printed description, because a name can hold any bytes. Both spellings of the
+last NUL count (`@` on Linux, the byte itself under gVisor). A second such socket,
+one in a CPU worker, or an inode with two rows (a newline in a name can forge a
+row) fails, as does every other socket. The kernel must also name the socket
+`UNIX` (`system.sockprotoname`; gVisor has no such name): another process of the
+network namespace could forge the one row of, say, a TCP socket. The two sockets reflopd passes on are now
+known by their fd: before, any two sockets passed.
+
+The listener gives a Guest nothing. With user namespaces it is in the worker's own
+empty network namespace. Without them, seccomp denies `connect` to every worker,
+and Landlock scopes abstract sockets from ABI 6.
+
+**Alternatives.** Keep failing and document the driver versions: Owners learn to
+ignore the check. Accept every `@cuda-` name or every listener: more than the
+driver needs. Close the socket after CUDA starts: the driver owns the fd and may
+use it. Install seccomp before `cuInit`: the driver needs calls the filter
+denies.
+
+**Consequences.** The check is now called `only the expected sockets are open`. If
+a driver changes the name, the check fails again until reflopd knows the new one.
+Verified on an RTX 5070 with driver 595.71.05. Tests:
+`TestExtraSocketsAcceptsOnlyTheDriversListener`,
+`TestExtraSocketsAcceptsOneDriverListener`, `TestDriverListenerAsLinuxPrintsIt`,
+`TestForgedRowDoesNotExcuseATCPSocket`.

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -149,6 +150,45 @@ func weakIsolationCheck(r *report, inConfig bool, units map[string]string, missi
 	}
 }
 
+// switchedOffCheck lists what [ops] in reflopd.toml keeps from Guests
+// (GH#389). None of it is a problem: these are the Owner's choices.
+func switchedOffCheck(r *report, cfg config.Config) {
+	disabled := slices.Clone(cfg.Ops.Disabled)
+	slices.Sort(disabled)
+	disabled = slices.Compact(disabled)
+	groups, hidden := server.SwitchedOff(cfg)
+	if len(disabled)+len(groups)+len(hidden) == 0 {
+		r.ok("[ops] in reflopd.toml switches nothing off")
+		return
+	}
+	if len(disabled) > 0 {
+		r.info("operators switched off (ops.disabled): %s", strings.Join(disabled, ", "))
+	}
+	for _, g := range groups {
+		what := operators(g.Operators)
+		if g.OnCPU != g.Operators {
+			what += " on a GPU, " + operators(g.OnCPU) + " on the CPU"
+		}
+		if g.Dtypes {
+			what += ", and tensors of its dtypes"
+		}
+		r.info("group switched off (ops.capabilities): %s (%s)", g.Name, what)
+	}
+	if len(hidden) > 0 {
+		r.info("capabilities hidden from Guests, but not refused (ops.capabilities): %s", strings.Join(hidden, ", "))
+	}
+}
+
+func operators(n int) string {
+	switch n {
+	case 0:
+		return "no operators"
+	case 1:
+		return "1 operator"
+	}
+	return fmt.Sprintf("%d operators", n)
+}
+
 type report struct {
 	out      io.Writer
 	critical int
@@ -179,9 +219,9 @@ func runDoctor(out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := config.Load(l.ConfigFile(), settingsPath(l))
-	if err != nil {
-		r.bad("config: %v", err)
+	cfg, cfgErr := config.Load(l.ConfigFile(), settingsPath(l))
+	if cfgErr != nil {
+		r.bad("config: %v", cfgErr)
 	}
 	level := 0
 	if l.System {
@@ -231,6 +271,11 @@ func runDoctor(out io.Writer) error {
 	}
 	if m, err := rails.Memory(); err == nil {
 		r.ok("host RAM: %s total, floor %s kept available for you", humanBytes(m.Total), humanBytes(rails.RAMFloor(cfg.Rails, m.Total)))
+	}
+
+	if cfgErr == nil {
+		fmt.Fprintf(out, "operators and capabilities\n")
+		switchedOffCheck(r, cfg)
 	}
 
 	fmt.Fprintf(out, "hardware and runtime\n")

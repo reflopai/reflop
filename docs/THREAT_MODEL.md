@@ -125,11 +125,15 @@ also use the CUDA driver's checkpoint API on any CUDA process of the
 Owner's account: lock it, which stops its GPU work, or move its GPU memory
 to host memory (ADR-096). gVisor-based hosts (Modal, GKE Sandbox) have
 neither Landlock nor a seccomp check reflopd accepts, so they run only in
-this weak mode. `reflopd selftest --security` fails there and names the
-extra socket each worker holds (ADR-150). It checks a live worker from the
-outside: no_new_privs, seccomp, no capabilities, the environment, its open
-sockets, a Landlock domain (failing on a kernel without Landlock), and its
-own user, network namespaces and cgroup when reflopd gives it them.
+this weak mode, and `reflopd selftest --security` fails there. It checks a live
+worker from the outside: no_new_privs, seccomp, no capabilities, the
+environment, its open sockets (naming each one a worker should not hold,
+ADR-150), a Landlock domain (failing on a kernel without Landlock), and its
+own user, network namespaces and cgroup when reflopd gives it them. In a GPU
+worker it accepts one socket reflopd did not open: the listener the CUDA driver
+opens before the seccomp filter is installed. No other worker can connect to it,
+unless user namespaces, seccomp and Landlock's scoping (ABI 6) are all missing
+(ADR-204).
 
 ## Repository automation
 
