@@ -41,6 +41,12 @@ _S = cpb.SessionRuntime
 # TAG_ENTRIES_PENDING sites, pools and green contexts in all.
 TAGS_PENDING = 4096
 TAG_ENTRIES_PENDING = 1 << 22
+# About what a validated program keeps in host RAM: per node, per tensor meta
+# (inputs and node outputs), and per byte of its encoded graph (ADR-202).
+NODE_BYTES, META_BYTES, SOURCE_FACTOR = 700, 850, 34
+# The programs a session keeps validated may use a quarter of the worker's
+# host RAM budget, and at least this much.
+MIN_PROGRAM_BUDGET = 256 << 20
 TUNING_OPS = frozenset({_S.OP_SET_TUNING, _S.OP_GET_TUNING, _S.OP_GET_TUNABLEOP_RESULTS, _S.OP_READ_TUNABLEOP_RESULTS,
                         _S.OP_CLEAR_TUNABLEOP_RESULTS})
 GREEN_OPS = frozenset({_S.OP_GREEN_CONTEXT_INFO, _S.OP_CREATE_GREEN_CONTEXT, _S.OP_SM_PARTITIONS,
@@ -289,6 +295,12 @@ class Session:
         self.datasets: dict = {}
         self.programs: collections.OrderedDict[bytes, object] = collections.OrderedDict()
         self.max_programs = self.limits.max_graphs_per_session or 65536
+        self.program_bytes = 0
+        self.program_budget = max((init.host_memory_budget_bytes or (16 << 30)) // 4, MIN_PROGRAM_BUDGET)
+        # Programs unloaded for that budget: hash -> encoded graph (ADR-202).
+        self.unloaded: collections.OrderedDict[bytes, bytes] = collections.OrderedDict()
+        self.unloaded_bytes = 0
+        self._reload_error: ReflopError | None = None  # of the execute being handled (_gpu_watched)
         self.uploads: dict[int, dict] = {}
         self.executes = 0
         self.dev_info = device_info(self.device, self.gdevice)
@@ -369,7 +381,7 @@ class Session:
             if which == "register_graph":
                 send(cpb.Envelope(request_id=rid, end=True, graph_registered=self.register(env.register_graph.graph)))
             elif which == "execute":
-                with self._gpu_watched(rid):
+                with self._gpu_watched(rid, env.execute.graph_hash):
                     result = self.execute(env.execute, rid, send)
                 send(cpb.Envelope(request_id=rid, end=True, execute_result=result))
             elif which == "upload_tensor":
@@ -437,22 +449,13 @@ class Session:
                 self.handles.free(h)
 
     def register(self, g: gpb.Graph) -> cpb.GraphRegistered:
-        h = graph_hash(g)
+        h, data = graph_hash(g)
         prog = self.programs.get(h)
         cached = prog is not None
         if prog is None:
             # Same hash ⇒ same structural validation result (R7). Per-execute
             # checks are never cached.
-            prog = self.builder.build(g)
-            infer(prog, self.limits, self.capability_metas)
-            prog.rewrites = rewrites.plan(prog, self.device.type)
-            self._analyze(prog)
-            prog.graph_hash = h
-            self.programs[h] = prog
-            while len(self.programs) > self.max_programs:
-                old, _ = self.programs.popitem(last=False)
-                if self.graphs is not None:
-                    self.graphs.forget(old)
+            prog = self._load(h, data, g)
         else:
             self.programs.move_to_end(h)
             if prog.charge_version != cost.charge_version():
@@ -461,6 +464,47 @@ class Session:
         for dt, shape in prog.output_meta:
             r.output_meta.append(gpb.TensorMeta(dtype=dtypes.TORCH_TO_PB[dt], shape=list(shape)))
         return r
+
+    def _load(self, h: bytes, data: bytes, g: gpb.Graph):
+        """Validate a graph and keep its program. Past the RAM budget the
+        oldest programs are unloaded: only their encoded graph stays, about
+        2% of the size, and the next execute validates it again (ADR-202)."""
+        prog = self.builder.build(g)
+        infer(prog, self.limits, self.capability_metas)
+        prog.rewrites = rewrites.plan(prog, self.device.type)
+        self._analyze(prog)
+        prog.graph_hash, prog.source = h, data
+        prog.host_bytes = NODE_BYTES * len(prog.nodes) + META_BYTES * len(prog.metas) + SOURCE_FACTOR * len(data)
+        self.programs[h] = prog
+        self.program_bytes += prog.host_bytes
+        self.unloaded_bytes -= len(self.unloaded.pop(h, b""))
+        while self.program_bytes > self.program_budget and len(self.programs) > 1:
+            old = self._unload()
+            self.unloaded[old.graph_hash] = old.source
+            self.unloaded_bytes += len(old.source)
+        while self.unloaded and (len(self.programs) + len(self.unloaded) > self.max_programs
+                                 or self.unloaded_bytes > self.program_budget // 4):
+            self.unloaded_bytes -= len(self.unloaded.popitem(last=False)[1])
+        while len(self.programs) > self.max_programs:
+            self._unload()
+        return prog
+
+    def _unload(self):
+        """Take the oldest program out of the session."""
+        h, prog = self.programs.popitem(last=False)
+        self.program_bytes -= prog.host_bytes
+        if self.graphs is not None:
+            self.graphs.forget(h)
+        return prog
+
+    def _reload(self, h: bytes):
+        """An execute's program that is not loaded."""
+        if self._reload_error is not None:
+            raise self._reload_error
+        data = self.unloaded.get(h)
+        if data is None:
+            raise ReflopError(cpb.ERROR_UNKNOWN_GRAPH, "graph is not registered in this session", cpb.STAGE_E1_BINDINGS)
+        return self._load(h, data, gpb.Graph.FromString(data))
 
     def _analyze(self, prog) -> None:
         """V5: the program's peak memory, against the device and the quota.
@@ -487,7 +531,7 @@ class Session:
     def execute(self, ex: cpb.Execute, rid: int = 0, send=None) -> cpb.ExecuteResult:
         prog = self.programs.get(ex.graph_hash)
         if prog is None:
-            raise ReflopError(cpb.ERROR_UNKNOWN_GRAPH, "graph is not registered in this session", cpb.STAGE_E1_BINDINGS)
+            prog = self._reload(ex.graph_hash)
         if prog.charge_version != cost.charge_version():
             # The session changed its cuBLAS workspace since V5 counted this
             # program (ADR-168): count it again before it runs.
@@ -565,7 +609,7 @@ class Session:
         (ADR-169, ADR-170)."""
         prog = self.programs.get(ex.graph_hash)
         if prog is None:
-            raise ReflopError(cpb.ERROR_UNKNOWN_GRAPH, "graph is not registered in this session", cpb.STAGE_E1_BINDINGS)
+            prog = self._reload(ex.graph_hash)
         if prog.charge_version != cost.charge_version():
             self._analyze(prog)
         tags = self.memory.check_tags(raw, len(prog.nodes))
@@ -1097,7 +1141,7 @@ class Session:
     gpuwatch = None
 
     @contextlib.contextmanager
-    def _gpu_watched(self, rid: int):
+    def _gpu_watched(self, rid: int, graph: bytes):
         """With the Owner's execute_wall_ms set on a CUDA session, events
         around the execute let GpuWatch time its GPU work (ADR-184)."""
         ms = self.limits.quota_execute_wall_ms
@@ -1106,12 +1150,23 @@ class Session:
             return
         if self.gpuwatch is None:
             self.gpuwatch = GpuWatch(ms, self.on_gpu_over, self.on_gpu_error)
+        # Host work before the first kernel would count as GPU time: do it now.
+        # An error is raised by the execute, where it also takes the request's
+        # tags, and not by validating a second time.
+        try:
+            prog = self.programs.get(graph) or self._reload(graph)
+            if prog.charge_version != cost.charge_version():
+                self._analyze(prog)
+            self.executor.compile(prog)
+        except ReflopError as e:
+            self._reload_error = e
         start = torch.cuda.Event(enable_timing=True)
         began = time.monotonic()
         start.record()
         try:
             yield
         finally:
+            self._reload_error = None
             end = torch.cuda.Event(enable_timing=True)
             end.record()
             self.gpuwatch.watch(start, end, f"execute {rid}", began)
@@ -1184,7 +1239,8 @@ class Session:
         r.elapsed_ms = start.elapsed_time(end)
 
     def stats(self) -> wpb.WorkerStats:
-        s = wpb.WorkerStats(handles=len(self.handles), graphs=len(self.programs), executes=self.executes)
+        s = wpb.WorkerStats(handles=len(self.handles), graphs=len(self.programs) + len(self.unloaded),
+                            executes=self.executes)
         if self.device.type == "cuda":
             s.device_memory_allocated = torch.cuda.memory_allocated(self.device)
             s.device_memory_reserved = torch.cuda.memory_reserved(self.device)

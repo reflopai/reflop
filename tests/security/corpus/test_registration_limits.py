@@ -29,7 +29,7 @@ def _err(r):
     return r.error
 
 
-# L-38: chunk(x[2, 0], 2**31) built 2**31 metas at register; unbind and split
+# Chunk(x[2, 0], 2**31) built 2**31 metas at register; unbind and split
 # of a large input (an input meta: nothing uploaded) likewise.
 @pytest.mark.parametrize("node, shape", [
     (("aten.chunk.default", [tin(0), I(2 ** 31), I(1)]), (2, 0)),
@@ -63,7 +63,7 @@ def test_outputs_counted_per_graph():
     assert e.code == cpb.ERROR_RESOURCE_LIMIT and "the limit is 20" in e.message
 
 
-# L-39: div of the int64 minimum by -1 in trunc mode, both operands literal,
+# Div of the int64 minimum by -1 in trunc mode, both operands literal,
 # raised SIGFPE in V4's call (the worker died). In a child: a regression
 # kills the process.
 _DIV = """
@@ -101,7 +101,7 @@ def _execute(s, g, *xs):
     return call(s, cpb.Envelope(request_id=2, execute=ex))[0]
 
 
-# L-30: on CUDA a matrix whose 1-norm is infinite made matrix_exp loop
+# On CUDA a matrix whose 1-norm is infinite made matrix_exp loop
 # forever; refused on every device.
 @pytest.mark.parametrize("dev", ["cpu", pytest.param("cuda", marks=cuda)])
 @pytest.mark.parametrize("x, ok", [
@@ -121,7 +121,7 @@ def test_matrix_exp_refuses_a_non_finite_norm(dev, x, ok):
         assert _err(r).code == cpb.ERROR_RUNTIME_CHECK and "1-norm" in r.error.message
 
 
-# L-41: finite probabilities whose row sum overflows tripped the CUDA
+# Finite probabilities whose row sum overflows tripped the CUDA
 # kernel's device assert (the worker's context lost).
 @pytest.mark.parametrize("dev", ["cpu", pytest.param("cuda", marks=cuda)])
 @pytest.mark.parametrize("v, dt", [(4e4, torch.float16), (1e308, torch.float64), (2e38, torch.float32)])
@@ -135,7 +135,7 @@ def test_multinomial_refuses_an_overflowing_row_sum(dev, v, dt):
     assert _execute(s, g2, torch.ones(2)).WhichOneof("body") == "execute_result"
 
 
-# L-40: donation ran add_ on an expand of a dead intermediate when the add's
+# Donation ran add_ on an expand of a dead intermediate when the add's
 # output was unread, and PyTorch refused the in-place write.
 def test_donation_skips_an_overlapping_unread_output():
     s = make_session()
@@ -149,7 +149,7 @@ def test_donation_skips_an_overlapping_unread_output():
     assert r.WhichOneof("body") == "execute_result", r
 
 
-# L-42 and GH#372: calls V4 accepted that the kernels refuse, and one whose
+# GH#372: calls V4 accepted that the kernels refuse, and one whose
 # CPU output shape V4 got wrong.
 _T = torch.randn
 PARITY = {
@@ -197,7 +197,7 @@ def test_avg_pool3d_divisor_fits_int32(name):
         prechecks.CHECKS[name]({**a, "divisor_override": -(1 << 31) - 1}, True)
 
 
-# L-40: an OOM in the commit (resolving a conj view's lazy bit) stored H5,
+# An OOM in the commit (resolving a conj view's lazy bit) stored H5,
 # lost H4 without saying so, and never stored H3. In a child: it limits the
 # process's allocator.
 _COMMIT = """

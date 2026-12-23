@@ -10837,3 +10837,44 @@ beside the longer Python job, so a PR does not take longer. A runner image
 that cannot run the probes under the full sandbox blocks merging until it is
 fixed, since strict mode fails there. Test:
 `tests/security/static/test_required_checks.py`.
+
+## ADR-202: A session's programs are bounded by host RAM, and an unloaded one comes back
+
+**Context.** The worker keeps every registered graph as a validated program,
+at most `max_graphs_per_session` (65,536) of them. A count says little about
+RAM: a program keeps 1.7 to 2.4 KB per node, or 53 KB for an `unbind` into 64
+tensors, so an 80,000-node program is about 190 MB. A session that kept
+registering new graphs grew until its worker's `memory.max` killed it, with all
+its tensors. A Guest can do that on purpose, to its own session only; a long
+program whose shapes keep changing does it by accident.
+
+**Decision.** The programs a session keeps loaded may use a quarter of the
+worker's host RAM budget, and at least 256 MiB. Past that the worker unloads the
+oldest ones and keeps only their encoded graphs, a fiftieth of the size or less.
+An execute of an unloaded program validates the graph again, V1 to V5, and then
+runs. That is done before the worker's GPU timer for an `execute_wall_ms` quota
+starts (ADR-184). reflopd's own deadline runs from dispatch to reply and counts
+it, as it counts a registration the client sends just before an execute. Its CUDA graph is dropped with it and recorded again. The encoded graphs
+have a budget too, a quarter of the first; past it, or past the count, the oldest
+is forgotten and its execute gets `ERROR_UNKNOWN_GRAPH`, as before.
+
+The size is an estimate from the program's nodes, its tensor metas and its
+encoded bytes. A test compares it with the RAM the process really gains.
+
+**Alternatives.** Forget the program and let the client register it again:
+the client sends requests without waiting, so by the time it reads the error the
+requests after it have failed too, and clients already installed would never
+retry. Refuse new graphs past the budget: a session that works today would stop.
+Order the programs by last use: every execute would pay for it. The oldest
+registered goes first instead, and a program that comes back counts as new, so
+one in steady use is validated again only once per budget of new graphs.
+
+**Consequences.** Nothing changes in the protocol or in the client. An execute
+of a loaded program runs the same code as before. Against `main` in
+seven shuffled rounds on the CPU, registering 1,500 nodes took 111.7 ms (112.4 on
+`main`) and an execute 11.67 µs (11.64), within noise. Registering keeps the encoded
+bytes that the hash is computed from, about 2% more RAM per program. A session
+that cycles through more programs than the budget holds pays the validation
+again for each; before, it had the RAM or lost its worker. Tests:
+`tests/security/corpus/test_program_budget.py`,
+`test_an_unloaded_program_drops_its_graph_and_records_again`.

@@ -81,6 +81,8 @@ class Program:
     outputs: list[Ref]
     output_meta: list[tuple]   # (dtype, shape)
     graph_hash: bytes = b""
+    source: bytes = b""  # the encoded graph, to build the program again (ADR-202)
+    host_bytes: int = 0  # about what the program keeps in host RAM (Session._load)
     # Filled by later stages:
     metas: dict = field(default_factory=dict)       # Ref -> meta tensor
     last_use: dict = field(default_factory=dict)    # Ref -> node index of last use

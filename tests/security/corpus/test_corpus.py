@@ -1256,7 +1256,7 @@ def test_server_hash_is_recomputed(sess):
     r = register(sess, g)
     from reflop_worker.execute import graph_hash
 
-    assert r.graph_registered.graph_hash == graph_hash(g)
+    assert r.graph_registered.graph_hash == graph_hash(g)[0]
 
 
 # ---------------------------------------------------------------- ctc backward

@@ -9,6 +9,7 @@ of them on the first call."""
 from __future__ import annotations
 
 import ctypes
+import gc
 import os
 import select
 import signal
@@ -43,6 +44,9 @@ def _held(fn, warm, x_shape, dt) -> int:
     r, w = os.pipe()
     pid = os.fork()
     if pid == 0:
+        # Collecting an earlier test's CUDA objects here would abort: CUDA does
+        # not work in a fork.
+        gc.disable()
         try:
             torch.set_num_threads(1)
             x = torch.ones(x_shape, dtype=dt)
@@ -63,8 +67,9 @@ def _held(fn, warm, x_shape, dt) -> int:
         # A fork can hang on a lock another thread held; fail, do not wait.
         if not select.select([f], [], [], 120)[0]:
             os.kill(pid, signal.SIGKILL)
-        out = f.read() or "the fork wrote nothing within 120 s"
-    os.waitpid(pid, 0)
+        out = f.read()
+    status = os.waitpid(pid, 0)[1]
+    out = out or f"the fork wrote nothing (wait status {status:#x})"
     assert out.lstrip("-").isdigit(), out
     return int(out)
 

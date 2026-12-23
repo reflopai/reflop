@@ -157,6 +157,43 @@ def test_gpu_work_past_the_wall_limit_ends_the_worker():
         s.gpuwatch.stop()
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_validating_an_unloaded_program_is_not_gpu_time(monkeypatch):
+    """An execute of a program the session unloaded (ADR-202) validates it
+    again first. That is host work, however long, and the limit is on the GPU."""
+    s = make_session("cuda")
+    s.limits.quota_execute_wall_ms = 300
+    over = threading.Event()
+    s.on_gpu_over = lambda what, spent: over.set()
+    hs = []
+    for k in range(2):
+        g = graph(s, [], [("aten.full.default", [INTS(4), F(k), NONE, NONE, gpb.Arg(device=s.gdevice), NONE])],
+                  [(torch.float32, (4,))])
+        hs.append(register(s, g).graph_registered.graph_hash)
+        s.program_budget = s.program_bytes
+    assert list(s.unloaded) == hs[:1]
+    load = s._load
+    loads = []
+    monkeypatch.setattr(s, "_load", lambda *a: (loads.append(a[0]), time.sleep(0.8), load(*a))[2])
+    out = []
+    s.handle(cpb.Envelope(request_id=5, execute=cpb.Execute(
+        graph_hash=hs[0], outputs=[cpb.OutputSpec(kind=cpb.OutputSpec.KIND_RETURN)])), out.append)
+    assert out[0].HasField("execute_result"), out
+    assert s.gpuwatch.wait_checked(1, 30) and not over.is_set()
+    # One that fails is not validated twice, and the session goes on.
+    s.init.device_memory_quota_bytes = 1
+    s.handle(cpb.Envelope(request_id=7, execute=cpb.Execute(
+        graph_hash=hs[1], outputs=[cpb.OutputSpec(kind=cpb.OutputSpec.KIND_RETURN)])), out.append)
+    assert out.pop().error.code == cpb.ERROR_QUOTA and loads == hs[:2]
+    assert s.gpuwatch.wait_checked(2, 30) and not over.is_set() and s._reload_error is None
+    s.gpuwatch.stop()
+    # A graph the session never had is still a refusal, and takes its tags along.
+    s.tag_next_execute(cpb.Tags(nonce=9, sites=[1]))
+    s.handle(cpb.Envelope(request_id=6, execute=cpb.Execute(graph_hash=b"?" * 32, tag_nonce=9)), out.append)
+    assert out[1].error.code == cpb.ERROR_UNKNOWN_GRAPH
+    assert not s._exec_tags and not s._tag_entries
+
+
 def test_wall_limit_reaches_a_running_session():
     s = make_session("cpu")
     s.set_quotas(wpb.OwnerAllowed(execute_wall_ms=1234))

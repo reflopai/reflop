@@ -1706,7 +1706,8 @@ def _donate(don, env: list, donate: frozenset, moved: dict) -> bool:
     return True
 
 
-def graph_hash(g: gpb.Graph) -> bytes:
-    """Server-computed hash; a client-claimed hash is never trusted (§7.3)."""
+def graph_hash(g: gpb.Graph) -> tuple[bytes, bytes]:
+    """Server-computed hash; a client-claimed hash is never trusted (§7.3).
+    With it, the encoded graph it is the hash of."""
     data = g.SerializeToString(deterministic=True)
-    return hashlib.sha256(b"reflop-graph-v1\x00" + g.opset_version.to_bytes(4, "big") + data).digest()
+    return hashlib.sha256(b"reflop-graph-v1\x00" + g.opset_version.to_bytes(4, "big") + data).digest(), data

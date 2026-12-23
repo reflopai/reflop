@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Security
+
+- The graphs a session registers are bounded by host RAM, not only by count. A
+  session that kept registering new graphs grew until its worker was killed. The
+  worker now unloads the oldest ones and validates one again when it is used
+  (ADR-202).
+
 ### Tests
 
 - The isolation probes run on every pull request and are required before a merge

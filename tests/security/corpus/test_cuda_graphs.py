@@ -735,3 +735,25 @@ def test_graphs_past_two_count_held_pools_toward_the_quota(keep, monkeypatch, qu
     held = [h for h in hs if sess.graphs.e[h].graph is not None]
     assert held == (hs[1:] if quota else hs)
     ok_after(sess)
+
+
+def test_an_unloaded_program_drops_its_graph_and_records_again(keep, monkeypatch):
+    """ADR-202: the CUDA graph goes with the program, and the program that is
+    validated again replays with every check."""
+    n = _spy(monkeypatch)
+    sess = gsess()
+    h = _embedding_program(sess)
+    w, ix = torch.randn(10, 4), torch.tensor([1, 2, 3, 0, 9, 5])
+    for _ in range(8):
+        r = execute(sess, h, [w, ix])
+    assert n["replays"] and sess.graphs.e[h].graph is not None
+    sess.program_budget = sess.program_bytes
+    g = graph(sess, [(F32, (2,))], [("aten.neg.default", [tin(0)])], [(F32, (2,))])
+    register(sess, g)
+    assert h in sess.unloaded and h not in sess.graphs.e
+    before = n["replays"]
+    for _ in range(8):
+        r = execute(sess, h, [w, ix])
+        assert torch.equal(decode(r.returned[0]), w[ix] * 2)
+    assert n["replays"] > before
+    expect(execute(sess, h, [w, torch.tensor([1, 2, 3, 0, 10, 5])]), cpb.ERROR_INDEX_OUT_OF_BOUNDS)
