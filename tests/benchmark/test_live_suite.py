@@ -5,8 +5,10 @@ carries nothing private, the report reproduces the committed tables, and its Own
 from __future__ import annotations
 
 import importlib
+import inspect
 import json
 import os
+import re
 import stat
 import sys
 from pathlib import Path
@@ -134,6 +136,142 @@ def test_check_finds_each_kind_of_private_data(live, tmp_path, what):
     assert live.sanitize.check([tmp_path]) == 1
     f.write_text(live.sanitize.scrub(f.read_text(), []))
     assert live.sanitize.check([tmp_path]) == 0
+
+
+UUID4 = "0a1b2c3d-1111-2222-3333-444455556666"
+KEY16 = "0f1e2d3c4b5a6978"
+BODY = "AAAAC3NzaC1lZDI1NTE5AAAAIPa9pkafn3eMFakeFakeFake"
+
+
+@pytest.mark.parametrize("text, private, keep", [
+    ("could not reach 100.101.102.103.", "100.101.102.103", "could not reach"),
+    ("addr_100.101.102.103_7460", "100.101", "addr_"),
+    ("via 2001:4860:4860::8888 now", "4860", "now"),
+    ("via 2001:4860:4860:1111:2222:3333:4444:8888", "4860", "via"),
+    ("on fe80::1%en0, port 22", "fe80", "port 22"),
+    ("[fd7a:115c:a1e0::12]:7460", "115c", ":7460"),
+    ("ether 02:42:11:22:33:44 up", "02:42", "up"),
+    ("ether a0-b1-c2-d3-e4-f5 up", "a0-b1", "up"),
+    ("SHA256:q1W2e3R4t5Y6u7I8o9P0a1S2d3F4g5H6j7K8l9Z0x1C (ED25519)", "q1W2", "(ED25519)"),
+    (f"offered {BODY} twice", "AAAAC3", "twice"),
+    (f"as guest  key {KEY16}\u2026 | pass", KEY16, "as guest"),
+    (f"  ok   identity key: {KEY16}\u2026 stored", KEY16, "stored"),
+    (f"key:      {KEY16}{KEY16}{KEY16}{KEY16}", KEY16, "key:"),
+    ("mail some.body+x@example.org, please", "example.org", "please"),
+    (f"props.uuid={UUID4}", UUID4[:8], "props.uuid="),
+    (f"MIG-{UUID4}", UUID4[:8], "mig-"),
+    (f"sees_GPU-{UUID4[:13]}", UUID4[:8], "sees_"),
+    ("in /Users/John Smith/proj/x.py", "Smith", "/proj/x.py"),
+    ("in C:\\Users\\John Smith\\proj", "Smith", "proj"),
+    ("in ~someone/.ssh/config", "someone", "/.ssh/config"),
+    ("socket /run/user/1234/bus", "1234", "/bus"),
+])
+def test_each_form_is_replaced_and_found(live, tmp_path, text, private, keep):
+    f = tmp_path / "note.md"
+    f.write_text(text)
+    assert live.sanitize.check([f]) == 1
+    out = live.sanitize.scrub(text, [])
+    assert private not in out and keep in out
+    f.write_text(out)
+    assert live.sanitize.check([f]) == 0
+    # The same text after a line break in a JSON string, where the break is a backslash and an "n".
+    j = tmp_path / "case.json"
+    j.write_text(json.dumps({"detail": "x\n" + text}))
+    assert live.sanitize.check([j]) == 1
+
+
+@pytest.mark.parametrize("text", [
+    "torch 2.15.0+cu132, driver 610.43.02", "at 12:34:56", "x[1::2] and x[::2]", "c10::Error, std::add(a)",
+    "chacha20-poly1305@openssh.com", "git@github.com:reflopai/reflop.git", "~reflop/.ssh/authorized_keys", "~0.5/step",
+    "cache key 0f1e2d3c", "key: value", "gpu-0", "7460/tcp", "/home/<user>/x", "gpu-<uuid>", "sha 0f1e2d3c4b5a6978",
+])
+def test_what_is_not_private_stays(live, text):
+    assert live.sanitize.leaks(text) == []
+    assert live.sanitize.scrub(text, ["owner-box"]) == text
+
+
+def test_names_do_not_cut_what_the_patterns_replace(live):
+    # Names used to go first: a server called "0a1b2c3d" or "box" left the rest of a UUID or address readable.
+    names = ["alice@box-1", "gpu", "alice", "fd7a", "uuid", "user", "key"]
+    out = live.sanitize.scrub(f"alice@gpu-{UUID4[:13]} fd7a:115c:a1e0::12 /home/alice/x key {KEY16} ALICE", names)
+    assert out == "<server>@gpu-<uuid> <ip> /home/<user>/x <server> <key> <server>"
+
+
+def test_the_owners_user_name_and_field_fingerprints_go(live, tmp_path):
+    run = {"settings": {"server": "gpu", "owner_ssh": "carol@ownerbox.lan", "owner": "ssh carol@ownerbox.lan"}}
+    assert set(live.sanitize.names_of(run)) == {"carol@ownerbox.lan", "ownerbox.lan", "ownerbox", "carol"}
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "run.json").write_text(json.dumps(run))
+    (tmp_path / "raw" / "a01.json").write_text(json.dumps(
+        {"fingerprint": KEY16, "server_key": KEY16.upper() * 4, "graph": KEY16, "detail": "carol logged in on the GPU"}))
+    live.sanitize.sanitize_run(tmp_path / "raw", tmp_path / "pub")
+    assert json.loads((tmp_path / "pub" / "a01.json").read_text()) == {
+        "fingerprint": "<key>", "server_key": "<key>", "graph": KEY16, "detail": "<server> logged in on the GPU"}
+
+
+def test_only_the_sanitizers_own_placeholders_are_kept(live):
+    own = set(re.findall(r"<([a-z]+)>", inspect.getsource(live.sanitize.patterns))) | {"server", "owner"}
+    kept = " ".join(f"<{w}>" for w in sorted(own)) + " gpu-<uuid> reflop1-<invite> <host>.ts.net"
+    assert live.sanitize.scrub(f"at <atlas> <Atlas>.ts.net {kept}", ["atlas", *own]) == f"at <<server>> <<server>>.ts.net {kept}"
+
+
+def test_a_name_that_holds_an_address_goes_whole(live):
+    names = live.sanitize.names_of({"settings": {"server": "carol-100.64.12.34.internal.example", "owner_ssh": "100.64.0.9"}})
+    text = "to carol-100.64.12.34.internal.example (carol-100) at 100.64.0.9 and 100.64.12.34"
+    assert live.sanitize.scrub(text, names) == "to <server> (<server>) at <ip> and <ip>"
+
+
+@pytest.mark.parametrize("server", ["metrics", "Status"])
+def test_a_server_named_like_a_report_word_is_replaced_in_the_settings(live, tmp_path, server):
+    raw = {"suite": "a01", "cases": [], "metrics": [{"status": "pass"}]}
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "run.json").write_text(json.dumps({"settings": {"server": server}}))
+    (tmp_path / "raw" / "a01.json").write_text(json.dumps(raw))
+    live.sanitize.sanitize_run(tmp_path / "raw", tmp_path / "pub")
+    assert json.loads((tmp_path / "pub" / "run.json").read_text()) == {"settings": {"server": "<server>"}}
+    assert json.loads((tmp_path / "pub" / "a01.json").read_text()) == raw
+
+
+@pytest.mark.parametrize("user", ["pass", "status", "Fail"])
+def test_the_reports_own_words_stay(live, tmp_path, user):
+    raw = {"suite": "a01", "cases": [{"id": "c", "status": "pass", "detail": "ownerbox: pass"}]}
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "run.json").write_text(json.dumps({"settings": {"server": "gpu", "owner_ssh": f"{user}@ownerbox"}}))
+    (tmp_path / "raw" / "a01.json").write_text(json.dumps(raw))
+    live.sanitize.sanitize_run(tmp_path / "raw", tmp_path / "pub")
+    raw["cases"][0]["detail"] = "<server>: pass"
+    assert json.loads((tmp_path / "pub" / "a01.json").read_text()) == raw
+
+
+@pytest.mark.parametrize("escape", ["\\n", "\\t", "\\\\n"])
+def test_a_written_out_line_break_hides_nothing(live, tmp_path, escape):
+    text = f"log: 'x{escape}{PRIVATE['ip4']}{escape}/home/someone/y' and C:\\Users\\nick\\repo"
+    out = live.sanitize.scrub(text, [])
+    assert out == f"log: 'x{escape}<ip>{escape}/home/<user>/y' and C:\\Users\\<user>\\repo"
+    for name, t in (("a.md", text), ("b.json", json.dumps({"detail": text}))):
+        (tmp_path / name).write_text(t)
+        assert live.sanitize.check([tmp_path / name]) == 1
+    (tmp_path / "c.json").write_text(json.dumps({"detail": out}))
+    assert live.sanitize.check([tmp_path / "c.json"]) == 0
+
+
+@pytest.mark.parametrize("user, warned", [("carol", False), ("Workload", True)])
+def test_a_name_that_is_also_a_field_is_reported(live, tmp_path, capsys, user, warned):
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "run.json").write_text(json.dumps({"settings": {"server": "gpu", "owner_ssh": f"{user}@ownerbox"}}))
+    (tmp_path / "raw" / "a01.json").write_text(json.dumps({"cases": [{"workload": "x"}]}))
+    live.sanitize.sanitize_run(tmp_path / "raw", tmp_path / "pub")
+    assert ("replaced as field names too: workload;" in capsys.readouterr().err) == warned
+
+
+@pytest.mark.parametrize("user, warned", [("carol", False), ("Resident", True)])
+def test_a_name_that_is_also_a_value_is_reported(live, tmp_path, capsys, user, warned):
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "run.json").write_text(json.dumps({"settings": {"server": "gpu", "owner_ssh": f"{user}@ownerbox"}}))
+    (tmp_path / "raw" / "b01.json").write_text(json.dumps(
+        {"metrics": [{"policy": "resident", "server": "ownerbox", "note": "carol said so"}]}))
+    live.sanitize.sanitize_run(tmp_path / "raw", tmp_path / "pub")
+    assert ("replaced as whole values too: policy=resident;" in capsys.readouterr().err) == warned
 
 
 @pytest.mark.parametrize("name", sorted(p.name for p in (BENCH / "report").iterdir() if p.is_dir()))
