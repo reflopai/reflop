@@ -106,7 +106,9 @@ Treat the code like a password. Until it is used or expires, whoever runs
 and make it short-lived (`--expires 1h`) if you can. If a Guest is told that
 their code was already used, look at `reflopd users` and `reflopd audit --name
 alice` to see whether somebody else paired with it. If so, `reflopd revoke
-alice` and make a new invite.
+alice` and invite the Guest under another name. To use the name again, first run
+`reflopd users delete alice`, which also deletes what is stored under it
+(datasets, snapshots, quotas).
 
 The code and every login tell the Guest the UUID of the GPU they are paired
 with. It identifies the card, so a Guest can recognize it under another name or
@@ -189,17 +191,18 @@ Authentication is required on every bind. TLS 1.3 protects the traffic.
 
 If pairing reports “connection refused,” check `reflopd status` and make sure
 the daemon is listening on the address and port in the invite. If you use
-UFW and it blocks the connection, allow inbound TCP on the daemon's port.
-For the default port, run this on the Owner's machine.
+UFW and it blocks the connection, allow inbound TCP on the daemon's port
+(7460, unless you changed it with `--listen`). Run one of these on the Owner's
+machine:
 
 ```sh
-sudo ufw allow 7460/tcp
+sudo ufw allow proto tcp from <guest-ip> to any port 7460   # one Guest
+sudo ufw allow in on tailscale0 to any port 7460 proto tcp  # your tailnet
+sudo ufw allow 7460/tcp                                     # every address
 ```
 
-Use the port from `--listen` if you changed it. This rule admits every
-address. To limit access to a specific Guest, use
-`sudo ufw allow proto tcp from <guest-ip> to any port 7460`, and for a tailnet
-`sudo ufw allow in on tailscale0 to any port 7460 proto tcp`.
+UFW keeps every rule you add. If you allowed every address before, remove that
+rule too: `sudo ufw delete allow 7460/tcp`.
 If you're using SSH pipe mode, Guests only need to reach the SSH port.
 [Ubuntu's firewall guide](https://ubuntu.com/server/docs/how-to/security/firewalls/)
 
@@ -976,7 +979,7 @@ if something is unsafe.
 | reflopd stops when you log out | `loginctl enable-linger $USER` |
 | self-test: `skipped: the GPU has no free memory for a worker`; `reflopd status` shows the GPU as `not served` | other programs hold the GPU's memory; `nvidia-smi` lists them. A `gnome-shell` holding gigabytes is usually a compositor leak: log out and back in, or if it belongs to the login screen (user `gdm`), `sudo systemctl restart gdm` while nobody is logged in to the desktop. Until then Guests see only the other devices. reflopd checks every 30 seconds and serves the GPU once memory is free |
 | a Guest gets `SESSION_LOST` | `reflopd audit --name <guest>` shows why: killed, rail, watchdog, or a worker crash |
-| a Guest's `reflop pair` fails with `invalid, expired or already used invite` | the Guest is not told which, on purpose. The daemon log (`journalctl --user -u reflopd`) and `reflopd audit` (event `pair_failed`, field `reason`) say it: expired (and when), already used (any earlier attempt uses an invite up, even a failed one), unknown to this server, or a wrong secret. If it was already used and the Guest did not do it, somebody else may have paired with the code: check `reflopd users` and `reflopd audit`, and `reflopd revoke` that identity. Then make a new invite with `reflopd invite` |
+| a Guest's `reflop pair` fails with `invalid, expired or already used invite` | the Guest is not told which, on purpose. The daemon log (`journalctl --user -u reflopd`) and `reflopd audit` (event `pair_failed`, field `reason`) say it: expired (and when), already used (any earlier attempt uses an invite up, even a failed one), unknown to this server, or a wrong secret. If it was already used and the Guest did not do it, somebody else may have paired with the code: check `reflopd users` and `reflopd audit`, and `reflopd revoke` that identity; its name stays taken until `reflopd users delete`, so use another one. Then make a new invite with `reflopd invite` |
 | `reflop pair` on the Guest says the invite expired although you made it recently | the message shows the invite's expiry and the Guest's clock, both in UTC. If the Guest's clock is wrong, the Guest has to fix it; compare `date -u` on both machines |
 | `another reflopd is already running` | `reflopd status`, then `reflopd stop` |
 | `... belongs to uid N, not to you (uid M); reflopd will not use it` | one of reflopd's directories belongs to another account. If it is your own leftover (for example from running reflopd as root), `chown` it back. If it is a `/tmp/reflop-...` run directory you did not make, another user created it first: set `XDG_RUNTIME_DIR` (or use a shorter `REFLOP_HOME`) and remove it. Clients refuse a daemon socket served by another user for the same reason |
