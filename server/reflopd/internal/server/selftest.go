@@ -199,15 +199,14 @@ func isolationChecks(out io.Writer, w *supervisor.Worker) error {
 	}
 	check(len(leaked) == 0, "environment contains only the allowlist")
 	socks, err := openSockets("/proc/" + pid)
-	check(err == nil && len(socks) <= 2, "only the two inherited sockets are open")
+	extra := extraSockets("/proc/"+pid, socks, w.PID(), len(w.Spec.GPUUUIDs) > 0)
+	check(err == nil && len(extra) == 0, "only the expected sockets are open")
 	if err != nil {
 		fmt.Fprintf(out, "           cannot list the worker's open files: %v\n", err)
-	} else if len(socks) > 2 {
-		// Name each extra socket so the Owner can tell what opened it
-		// (GH#241: under gVisor, the CUDA driver's @cuda-uvmfd-… listener).
-		for _, l := range extraSockets("/proc/"+pid, socks) {
-			fmt.Fprintf(out, "           extra socket: %s\n", l)
-		}
+	}
+	// Name each extra socket so the Owner can tell what opened it (GH#241).
+	for _, x := range extra {
+		fmt.Fprintf(out, "           extra socket: fd %d: %s\n", x.FD, describeSocket("/proc/"+pid, x.Inode))
 	}
 	check(landlockApplied(w.Report), fmt.Sprintf("landlock domain applied (abi %d)", w.Report.LandlockABI))
 	if w.Report.Landlock && !w.Report.Scoped {

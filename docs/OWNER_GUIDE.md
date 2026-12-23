@@ -826,6 +826,9 @@ worker reports for a protocol feature (`session_generators`, `sdpa_flash`,
 …) is also taken: `false` hides it from Guests but does not refuse it
 (ADR-171).
 
+`reflopd doctor` lists what `[ops]` switches off: the operators, each group with
+the number of operators it removes, and the capabilities hidden from Guests.
+
 A worker gets its operator set when its session starts. After you change
 `[ops]` and restart reflopd (or send it `SIGHUP`, which reloads its
 configuration), new sessions get the new set. Sessions already running keep
@@ -974,7 +977,7 @@ if something is unsafe.
 | `reflopd doctor`: `signals not scoped (kernel < 6.12)` | Landlock on this kernel cannot scope signals. seccomp still keeps each worker's signals to itself, so Guests are served; a kernel of 6.12 or newer adds Landlock as a second layer |
 | `Landlock unavailable` or `seccomp unavailable` | the kernel or container lacks that sandbox layer, and reflopd refuses Guest sessions without it. Enable it (for Landlock, add `landlock` to the `lsm=` boot parameter). `--accept-weak-isolation` serves Guests anyway, but then a worker can read and write every file your account can (without Landlock) or exec, fork and open sockets (without seccomp): use it only to test reflopd. Once written into the user service it stays there; `reflopd doctor` shows it |
 | `reflopd does not serve as root` | `reflopd up` or `serve` ran as root outside Level 1, so workers would run as root. Run it as a normal user (Level 0), or install the system service with `sudo reflopd install --system` (Level 1) |
-| `reflopd selftest --security`: `[FAIL] only the two inherited sockets are open` | the worker holds a socket that reflopd did not give it. The lines under the check name each extra socket: its fd, family, type, state, and its bound path or addresses. reflopd's seccomp filter stops a worker from opening sockets, so this happens only without it. Under gVisor, each GPU worker holds one: `unix seqpacket, listening, path @cuda-uvmfd-…`, a listener the CUDA driver creates under an abstract name. On a host with seccomp the driver runs without that socket. Don't serve Guests from a host where this check fails |
+| `reflopd selftest --security`: `[FAIL] only the expected sockets are open` | the worker holds a socket that reflopd did not give it. The lines under the check name each extra socket: its fd, family, type, state, and its bound path or addresses. Don't serve Guests from a host where this check fails. One socket is expected and does not fail it: newer NVIDIA drivers (seen with 595.71.05) open a listener, `unix seqpacket, listening, path @cuda-uvmfd-…-<worker pid>`, in every GPU worker before seccomp is installed, and no other worker can connect to it (ADR-204). Before 0.9.7 the check was called `only the two inherited sockets are open` and failed on that listener: update reflopd |
 | `cgroup rails: not running in a reflopd scope or unit` | you ran `serve` without systemd; rails fall back to `RLIMIT_NPROC` and memory polling. `reflopd up` sets up the service |
 | reflopd stops when you log out | `loginctl enable-linger $USER` |
 | self-test: `skipped: the GPU has no free memory for a worker`; `reflopd status` shows the GPU as `not served` | other programs hold the GPU's memory; `nvidia-smi` lists them. A `gnome-shell` holding gigabytes is usually a compositor leak: log out and back in, or if it belongs to the login screen (user `gdm`), `sudo systemctl restart gdm` while nobody is logged in to the desktop. Until then Guests see only the other devices. reflopd checks every 30 seconds and serves the GPU once memory is free |

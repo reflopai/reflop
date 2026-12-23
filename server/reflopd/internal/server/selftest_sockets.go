@@ -55,15 +55,81 @@ func openSockets(procDir string) ([]workerSocket, error) {
 	return out, nil
 }
 
-// extraSockets describes every socket but the worker's control and fd-pass
-// socketpairs, one line each ("fd 7: unix stream, connected, ...").
-func extraSockets(procDir string, socks []workerSocket) []string {
-	var out []string
+// extraSockets returns every socket but the worker's control and fd-pass
+// socketpairs, and but one listener of the CUDA driver in a GPU worker (pid is
+// the worker's, gpu whether it has one). A second such listener is extra.
+func extraSockets(procDir string, socks []workerSocket, pid int, gpu bool) []workerSocket {
+	var out []workerSocket
+	driver := false
 	for _, s := range socks {
 		if s.FD == sandbox.FDControl || s.FD == sandbox.FDPass {
 			continue
 		}
-		out = append(out, fmt.Sprintf("fd %d: %s", s.FD, describeSocket(procDir, s.Inode)))
+		if gpu && !driver && isDriverListener(unixRows(procDir, s.Inode), pid) {
+			driver = true
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// isDriverListener reports whether a socket's /proc/net/unix rows are those of
+// the listener the CUDA driver opens in cuInit, before the seccomp filter is
+// installed (GH#382, driver 595; also under gVisor, GH#241): a listening
+// seqpacket socket with the abstract name
+//
+//	cuda-uvmfd-<inode of the pid namespace, or -1>-<pid>\0
+//
+// The driver writes -1 when Landlock keeps it from reading /proc/self/ns/pid.
+// Workers have no pid namespace of their own, so the pid is the one reflopd
+// knows. No other worker can connect to it: it is in the worker's own network
+// namespace, or, without one, seccomp denies connect and Landlock (ABI 6)
+// scopes abstract sockets. Two rows for one inode mean that a name with a
+// newline forged one of them, so they are refused.
+func isDriverListener(rows []unixSocket, pid int) bool {
+	if len(rows) != 1 {
+		return false
+	}
+	u := rows[0]
+	if u.Flags != unixAccepting || u.Type != unixSeqpacket {
+		return false
+	}
+	name, ok := strings.CutPrefix(u.Path, "@cuda-uvmfd-")
+	if !ok {
+		return false
+	}
+	// Linux prints the NUL that ends the name as '@', gVisor as it is.
+	end := "-" + strconv.Itoa(pid)
+	ns, ok := strings.CutSuffix(name, end+"@")
+	if !ok {
+		if ns, ok = strings.CutSuffix(name, end+"\x00"); !ok {
+			return false
+		}
+	}
+	if ns == "-1" {
+		return true
+	}
+	return ns != "" && strings.Trim(ns, "0123456789") == ""
+}
+
+// unixSocket is one row of /proc/net/unix, its fields as printed there.
+type unixSocket struct {
+	Flags, Type, State, Path string
+}
+
+// unixRows returns the rows of procDir/net/unix with this inode.
+func unixRows(procDir, inode string) []unixSocket {
+	b, err := os.ReadFile(filepath.Join(procDir, "net", "unix"))
+	if err != nil {
+		return nil
+	}
+	var out []unixSocket
+	// Num RefCount Protocol Flags Type St Inode [Path]
+	for _, l := range strings.Split(string(b), "\n")[1:] {
+		if f, path, ok := unixRow(l); ok && f[6] == inode {
+			out = append(out, unixSocket{Flags: f[3], Type: f[4], State: f[5], Path: path})
+		}
 	}
 	return out
 }
@@ -92,19 +158,13 @@ func socketDescription(procDir, inode string) string {
 		}
 		return rows
 	}
-	// Num RefCount Protocol Flags Type St Inode [Path]
-	if b, err := os.ReadFile(filepath.Join(procDir, "net", "unix")); err == nil {
-		for _, l := range strings.Split(string(b), "\n")[1:] {
-			f, path, ok := unixRow(l)
-			if !ok || f[6] != inode {
-				continue
-			}
-			d := "unix " + unixType(f[4]) + ", " + unixState(f[3], f[5])
-			if path != "" {
-				return d + ", path " + path
-			}
-			return d + ", no bound path"
+	if rows := unixRows(procDir, inode); len(rows) > 0 {
+		u := rows[0]
+		d := "unix " + unixType(u.Type) + ", " + unixState(u.Flags, u.State)
+		if u.Path != "" {
+			return d + ", path " + u.Path
 		}
+		return d + ", no bound path"
 	}
 	// sl local_address rem_address st tx:rx tr:when retrnsmt uid timeout inode
 	for _, name := range []string{"tcp", "tcp6", "udp", "udp6", "raw", "raw6"} {
@@ -173,20 +233,25 @@ func printable(p string) string {
 	return b.String()
 }
 
+const (
+	unixAccepting = "00010000" // Flags: __SO_ACCEPTCON
+	unixSeqpacket = "0005"     // Type: SOCK_SEQPACKET
+)
+
 func unixType(t string) string {
 	switch t {
 	case "0001":
 		return "stream"
 	case "0002":
 		return "datagram"
-	case "0005":
+	case unixSeqpacket:
 		return "seqpacket"
 	}
 	return "type " + t
 }
 
 func unixState(flags, st string) string {
-	if flags == "00010000" { // __SO_ACCEPTCON
+	if flags == unixAccepting {
 		return "listening"
 	}
 	switch st {

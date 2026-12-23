@@ -13,6 +13,20 @@
   other sessions ran out. The search is now held to twice the convolution's
   tensors plus 512 MiB, unless the convolution cannot run in that (ADR-203).
 
+### Added
+
+- `reflopd doctor` lists what `[ops]` in `reflopd.toml` switches off: the
+  operators, each group with the number of operators it removes, and the
+  capabilities hidden from Guests
+  ([#389](https://github.com/reflopai/reflop/issues/389)).
+
+### Fixed
+
+- `reflopd selftest --security` failed on every GPU host with NVIDIA driver 595,
+  because the driver opens a listening socket of its own in each GPU worker. The
+  check accepts exactly that socket and is now called `only the expected sockets
+  are open` ([#382](https://github.com/reflopai/reflop/issues/382), ADR-204).
+
 ### Tests
 
 - The isolation probes run on every pull request and are required before a merge

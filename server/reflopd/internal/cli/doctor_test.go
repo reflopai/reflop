@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/user"
@@ -15,7 +16,9 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/reflopai/reflop/pkg/opset"
 	"github.com/reflopai/reflop/server/reflopd/internal/auth"
+	"github.com/reflopai/reflop/server/reflopd/internal/config"
 	"github.com/reflopai/reflop/server/reflopd/internal/paths"
 	"github.com/reflopai/reflop/server/reflopd/internal/server"
 )
@@ -82,6 +85,58 @@ func TestDoctorWeakIsolation(t *testing.T) {
 		if r.warn != c.warn || !strings.Contains(b.String(), c.want) || c.want == "" && b.Len() != 0 {
 			t.Errorf("%+v: warn %d %q", c, r.warn, b.String())
 		}
+	}
+}
+
+// doctor lists what the Owner switched off (GH#389), read from a config file
+// as doctor reads it.
+func TestDoctorListsWhatIsSwitchedOff(t *testing.T) {
+	listed := func(toml string) string {
+		t.Helper()
+		dir := t.TempDir()
+		file := filepath.Join(dir, "reflopd.toml")
+		if err := os.WriteFile(file, []byte(toml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.Load(file, filepath.Join(dir, "settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var b strings.Builder
+		r := &report{out: &b}
+		switchedOffCheck(r, cfg)
+		if r.warn != 0 || r.critical != 0 {
+			t.Errorf("an Owner's choice is reported as a problem: %q", b.String())
+		}
+		return b.String()
+	}
+	linalg := 0
+	for _, o := range opset.All() {
+		if o.Capability == "linalg" {
+			linalg++
+		}
+	}
+	got := listed(`[ops]
+disabled = ["aten.mm.default", "aten._scaled_mm.default", "aten.mm.default"]
+capabilities = { linalg = false, fp8 = false, cuda_graphs = false, fused_attention = false, complex = true, session_generators = false, sdpa_efficient_float16 = false }
+`)
+	for _, want := range []string{
+		"(ops.disabled): aten._scaled_mm.default, aten.mm.default\n",
+		fmt.Sprintf("linalg (%d operators)\n", linalg),
+		"fp8 (1 operator, and tensors of its dtypes)\n",
+		"cuda_graphs (no operators)\n",
+		"fused_attention (2 operators on a GPU, no operators on the CPU)\n",
+		"hidden from Guests, but not refused (ops.capabilities): sdpa_efficient_float16, session_generators\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "complex") {
+		t.Errorf("a group that is on is listed:\n%s", got)
+	}
+	if got := listed(""); !strings.Contains(got, "switches nothing off") {
+		t.Errorf("the default config: %q", got)
 	}
 }
 
