@@ -356,7 +356,8 @@ class Checker(ast.NodeVisitor):
         """Names no scope of the file binds, which Python looks up in
         builtins. A module or a class that binds one may still read the
         builtin (before the binding, or without it), a function may not.
-        Dunder names are visit_Name's."""
+        Dunder names are visit_Name's: the compiler adds some of its own here
+        (__conditional_annotations__ since Python 3.14)."""
         top = symtable.symtable(ast.unparse(tree), self.name, "exec")
         bound = {s.get_name() for s in top.get_symbols() if s.is_assigned() or s.is_imported()}
         bad, tables = set(), [top]
@@ -366,7 +367,8 @@ class Checker(ast.NodeVisitor):
             local = str(t.get_type()).endswith("function")
             for s in t.get_symbols():
                 name = s.get_name()
-                if not s.is_referenced() or name in BUILTINS or name in DUNDERS or local and s.is_local() or s.is_free():
+                dunder = name.startswith("__") and name.endswith("__")
+                if not s.is_referenced() or name in BUILTINS or dunder or local and s.is_local() or s.is_free():
                     continue
                 if name not in bound and not s.is_local() or hasattr(builtins, name):
                     bad.add(name)

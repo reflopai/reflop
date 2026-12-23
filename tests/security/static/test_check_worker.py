@@ -232,6 +232,7 @@ def test_banned_forms_are_found(src):
     "def f(x):\n    input = x\n    def g():\n        return input\n    return g",
     "class A:\n    def compile(self):\n        return 1",
     "if __name__ == '__main__':\n    pass",
+    "if x:\n    a: int = 1\nclass A:\n    b: int = 1",  # names the compiler adds
     "from __future__ import annotations\nimport socket\ndef f(s: socket.socket) -> socket.socket:\n    return s",
     "import socket\nsocket.socket(fileno=3)",
     "import torch\na = b = torch\na.zeros(1)\nb.zeros(1)",
