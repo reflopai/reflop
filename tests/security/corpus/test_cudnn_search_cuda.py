@@ -8,14 +8,12 @@ import os
 import subprocess
 import sys
 import weakref
-from types import SimpleNamespace
 
 import pytest
 import torch
-from helpers import INTS, NONE, B, I, call, decode, graph, make_session, register, tensor_binding, tin
+from helpers import INTS, NONE, B, I, call, decode, graph, make_session, register, tensor_binding, tin, tnode
 from reflop_worker import cudnn_search
 from reflop_worker._pb import compute_pb2 as cpb
-from reflop_worker.execute import FULL
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 F32, MIB = torch.float32, 1 << 20
@@ -50,22 +48,20 @@ def _run(sess, h, x, w):
     return decode(e.execute_result.returned[0])
 
 
-def _kernel(sess, h):
-    (p,) = sess.programs[h]._compiled[0]
-    assert p[0] in (0, 1, FULL)
-    return p[2]
+@pytest.fixture
+def limits(sess, monkeypatch):
+    """Every limit set on the allocator: a call that is limited sets it twice."""
+    out, real = [], torch.cuda.set_per_process_memory_fraction
+    monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", lambda f, d=None: (out.append(f), real(f, d)))
+    return out
 
 
-def test_only_the_first_execute_is_limited(sess, monkeypatch):
-    limits = []
-    real = torch.cuda.set_per_process_memory_fraction
-    monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", lambda f, d=None: (limits.append(f), real(f, d)))
+def test_only_the_first_execute_is_limited(sess, limits):
     x, w = torch.randn(2, 8, 17, 17), torch.randn(8, 8, 3, 3)
     h = _conv(sess, x.shape, w.shape, 1)
     want = torch.nn.functional.conv2d(x, w, padding=1)
     assert torch.allclose(_run(sess, h, x, w), want, atol=1e-3)
     assert len(limits) == 2 and limits[0] < 1.0 and limits[1] == 1.0
-    assert not isinstance(_kernel(sess, h), cudnn_search._FirstCall)
     assert torch.allclose(_run(sess, h, x, w), want, atol=1e-3)
     assert len(limits) == 2
 
@@ -89,6 +85,42 @@ def test_the_guest_s_own_limit_stays(sess, monkeypatch):
     assert set_ == [] and torch.cuda.get_per_process_memory_fraction() == low
 
 
+def test_another_alignment_is_limited_too(sess, limits):
+    """PyTorch searches again when a tensor starts at another alignment, which
+    a stored slice can."""
+    x, w = torch.randn(1, 8, 21, 21), torch.randn(8, 8, 3, 3)
+    h = _conv(sess, x.shape, w.shape, 1)
+    want = torch.nn.functional.conv2d(x, w, padding=1)
+    n = x.numel()
+    g = graph(sess, [(F32, (n + 8,))], [("aten.slice.Tensor", [tin(0), I(0), I(1), I(n + 1), I(1)]),
+                                        ("aten.view.default", [tnode(0), INTS(*x.shape)])], [(F32, tuple(x.shape))])
+    cut = register(sess, g).graph_registered.graph_hash
+    ex = cpb.Execute(graph_hash=cut, bindings=[tensor_binding(torch.cat([torch.zeros(1), x.flatten(), torch.zeros(7)]))],
+                     outputs=[cpb.OutputSpec(kind=cpb.OutputSpec.KIND_STORE, handle=b"s" * 16)])
+    assert call(sess, cpb.Envelope(request_id=1, execute=ex))[0].WhichOneof("body") == "execute_result"
+    assert sess.handles.t[b"s" * 16].data_ptr() % 32 == 4
+    _run(sess, h, x, w)
+    assert len(limits) == 2
+    ex = cpb.Execute(graph_hash=h, bindings=[cpb.Binding(handle=b"s" * 16), tensor_binding(w)],
+                     outputs=[cpb.OutputSpec(kind=cpb.OutputSpec.KIND_RETURN)])
+    for _ in range(2):
+        e = call(sess, cpb.Envelope(request_id=2, execute=ex))[0]
+        assert torch.allclose(decode(e.execute_result.returned[0]), want, atol=1e-3)
+        assert len(limits) == 4  # once for this alignment
+    _run(sess, h, x, w)
+    assert len(limits) == 4
+
+
+def test_each_tensor_of_a_backward_counts():
+    searches, calls = cudnn_search.Searches(torch.device("cuda", 0)), []
+    searches._search = lambda fn, room, args: calls.append("limited")
+    run = searches.wrap(lambda *a: calls.append("free"), 3, 0)
+    buf = torch.zeros(64, device="cuda")
+    for at in ((0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, 8)):  # 8 floats are 32 bytes
+        run(*(buf[k:k + 8] for k in at), None)
+    assert calls == ["limited"] * 4 + ["free"]
+
+
 def test_a_convolution_that_does_not_fit_runs_with_more_room(sess):
     """The limit never makes a convolution fail: more room, then none."""
     seen = []
@@ -101,29 +133,34 @@ def test_a_convolution_that_does_not_fit_runs_with_more_room(sess):
             raise errors.pop()
         return "ran"
     searches = cudnn_search.Searches(torch.device("cuda", 0))
-    plans = [("kind", "node", kernel, "rest")]
-    prog = SimpleNamespace(_compiled=(plans,))
-    searches._wrap(lambda: prog, plans, 0, 64 * MIB)
-    assert plans[0][2](1, 2) == "ran" and plans == [("kind", "node", kernel, "rest")]
+    x = torch.zeros(8, device="cuda")
+    assert searches.wrap(kernel, 2, 64 * MIB)(x, x) == "ran"
     assert seen[0] < seen[1] < seen[2] == 1.0 == torch.cuda.get_per_process_memory_fraction()
     errors.append(RuntimeError("another error"))  # the kernel's answer
-    searches._wrap(lambda: prog, plans, 0, 64 * MIB)
+    run = searches.wrap(kernel, 2, 64 * MIB)
     with pytest.raises(RuntimeError, match="another"):
-        plans[0][2]()
+        run(x, x)
     assert len(seen) == 4 and torch.cuda.get_per_process_memory_fraction() == 1.0
     # A call that failed leaves the limit in place for the next one.
-    assert isinstance(plans[0][2], cudnn_search._FirstCall) and len(searches.done) == 1
-    assert plans[0][2]() == "ran" and seen[4] < 1.0
-    assert plans[0][2] is kernel and len(searches.done) == 2
+    assert run(x, x) == "ran" and seen[4] < 1.0
+    assert run(x, x) == "ran" and seen[5] == 1.0
+
+
+def test_an_allocator_that_reports_more_than_the_gpu(monkeypatch):
+    """cudaMallocAsync reports a limit above 1 when none is set; the setter
+    refuses that value."""
+    monkeypatch.setattr(torch.cuda, "get_per_process_memory_fraction", lambda d=None: 1e9)
+    x = torch.zeros(8, device="cuda")
+    assert cudnn_search.Searches(torch.device("cuda", 0)).wrap(lambda *a: "ran", 2, 64 * MIB)(x, x) == "ran"
 
 
 @pytest.mark.parametrize("room", [0, 16 * MIB])
-def test_a_real_convolution_with_too_little_room(sess, monkeypatch, room):
+def test_a_real_convolution_with_too_little_room(sess, monkeypatch, limits, room):
     """The output (32 MiB) does not fit at first; with 16 MiB of room it fits
     in the second attempt, with none only without a limit."""
     x, w = torch.randn(8, 64, 128 + room // (16 * MIB), 128), torch.randn(64, 64, 3, 3)
-    monkeypatch.setattr(cudnn_search.Searches, "_wrap", lambda self, prog, plans, i, _, wrap=cudnn_search.Searches._wrap:
-                        wrap(self, prog, plans, i, room))
+    monkeypatch.setattr(cudnn_search.Searches, "wrap", lambda self, fn, n, _, wrap=cudnn_search.Searches.wrap:
+                        wrap(self, fn, n, room))
     g = graph(sess, [(F32, x.shape), (F32, w.shape)],
               [("aten.convolution.default", [tin(0), tin(1), NONE, INTS(1, 1), INTS(1, 1), INTS(1, 1), B(False),
                                              INTS(0, 0), I(1)])], [(F32, x.shape)])
@@ -132,8 +169,6 @@ def test_a_real_convolution_with_too_little_room(sess, monkeypatch, room):
     torch.cuda.empty_cache()
     ex = cpb.Execute(graph_hash=h, bindings=[cpb.Binding(handle=b"x" * 16), tensor_binding(w)],
                      outputs=[cpb.OutputSpec(kind=cpb.OutputSpec.KIND_STORE, handle=b"y" * 16)])
-    limits, real = [], torch.cuda.set_per_process_memory_fraction
-    monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", lambda f, d=None: (limits.append(f), real(f, d)))
     e = call(sess, cpb.Envelope(request_id=2, execute=ex))[0]
     assert e.WhichOneof("body") == "execute_result", e
     assert len(limits) == 4, limits  # set and restored twice: the first attempt did not fit
@@ -141,7 +176,7 @@ def test_a_real_convolution_with_too_little_room(sess, monkeypatch, room):
     assert torch.allclose(sess.handles.t[b"y" * 16].cpu(), torch.nn.functional.conv2d(x, w, padding=1), atol=1e-2)
 
 
-def test_the_limit_returns_before_pytorch_forgets_the_choice(sess, monkeypatch):
+def test_the_limit_returns_before_pytorch_forgets_the_choice(sess, monkeypatch, limits):
     """PyTorch keeps the choices of the 10,000 convolutions used last."""
     assert 2 * cudnn_search.REARM < 10_000
     monkeypatch.setattr(cudnn_search, "REARM", 3)
@@ -149,24 +184,20 @@ def test_the_limit_returns_before_pytorch_forgets_the_choice(sess, monkeypatch):
     xs = [torch.randn(1, 4, 9 + k, 9 + k) for k in range(3)]
     hs = [_conv(sess, x.shape, w.shape, 1) for x in xs]
 
-    def wrapped():
-        return [sess.programs[h]._compiled is not None and isinstance(_kernel(sess, h), cudnn_search._FirstCall)
-                for h in hs if getattr(sess.programs[h], "_compiled", None)]
-    for k in (0, 1, 0, 1, 1):
-        _run(sess, hs[k], xs[k], w)
-    assert wrapped() == [False, False]
-    _run(sess, hs[2], xs[2], w)  # the third first call: all of them go back
-    assert wrapped() == [True, True, True]
-    want = torch.nn.functional.conv2d(xs[0], w, padding=1)
-    assert torch.allclose(_run(sess, hs[0], xs[0], w), want, atol=1e-3)
-    assert wrapped() == [False, True, True]
+    def limited(k):
+        n = len(limits)
+        assert torch.allclose(_run(sess, hs[k], xs[k], w), torch.nn.functional.conv2d(xs[k], w, padding=1), atol=1e-3)
+        return len(limits) > n
+    assert [limited(k) for k in (0, 1, 0, 1, 1)] == [True, True, False, False, False]
+    assert limited(2)  # the third first call: all of them are limited again
+    assert [limited(k) for k in (0, 0, 2, 2)] == [True, False, True, False]
     # A program that left the session is not kept alive for this.
     ref = weakref.ref(sess.programs[hs[0]])
-    sess._unload()
+    sess.program_budget = sess.program_bytes
+    _conv(sess, (1, 4, 30, 30), w.shape, 1)  # unloads the oldest (ADR-202)
     gc.collect()
-    assert ref() is None and len(sess.executor.searches.done) == 1
-    for k in (1, 2):
-        _run(sess, hs[k], xs[k], w)
+    assert hs[0] in sess.unloaded and ref() is None
+    assert limited(0)  # compiled again
 
 
 def _search_peak(bounded: bool) -> int:
