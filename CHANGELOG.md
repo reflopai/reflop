@@ -30,6 +30,10 @@
   `reflopd` run it more often than once per interval. The time of the last run is
   now kept when the last subscriber leaves
   ([#378](https://github.com/reflopai/reflop/issues/378)).
+- Placeholders such as `<server>` in the tables of the published benchmark reports
+  show on GitHub again instead of disappearing as HTML tags, and
+  `live.sanitize` also removes the paths of temporary directories
+  ([#402](https://github.com/reflopai/reflop/issues/402)).
 
 ### Tests
 

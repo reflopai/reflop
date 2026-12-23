@@ -165,6 +165,10 @@ BODY = "AAAAC3NzaC1lZDI1NTE5AAAAIPa9pkafn3eMFakeFakeFake"
     ("in C:\\Users\\John Smith\\proj", "Smith", "proj"),
     ("in ~someone/.ssh/config", "someone", "/.ssh/config"),
     ("socket /run/user/1234/bus", "1234", "/bus"),
+    ("key in /tmp/reflop-live.8YqcI4/client/id_ed25519 (0o600)", "client", "/tmp/<tmp>/id_ed25519 (0o600)"),
+    ("see /tmp/kim-notes.txt, please", "kim", "/tmp/<tmp>, please"),
+    ("/private/var/tmp/kim/x.py", "kim", "/private/var/tmp/<tmp>/x.py"),
+    ("File \"/var/folders/ab/cd12ef/T/kim/x.py\"", "cd12", "\"/var/folders/<tmp>/x.py\""),
 ])
 def test_each_form_is_replaced_and_found(live, tmp_path, text, private, keep):
     f = tmp_path / "note.md"
@@ -184,10 +188,52 @@ def test_each_form_is_replaced_and_found(live, tmp_path, text, private, keep):
     "torch 2.15.0+cu132, driver 610.43.02", "at 12:34:56", "x[1::2] and x[::2]", "c10::Error, std::add(a)",
     "chacha20-poly1305@openssh.com", "git@github.com:reflopai/reflop.git", "~reflop/.ssh/authorized_keys", "~0.5/step",
     "cache key 0f1e2d3c", "key: value", "gpu-0", "7460/tcp", "/home/<user>/x", "gpu-<uuid>", "sha 0f1e2d3c4b5a6978",
+    "/tmp/<tmp>/x.py", "in /tmp or /tmp/, or $HOME/tmp/x", "/home/<user>/tmp/x",
 ])
 def test_what_is_not_private_stays(live, text):
     assert live.sanitize.leaks(text) == []
     assert live.sanitize.scrub(text, ["owner-box"]) == text
+
+
+@pytest.mark.parametrize("text, shown", [
+    ("connected to <server>: ok", "connected to \\<server>: ok"),
+    ("<locals>.f ran", "\\<locals>.f ran"),
+    ("1 < 2, x <- y, a<=b", "1 < 2, x <- y, a<=b"),
+    ("run `reflop pair <server>` on <host>", "run `reflop pair <server>` on \\<host>"),
+    ("``a`<ip>`` <ip>", "``a`<ip>`` \\<ip>"),
+    ("one ` only, <ip>", "one ` only, \\<ip>"),
+    ("C:\\Users\\<user>\\x", "C:\\Users\\\\\\<user>\\x"),
+    ("a|<b>\nc", "a\\|\\<b> \u23ce c"),
+])
+def test_a_table_shows_angle_brackets(live, text, shown):
+    # GitHub takes <server> for an HTML tag and shows nothing (GH#402). Code shows it, and would show a backslash.
+    assert live.report.cell(text) == shown
+    assert live.report.table([text], [[text]]) == f"| {shown} |\n|---|\n| {shown} |"
+
+
+def test_sanitize_text_escapes_its_placeholders_outside_code(live, tmp_path):
+    fake_run(tmp_path / "raw")
+    (tmp_path / "in.md").write_text(
+        "On myowner-box, `myowner-box` <b>and</b> /home/kim/x; C:\\Users\\nick\\y; \\<server> stays.\n\n"
+        "```text\nmyowner-box <b>\n```\n\nthen 100.64.12.34 in ```\n")
+    out = tmp_path / "out.md"
+    args = ["--run", str(tmp_path / "raw")]
+    assert live.sanitize.main(["text", str(tmp_path / "in.md"), str(out), *args]) == 0
+    want = ("On \\<server>, `<server>` <b>and</b> /home/\\<user>/x; C:\\Users\\\\\\<user>\\y; \\<server> stays.\n\n"
+            "```text\n<server> <b>\n```\n\nthen \\<ip> in ```\n")
+    assert out.read_text() == want
+    assert live.sanitize.check([out]) == 0
+    assert live.sanitize.main(["text", str(out), str(out), *args]) == 0
+    assert out.read_text() == want                        # a second pass changes nothing
+
+
+@pytest.mark.parametrize("name", sorted(str(p.relative_to(BENCH / "report")) for p in (BENCH / "report").rglob("*.md")))
+def test_published_markdown_shows_its_placeholders(live, name):
+    from live.markdown import outside_code
+    hidden = []
+    outside_code((BENCH / "report" / name).read_text(),
+                 lambda t: hidden.extend(re.findall(r"(?<!\\)<(?!!--)[A-Za-z/!?][^>\n]*>", t)) or t)
+    assert hidden == []
 
 
 def test_names_do_not_cut_what_the_patterns_replace(live):

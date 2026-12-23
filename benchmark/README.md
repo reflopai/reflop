@@ -169,10 +169,13 @@ python -m live.sanitize check report/<date>
 ```
 
 `sanitize run` drops the logs, the status texts, process command lines and network peer details, and replaces
-IP, MAC and email addresses, home directories (`/root` and Windows ones included), GPU and other UUIDs (also cut
-short), SSH public keys, key fingerprints (also cut short), invite codes, Tailscale MagicDNS names, the run's own
-server and host names, the Owner's user name and this machine's host name everywhere else. Run it on the machine that ran the suite. `check` fails on any of these patterns in any text
-file. It cannot know names a run never recorded, so read the report before you commit it.
+IP, MAC and email addresses, home directories (`/root` and Windows ones included), the names in temporary
+directories (`/tmp/<tmp>/file`), GPU and other UUIDs (also cut short), SSH public keys, key fingerprints (also cut
+short), invite codes, Tailscale MagicDNS names, the run's own server and host names, the Owner's user name and this
+machine's host name everywhere else. Run it on the machine that ran the suite. `check` fails on any of these
+patterns in any text file. It cannot know names a run never recorded, so read the report before you commit it.
+GitHub takes a placeholder such as `<server>` for an HTML tag and shows nothing, so `sanitize text` and
+`live.report` write `\<server>` outside code. The JSON files keep the plain form.
 `tests/benchmark/test_live_suite.py` checks every committed report in CI.
 
 Published runs are low-latency runs by default (Guest and Owner on one LAN, about 4 ms round trip); the

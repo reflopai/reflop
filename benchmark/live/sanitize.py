@@ -3,13 +3,13 @@
 
     python -m live.sanitize run <results/RUN> <out_dir>     copy run.json and <suite>.json, scrubbed (no logs/)
     python -m live.sanitize text <in.md> <out.md> --run <results/RUN>
-                                                          scrub a document with the names that run recorded
+                                                          scrub a Markdown document with the names that run recorded
     python -m live.sanitize check <path>...               exit 1 if anything private is left
 
 A run records the Owner's and Guest's host names, addresses, user paths, GPU UUIDs, `reflop status` and
 `reflopd status` output and the command lines of processes on the Owner's GPU. `run` drops the status texts,
 process command lines and network peer details, and in every remaining string replaces IP addresses, home
-directories, GPU UUIDs (whole or cut short) and other UUIDs, SSH public keys, key fingerprints (whole or cut short),
+directories, the names in temporary directories, GPU UUIDs (whole or cut short) and other UUIDs, SSH public keys, key fingerprints (whole or cut short),
 MAC and email addresses, invite codes, Tailscale MagicDNS names, the run's own server and host names, the Owner's user
 name, this machine's host name and the user names in its paths with placeholders. `check` looks for the patterns `run`
 replaces, in every text file; it cannot know names a run did not record (a host name that is not the ssh alias, for
@@ -24,6 +24,8 @@ import re
 import socket
 import sys
 from pathlib import Path
+
+from .markdown import outside_code
 
 IPV4 = re.compile(r"(?<![A-Za-z0-9])(?<!\d\.)(?:\d{1,3}\.){3}\d{1,3}(?![A-Za-z0-9])(?!\.\d)")
 IPV6 = re.compile(r"(?<![\w:])(?=[0-9a-fA-F:]*[a-fA-F])[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{0,4}){3,7}(?![\w:])")
@@ -40,6 +42,11 @@ WIN_HOMES = re.compile(r"(?i:\b([a-z]:[\\/]+users[\\/]+))(?!<user>)[^\\/\s'\"`:;
 ROOT_HOME = re.compile(r"(?<![\w/.~-])/root(?=/|\b)")
 TILDE_HOME = re.compile(r"(?<![\w/~.])~(?!reflop/)[a-z_][a-z0-9_-]*(?=/)")
 RUN_USER = re.compile(r"(/run/user/)\d+")
+# A path in a temporary directory, macOS's own included. Its names can hold a user or a project ("/tmp/build-1000/
+# -home-kim-proj/x.py"), so only the last one stays, and that only below another directory.
+TMP_NAME = r"(?:<[a-z]+>|[^/\s'\"`:;,)\]|\\<>])+"
+TMP = re.compile(r"(?<![\w.~-])(?<!<user>)((?:/private)?(?:(?:/var)?/tmp|/var/folders)/)(?!<tmp>(?![\w.<-]))"
+                 rf"({TMP_NAME}(?:/+{TMP_NAME})*)")
 # A whole UUID, or one cut short (`reflopd status` and some messages print a prefix): 8 hex digits are enough.
 GPU_UUID = re.compile(r"(?i)(?<![A-Za-z0-9])(gpu|mig)-[0-9a-f]{8}(?:-[0-9a-f]{1,12}){0,4}")
 UUID = re.compile(r"(?i)(?<![A-Za-z0-9])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![A-Za-z0-9])")
@@ -58,6 +65,7 @@ EMAIL = re.compile(r"(?i)(?<![\w.+-])(?!git@)[\w.+-]+@(?!openssh\.com|libssh\.or
 PATTERNS = {"IP address": IPV4, "IPv6 address": IPV6, "short IPv6 address": IPV6_SHORT, "IPv6 address in digits": IPV6_DIGITS,
             "MAC address": MAC, "home directory": HOMES, "Windows home directory": WIN_HOMES,
             "root's home directory": ROOT_HOME, "~user directory": TILDE_HOME, "user's runtime directory": RUN_USER,
+            "temporary directory": TMP,
             "GPU UUID": GPU_UUID, "UUID": UUID, "SSH public key": SSH_KEY, "SSH key body": SSH_KEY_BODY,
             "SSH key fingerprint": SSH_FINGERPRINT, "key fingerprint": KEY_FINGERPRINT, "invite code": INVITE,
             "MagicDNS name": MAGICDNS, "email address": EMAIL}
@@ -130,7 +138,7 @@ def strings(obj):
 
 
 # What scrub() writes, and no other word in angle brackets: that can be a name.
-PLACEHOLDER = re.compile(r"((?:gpu-|mig-|reflop1-)?<(?:email|host|invite|ip|key|mac|owner|root|server|uid|user|uuid)>"
+PLACEHOLDER = re.compile(r"((?:gpu-|mig-|reflop1-)?<(?:email|host|invite|ip|key|mac|owner|root|server|tmp|uid|user|uuid)>"
                          r"(?:\.ts\.net)?)")
 
 
@@ -154,6 +162,7 @@ def patterns(text: str) -> str:
     text = ROOT_HOME.sub("/<root>", text)
     text = HOMES.sub(lambda m: m.group(1) + "<user>", text)
     text = TILDE_HOME.sub("~<user>", text)
+    text = TMP.sub(lambda m: m.group(1) + "<tmp>" + (m.group(2)[m.group(2).rindex("/"):] if "/" in m.group(2) else ""), text)
     return RUN_USER.sub(lambda m: m.group(1) + "<uid>", text)
 
 
@@ -178,6 +187,26 @@ def scrub(text: str, names: list[str]) -> str:
         parts = PLACEHOLDER.split(text)     # odd entries are placeholders already
         text = "".join(p if i % 2 else rx.sub("<server>", p) for i, p in enumerate(parts))
     return text
+
+
+# A placeholder in Markdown with the backslashes before it, and the Windows path that puts a single one there.
+MD_PLACEHOLDER = re.compile(rf"(\\*){PLACEHOLDER.pattern}")
+WIN_PATH_END = re.compile(r"(?i)\b[a-z]:\\users\Z")
+
+
+def scrub_markdown(text: str, names: list[str]) -> str:
+    """scrub(), with the placeholders escaped outside code: GitHub takes `<server>` for an HTML tag (GH#402). Other
+    angle brackets are the author's own Markdown."""
+    def escape(piece: str) -> str:
+        def one(m):
+            slashes, ph = m[1], m[2]
+            if slashes == "\\" and WIN_PATH_END.search(piece[:m.start()]):
+                slashes = slashes * 2                     # part of the path, not an escape
+            elif len(slashes) % 2:
+                return m[0]                               # escaped already
+            return slashes + ph.replace("<", "\\<")
+        return MD_PLACEHOLDER.sub(one, piece)
+    return outside_code(scrub(text, names), escape)
 
 
 def scrub_value(key: str, v, names: list[str]):
@@ -275,6 +304,8 @@ def sanitize_run(src: Path, dst: Path) -> list[str]:
 
 
 def leaks(text: str) -> list[str]:
+    # A Markdown report escapes the placeholders ("/home/\\<user>").
+    text = re.sub(rf"\\+(?={PLACEHOLDER.pattern})", "", text)
     # In JSON a line break is written as \n, and its "n" would look like the start of the next word.
     texts = {text, ESCAPE.sub("  ", text)}
     return sorted({f"{what}: {m.group(0)!r}" for what, rx in PATTERNS.items() for t in texts for m in rx.finditer(t)})
@@ -311,7 +342,7 @@ def main(argv=None):
         return 0
     if a[:1] == ["text"] and len(a) == 5 and a[3] == "--run":
         names = run_names(Path(a[4]))
-        Path(a[2]).write_text(scrub(Path(a[1]).read_text(), names))
+        Path(a[2]).write_text(scrub_markdown(Path(a[1]).read_text(), names))
         return 0
     if a[:1] == ["check"] and len(a) >= 2:
         return check([Path(x) for x in a[1:]])
