@@ -142,6 +142,7 @@ def test_a_convolution_that_does_not_fit_runs_with_more_room(sess):
         run(x, x)
     assert len(seen) == 4 and torch.cuda.get_per_process_memory_fraction() == 1.0
     # A call that failed leaves the limit in place for the next one.
+    assert len(searches.ran) == 2  # and counts
     assert run(x, x) == "ran" and seen[4] < 1.0
     assert run(x, x) == "ran" and seen[5] == 1.0
 
@@ -181,7 +182,7 @@ def test_the_limit_returns_before_pytorch_forgets_the_choice(sess, monkeypatch, 
     assert 2 * cudnn_search.REARM < 10_000
     monkeypatch.setattr(cudnn_search, "REARM", 3)
     w = torch.randn(4, 4, 3, 3)
-    xs = [torch.randn(1, 4, 9 + k, 9 + k) for k in range(3)]
+    xs = [torch.randn(1, 4, 9 + k, 9 + k) for k in range(4)]
     hs = [_conv(sess, x.shape, w.shape, 1) for x in xs]
 
     def limited(k):
@@ -189,7 +190,8 @@ def test_the_limit_returns_before_pytorch_forgets_the_choice(sess, monkeypatch, 
         assert torch.allclose(_run(sess, hs[k], xs[k], w), torch.nn.functional.conv2d(xs[k], w, padding=1), atol=1e-3)
         return len(limits) > n
     assert [limited(k) for k in (0, 1, 0, 1, 1)] == [True, True, False, False, False]
-    assert limited(2)  # the third first call: all of them are limited again
+    assert [limited(k) for k in (2, 0, 1, 2)] == [True, False, False, False]
+    assert limited(3)  # the fourth first call: the others are limited again
     assert [limited(k) for k in (0, 0, 2, 2)] == [True, False, True, False]
     # A program that left the session is not kept alive for this.
     ref = weakref.ref(sess.programs[hs[0]])

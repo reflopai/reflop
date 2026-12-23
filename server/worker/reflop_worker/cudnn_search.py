@@ -41,7 +41,7 @@ class Searches:
 
     def __init__(self, device: torch.device) -> None:
         self.device = device
-        self.ran: list[set] = []  # each wrapper's alignments, once per alignment in it
+        self.ran: list[set] = []  # the wrappers' alignments, one entry per limited call
 
     def bound(self, prog: Program, plans: list) -> None:
         """Wrap the convolutions of a program just compiled (plan[1] is the
@@ -73,14 +73,13 @@ class Searches:
         return run
 
     def _first(self, seen: set, key: int, fn, room: int, args: tuple):
-        out = self._search(fn, room, args)
-        # Only now: a call that failed may search again the next time.
-        seen.add(key)
-        self.ran.append(seen)
         if len(self.ran) >= REARM:
             for s in self.ran:
                 s.clear()
             self.ran = []
+        self.ran.append(seen)  # a call that fails counts: half of a backward can have been cached
+        out = self._search(fn, room, args)
+        seen.add(key)  # only now: a call that failed may search again the next time
         return out
 
     def _search(self, fn, room: int, args: tuple):
