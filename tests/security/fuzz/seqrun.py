@@ -172,6 +172,8 @@ class Runner:
         self.lock = threading.Lock()
         self.datasets: dict[bytes, dict] = {}  # id -> {name: reference tensor}
         self.nfile = 0
+        # The Owner's quotas as sent, not as the session keeps them.
+        self.quotas = {q: getattr(sess.init, q) for q in ("device_memory_quota_bytes", "execute_flops_quota")}
 
     # -------------------------------------------------------------- driver
 
@@ -457,7 +459,7 @@ class Runner:
             raise Finding(f"execute answered {r.WhichOneof('body')}")
         reg, g = self.registered
         ex, res = req.execute, r.execute_result
-        quota, flops = self.sess.init.device_memory_quota_bytes, self.sess.init.execute_flops_quota
+        quota, flops = self.quotas["device_memory_quota_bytes"], self.quotas["execute_flops_quota"]
         if (quota and reg.peak_memory_bytes > quota) or (flops and reg.flops > flops):
             raise Finding(f"an execute of {reg.peak_memory_bytes} bytes and {reg.flops} operations ran; the Owner's "
                           f"quotas are {quota} and {flops}")
@@ -525,6 +527,7 @@ class Runner:
     def owner_allowed(self, msg: wpb.OwnerAllowed) -> None:
         self.sess.set_owner_allowed(msg.allowed)
         self.sess.set_quotas(msg)
+        self.quotas.update({q: getattr(msg, q) for q in self.quotas if msg.HasField(q)})
         if self.sess.owner_allowed != frozenset(msg.allowed):
             raise Finding(f"the Owner allows {sorted(msg.allowed)}, the session {sorted(self.sess.owner_allowed)}")
         self.events.add("owner_allowed")

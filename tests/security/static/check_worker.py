@@ -254,9 +254,24 @@ def _pairs(target: ast.AST, value: ast.AST) -> list[tuple[str, ast.AST]]:
     if isinstance(target, ast.Name):
         return [(target.id, value)]
     if isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)) \
-            and len(target.elts) == len(value.elts):
+            and len(target.elts) == len(value.elts) \
+            and not any(isinstance(e, ast.Starred) for e in (*target.elts, *value.elts)):
         return [p for t, v in zip(target.elts, value.elts) for p in _pairs(t, v)]
     return []
+
+
+def _class_scope(tree: ast.AST) -> set[int]:
+    """The nodes that run in a class body, outside its functions: a name bound
+    there is an attribute of the class (A.name), which nothing here follows."""
+    out: set[int] = set()
+    for c in ast.walk(tree):
+        todo = list(c.body) if isinstance(c, ast.ClassDef) else []
+        while todo:
+            n = todo.pop()
+            out.add(id(n))
+            if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+                todo += ast.iter_child_nodes(n)
+    return out
 
 
 class Package:
@@ -325,6 +340,7 @@ class Checker(ast.NodeVisitor):
                 for a in (getattr(n, "annotation", None), getattr(n, "returns", None)):
                     if a is not None:
                         self.annotations.update(id(x) for x in ast.walk(a))
+        self.class_scope = _class_scope(tree)
         self._builtins(tree)
         self.visit(tree)
         return self.findings
@@ -360,12 +376,18 @@ class Checker(ast.NodeVisitor):
 
     # ------------------------------------------------------------ imports
 
+    def _in_class(self, node: ast.AST) -> None:
+        if id(node) in self.class_scope:
+            self.bad(node, "import in a class body: the attribute it binds cannot be followed (I1)")
+
     def visit_Import(self, node: ast.Import) -> None:
+        self._in_class(node)
         for a in node.names:
             if a.name not in self.modules:
                 self.bad(node, f"import of {a.name}, which is not in ALLOWED (I1)")
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        self._in_class(node)
         for a in node.names:
             if a.name == "*":
                 self.bad(node, "star import: the names it binds cannot be followed (I1)")
@@ -456,9 +478,13 @@ class Checker(ast.NodeVisitor):
         self.generic_visit(node)
 
     def _renames(self, node) -> None:
-        for t in node.targets if isinstance(node, ast.Assign) else [node.target]:
-            for _, value in _pairs(t, node.value) if node.value is not None else ():
-                if _chain(value) is not None:
+        """A module may get a second name, if every target that takes it is a
+        name that is followed: not an attribute, nor a name in a class body."""
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        if node.value is not None and id(node) not in self.class_scope:
+            named = [{id(v): v for _, v in _pairs(t, node.value)} for t in targets]
+            for i, value in named[0].items():
+                if all(i in n for n in named) and _chain(value) is not None:
                     self._judge(value, renamed=True)
         self.generic_visit(node)
 
@@ -506,20 +532,27 @@ class Checker(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def _libc_uses(path: Path, tree: ast.AST) -> list[str]:
+def _libc_uses(path: Path, tree: ast.Module, package: Package) -> list[str]:
     """In sandbox.py, libc is reached only as _libc().<name>, or through a
-    local libc = _libc(), and only for the names of LIBC."""
+    local libc = _libc(), and only for the names of LIBC. _libc is a plain
+    function of the file, and the only one that opens libc."""
+    in_class = _class_scope(tree)
     ok = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}  # _libc itself is only called
+    for n in tree.body:
+        if isinstance(n, ast.FunctionDef) and n.name == "_libc" and not n.decorator_list and isinstance(n.body[-1], ast.Return):
+            ok.add(id(n.body[-1].value))
     for n in ast.walk(tree):
         if isinstance(n, ast.Attribute) and n.attr in LIBC:
             ok.add(id(n.value))
-        elif isinstance(n, ast.Assign) and [ast.unparse(t) for t in n.targets] == ["libc"]:
+        elif isinstance(n, ast.Assign) and [ast.unparse(t) for t in n.targets] == ["libc"] and id(n) not in in_class:
             ok.add(id(n.value))
-        elif isinstance(n, ast.FunctionDef) and n.name == "_libc" and isinstance(n.body[-1], ast.Return):
-            ok.add(id(n.body[-1].value))
+
+    def opens(call: ast.Call) -> bool:
+        return ast.unparse(call.func) == "_libc" or "ctypes.CDLL" in package.resolve(package.modules[path.stem], call.func)
+
     return [f"{path.name}:{n.lineno}: libc is used only for {', '.join(sorted(LIBC))} (ADR-004)"
             for n in ast.walk(tree)
-            if id(n) not in ok and (isinstance(n, ast.Call) and ast.unparse(n.func) in ("_libc", "ctypes.CDLL")
+            if id(n) not in ok and (isinstance(n, ast.Call) and opens(n)
                                     or isinstance(n, ast.Name) and n.id in ("libc", "_libc") and isinstance(n.ctx, ast.Load))]
 
 
@@ -584,7 +617,7 @@ def check(paths: list[Path]) -> list[str]:
                 continue
             out.extend(Checker(path, package).run(tree))
             if path.name in SCOPED:
-                out.extend(_libc_uses(path, tree))
+                out.extend(_libc_uses(path, tree, package))
         if root.is_file():
             continue
         for p in sorted(folder.rglob("*")):

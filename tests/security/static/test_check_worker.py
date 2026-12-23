@@ -91,6 +91,15 @@ BANNED = [
     "fmt.format(x)",
     "'{:x}'.format(3)",
     "fmt.format_map(x)",
+    # A module bound where its name is not followed.
+    "import torch\nclass A:\n    t = torch\nA.t.load(f)",
+    "import torch\nclass A:\n    if x:\n        t: object = torch\nA().t.load(f)",
+    "class A:\n    import torch\nA.torch.load(f)",
+    "class A:\n    from torch import cuda\nA.cuda.memory._snapshot()",
+    "import torch\nalias = box.t = torch\nbox.t.load(f)",
+    "import torch\nbox.t = alias = torch\nbox.t.load(f)",
+    "import torch\na, b = c, box.t = x, torch\nbox.t.load(f)",
+    "import torch\na, b, *c = *x, torch, y\nc[0].load(f)",
     # Members whose arguments are checked, under another name.
     "import socket\nfactory = socket.socket\nfactory()",
     "from socket import socket as s\nt = s\nt()",
@@ -225,6 +234,8 @@ def test_banned_forms_are_found(src):
     "if __name__ == '__main__':\n    pass",
     "from __future__ import annotations\nimport socket\ndef f(s: socket.socket) -> socket.socket:\n    return s",
     "import socket\nsocket.socket(fileno=3)",
+    "import torch\na = b = torch\na.zeros(1)\nb.zeros(1)",
+    "class A:\n    def f(self):\n        import torch\n        t = torch\n        return t.zeros(1)",
     "self.compile(prog)",
     "import json\njson.dumps(x)",
     "import os\nos.environ.get('X')",
@@ -275,6 +286,13 @@ def test_names_from_another_worker_file_may_be_used(tmp_path):
     "import ctypes\nctypes.pythonapi",
     "import ctypes\nC = ctypes.CDLL\nC('libssl.so')",
     "import ctypes\ndef _libc():\n    return ctypes.CDLL(None)\nf = _libc\nf().system(b'id')",
+    "from ctypes import CDLL\nCDLL(None).system(b'id')",
+    "import ctypes as c\nc.CDLL(None).system(b'id')",
+    "import ctypes\nc = ctypes\nc.CDLL(None).system(b'id')",
+    "import ctypes\ndef _libc():\n    return ctypes.CDLL(None)\nclass A:\n    libc = _libc()\nA.libc.system(b'id')",
+    "import ctypes\ndef _libc():\n    return ctypes.CDLL(None)\nlibc = _libc()\nlibc['system'](b'id')",
+    "import ctypes\nclass A:\n    def _libc():\n        return ctypes.CDLL(None)\nA._libc().system(b'id')",
+    "import ctypes\ndef d(f):\n    f().system(b'id')\n@d\ndef _libc():\n    return ctypes.CDLL(None)",
 ])
 def test_sandbox_uses_libc_for_two_calls(tmp_path, src):
     assert package(tmp_path, sandbox=src)
