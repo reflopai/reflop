@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	pb "github.com/reflopai/reflop/pkg/reflopv1"
 	"github.com/reflopai/reflop/server/reflopd/internal/config"
 	"github.com/reflopai/reflop/server/reflopd/internal/store"
@@ -234,7 +236,24 @@ func TestStuckCopyEndsOnClose(t *testing.T) {
 		t.Fatalf("cut: %v", g)
 	}
 	done := pw.copied
-	sess.clearWrite(pw) // the session ends; the worker never wrote
+	// The copy must be inside a read when the pipe closes: a read that starts
+	// after the close fails in either mode. It takes the one byte, then waits
+	// for more; the pause covers the step from one read to the next.
+	if _, err := w.Write([]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	for start := time.Now(); ; time.Sleep(time.Millisecond) {
+		if n, err := unix.IoctlGetInt(int(w.Fd()), unix.TIOCINQ); err != nil {
+			t.Fatal(err)
+		} else if n == 0 {
+			break
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("the copy did not start")
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	sess.clearWrite(pw) // the session ends; the worker writes no more
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
