@@ -11031,6 +11031,11 @@ the Owner had set.
   input for gradients. For the others: the unfolded input, for one sample or the
   whole batch as the kernel does it, a buffer per thread for gradients, and
   float32 sums for half precision.
+- Buffers a kernel frees before it takes the next ones are counted together: one
+  gradient's and the other's, one group's and the next one's. In a process that
+  has run for a while, malloc serves large blocks from its heap and does not give
+  them back. CI showed it (232 MiB held, 160 needed at once), and a worker is
+  such a process.
 - oneDNN also unfolds, one sample per thread, for shapes its block kernels do not
   take: many groups, large kernels, some dilations, or an old CPU. Which ones
   depends on the CPU, so the rule reads `torch.backends.cpu.get_cpu_capability`.
@@ -11042,9 +11047,9 @@ convolutions everyone uses. Copy oneDNN's selection code: it changes with each
 release. Run one convolution at registration and measure it: V5 answers before
 anything is allocated.
 
-**Consequences.** The rule is an estimate. On 3,083 random shapes, with AVX2 and
-AVX-512 kernels and 1 or 8 threads, 10 used more than their charge plus 8 MiB,
-by 85 MiB at most and never by more than half. It errs high: an ordinary float32
+**Consequences.** The rule is an estimate. On 4,904 random shapes with one
+thread, half of them with a malloc that gives nothing back, 7 used more than
+their charge plus 6 MiB, by 20 MiB at most. It errs high: an ordinary float32
 convolution is charged two to three times what it holds beyond its output, and
 one with few channels more, since oneDNN rounds them up to 16 only sometimes. A
 CPU graph near a device-memory quota can be refused where it ran. FLOPs in

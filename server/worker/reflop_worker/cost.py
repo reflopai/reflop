@@ -1200,21 +1200,26 @@ def _conv_workspace(backward):
             elif "Dilated" in name:
                 held = sample * (1 + half)
             elif transposed:
-                held = sample if backward else sample * (batch + half * many)
+                # One set of windows for each gradient, or for the output.
+                held = sample * sum(node.args[10][:2]) if backward else sample * (batch + half * many)
             elif backward:
-                # Beside the unfolded batch, each thread's buffer for the
-                # input's gradient: freed, but malloc keeps one below 32 MiB.
-                held = sample * batch + many * (half * sample or min(sample, 32 << 20))
+                # Beside the unfolded batch, each thread's buffers for the
+                # input's gradient: freed by then, but in a process that has
+                # run for a while malloc can keep them.
+                held = sample * (batch + many * (1 + half))
+                if name == "Slow3d" and all(node.args[10][:2]):
+                    held += sample * batch  # a second set, for the other gradient
             else:
                 held = sample * batch
+            if groups > 1 and name != "Slow3d":
+                # Each group runs alone on copies of its slices; the results
+                # are then joined. malloc can keep one group's windows and
+                # not fit the next group's into them.
+                held += held + _bytes(x) + _bytes(w) + _bytes(y) + sum(_bytes(t) for t in outs)
             if backward and node.args[10][2] and "Dilated" not in name:
                 # The bias's gradient sums y, in float32 for a half type,
                 # while the windows are still held.
-                held += half * _bytes(y)
-            if groups > 1 and name != "Slow3d":
-                # Each group runs alone on copies of its slices; the results
-                # are then joined.
-                held += _bytes(x) + _bytes(w) + _bytes(y) + sum(_bytes(t) for t in outs)
+                held += half * _bytes(y) // (1 if name == "Slow3d" else groups)
             return held + copies
 
         def blocked(t):
@@ -1224,7 +1229,9 @@ def _conv_workspace(backward):
         a, b = w.shape[0] // groups, w.shape[1]
         wc = (_up(groups, 16) if a == b == 1 else groups * _up(a, 16) * _up(b, 16)) * math.prod(kernel) * el
         if backward:
-            held = (3 if half else 2) * src + dst + 2 * wc
+            # Another copy of src when the input's and the weight's gradient
+            # are both asked for: malloc can keep the first one's.
+            held = (2 + bool(half) + all(node.args[10][:2])) * src + dst + 2 * wc
         else:
             held = (2 if transposed else 1) * src + dst + wc
         if (backward or transposed or half or groups > 1) and not _conv_blocked(kernel, dilation, a, b, groups, half):

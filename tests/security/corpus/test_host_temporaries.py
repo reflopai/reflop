@@ -13,6 +13,8 @@ import gc
 import os
 import select
 import signal
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -212,6 +214,19 @@ def _peak(call: Call) -> tuple:
     r = register(sess, graph_of(sess, inputs, nodes, outs))
     assert r.WhichOneof("body") == "graph_registered", r
     return r.graph_registered.peak_memory_bytes, r.graph_registered.flops
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/clear_refs"), reason="needs /proc/self/clear_refs (not in gVisor)")
+@pytest.mark.skipif(not hasattr(LIBC, "malloc_trim"), reason="glibc's settings")
+def test_convolution_buffers_are_charged_when_malloc_keeps_them():
+    """A buffer a kernel has freed can stay with the process, as it did in a
+    long CI run: the same cases with a malloc that gives nothing back."""
+    env = dict(os.environ, MALLOC_MMAP_THRESHOLD_=str(1 << 32), MALLOC_TRIM_THRESHOLD_=str(1 << 33),
+               PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
+    p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", __file__,
+                        "-k", "test_convolution_buffers_are_charged and not malloc"],
+                       env=env, capture_output=True, text=True, timeout=600)
+    assert p.returncode == 0, p.stdout[-4000:] + p.stderr[-2000:]
 
 
 @pytest.mark.skipif(not os.path.exists("/proc/self/clear_refs"), reason="needs /proc/self/clear_refs (not in gVisor)")
