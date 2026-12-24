@@ -246,6 +246,10 @@ def test_sanitize_text_escapes_its_placeholders_outside_code(live, tmp_path):
     ("- a\n  - b\n\n    <ip>\n\n        <ip>\n\n  <ip>", "- a\n  - b\n\n    \\<ip>\n\n        <ip>\n\n  \\<ip>"),
     ("- ```\n  <ip>\n  ```\n- <ip>", "- ```\n  <ip>\n  ```\n- \\<ip>"),
     ("C:\\gpu-<uuid>\\x", "C:\\gpu-\\<uuid>\\x"),                                    # that one escapes nothing
+    ("a `b\n2. <ip>\nc` <ip>", "a `b\n2. <ip>\nc` \\<ip>"),                          # only a 1 can end a paragraph
+    ("- a `b\n- <ip> ` c", "- a `b\n- \\<ip> ` c"),                                  # a span ends with its item
+    ("> ~~~\n> <ip>\n> ~~~\n> <ip>\n\n<ip>", "> ~~~\n> <ip>\n> ~~~\n> \\<ip>\n\n\\<ip>"),
+    ("- > ```\n  > <ip>\n\n  <ip>", "- > ```\n  > <ip>\n\n  \\<ip>"),
     ("one `span <ip>\nof two` lines, <ip>", "one `span <ip>\nof two` lines, \\<ip>"),
 ])
 def test_code_blocks_are_left_alone(live, text, shown):
