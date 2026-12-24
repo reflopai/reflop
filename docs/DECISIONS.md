@@ -11029,7 +11029,8 @@ the Owner had set.
   shapes) and charges what that kernel was measured to hold. For oneDNN: input,
   weight and output with channels rounded up to 16, with a second copy of the
   input for gradients. For the others: the unfolded input, for one sample or the
-  whole batch as the kernel does it, and float32 sums for half precision.
+  whole batch as the kernel does it, a buffer per thread for gradients, and
+  float32 sums for half precision.
 - oneDNN also unfolds, one sample per thread, for shapes its block kernels do not
   take: many groups, large kernels, some dilations, or an old CPU. Which ones
   depends on the CPU, so the rule reads `torch.backends.cpu.get_cpu_capability`.
@@ -11041,10 +11042,11 @@ convolutions everyone uses. Copy oneDNN's selection code: it changes with each
 release. Run one convolution at registration and measure it: V5 answers before
 anything is allocated.
 
-**Consequences.** The rule is an estimate. On about 1,300 random shapes, on three
-instruction sets and with 1 or 8 threads, 4 used more than their charge plus
-8 MiB. It errs high: ordinary float32 convolutions are charged up to about twice
-what they hold beyond the output, and shapes with one to three channels more. A
+**Consequences.** The rule is an estimate. On 3,083 random shapes, with AVX2 and
+AVX-512 kernels and 1 or 8 threads, 10 used more than their charge plus 8 MiB,
+by 85 MiB at most and never by more than half. It errs high: an ordinary float32
+convolution is charged two to three times what it holds beyond its output, and
+one with few channels more, since oneDNN rounds them up to 16 only sometimes. A
 CPU graph near a device-memory quota can be refused where it ran. FLOPs in
 `reflopd usage` rise for attention backwards on the CPU. CUDA memory estimates
 do not change. Tests: `test_host_temporaries.py`, `test_flop_estimate.py`.

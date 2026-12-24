@@ -155,7 +155,7 @@ CONVS = [
 @pytest.mark.parametrize("mask", [None, [True, False, False], [False, True, False]],
                          ids=["forward", "grad_input", "grad_weight"])
 @pytest.mark.parametrize("case", CONVS, ids=lambda c: "-".join(str(x).replace("torch.", "").replace(" ", "") for x in c))
-def test_convolution_buffers_are_charged(case, mask, monkeypatch):
+def test_convolution_buffers_are_charged(case, mask):
     shape, wshape, stride, padding, dilation, transposed, groups, dt = case
     n = len(shape) - 2
     rest = [[stride] * n, [padding] * n, [dilation] * n, transposed, [0] * n, groups]
@@ -182,10 +182,14 @@ def test_convolution_buffers_are_charged(case, mask, monkeypatch):
             return torch.ops.aten.convolution_backward.default(g, inp, wt, None, *rest, mask)
 
         held = _held(fn, lambda: fn(tiny_grad, tiny, light), tuple(y.shape), dt)
-    monkeypatch.setattr(torch, "get_num_threads", lambda: 1)  # as in the fork
     node = SimpleNamespace(op=SimpleNamespace(name=op), args=args)
     result = sum(t.numel() * t.element_size() for t in outs if t is not None)
-    charged = cost.WORKSPACE[op](node, ins, outs, "cpu") + result
+    threads = torch.get_num_threads()
+    torch.set_num_threads(1)  # as in the fork
+    try:
+        charged = cost.WORKSPACE[op](node, ins, outs, "cpu") + result
+    finally:
+        torch.set_num_threads(threads)
     assert held <= charged + NOISE, f"holds {held >> 20} MiB, charged {charged >> 20} MiB"
     # oneDNN's choice of kernel depends on the CPU, so the charge covers more.
     assert charged <= 16 * held + 4 * NOISE, f"holds {held >> 20} MiB, charged {charged >> 20} MiB"

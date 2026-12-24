@@ -1190,8 +1190,12 @@ def _conv_workspace(backward):
                 held = sample * (1 + half)
             elif transposed:
                 held = sample if backward else sample * (batch + half * many)
+            elif backward:
+                # Beside the unfolded batch, each thread's buffer for the
+                # input's gradient: freed, but malloc keeps one below 32 MiB.
+                held = sample * batch + many * (half * sample or min(sample, 32 << 20))
             else:
-                held = sample * (batch + (half * many if backward else 0))
+                held = sample * batch
             if groups > 1 and name != "Slow3d":
                 # Each group runs alone on copies of its slices; the results
                 # are then joined.
@@ -1209,10 +1213,14 @@ def _conv_workspace(backward):
         else:
             held = (2 if transposed else 1) * src + dst + wc
         if (backward or transposed or half or groups > 1) and not _conv_blocked(kernel, dilation, a, b, groups, half):
-            # oneDNN gives this up for a kernel without buffers past 32 times
-            # the tensors.
-            many = min(batch * groups, threads)
-            held += many * min(sample * (1 + half), 32 * (_bytes(x) + _bytes(w) + _bytes(y)))
+            # A half-precision gradient unfolds all groups at once. oneDNN
+            # gives this up for a kernel without buffers past 32 times the
+            # tensors for each thread.
+            if half and backward:
+                windows = min(batch, threads) * groups
+            else:
+                windows = min(batch * groups, threads)
+            held += min(windows * sample * (1 + half), 32 * threads * (_bytes(x) + _bytes(w) + _bytes(y)))
         return held + copies
     return ws
 
