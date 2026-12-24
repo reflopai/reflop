@@ -1650,6 +1650,8 @@ reflop.checkpoint_state({"model": model, "optimizer": opt, "loader": loader})
 
 The loop above works unchanged: after `recover()`, `next(loader)` returns the
 kept batches first and then reads the stream again.
+The call replaces the objects named before, so name all of them again, such as a
+scheduler.
 
 - `keep_s` must cover the Owner's disk interval plus two checkpoint intervals:
   12 minutes with the defaults. If the server comes back to an older checkpoint,
