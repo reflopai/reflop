@@ -208,7 +208,7 @@ def scrub_markdown(text: str, names: list[str]) -> str:
             slashes, ph = m[1], m[2]
             if slashes == "\\" and WIN_PATH_END.search(piece[:m.start()]):
                 slashes = slashes * 2                     # part of the path, not an escape
-            elif len(slashes) % 2:
+            elif len(slashes) % 2 and ph[0] == "<":
                 return m[0]                               # escaped already
             return slashes + ph.replace("<", "\\<")
         return MD_PLACEHOLDER.sub(one, piece)

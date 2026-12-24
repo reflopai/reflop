@@ -9,33 +9,63 @@ import re
 # An escaped backslash or backtick, or an inline code span: as many backticks at its end as at its start, within one
 # paragraph.
 SPAN = re.compile(r"(?P<text>\\[\\`])|(?<!`)(?P<ticks>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=ticks)(?!`)", re.S)
-# The first line of a fenced block. After backticks it holds no other backtick: that would be an inline span.
-FENCE = re.compile(r"([ \t]*)(`{3,}(?=[^`\n]*$)|~{3,})", re.M)
-INDENT = re.compile(r" {4}| {0,3}\t")
-LIST_ITEM = re.compile(r" {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]")
+# What starts a block at some column of a line. A fence of backticks has no other backtick on its line: that would be an
+# inline span.
+FENCE = re.compile(r"(`{3,}(?=[^`\n]*$)|~{3,})", re.M)
+HEADING = re.compile(r"#{1,6}(?:\s|\Z)|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|(?:-[ \t]*){3,}$", re.M)      # or a rule
+UNDERLINE = re.compile(r"(?:=+|-+)[ \t]*$", re.M)            # makes the paragraph above it a heading
+LIST_ITEM = re.compile(r"(?:[-+*]|(\d{1,9})[.)])(?:( +)(?=\S)|(?=\s*\Z))")
 # What can start a tag, a comment or an autolink, with the backslashes before it.
 TAG = re.compile(r"(\\*)<(?=[A-Za-z/!?])")
 
 
 def blocks(text: str):
-    """(is code, piece) for the fenced and indented code blocks of a document and the text between them."""
-    fence, in_list, was_blank, was_indented = None, False, True, False
+    """(is code, piece) for the fenced and indented code blocks of a document and the text between them. It knows
+    lists, headings and rules; block quotes and HTML blocks count as text."""
+    items: list[int] = []                                 # the column where the text of each open list item starts
+    fence, para, bare = None, False, False                # in a fence, below a line of a paragraph, below an empty item
     prose: list[str] = []
     for line in re.findall(r"[^\n]*\n|[^\n]+", text):
-        blank, indented, code = not line.strip(), bool(INDENT.match(line)), True
-        if fence:
-            end = line.strip()
-            if len(end) >= len(fence) and set(end) == {fence[0]} and (in_list or not indented):
+        flat = line.expandtabs(4)
+        at, code = len(flat) - len(flat.lstrip(" ")), False
+        if not line.strip():
+            code, para = fence is not None, False
+            if bare:
+                items.pop()
+            bare = False
+        elif fence and at >= (items[-1] if items else 0):
+            end, code = line.strip(), True
+            if len(end) >= len(fence) and set(end) == {fence[0]} and at < (items[-1] if items else 0) + 4:
                 fence = None
-        elif (m := FENCE.match(line)) and (in_list or not indented):
-            fence = m[2]
-        elif not blank and indented and (was_blank or was_indented) and not in_list:
-            was_indented = True                           # deeper text below a list item is part of the item, not code
         else:
-            code = was_indented = False
-            if not blank:
-                in_list = bool(LIST_ITEM.match(line)) or in_list and (line[0] in " \t" or not was_blank)
-        was_blank = blank
+            fence, bare = None, False
+            outer = max((i for i in items if i <= at), default=0)
+            starts = at < outer + 4 and any(rx.match(flat, at) for rx in (FENCE, HEADING, LIST_ITEM))
+            while items and at < items[-1] and (starts or not para):
+                items.pop()
+                para = False
+            if starts or not para or flat[at] == "|":     # an inline span ends with its block or table row
+                yield False, "".join(prose)
+                prose.clear()
+            while True:
+                deep = at >= (items[-1] if items else 0) + 4
+                if deep and not para:
+                    code = True
+                elif not deep and (m := FENCE.match(flat, at)):
+                    fence, code, para = m[1], True, False
+                elif not deep and (HEADING.match(flat, at) or para and UNDERLINE.match(flat, at)):
+                    para = False
+                elif not deep and (m := LIST_ITEM.match(flat, at)) and not (para and (m[2] is None or m[1] not in (None, "1"))):
+                    para, bare = False, m[2] is None
+                    text_at = m.end() if m[2] else m.end() + 1
+                    # After five spaces or more the text is an indented block, one space in.
+                    items.append(text_at if len(m[2] or "") < 5 else m.start(2) + 1)
+                    at = text_at
+                    if not bare:
+                        continue
+                else:
+                    para = True
+                break
         if code:
             yield False, "".join(prose)
             prose.clear()
