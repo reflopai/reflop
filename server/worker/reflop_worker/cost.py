@@ -223,7 +223,11 @@ def _attention_flops(name, ins) -> int:
     backward takes grad_out before q, k and v."""
     backward = "backward" in name
     q, k, v = ins[1:4] if backward else ins[:3]
-    lead = math.prod(torch.broadcast_shapes(q.shape[:-2], k.shape[:-2], v.shape[:-2]))
+    # The widest of each batch and head dim: they broadcast, and with
+    # enable_gqa several heads of q share one of k and v.
+    n = max(t.dim() for t in (q, k, v)) - 2
+    dims = zip(*([1] * (n + 2 - t.dim()) + list(t.shape[:-2]) for t in (q, k, v)))
+    lead = math.prod(0 if 0 in d else max(d) for d in dims)
     f = 2 * lead * q.shape[-2] * k.shape[-2] * (q.shape[-1] + v.shape[-1])
     if not backward:
         return f

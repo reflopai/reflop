@@ -136,6 +136,19 @@ def test_attention_counts_every_query_against_every_key(name, target, source):
     assert 2 * forward <= flops(f"{name}_backward.default", [out, q, k, v], [q, k, v]) <= 5 * forward
 
 
+def test_attention_counts_every_query_head_of_grouped_queries():
+    # enable_gqa: 8 query heads share 2 key and value heads.
+    q, kv = torch.zeros(2, 8, 16, 32), torch.zeros(2, 2, 64, 32)
+    s = make_session("cpu")
+    call = Call("aten._scaled_dot_product_attention_math.default", [q, kv, kv, None, 0.0, False, None, None, True])
+    outs, err = infer_outputs(s, call)
+    assert err is None, err
+    inputs, nodes = encode(s, call)
+    r = register(s, graph_of(s, inputs, nodes, outs))
+    assert r.WhichOneof("body") == "graph_registered", r
+    assert r.graph_registered.flops == 4 * 2 * 8 * 16 * 64 * 32
+
+
 def test_quota_refuses_an_attention_backward_with_many_keys():
     q, k = torch.zeros(1, 1, 1, 64), torch.zeros(1, 1, 1 << 14, 64)
     out, lse = torch.zeros(1, 1, 1, 64), torch.zeros(1, 1, 1)
