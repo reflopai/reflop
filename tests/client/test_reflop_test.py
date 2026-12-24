@@ -84,7 +84,6 @@ def test_native_baseline_of_an_in_process_cuda_session(devname, monkeypatch):
     if devname != "cuda":
         pytest.skip("needs CUDA")
     import reflop
-    import torch
     from reflop import connection, speedtest
     from reflop.errors import OutOfMemoryError, ReflopRemoteError
 
@@ -92,18 +91,27 @@ def test_native_baseline_of_an_in_process_cuda_session(devname, monkeypatch):
     monkeypatch.setenv("PYTHONPATH", str(ROOT / "client/python/reflop/_shim"))
     reflop.close()
     try:
-        dev = reflop.device(local="cuda")
+        dev = reflop.device(local="cuda", numerics={"tf32_cudnn": False, "cudnn_benchmark": True})
         native, note = speedtest._native(dev, "mlp", 8)
         assert native["ms_per_step"] > 0 and len(native["ms_reps"]) == speedtest.testzoo.REPEATS and note == ""
         with pytest.raises(ReflopRemoteError, match="batch 7"):
             speedtest._native(dev, "mlp", 7)
-        # A failure in the other process keeps its kind.
-        fail = "import torch; raise {}('no room')"
-        for error, kind in (("torch.OutOfMemoryError", OutOfMemoryError), ("ValueError", ReflopRemoteError)):
-            monkeypatch.setattr(connection, "_BASELINE", fail.format(error))
-            with pytest.raises(kind, match="no room") as e:
-                speedtest._native(dev, "mlp", 8)
-            assert isinstance(e.value, torch.OutOfMemoryError) == (kind is OutOfMemoryError)
+        # The other process has this session's numerics, and an error there keeps its kind.
+        measure = """
+import torch
+from reflop_worker import nativebench
+def fail(*_):
+    assert not torch.backends.cudnn.allow_tf32 and torch.backends.cudnn.benchmark
+    raise torch.OutOfMemoryError
+nativebench._measure = fail
+worker.handle("""
+        assert connection._BASELINE.count("\nworker.handle(") == 1
+        monkeypatch.setattr(connection, "_BASELINE", connection._BASELINE.replace("\nworker.handle(", measure))
+        with pytest.raises(OutOfMemoryError):
+            speedtest._native(dev, "mlp", 8)
+        monkeypatch.setattr(connection, "_BASELINE", "raise SystemExit('no worker')")
+        with pytest.raises(ReflopRemoteError, match="the native baseline failed: no worker"):
+            speedtest._native(dev, "mlp", 8)
     finally:
         reflop.close()
 

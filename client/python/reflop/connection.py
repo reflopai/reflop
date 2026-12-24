@@ -554,16 +554,19 @@ def _drop_tuning_file(load) -> None:
         pass
 
 
-# What LocalConnection._native_baseline runs: the device and sys.path are the
-# arguments, the request comes on stdin and the result goes to stdout.
+# What LocalConnection._native_baseline runs. sys.path is in the arguments; the
+# WorkerInit and the request come on stdin, and the answer goes to stdout.
 _BASELINE = """
 import sys
 sys.path[:] = sys.argv[2:]
-import torch
-from reflop_worker import nativebench
 from reflop_worker._pb import compute_pb2 as cpb
-req = cpb.NativeBaseline.FromString(sys.stdin.buffer.read())
-sys.stdout.buffer.write(nativebench.run(torch.device(sys.argv[1]), req).SerializeToString())
+from reflop_worker._pb import worker_pb2 as wpb
+from reflop_worker.core import Session
+init, env = (sys.stdin.buffer.read(n) for n in (int(sys.argv[1]), -1))
+worker, out = Session(wpb.WorkerInit.FromString(init)), []
+worker.handle(cpb.Envelope.FromString(env), out.append)
+worker.writer.close()
+sys.stdout.buffer.write(out[0].SerializeToString())
 """
 
 
@@ -790,28 +793,22 @@ class LocalConnection(Connection):
     def _native_baseline(self, env) -> None:
         """Measure plain PyTorch on CUDA in a process of its own: with the
         reflop device registered, PyTorch's autograd cannot run a CUDA
-        backward in this one (GH#418, GH#55)."""
+        backward in this one (GH#418, GH#55). A worker session there answers
+        as reflopd's would, with this session's settings."""
         import subprocess
         import sys
 
         import torch
-        from reflop_worker import nativebench
-        from reflop_worker.errors import ReflopError as WorkerError
 
-        try:
-            nativebench.check(env.native_baseline)
-        except WorkerError as e:
-            return self._error(env, e.code, e.message)
         torch.cuda.synchronize(self.worker.device)  # the session's earlier work is not part of the time
+        init = self._init.SerializeToString()
         # -I: nothing in the environment may put reFLOP's torch.cuda shim there.
-        p = subprocess.run([sys.executable, "-I", "-c", _BASELINE, str(self.worker.device), *sys.path],
-                           input=env.native_baseline.SerializeToString(), capture_output=True)
+        p = subprocess.run([sys.executable, "-I", "-c", _BASELINE, str(len(init)), *sys.path],
+                           input=init + env.SerializeToString(), capture_output=True)
         if p.returncode:
-            why = (p.stderr.decode(errors="replace").strip().splitlines() or [f"exit status {p.returncode}"])[-1]
-            code = cpb.ERROR_OUT_OF_MEMORY if why.startswith("torch.OutOfMemoryError") else cpb.ERROR_INTERNAL
-            return self._error(env, code, f"the native baseline failed: {why[:300]}")
-        self._deliver(cpb.Envelope(request_id=env.request_id, end=True,
-                                   native_baseline_result=cpb.NativeBaselineResult.FromString(p.stdout)))
+            why = p.stderr.decode(errors="replace").strip().splitlines() or [f"exit status {p.returncode}"]
+            return self._error(env, cpb.ERROR_INTERNAL, f"the native baseline failed: {why[-1][:300]}")
+        self._deliver(cpb.Envelope.FromString(p.stdout))
 
     def _error(self, env, code, msg) -> None:
         self._deliver(cpb.Envelope(request_id=env.request_id, end=True, error=cpb.Error(code=code, message=msg)))
