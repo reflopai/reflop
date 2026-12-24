@@ -68,6 +68,7 @@ func TestOtherRequestsTakeOneFrame(t *testing.T) {
 		"register": func(c *conn) error { _, err := c.register(&pb.Graph{}); return err },
 		"execute":  func(c *conn) error { _, err := c.execute(make([]byte, 32), nil, 1); return err },
 		"free":     func(c *conn) error { return c.free(make([]byte, 16)) },
+		"clear":    func(c *conn) error { return c.clearGuard() },
 		"upload":   func(c *conn) error { _, err := c.upload(u8(4), make([]byte, 4)); return err },
 	}
 	for name, call := range calls {
@@ -108,6 +109,58 @@ func TestAGuardedExecuteWaitsForItsResult(t *testing.T) {
 	fail = true
 	if _, err := c.execute(make([]byte, 32), nil, 1); err == nil || !strings.Contains(err.Error(), "after the guard") {
 		t.Fatalf("an error after the guards held: %v", err)
+	}
+}
+
+// After a failed guard the server refuses work until ClearGuardFence. That
+// answer leaves the session, and what it knows of its tensors, as it was
+// (GH#395).
+func TestClearGuardLiftsTheFence(t *testing.T) {
+	fenced, guard := false, true
+	refuse := func(send func(*pb.Envelope) bool, code pb.ErrorCode) {
+		send(&pb.Envelope{End: true, Body: &pb.Envelope_Error{Error: &pb.Error{Code: code, Message: "a guard"}}})
+	}
+	c := scripted(t, func(env *pb.Envelope, send func(*pb.Envelope) bool) {
+		switch env.Body.(type) {
+		case *pb.Envelope_UploadTensor:
+			if env.GetUploadTensor().Final {
+				send(&pb.Envelope{End: true, Body: &pb.Envelope_Uploaded{Uploaded: &pb.Uploaded{}}})
+			}
+		case *pb.Envelope_ClearGuardFence:
+			fenced = false
+			send(&pb.Envelope{End: true, Body: &pb.Envelope_GuardFenceCleared{GuardFenceCleared: &pb.GuardFenceCleared{}}})
+		case *pb.Envelope_Execute:
+			switch {
+			case fenced:
+				refuse(send, pb.ErrorCode_ERROR_GUARD_FENCED)
+			case guard:
+				fenced, guard = true, false
+				refuse(send, pb.ErrorCode_ERROR_GUARD_FAILED)
+			default:
+				send(&pb.Envelope{End: true, Body: &pb.Envelope_ExecuteResult{ExecuteResult: &pb.ExecuteResult{}}})
+			}
+		}
+	})
+	h, err := c.upload(u8(4), make([]byte, 4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func() error { _, err := c.execute(make([]byte, 32), [][]byte{h[:]}, 1); return err }
+	for _, want := range []string{"ERROR_GUARD_FAILED", "ERROR_GUARD_FENCED"} {
+		if err := run(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("got %v, want %s", err, want)
+		}
+	}
+	for range 2 { // the second finds no fence
+		if err := c.clearGuard(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := run(); err != nil {
+		t.Fatalf("after clearGuard: %v", err)
+	}
+	if n, ok := c.size(h[:]); !ok || n != 4 {
+		t.Fatalf("the tensor from before: size %d, known %v", n, ok)
 	}
 }
 

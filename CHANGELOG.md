@@ -19,6 +19,10 @@
   operators, each group with the number of operators it removes, and the
   capabilities hidden from Guests
   ([#389](https://github.com/reflopai/reflop/issues/389)).
+- libreflop: `reflop_clear_guard(session)`, in C++ `Session::clear_guard()`. After a
+  failed `reflop.guard` a session refused all work until it was closed, and its
+  tensors were lost. This call lets it go on with them
+  ([#395](https://github.com/reflopai/reflop/issues/395)).
 
 ### Fixed
 

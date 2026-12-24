@@ -9,6 +9,7 @@
 //    variable held before.
 //  - reflop::Graph moves keep the input and output counts that run() uses,
 //    and move assignment frees the graph it replaces.
+//  - reflop_clear_guard refuses a session that does not exist.
 #include <cstdio>
 #include <cstring>
 
@@ -86,8 +87,14 @@ static void graph_move() {
   EXPECT(reflop_op_begin(old, "aten.neg.default") != 0, "move assignment leaked the graph it replaced");
 }
 
+static void clear_guard_needs_a_session() {
+  EXPECT(reflop_clear_guard(777) != 0, "clear_guard on no session succeeded");
+  EXPECT(says("invalid session"), "clear_guard: %s", reflop_last_error());
+}
+
 int main() {
   null_out();
+  clear_guard_needs_a_session();
   bad_input_value();
   failed_op_end();
   graph_move();

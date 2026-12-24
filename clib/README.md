@@ -58,7 +58,7 @@ std::vector<float> r = s.fetch<float>(out[0]);
 
 ```sh
 make -C clib                # build/libreflop.so, build/matmul, build/mlp_forward
-make -C clib check          # run both examples against your default server
+make -C clib check          # run both examples and a guard test against your default server
 cc -Iclib/include prog.c -Lclib/build -lreflop -Wl,-rpath,clib/build
 ```
 
@@ -127,8 +127,8 @@ most 60 seconds for the server (opening the session, 300 seconds). After a
 timeout the connection is closed and every later call on the session fails.
 `reflop_close` always closes the connection, within about 60 seconds, so a
 C++ `Session` destructor returns even when the server has stopped answering.
-Uploads, fetches, registration and execution have no time limit: they may
-wait for other Guests, an Owner pause or a large tensor. To give up on one,
+Uploads, fetches, registration, execution and `reflop_clear_guard` have no time
+limit: they may wait for other Guests, an Owner pause or a large tensor. To give up on one,
 call `reflop_close` from another thread; the call then fails with "the
 session is closed".
 
@@ -143,6 +143,21 @@ or shape is not that of the handle is an error, if this session made the
 handle. For a handle from elsewhere, compare `nbytes` with the size you expect.
 The server validates the graph exactly as it does for the Python client.
 
-A graph may contain `reflop.guard.default`. If a guard fails, `reflop_execute`
-returns its error and the session refuses further device work
-(`ERROR_GUARD_FENCED`). libreflop has no call to lift that: open a new session.
+A graph may contain `reflop.guard.default`, which compares two tensors. If they
+differ, `reflop_execute` fails with `ERROR_GUARD_FAILED`, the graph changes no
+tensor and makes none, and the session refuses to execute and to fetch
+(`ERROR_GUARD_FENCED`). `reflop_clear_guard` lifts that, and the session goes on
+with the tensors it had:
+
+```c
+if (reflop_execute(s, id, in, n_in, out, n_out) != 0) {
+  if (strstr(reflop_last_error(), "ERROR_GUARD_FAILED") == NULL) return -1;
+  reflop_clear_guard(s); /* then run the other branch, on the same tensors */
+}
+```
+
+Calls on a session run one at a time, so the call waits for one that another
+thread has started, and lifts the refusal for all threads. If threads that share a
+session depend on a guard's result, decide among them who clears it. Without a
+failed guard the call does nothing. Before 0.9.7 the only way on was a new
+session.
