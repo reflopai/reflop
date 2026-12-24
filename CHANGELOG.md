@@ -34,6 +34,14 @@
   baseline that `reflop test` compares with. It runs in a process of its own,
   because PyTorch cannot run a CUDA backward where the reFLOP device is registered
   ([#418](https://github.com/reflopai/reflop/issues/418)).
+- An in-place or `out=` operator raises where native PyTorch does because its result
+  cannot be cast to the tensor's type: `i += 1.5` on an integer tensor, `b += 1` on
+  a bool one, a complex result into a float. It cast the result without a word, so
+  the program went on with wrong values. No `reflopd` update is needed
+  ([#421](https://github.com/reflopai/reflop/issues/421)).
+- `torch.sum`, `nansum`, `prod`, `cumsum` and `cumprod` with an `out=` of another type
+  compute in that type, as in native PyTorch. They computed in the input's type
+  and cast the result, which could round differently.
 
 ### Tests
 

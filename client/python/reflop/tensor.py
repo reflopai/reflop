@@ -1004,16 +1004,20 @@ def _storage_scatter(sess, base_val: Value, base_meta, new_val: Value, view_meta
                 [base_val, new_val, list(view_meta.shape), list(view_meta.stride()), view_meta.storage_offset()])
 
 
-def write(t: RemoteTensor, new_val: Value, new_meta: torch.Tensor | None = None) -> None:
+def write(t: RemoteTensor, new_val: Value, new_meta: torch.Tensor | None = None, op=None) -> None:
     """Make new_val the content of t (functionalized in-place update).
 
     new_val.meta is the layout the server holds for it; the storage's new
-    value gets the storage meta's layout (relayout)."""
+    value gets the storage meta's layout (relayout). op is the in-place or
+    out= operator whose result this is, if one that may not cast it to any
+    type (_check_cast)."""
     st = t._rf_storage
     sess = st.session
     tm = t._rf_meta
     if new_meta is not None:
         if new_meta.dtype != tm.dtype:
+            if op is not None:
+                _check_cast(op, new_meta.dtype, tm.dtype)
             new_val = _rec(sess, aten._to_copy.default, [new_val, tm.dtype, None, None, None, False, None])
         if tuple(new_meta.shape) != tuple(tm.shape):
             new_val = _rec(sess, aten.expand.default, [new_val, list(tm.shape), False])
@@ -1671,6 +1675,40 @@ def _run_locally(sess, func, args, kwargs, keep_local=False):
     return tree_map(lambda x: sess.upload_tensor(x) if isinstance(x, torch.Tensor) else x, out)
 
 
+# Reductions that compute in the type of their out= tensor when no dtype is
+# given, as native does: a float sum with an integer out adds integers.
+_OUT_DTYPE = {"aten.sum.IntList_out", "aten.sum.out", "aten.nansum.out", "aten.prod.int_out", "aten.prod.out",
+              "aten.cumsum.out", "aten.cumprod.out"}
+
+# out= operators that native lets write a result into a narrower type.
+_CASTS_ANY = {
+    "aten.all.out", "aten.all.dims_out", "aten.all.all_out", "aten.any.out", "aten.any.dims_out", "aten.any.all_out",
+    "aten.logsumexp.out", "aten.special_logsumexp.out", "aten.chain_matmul.out", "aten._fft_r2c.out",
+    "aten._fft_c2c.out", "aten._fft_c2r.out", "aten.log_sigmoid_forward.output", "aten.rrelu_with_noise_backward.out",
+    "aten.bernoulli.out", "aten._compute_linear_combination.out", "aten._logcumsumexp.out",
+    "aten.multilabel_margin_loss.out",
+}
+
+_TYPE_NAMES = {
+    torch.bool: "Bool", torch.uint8: "Byte", torch.int8: "Char", torch.int16: "Short", torch.int32: "Int",
+    torch.int64: "Long", torch.float16: "Half", torch.bfloat16: "BFloat16", torch.float32: "Float",
+    torch.float64: "Double", torch.complex32: "ComplexHalf", torch.complex64: "ComplexFloat",
+    torch.complex128: "ComplexDouble",
+}
+
+
+def _check_cast(func, result: torch.dtype, target: torch.dtype) -> None:
+    """Refuse, as native does, to write an in-place or out= operator's result
+    into a type of a lower category: i += 1.5 on an integer tensor (GH#421).
+    The functional form that runs here knows no target, and the write casts."""
+    name = _op_name(func)
+    if target.is_complex and name in ("aten.abs_.default", "aten.absolute_.default", "aten._foreach_abs_.default"):
+        raise RuntimeError("In-place abs is not supported for complex tensors.")
+    if not torch.can_cast(result, target) and name not in _CASTS_ANY:
+        raise RuntimeError(f"result type {_TYPE_NAMES.get(result, result)} can't be cast to the desired output type "
+                           f"{_TYPE_NAMES.get(target, target)}")
+
+
 def _mutating(sess, func, args, kwargs):
     name = _op_name(func)
     schema = func._schema
@@ -1704,6 +1742,8 @@ def _mutating(sess, func, args, kwargs):
             fill = {"dtype": out_t.dtype, "layout": torch.strided, "device": out_t.device, "pin_memory": None,
                     "memory_format": None}
             fvals = fvals + [fill[a.name] for a in fschema[len(fvals):]]
+        elif out_pos and name in _OUT_DTYPE and fvals[-1] is None:
+            fvals[-1] = vals[out_pos[0]].dtype
     targets = [vals[i] for i in mutated]
     # Run the functional op (records, decomposes, or falls back as usual).
     fargs, fkwargs = _rebind(ffunc, fvals)
@@ -1712,12 +1752,12 @@ def _mutating(sess, func, args, kwargs):
         flat_targets = [x for t in targets for x in (t if isinstance(t, list) else [t])]
         flat_results = _flat_tensors(result)
         for t, r in zip(flat_targets, flat_results, strict=True):
-            _assign(sess, t, r)
+            _assign(sess, t, r, func)
         return None if schema.returns == [] else (targets[0] if len(targets) == 1 else tuple(targets))
     result = dispatch(sess, ffunc, fargs, fkwargs)
     results = _flat_tensors(result)
     for t, r in zip(targets, results):
-        _assign(sess, t, r)
+        _assign(sess, t, r, func)
     if not schema.returns:
         return None
     if len(schema.returns) == 1:
@@ -1737,14 +1777,16 @@ def _rebind(func, vals):
     return tuple(args), kwargs
 
 
-def _assign(sess, target, result) -> None:
-    """target ← result, where result is a RemoteTensor or CPU tensor."""
+def _assign(sess, target, result, op=None) -> None:
+    """target ← result, where result is a RemoteTensor or CPU tensor (op: see write)."""
     if isinstance(target, RemoteTensor):
         if isinstance(result, RemoteTensor):
-            write(target, value_of(result), result._rf_meta)
+            write(target, value_of(result), result._rf_meta, op)
         else:
-            write(target, sess.cpu_value(result), _to_meta(result))
+            write(target, sess.cpu_value(result), _to_meta(result), op)
     elif isinstance(target, torch.Tensor):
+        if op is not None and result.dtype != target.dtype:
+            _check_cast(op, result.dtype, target.dtype)
         with torch._C._DisableTorchDispatch():
             target.copy_(result.cpu() if isinstance(result, RemoteTensor) else result)
 
