@@ -1195,7 +1195,9 @@ def _conv_workspace(backward):
             many = min(batch, threads)
             if name == "Slow3d":  # takes all groups at once
                 sample *= groups
-            if "Dilated" in name:
+            if backward and not any(node.args[10][:2]):
+                held = 0  # the bias alone: a sum over the gradient
+            elif "Dilated" in name:
                 held = sample * (1 + half)
             elif transposed:
                 held = sample if backward else sample * (batch + half * many)

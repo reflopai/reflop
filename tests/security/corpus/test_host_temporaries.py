@@ -148,12 +148,13 @@ CONVS = [
     ([2, 16, 1 << 16], [16, 16, 9], 1, 4, 1, False, 1, torch.float64),
     ([1, 8, 40, 40, 40], [8, 8, 3, 3, 3], 1, 1, 1, False, 1, torch.float64),
     ([1, 16, 40, 40, 40], [16, 2, 3, 3, 3], 1, 1, 1, False, 8, torch.float64),
+    ([2, 16, 256, 256], [16, 4, 5, 5], 1, 2, 1, False, 4, torch.float64),
 ]
 
 
 @pytest.mark.skipif(not os.path.exists("/proc/self/clear_refs"), reason="needs /proc/self/clear_refs (not in gVisor)")
-@pytest.mark.parametrize("mask", [None, [True, False, False], [False, True, False]],
-                         ids=["forward", "grad_input", "grad_weight"])
+@pytest.mark.parametrize("mask", [None, [True, False, False], [False, True, False], [False, False, True]],
+                         ids=["forward", "grad_input", "grad_weight", "grad_bias"])
 @pytest.mark.parametrize("case", CONVS, ids=lambda c: "-".join(str(x).replace("torch.", "").replace(" ", "") for x in c))
 def test_convolution_buffers_are_charged(case, mask):
     shape, wshape, stride, padding, dilation, transposed, groups, dt = case
@@ -174,12 +175,14 @@ def test_convolution_buffers_are_charged(case, mask):
         held = _held(fn, lambda: fn(tiny, light), shape, dt)
     else:
         op, ins = "aten.convolution_backward.default", [y, x, w, None]
-        outs, args = [x if mask[0] else None, w if mask[1] else None, None], [None] * 4 + [*rest, mask]
+        bias = [y.shape[1]] if mask[2] else None
+        outs = [x if mask[0] else None, w if mask[1] else None, torch.empty(bias, dtype=dt, device="meta") if mask[2] else None]
+        args = [None] * 4 + [*rest, mask]
         big = torch.ones(shape, dtype=dt)
         tiny_grad = torch.ones(torch.ops.aten.convolution.default(tiny.to("meta"), light.to("meta"), None, *rest).shape, dtype=dt)
 
         def fn(g, inp=big, wt=weight):
-            return torch.ops.aten.convolution_backward.default(g, inp, wt, None, *rest, mask)
+            return torch.ops.aten.convolution_backward.default(g, inp, wt, bias, *rest, mask)
 
         held = _held(fn, lambda: fn(tiny_grad, tiny, light), tuple(y.shape), dt)
     node = SimpleNamespace(op=SimpleNamespace(name=op), args=args)
