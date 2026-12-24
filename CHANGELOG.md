@@ -9,6 +9,14 @@
   batches on your machine. reFLOP itself will not replay them
   ([#98](https://github.com/reflopai/reflop/issues/98)).
 
+### Tests
+
+- 0.9.7 was checked on rented T4, L4, A100 and H100 GPUs: no reFLOP bug found. The
+  corrected tests no longer assume an RTX 5070.
+- `tests/modal/` copies the whole source tree into the image; a missing file had
+  stopped pytest before the first test. `--pytest-parts N` runs the tests as
+  parallel processes, in fewer GPU minutes, and `--fit-budget` counts egress.
+
 ## 0.9.7 (2026-12-24)
 
 ### Upgrade notes

@@ -32,7 +32,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from budget import GPU_RATES, SAFETY, BudgetExceeded, Ledger, Resources, image_build_bound  # noqa: E402
+from budget import GPU_RATES, BudgetExceeded, Ledger, Resources, image_build_bound  # noqa: E402
 
 DEFAULT_VERSION = "0.9.7"
 RESULTS = HERE / "results"
@@ -54,6 +54,7 @@ PYTEST_SETS = {
         "test_sdpa_native", "test_sdpa_cuda", "test_sdpa_layouts", "test_rewrites")),
 }
 PYTEST_DIRS = PYTEST_SETS["full"]
+PYTEST_PARTS = 0  # --pytest-parts: run the selection as this many parallel processes (remote/pytest_split.py)
 FIT_BUDGET = False
 GUEST_REPEAT = 1
 CPU, MEM_GIB = 4, 32  # --cpu overrides CPU (the bench stage is sensitive to Guest-side CPU)
@@ -244,16 +245,20 @@ def pair_in_container(owner, R: Results, st: str, name: str, home: str) -> bool:
 
 
 def stage_pytest(owner, R: Results) -> None:
-    from image import SRC, TESTENV
+    from image import REMOTE_DIR, SRC, TESTENV
     home = "/home/owner/e2e-client"
     if not pair_in_container(owner, R, "pytest", "e2e", home):
         return
     seeds = f"REFLOP_FUZZ_SEED={FUZZ_SEEDS} " if FUZZ_SEEDS else ""
+    run = (f"{TESTENV}/bin/python {REMOTE_DIR}/pytest_split.py --out /tmp/pytest --parts {PYTEST_PARTS}" if PYTEST_PARTS
+           else f"{TESTENV}/bin/python -m pytest -q -rs -p no:cacheprovider --junitxml=/tmp/pytest.xml")
     cmd = (f"cd {SRC} && {seeds}REFLOP_CLIENT_HOME={home} REFLOP_E2E=1 REFLOP_TEST_DEVICE=cuda REFLOP_FUZZ_DEVICE=cuda "
-           f"timeout {PYTEST_TIMEOUT} {TESTENV}/bin/python -m pytest -q -rs -p no:cacheprovider "
-           f"--junitxml=/tmp/pytest.xml {PYTEST_DIRS} > /tmp/pytest.txt 2>&1; echo rc=$?")
+           f"timeout {PYTEST_TIMEOUT} {run} {PYTEST_DIRS} > /tmp/pytest{'-split' if PYTEST_PARTS else ''}.txt 2>&1; "
+           f"echo rc=$?")
     r = owner.sh(cmd, timeout=PYTEST_TIMEOUT + 120)
-    txt = owner.sh("cat /tmp/pytest.txt", timeout=120)["out"]
+    # pytest_split.py writes pytest.txt at its end: after a timeout there are only the parts' own logs.
+    txt = owner.sh("cat /tmp/pytest.txt || tail -n 50 /tmp/pytest-*.txt; "
+                   "test ! -s /tmp/pytest-split.txt || tail -c 2000 /tmp/pytest-split.txt", timeout=120)["out"]
     R.artifact("pytest.txt", txt)
     xml = b64file(owner, "/tmp/pytest.xml")
     rc = r["out"].strip().rsplit("rc=", 1)[-1] if "rc=" in r["out"] else "?"
@@ -803,7 +808,7 @@ def run_gpu(gpu: str, version: str, stages: list[str], run_dir: Path, g, ledger:
     res = gpu_resources(gpu)
     timeout = SANDBOX_TIMEOUT
     if FIT_BUDGET:
-        fit = int((ledger.remaining() - 0.01) / (SAFETY * res.hourly()) * 3600)
+        fit = res.seconds_for(ledger.remaining())
         if fit < timeout:
             log(f"{gpu}: Sandbox lifetime cut to {fit / 60:.1f} min to fit ${ledger.remaining():.2f}")
             timeout = fit
@@ -929,6 +934,7 @@ def cmd_run(a) -> None:
     global SANDBOX_TIMEOUT, PYTEST_TIMEOUT, PYTEST_DIRS
     from guest import GuestEnv
     PYTEST_DIRS = a.pytest_args or PYTEST_SETS[a.pytest_set]
+    globals()["PYTEST_PARTS"] = a.pytest_parts if not a.pytest_args else 0
     globals()["FIT_BUDGET"] = a.fit_budget
     globals()["GUEST_REPEAT"] = max(1, a.guest_repeat)
     if a.timeout_min:
@@ -1079,6 +1085,9 @@ def main() -> None:
     sr.add_argument("--pytest-set", choices=sorted(PYTEST_SETS), default="full", help="which pytest selection to run")
     sr.add_argument("--pytest-args", metavar="ARGS",
                     help="run pytest on these paths and options instead of a --pytest-set (e.g. 'tests/x.py -k y')")
+    sr.add_argument("--pytest-parts", type=int, default=0, metavar="N",
+                    help="run the --pytest-set as N parallel processes, then the tests that measure GPU memory or "
+                         "time alone; same tests, fewer GPU minutes (use with --cpu 8)")
     sr.add_argument("--guest-repeat", type=int, default=1,
                     help="run the guest workloads this many times in one session pairing (catch intermittent results)")
     sr.add_argument("--fit-budget", action="store_true",

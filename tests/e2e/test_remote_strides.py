@@ -182,4 +182,5 @@ def test_a_stored_weight_with_channels_last_size1_strides_runs_a_conv(dev):
     assert w.stride() == (8, 1, 8, 8)
     y = F.conv2d(x.to(dev), w)
     assert y.stride() == F.conv2d(x, base.permute(0, 3, 1, 2).clone()).stride()
-    torch.testing.assert_close(y.cpu(), F.conv2d(x, base.permute(0, 3, 1, 2)), rtol=1e-3, atol=1e-3)
+    # cuDNN convolutions use TF32: PyTorch's own differs from the CPU by 3e-3 on an H100.
+    torch.testing.assert_close(y.cpu(), F.conv2d(x, base.permute(0, 3, 1, 2)), rtol=1e-3, atol=5e-3)

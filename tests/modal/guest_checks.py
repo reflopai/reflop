@@ -64,7 +64,8 @@ def expect_raise(case: str, dev, fn, want: tuple[type, ...], note: str = "") -> 
 def check_errors(_args) -> None:
     dev = reflop.device(allow_local_fallback=False)
     x = torch.arange(10.0).to(dev)
-    expect_raise("unsupported_op_no_fallback", dev, lambda: torch.histc(x, bins=4),
+    i = torch.arange(10).to(dev)
+    expect_raise("unsupported_op_no_fallback", dev, lambda: torch.gcd(i, i),  # gcd: not in the opset
                  (reflop.UnsupportedOperatorError,))
     expect_raise("index_out_of_bounds", dev, lambda: x[torch.tensor([3, 100]).to(dev)],
                  (reflop.ReflopRemoteError, IndexError, reflop.ReflopError))
@@ -96,7 +97,7 @@ def check_errors(_args) -> None:
                                                                   torch.ones(3).to(dev)),
                  (reflop.ReflopRemoteError, reflop.ReflopError, RuntimeError))
     with reflop.placement("remote"):
-        expect_raise("placement_remote_refuses", dev, lambda: torch.histc(x, bins=3),
+        expect_raise("placement_remote_refuses", dev, lambda: torch.gcd(i, i),
                      (reflop.UnsupportedOperatorError,))
     try:
         reflop.close()
@@ -107,15 +108,15 @@ def check_errors(_args) -> None:
 
 def check_fallback(_args) -> None:
     dev = reflop.device()
-    x = torch.linspace(0, 1, 50)
+    x, y = torch.arange(50), torch.full((50,), 12)
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
-        got = torch.histc(x.to(dev), bins=5).cpu()
+        got = torch.gcd(x.to(dev), y.to(dev)).cpu()
     warned = any("client CPU" in str(m.message) for m in w)
-    want = torch.histc(x, bins=5)
+    want = torch.gcd(x, y)
     ok = torch.equal(got, want) and warned
     emit("auto_placement_fallback", "pass" if ok else "fail",
-         f"histc ran on the client CPU, warned={warned}, equal={torch.equal(got, want)}")
+         f"gcd ran on the client CPU, warned={warned}, equal={torch.equal(got, want)}")
     reflop.close()
 
 
