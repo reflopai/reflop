@@ -6,6 +6,7 @@ import gc
 import random
 import time
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -49,7 +50,7 @@ def take_checkpoint(sess):
     n = ck.saved
     ck.start -= 10_000  # due now (tests do not wait an interval)
     ck.last_ok = None
-    ck.last_try = 0.0
+    ck.last_try = float("-inf")  # 0.0 is a recent try on a machine that just booted
     reflop.step_boundary()
     reflop.synchronize()
     t0 = time.time()
@@ -187,7 +188,7 @@ def _try_checkpoint(sess):
     ck = sess.checkpoints
     ck.start -= 10_000
     ck.last_ok = None
-    ck.last_try = 0.0
+    ck.last_try = float("-inf")  # 0.0 is a recent try on a machine that just booted
     reflop.step_boundary()
     reflop.synchronize()
     t0 = time.time()
@@ -614,6 +615,105 @@ def test_guest_objects_and_rngs_rewind_to_the_recovered_checkpoint(owner_interva
         assert all(torch.equal(v.cpu(), at_cut[4][k]) for k, v in bn.state_dict().items())
         loader.next()
         loader.seen.append("c")
+
+
+def _guide_replay_stream():
+    """The Guest guide's ReplayStream, as printed there."""
+    guide = (Path(__file__).parents[2] / "docs" / "GUEST_GUIDE.md").read_text(encoding="utf-8")
+    code = guide[:guide.index("\nloader = ReplayStream(")]
+    ns = {}
+    exec(code[code.rindex("```python\n") + len("```python\n"):], ns)  # noqa: S102 - our own document
+    return ns["ReplayStream"]
+
+
+def test_the_guides_replay_stream_redoes_a_stream_read_once(owner_interval):
+    owner_interval(600)
+    replay_stream = _guide_replay_stream()
+
+    def run(crashes):
+        reads = []
+
+        def stream():  # each batch exists once
+            g = torch.Generator().manual_seed(7)
+            while True:
+                reads.append(1)
+                yield torch.randn(32, 8, generator=g), torch.randint(0, 3, (32,), generator=g)
+
+        dev = reflop.device(local="cpu", checkpoint=True)
+        reflop.seed(3)
+        sess = S.current()
+        m, train, _, _ = model_on(dev)
+        loader = replay_stream(stream())
+        reflop.checkpoint_state({"model": m, "optimizer": train.opt, "loader": loader})
+        step = done = 0
+        while step < 10:
+            if step == 4 and not sess.checkpoints.saved:
+                take_checkpoint(sess)
+            if crashes and step == crashes[0]:
+                crashes.pop(0)
+                sess.conn.kill_worker()
+            try:
+                x, y = next(loader)
+                train(x.to(dev), y.to(dev))
+                step += 1
+                reflop.checkpoint_tag({"step": step})  # before the boundary: it can take a checkpoint
+                reflop.step_boundary()
+                reflop.synchronize()
+                done += 1
+            except reflop.SessionLostError:
+                step = reflop.recover()["step"]
+        out = {k: v.detach().cpu().clone() for k, v in m.state_dict().items()}
+        reflop.close()
+        return out, len(reads), done
+
+    straight, reads, done = run([])
+    assert reads == done == 10
+    # The second crash comes while the kept batches are being replayed.
+    recovered, reads, done = run([8, 6])
+    assert reads == 10 and done == 16  # steps 5 to 8 and then 5 and 6 ran again
+    for k, v in straight.items():
+        assert torch.equal(recovered[k], v), k
+
+
+def test_the_guides_replay_stream_keeps_what_a_recovery_can_need(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+
+    def stream():
+        for i in range(200):
+            if i == 105:
+                now[0] += 1000  # the source is quiet for long
+            yield i
+
+    loader = _guide_replay_stream()(stream(), keep_s=10)
+    cuts = []  # (time, state): one checkpoint every 3 batches, one batch per second
+
+    def read(n):
+        for _ in range(n):
+            if loader.pos % 3 == 0:
+                cuts.append((now[0], loader.state_dict()))
+            assert next(loader) == loader.pos - 1
+            now[0] += 1
+
+    read(100)
+    assert len(loader.log) < 20  # old batches go
+    with pytest.raises(RuntimeError, match="no longer kept"):
+        loader.load_state_dict(cuts[0][1])
+    with pytest.raises(RuntimeError, match="no longer kept"):
+        loader.load_state_dict({"pos": 1000})  # another process's position
+    # The newest checkpoint before the quiet time still works after it, and twice.
+    last = {"pos": 102}
+    read(7)
+    for _ in range(2):
+        loader.load_state_dict(last)
+        read(5)
+    # So does every checkpoint of the last keep_s and the newest one before them.
+    read(40)
+    recent = [state for at, state in cuts if now[0] - at <= 10]
+    older = [state for at, state in cuts if now[0] - at > 10][-1]
+    for state in (*reversed(recent), older):
+        loader.load_state_dict(state)
+        assert next(loader) == state["pos"]
 
 
 def test_rng_rewind_can_be_turned_off(owner_interval):

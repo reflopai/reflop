@@ -15,7 +15,7 @@ those decisions.
 | D. Asynchronous checkpoints, Owner opt-in (off by default, 10-minute default, 5-minute hard floor), red Owner warning, yellow Guest warning | done, ADR-029 |
 | Recovery from the last checkpoint in the same process (`reflop.recover()`), final versus recoverable ends | done, ADR-029 |
 | `pause --now` suspends GPU workers through the CUDA driver; `yield --auto --suspend` | done, ADR-030 |
-| C/E. Client redo log and transparent replay | on hold (2026-11-30, #98): RAM checkpoints keep the loss under about a minute, and since ADR-074 the Guest's rewound loader redoes those steps; it would also need strict deterministic numerics and a client that reconnects with requests in flight |
+| C/E. Client redo log and transparent replay | not planned (on hold 2026-11-30, closed 2026-12-24, #98): RAM checkpoints keep the loss under about a minute, and since ADR-074 the Guest's rewound loader redoes those steps; it would also need strict deterministic numerics and a client that reconnects with requests in flight. For input that can be read only once, the Guest guide has a wrapper ("Input you can read only once") |
 | F. reflopd spilling detached sessions and draining on shutdown | done for sessions with checkpoints on (2026-11-27, ADR-061): the newest RAM checkpoint is written to disk when any worker ends (eviction and TTL included) and when reflopd stops |
 | RAM checkpoints every minute, disk copy by reflopd, a pause instead of a skip when the state fills the GPU, `pause --now` freezes CPU sessions | done 2026-11-27, ADR-061 (measurements below) |
 | Rewinding Guest-side state (`reflop.checkpoint_state`, the CPU RNGs) | done 2026-11-30, ADR-074 |

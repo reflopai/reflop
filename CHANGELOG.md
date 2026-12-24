@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Documentation
+
+- The Guest guide shows how to redo the steps after `reflop.recover()` when the
+  input can be read only once, such as a stream: a small wrapper keeps the recent
+  batches on your machine. reFLOP itself will not replay them
+  ([#98](https://github.com/reflopai/reflop/issues/98)).
+
 ## 0.9.7 (2026-12-24)
 
 ### Upgrade notes
