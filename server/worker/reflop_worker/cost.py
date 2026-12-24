@@ -21,6 +21,7 @@ import torch
 
 from ._pb import graph_pb2 as gpb
 from .graph import Program, Ref
+from .outmeta import _smf
 
 
 def _numel(t) -> int:
@@ -194,6 +195,9 @@ FLOPS = {"aten.convolution.default": _conv_forward_flops,
          "aten._fft_c2c.default": _fft_flops,
          "aten.linalg_matrix_exp.default": _matrix_exp_flops,
          **{f"aten._upsample_bilinear2d_aa{o}": _antialias_flops for o in (".vec", ".default", "_backward.default")},
+         # A comparison, a NaN check and an index for each element.
+         "aten.cummax.default": lambda node, ins, outs: 3 * _numel(ins[0]),
+         "aten.cummin.default": lambda node, ins, outs: 3 * _numel(ins[0]),
          # Every tensor of the list, not the largest one.
          "aten._foreach_norm.Scalar": lambda node, ins, outs: sum(_numel(t) for t in ins)}
 
@@ -210,6 +214,24 @@ OUTPUT_SIZED = {"aten.index.Tensor", "aten._unsafe_index.Tensor", "aten.index_se
                 "aten.sym_size.int", "aten.sym_stride.int", "aten.sym_numel.default",
                 "aten.sym_storage_offset.default", "aten.sym_is_contiguous.default"}
 SEARCH = {"aten.searchsorted.Tensor": _search_flops(0), "aten.bucketize.Tensor": _search_flops(1)}
+
+
+def _attention_flops(name, ins) -> int:
+    """2 L S E for the scores and 2 L S Ev for the output, in every batch and
+    head. A backward computes the scores again and four products like them;
+    reflop.sdpa_backward runs the whole forward again (ADR-070). Every
+    backward takes grad_out before q, k and v."""
+    backward = "backward" in name
+    q, k, v = ins[1:4] if backward else ins[:3]
+    # The widest of each batch and head dim: they broadcast, and with
+    # enable_gqa several heads of q share one of k and v.
+    n = max(t.dim() for t in (q, k, v)) - 2
+    dims = zip(*([1] * (n + 2 - t.dim()) + list(t.shape[:-2]) for t in (q, k, v)))
+    lead = math.prod(0 if 0 in d else max(d) for d in dims)
+    f = 2 * lead * q.shape[-2] * k.shape[-2] * (q.shape[-1] + v.shape[-1])
+    if not backward:
+        return f
+    return 3 * f if name.startswith("reflop.") else 5 * f // 2
 
 
 def node_flops(node, ins: list, outs: list) -> int:
@@ -236,14 +258,7 @@ def node_flops(node, ins: list, outs: list) -> int:
             return 2 * m.numel()
         return _numel(out0)
     if kind == "attention":
-        # reflop.sdpa_backward takes grad_out first and runs the forward
-        # again (ADR-070).
-        native_bwd = name == "reflop.sdpa_backward.default"
-        q, k = (ins[1], ins[2]) if native_bwd else (ins[0], ins[1])
-        if isinstance(q, torch.Tensor) and isinstance(k, torch.Tensor) and q.dim() >= 2:
-            f = 4 * q.shape[:-1].numel() * k.shape[-2] * q.shape[-1]
-            return f * (3 if native_bwd else 2 if "backward" in name else 1)
-        return _numel(out0)
+        return max(_attention_flops(name, ins), _linear(ins, outs))
     if kind == "rnn":
         return rnn_flops(name, ins)
     if kind == "reduce":
@@ -1119,7 +1134,123 @@ KERNEL_TEMPORARIES = {
     "aten._fft_c2r.default": _fft_workspace(True, c2r=True),
 }
 
+def _conv_blocked(kernel, dilation, a, b, groups, half) -> bool:
+    """Whether oneDNN has a kernel for this convolution that works on blocks
+    of channels, on the CPU this runs on. a and b are the weight's channels
+    in one group. Otherwise it unfolds the input for a GEMM."""
+    cpu = torch.backends.cpu.get_cpu_capability()
+    block = 16 if cpu.startswith("AVX512") else 8 if cpu == "AVX2" else 0
+    if not block:
+        return False
+    if groups > 1 and a == b == 1:
+        return max(kernel) <= 7 and max(dilation) == 1 and not half
+    if groups > 1 and (a % block or b % block):
+        return False
+    if block == 8:
+        return max(kernel) <= 7 and max(dilation) == 1
+    return max(kernel) <= 11 and (max(dilation) == 1 or max(kernel) <= 3)
+
+
+def _conv_workspace(backward):
+    """What the CPU kernels of a convolution hold beyond its outputs, by the
+    backend PyTorch picks (measured with torch 2.15, ADR-206).
+
+    oneDNN (float32, and bfloat16 and float16 where the CPU has them)
+    reorders input, weight and output into layouts that round channels up to
+    a block of 16, and a gradient can hold a second copy. The other kernels
+    unfold the input: every output position (every input position,
+    transposed) gets a copy of its whole window, 49 times the input for a
+    7x7 kernel. Some of oneDNN's do the same, a sample per thread."""
+    def ws(node, ins, outs, device_type) -> int:
+        if device_type != "cpu":
+            return 0
+        i = 3 if backward else 2  # the arguments after the tensors, bias left out
+        x, w = ins[i - 2], ins[i - 1]
+        y = ins[0] if backward else outs[0]
+        stride, padding, dilation, transposed, output_padding, groups = node.args[i + 1:i + 7]
+        n, el = w.dim() - 2, x.element_size()
+        stride, padding, dilation, output_padding = (
+            list(a) * n if len(a) == 1 else list(a) for a in (stride, padding, dilation, output_padding))
+        # One element expanded to the shapes. A 1-D convolution is asked for as
+        # the 2-D one it becomes: PyTorch would copy its input whole here,
+        # before V5 has compared anything with the quota.
+        one, flat = torch.empty(1, dtype=x.dtype), [1] * (n == 1)
+        name = torch._C._select_conv_backend(
+            one.expand([*x.shape[:2], *flat, *x.shape[2:]]), one.expand([*w.shape[:2], *flat, *w.shape[2:]]), None,
+            flat + stride, [0] * len(flat) + padding, flat + dilation, transposed, [0] * len(flat) + output_padding,
+            groups, None).name
+        kernel = list(w.shape[2:])
+        batch, threads, at = x.shape[0], torch.get_num_threads(), x if transposed else y
+        # One sample's windows, of the channels of one group.
+        sample = w.shape[1] * math.prod(kernel) * math.prod(at.shape[2:]) * el
+        # The GEMMs that write into windows sum float16 and bfloat16 in
+        # float32.
+        half = 2 if el == 2 else 0
+        copies = 0
+        if _smf(x) != torch.contiguous_format or _smf(w) != torch.contiguous_format:
+            # One channels-last argument makes the kernels copy the others
+            # too; V5 counts those that are not contiguous itself.
+            copies = sum(_bytes(t) for t in (x, w, y) if t.is_contiguous())
+        if name.startswith("Slow"):
+            many = min(batch, threads)
+            if name == "Slow3d":  # takes all groups at once
+                sample *= groups
+            if backward and not any(node.args[10][:2]):
+                held = 0  # the bias alone: a sum over the gradient
+            elif "Dilated" in name:
+                held = sample * (1 + half)
+            elif transposed:
+                # One set of windows for each gradient, or for the output.
+                held = sample * sum(node.args[10][:2]) if backward else sample * (batch + half * many)
+            elif backward:
+                # Beside the unfolded batch, each thread's buffers for the
+                # input's gradient: freed by then, but in a process that has
+                # run for a while malloc can keep them.
+                held = sample * (batch + many * (1 + half))
+                if name == "Slow3d" and all(node.args[10][:2]):
+                    held += sample * batch  # a second set, for the other gradient
+            else:
+                held = sample * batch
+            if groups > 1 and name != "Slow3d":
+                # Each group runs alone on copies of its slices; the results
+                # are then joined. malloc can keep one group's windows and
+                # not fit the next group's into them.
+                held += held + _bytes(x) + _bytes(w) + _bytes(y) + sum(_bytes(t) for t in outs)
+            if backward and node.args[10][2] and "Dilated" not in name:
+                # The bias's gradient sums y, in float32 for a half type,
+                # while the windows are still held.
+                held += half * _bytes(y) // (1 if name == "Slow3d" else groups)
+            return held + copies
+
+        def blocked(t):
+            return _up(t.shape[1], 16) * t.shape[0] * math.prod(t.shape[2:]) * el
+
+        src, dst = (blocked(y), blocked(x)) if transposed else (blocked(x), blocked(y))
+        a, b = w.shape[0] // groups, w.shape[1]
+        wc = (_up(groups, 16) if a == b == 1 else groups * _up(a, 16) * _up(b, 16)) * math.prod(kernel) * el
+        if backward:
+            # Another copy of src when the input's and the weight's gradient
+            # are both asked for: malloc can keep the first one's.
+            held = (2 + bool(half) + all(node.args[10][:2])) * src + dst + 2 * wc
+        else:
+            # A CPU with float16 kernels held up to 0.7 of a second dst (CI).
+            held = (2 if transposed else 1) * src + (2 if half else 1) * dst + wc
+        if (backward or transposed or half or groups > 1) and not _conv_blocked(kernel, dilation, a, b, groups, half):
+            # A half-precision gradient unfolds all groups at once. oneDNN
+            # gives this up for a kernel without buffers past 32 times the
+            # tensors for each thread.
+            if half and backward:
+                windows = min(batch, threads) * groups
+            else:
+                windows = min(batch * groups, threads)
+            held += min(windows * sample * (1 + half), 32 * threads * (_bytes(x) + _bytes(w) + _bytes(y)))
+        return held + copies
+    return ws
+
+
 WORKSPACE = {**KERNEL_TEMPORARIES,
+             "aten.convolution.default": _conv_workspace(False),
+             "aten.convolution_backward.default": _conv_workspace(True),
              "aten.affine_grid_generator.default": _affine_grid_workspace,
              "aten.histc.default": _histc_workspace, "reflop.bincount_static.default": _bincount_workspace,
              "aten.grid_sampler_2d.default": _grid_sampler_workspace,
@@ -1142,6 +1273,7 @@ WORKSPACE = {**KERNEL_TEMPORARIES,
              **{name: _linalg_workspace(kind) for name, kind in LINALG.items()}}
 # Ops whose WORKSPACE entry already counts the copies they make of their inputs.
 COPIES_IN_WORKSPACE = frozenset(WORKSPACE) - set(KERNEL_TEMPORARIES) - {"aten.affine_grid_generator.default", "aten._pdist_backward.default",
+                                              "aten.convolution.default", "aten.convolution_backward.default",
                                               "aten.histc.default", "reflop.bincount_static.default",
                                               "aten.grid_sampler_2d.default",
                                               "aten.grid_sampler_2d_backward.default",

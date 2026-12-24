@@ -6,9 +6,13 @@ over an expanded input cost almost nothing against the quota."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 import torch
 from helpers import INTS, NONE, B, F, I, graph, make_session, register, tin, tnode
+from parity import Call, encode, graph_of, infer_outputs
+from reflop_worker import cost
 from reflop_worker._pb import compute_pb2 as cpb
 from reflop_worker._pb import graph_pb2 as gpb
 
@@ -108,6 +112,54 @@ def test_quota_refuses_the_sweep_cases(case):
     s.handle(cpb.Envelope(request_id=2, execute=ex), out.append)
     err = out[0].error
     assert err.code == cpb.ERROR_QUOTA and err.stage == cpb.STAGE_V5_SAFETY, err
+
+
+ATTENTION = ["aten._scaled_dot_product_flash_attention", "aten._scaled_dot_product_efficient_attention",
+             "aten._scaled_dot_product_cudnn_attention", "aten._scaled_dot_product_flash_attention_for_cpu",
+             "reflop.sdpa"]
+
+
+@pytest.mark.parametrize("name", ATTENTION)
+@pytest.mark.parametrize("target,source", [(1, 4096), (4096, 1), (64, 64)])
+def test_attention_counts_every_query_against_every_key(name, target, source):
+    """The backward was charged target x target: its first tensor is grad_out,
+    which was taken for the query."""
+    b, h, e = 2, 4, 32
+    out = q = torch.empty(b, h, target, e, device="meta")
+    k = v = torch.empty(b, h, source, e, device="meta")
+
+    def flops(op, ins, outs):
+        return cost.node_flops(SimpleNamespace(op=SimpleNamespace(name=op, cost="attention", fn=None), args=[]), ins, outs)
+
+    forward = 4 * b * h * target * source * e
+    assert forward <= flops(f"{name}.default", [q, k, v], [out]) <= 2 * forward
+    assert 2 * forward <= flops(f"{name}_backward.default", [out, q, k, v], [q, k, v]) <= 5 * forward
+
+
+def test_attention_counts_every_query_head_of_grouped_queries():
+    # enable_gqa: 8 query heads share 2 key and value heads.
+    q, kv = torch.zeros(2, 8, 16, 32), torch.zeros(2, 2, 64, 32)
+    s = make_session("cpu")
+    call = Call("aten._scaled_dot_product_attention_math.default", [q, kv, kv, None, 0.0, False, None, None, True])
+    outs, err = infer_outputs(s, call)
+    assert err is None, err
+    inputs, nodes = encode(s, call)
+    r = register(s, graph_of(s, inputs, nodes, outs))
+    assert r.WhichOneof("body") == "graph_registered", r
+    assert r.graph_registered.flops == 4 * 2 * 8 * 16 * 64 * 32
+
+
+def test_quota_refuses_an_attention_backward_with_many_keys():
+    q, k = torch.zeros(1, 1, 1, 64), torch.zeros(1, 1, 1 << 14, 64)
+    out, lse = torch.zeros(1, 1, 1, 64), torch.zeros(1, 1, 1)
+    s = make_session("cpu")
+    call = Call("aten._scaled_dot_product_flash_attention_for_cpu_backward.default",
+                [out, q, k, k, out, lse, 0.0, False, None, None])
+    outs, err = infer_outputs(s, call)
+    assert err is None, err
+    inputs, nodes = encode(s, call)
+    r = register(s, graph_of(s, inputs, nodes, outs))
+    assert r.graph_registered.flops >= 10 * (1 << 14) * 64, r
 
 
 def _cheap():

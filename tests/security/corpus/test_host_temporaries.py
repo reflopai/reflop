@@ -13,6 +13,8 @@ import gc
 import os
 import select
 import signal
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -128,6 +130,85 @@ def test_resize_tables_are_charged(case):
     assert charged <= 3 * held + 4 * NOISE + 16 * x.numel() * x.element_size(), (held, charged)
 
 
+# (input, weight, stride, padding, dilation, transposed, groups, dtype): float32
+# goes to oneDNN, the others mostly to PyTorch's own kernels, which unfold the
+# input (49 copies of it for a 7x7 kernel).
+CONVS = [
+    ([2, 64, 512, 256], [64, 64, 3, 3], 1, 1, 1, False, 1, torch.float32),
+    ([2, 64, 512, 256], [8, 64, 3, 3], 2, 1, 1, False, 1, torch.float32),
+    ([1, 1, 1024, 1024], [1, 1, 3, 3], 1, 1, 1, False, 1, torch.float32),
+    ([2, 32, 512, 256], [32, 1, 3, 3], 1, 1, 1, False, 32, torch.float32),
+    ([1, 16, 512, 512], [16, 4, 7, 7], 1, 3, 1, False, 4, torch.float32),
+    ([1, 16, 256, 256], [16, 16, 5, 5], 1, 0, 2, False, 1, torch.float32),
+    ([1, 16, 256, 512], [16, 16, 4, 4], 2, 0, 1, True, 1, torch.float32),
+    ([1, 2048, 8, 8], [1024, 2048, 3, 3], 1, 1, 1, False, 1, torch.float32),
+    ([2, 64, 512, 256], [64, 64, 3, 3], 1, 1, 1, False, 1, torch.bfloat16),
+    ([2, 16, 128, 128], [16, 16, 7, 7], 1, 3, 1, False, 1, torch.float64),
+    ([1, 16, 256, 256], [16, 16, 5, 5], 1, 2, 1, False, 1, torch.float16),
+    ([2, 16, 128, 128], [16, 16, 5, 5], 1, 0, 2, False, 1, torch.float64),
+    ([2, 16, 128, 128], [16, 16, 5, 5], 2, 0, 1, True, 1, torch.float64),
+    ([2, 16, 1 << 16], [16, 16, 9], 1, 4, 1, False, 1, torch.float64),
+    ([1, 8, 40, 40, 40], [8, 8, 3, 3, 3], 1, 1, 1, False, 1, torch.float64),
+    ([1, 16, 40, 40, 40], [16, 2, 3, 3, 3], 1, 1, 1, False, 8, torch.float64),
+    ([2, 16, 256, 256], [16, 4, 5, 5], 1, 2, 1, False, 4, torch.float64),
+    ([2, 4, 512, 512], [32, 4, 3, 3], 1, 1, 1, False, 1, torch.float16),
+    ([2, 1, 512, 512], [48, 1, 1, 1], 1, 0, 1, False, 1, torch.float16),
+    ([2, 32, 256, 256], [32, 1, 3, 3], 1, 1, 1, False, 32, torch.float16),
+    ([2, 4, 512, 512], [32, 4, 3, 3], 1, 2, 2, False, 1, torch.float16),
+    ([2, 4, 256, 256], [4, 32, 2, 2], 2, 0, 1, True, 1, torch.float16),
+]
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/clear_refs"), reason="needs /proc/self/clear_refs (not in gVisor)")
+@pytest.mark.parametrize("mask", [None, [True, False, False], [False, True, False], [False, False, True],
+                                  [True, True, True]],
+                         ids=["forward", "grad_input", "grad_weight", "grad_bias", "grads"])
+@pytest.mark.parametrize("case", CONVS, ids=lambda c: "-".join(str(x).replace("torch.", "").replace(" ", "") for x in c))
+def test_convolution_buffers_are_charged(case, mask):
+    shape, wshape, stride, padding, dilation, transposed, groups, dt = case
+    n = len(shape) - 2
+    rest = [[stride] * n, [padding] * n, [dilation] * n, transposed, [0] * n, groups]
+    x, w = torch.empty(shape, dtype=dt, device="meta"), torch.empty(wshape, dtype=dt, device="meta")
+    y = torch.ops.aten.convolution.default(x, w, None, *rest)
+    weight = torch.ones(wshape, dtype=dt)
+    tiny = torch.ones([1, shape[1]] + [dilation * (k - 1) + 1 for k in wshape[2:]], dtype=dt)
+    small = torch.ones([1, *wshape[:2]] + [1] * n, dtype=dt)[0]  # the same kernel, without the large weight
+    light = weight if weight.numel() < 1 << 20 else small
+    if mask is None:
+        op, ins, outs, args = "aten.convolution.default", [x, w, None], [y], [None] * 3 + rest
+
+        def fn(t, wt=weight):
+            return torch.ops.aten.convolution.default(t, wt, None, *rest)
+
+        held = _held(fn, lambda: fn(tiny, light), shape, dt)
+    else:
+        op, ins = "aten.convolution_backward.default", [y, x, w, None]
+        bias = [y.shape[1]] if mask[2] else None
+        outs = [x if mask[0] else None, w if mask[1] else None, torch.empty(bias, dtype=dt, device="meta") if mask[2] else None]
+        args = [None] * 4 + [*rest, mask]
+        big = torch.ones(shape, dtype=dt)
+        tiny_grad = torch.ones(torch.ops.aten.convolution.default(tiny.to("meta"), light.to("meta"), None, *rest).shape, dtype=dt)
+
+        def fn(g, inp=big, wt=weight):
+            return torch.ops.aten.convolution_backward.default(g, inp, wt, bias, *rest, mask)
+
+        held = _held(fn, lambda: fn(tiny_grad, tiny, light), tuple(y.shape), dt)
+    node = SimpleNamespace(op=SimpleNamespace(name=op), args=args)
+    result = sum(t.numel() * t.element_size() for t in outs if t is not None)
+    threads = torch.get_num_threads()
+    torch.set_num_threads(1)  # as in the fork
+    try:
+        charged = cost.WORKSPACE[op](node, ins, outs, "cpu") + result
+    finally:
+        torch.set_num_threads(threads)
+    assert held <= charged + NOISE, f"holds {held >> 20} MiB, charged {charged >> 20} MiB"
+    # oneDNN's choice of kernel depends on the CPU, so the charge covers more.
+    # No upper bound for the half types: some CPUs have kernels for them that
+    # take no buffers, and PyTorch does not say which it will use.
+    if dt.itemsize > 2:
+        assert charged <= 16 * held + 4 * NOISE, f"holds {held >> 20} MiB, charged {charged >> 20} MiB"
+
+
 def _peak(call: Call) -> tuple:
     sess = make_session("cpu")
     outs, err = infer_outputs(sess, call)
@@ -136,6 +217,47 @@ def _peak(call: Call) -> tuple:
     r = register(sess, graph_of(sess, inputs, nodes, outs))
     assert r.WhichOneof("body") == "graph_registered", r
     return r.graph_registered.peak_memory_bytes, r.graph_registered.flops
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/clear_refs"), reason="needs /proc/self/clear_refs (not in gVisor)")
+@pytest.mark.skipif(not hasattr(LIBC, "malloc_trim"), reason="glibc's settings")
+def test_convolution_buffers_are_charged_when_malloc_keeps_them():
+    """A buffer a kernel has freed can stay with the process, as it did in a
+    long CI run: the same cases with a malloc that gives nothing back."""
+    env = dict(os.environ, MALLOC_MMAP_THRESHOLD_=str(1 << 32), MALLOC_TRIM_THRESHOLD_=str(1 << 33),
+               PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
+    p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", __file__,
+                        "-k", "test_convolution_buffers_are_charged and not malloc"],
+                       env=env, capture_output=True, text=True, timeout=600)
+    assert p.returncode == 0, p.stdout[-4000:] + p.stderr[-2000:]
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/clear_refs"), reason="needs /proc/self/clear_refs (not in gVisor)")
+@pytest.mark.parametrize("dims", [1, 2, 3])
+@pytest.mark.parametrize("backward", [False, True])
+def test_asking_for_the_backend_allocates_nothing(dims, backward):
+    """Asked about a 1-D convolution, PyTorch copies the input whole: the
+    estimate took the memory it is there to refuse."""
+    x = torch.empty([1, 1] + [1] * (dims - 1) + [1 << 26], dtype=torch.float64, device="meta")
+    w = torch.empty([1, 1] + [1] * (dims - 1) + [3], dtype=torch.float64, device="meta")
+    rest = [[1] * dims, [0] * dims, [1] * dims, False, [0] * dims, 1]
+    y = torch.ops.aten.convolution.default(x, w, None, *rest)
+    args = [None] * 4 + [*rest, [True, True, False]] if backward else [None] * 3 + rest
+    ins, outs = ([y, x, w, None], [x, w, None]) if backward else ([x, w, None], [y])
+    ws = cost.WORKSPACE["aten.convolution_backward.default" if backward else "aten.convolution.default"]
+
+    def estimate(_=None):
+        assert ws(SimpleNamespace(args=args), ins, outs, "cpu") > 2 * 8 << 26
+
+    assert _held(estimate, lambda: None, (1,), torch.float32) <= NOISE
+
+
+def test_an_unfolded_convolution_is_refused_by_its_size():
+    # 1 MiB of float64 and a 63x63 kernel: the window of every position is
+    # 3969 times the input.
+    x, w = torch.zeros(1, 1, 256, 512, dtype=torch.float64), torch.zeros(1, 1, 63, 63, dtype=torch.float64)
+    peak, _ = _peak(Call("aten.convolution.default", [x, w, None, [1, 1], [31, 31], [1, 1], False, [0, 0], 1]))
+    assert peak >= 3969 << 20, peak
 
 
 def test_an_empty_batch_is_charged_its_tables():

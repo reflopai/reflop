@@ -263,7 +263,10 @@ matrix multiply and cuSOLVER's linalg workspaces (ADR-113), and the
 temporaries measured for broadcast `index_put` and losses with a reduction,
 the sort-based kernels, the counting natives, integer `cumsum`,
 `masked_scatter`, `embedding_renorm` and its backward, `scatter_reduce`'s
-mean, FFTs of awkward lengths and TunableOp's rotating copies (ADR-189).
+mean, FFTs of awkward lengths and TunableOp's rotating copies (ADR-189). On
+the CPU it counts what convolutions hold: oneDNN's reordered copies, and the
+unfolded input of the other kernels, one copy per element of the window
+(ADR-206).
 The executor frees an unused output before the next kernel, as V5 counts
 it, and the runtime checks reduce without full-size temporaries. The graph
 fuzzer checks that no execute holds more; on CUDA it also reads the
@@ -315,7 +318,8 @@ largest tensor it reads, at its expanded size, or what it writes, and more
 for ops that do more work. `matrix_exp` is charged for the largest norm its
 dtype can hold, since its cost depends on the values (ADR-084); a matrix
 whose 1-norm is not finite in its dtype is refused at E2, since the CUDA
-kernel's squaring loop has no end for it (ADR-191).
+kernel's squaring loop has no end for it (ADR-191). An attention backward is
+charged for every query against every key (ADR-206).
 
 Checkpoints are off unless the Owner turns them on, and then at most one per
 session per interval: on disk never more often than every 5 minutes, also
