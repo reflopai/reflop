@@ -50,3 +50,10 @@ def test_a_file_that_does_not_import_fails_the_run(tree):
     (tree / "a/test_broken.py").write_text("import no_such_module\n")
     code, _, text = run(tree, "a", "b")
     assert code not in (0, 5), text
+
+
+def test_a_path_that_does_not_exist_fails_the_run(tree):
+    code, names, text = run(tree, "a", "no_such_dir")
+    assert code not in (0, 5), text
+    code, names, text = run(tree, "no_such_dir")
+    assert code not in (0, 5) and not names, text

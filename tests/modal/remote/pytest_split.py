@@ -50,9 +50,12 @@ def split(files: list[str], n: int) -> tuple[list[list[str]], list[str]]:
     return [p for p in [*parts, own] if p], alone
 
 
-def collected(paths: list[str]) -> int:
+def collected(paths: list[str]) -> tuple[int, int]:
+    """(the tests one pytest collects, its exit code)."""
     p = subprocess.run([*PYTEST, "--collect-only", *paths], capture_output=True, text=True)
-    return sum("::" in line for line in p.stdout.splitlines())
+    if p.returncode not in (0, 5):
+        print(p.stdout[-2000:], p.stderr[-2000:])
+    return sum("::" in line for line in p.stdout.splitlines()), p.returncode
 
 
 def main() -> int:
@@ -72,7 +75,8 @@ def main() -> int:
                                     stderr=subprocess.STDOUT)
 
     running = [start(str(i), p) for i, p in enumerate(parts)]
-    whole = collected(a.paths)
+    whole, code = collected(a.paths)
+    codes.append(code)
     codes += [p.wait() for p in running]
     if alone:
         codes.append(start("alone", alone).wait())

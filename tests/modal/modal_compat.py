@@ -256,8 +256,9 @@ def stage_pytest(owner, R: Results) -> None:
            f"timeout {PYTEST_TIMEOUT} {run} {PYTEST_DIRS} > /tmp/pytest{'-split' if PYTEST_PARTS else ''}.txt 2>&1; "
            f"echo rc=$?")
     r = owner.sh(cmd, timeout=PYTEST_TIMEOUT + 120)
-    txt = owner.sh("cat /tmp/pytest.txt; test ! -s /tmp/pytest-split.txt || tail -c 2000 /tmp/pytest-split.txt",
-                   timeout=120)["out"]
+    # pytest_split.py writes pytest.txt at its end: after a timeout there are only the parts' own logs.
+    txt = owner.sh("cat /tmp/pytest.txt || tail -n 50 /tmp/pytest-*.txt; "
+                   "test ! -s /tmp/pytest-split.txt || tail -c 2000 /tmp/pytest-split.txt", timeout=120)["out"]
     R.artifact("pytest.txt", txt)
     xml = b64file(owner, "/tmp/pytest.xml")
     rc = r["out"].strip().rsplit("rc=", 1)[-1] if "rc=" in r["out"] else "?"

@@ -37,8 +37,8 @@ LAYOUT_DEPENDENT = {
 }
 
 # Kernels that scatter through an index argument in parallel: an expanded
-# index repeats indices, and which write wins is a race. Their expand views
-# are not compared; the slice view, whose other elements are out-of-range
+# index repeats indices, and which write wins is a race. The index's expand
+# views are not compared; the slice view, whose other elements are out-of-range
 # garbage, still catches a kernel that reads past the view.
 RACY_WITH_REPEATS = {"aten.max_unpool2d.default", "aten.max_unpool3d.default",
                      "aten.adaptive_max_pool3d_backward.default"}
@@ -150,7 +150,8 @@ def test_strided_arguments_read_only_their_elements(device):
                     continue
                 # Repeated indices (an expanded index tensor) make scatter-like
                 # kernels race: the contiguous call differs from itself.
-                racy = (how.startswith("expand") and c.op in RACY_WITH_REPEATS) or len(again) != len(want) or not all(_same(x, y) for x, y in zip(again, want))
+                repeats = how.startswith("expand") and not t.dtype.is_floating_point
+                racy = (repeats and c.op in RACY_WITH_REPEATS) or len(again) != len(want) or not all(_same(x, y) for x, y in zip(again, want))
                 before = storage.clone()
                 b = native_args(c, dev)
                 b[k] = view
