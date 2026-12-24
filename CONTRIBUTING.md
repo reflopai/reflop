@@ -154,7 +154,7 @@ CI. Changes to security-sensitive paths need a code owner's approval. See
 |---|---|
 | `proto/reflop/v1/` | wire protocol; `codegen/gen_proto.sh` regenerates Go and Python code, then `codegen/gen.py` the worker's frame checks |
 | `opset/v1/opset.yaml` | the operator whitelist; `codegen/gen.py` generates the tables |
-| `server/reflopd/internal/runtime/lock.json` | the pinned compute runtime; `codegen/lock_runtime.py` regenerates it (needs `uv` and the `gh` CLI, which verifies the CPython build's attestation) and prints the changed pins to review |
+| `server/reflopd/internal/runtime/lock.json` | the pinned compute runtime; `codegen/lock_runtime.py` regenerates it (needs `uv` and the `gh` CLI, which verifies the CPython build's attestation) and prints the changed pins to review; with `--only <package>` it moves that package alone. `codegen/audit_lock.py` lists the pins with known advisories, and runs weekly in CI |
 | `server/reflopd/` | the Go daemon |
 | `server/worker/reflop_worker/` | the Python worker: validation and execution |
 | `client/python/reflop/` | the Python client |

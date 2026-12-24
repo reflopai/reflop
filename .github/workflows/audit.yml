@@ -1,0 +1,34 @@
+name: Dependency audit (weekly)
+
+# Looks up the known advisories of what a release ships: the pinned runtime
+# (lock.json, osv.dev) and the Go modules reflopd calls into (govulncheck).
+# It runs on a schedule and not on pull requests: a new advisory says nothing
+# about the change under review. GH#368.
+
+on:
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Known advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: pinned runtime
+        run: python3 codegen/audit_lock.py
+      # The binary keeps its symbols: without them govulncheck reports every
+      # package of a module, linked or not.
+      - name: reflopd's Go modules
+        if: ${{ !cancelled() }}
+        run: |
+          CGO_ENABLED=0 go build -trimpath -o /tmp/reflopd ./server/reflopd/cmd/reflopd
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -mode binary /tmp/reflopd

@@ -9,6 +9,12 @@ reflopd release fixes every byte of the runtime it installs. Guests can
 never trigger, choose or modify this.
 
     python3 codegen/lock_runtime.py            # rewrite lock.json
+    python3 codegen/lock_runtime.py --only filelock==4.3.3
+                                               # move the named packages alone
+
+--only takes requirements (a name, or a name with a version). Every other pin
+and the CPython build stay as they are, to the byte, and the run fails if a
+named package does not fit beside them, or adds or drops another one.
 
 Supply chain (ADR-110). Each name resolves from one index only: torch from
 its PyTorch index, which is marked explicit so nothing else is read from
@@ -23,6 +29,7 @@ are printed against the previous lock.json, by host, for review.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import html.parser
 import json
@@ -151,15 +158,25 @@ def project(req: str, index: str) -> str:
             f'[tool.uv.sources]\ntorch = {{ index = "pytorch" }}\n')
 
 
-def resolve(variant: str, arch: str) -> list[dict]:
+def req_name(req: str) -> str:
+    return norm(re.match(r"[A-Za-z0-9._-]*[A-Za-z0-9]", req)[0])
+
+
+def resolve(variant: str, arch: str, only: list[str] = (), old: list[dict] = ()) -> list[dict]:
+    """The wheels of one variant. With only, the pins in old but for the packages it names."""
     req, index, *_ = VARIANTS[variant]
+    moved = {req_name(r) for r in only}
+    kept = {p["name"]: p for p in old if p["name"] not in moved}
     with tempfile.TemporaryDirectory() as d:
         pyproject = Path(d) / "pyproject.toml"
         pyproject.write_text(project(req, index))
+        constraints = Path(d) / "constraints.txt"
+        constraints.write_text("".join(f"{r}\n" for r in [*only, *(f"{n}=={p['version']}" for n, p in kept.items())]))
         out = subprocess.run(
             ["uv", "pip", "compile", "-q", str(pyproject), "--python-version", PY_MINOR,
-             "--python-platform", f"{arch}-manylinux_2_28", "--default-index", PYPI, "--no-header", "--no-annotate"],
-            check=True, capture_output=True, text=True).stdout
+             "--python-platform", f"{arch}-manylinux_2_28", "--default-index", PYPI, "--no-header", "--no-annotate",
+             "-c", str(constraints)],
+            check=True, stdout=subprocess.PIPE, text=True).stdout
     pins = []
     for line in out.splitlines():
         line = line.strip()
@@ -168,6 +185,11 @@ def resolve(variant: str, arch: str) -> list[dict]:
         name, version = line.split("==")
         if norm(name) in EXCLUDE:
             continue
+        if norm(name) in kept:
+            pins.append(kept[norm(name)])
+            continue
+        if only and norm(name) not in moved:
+            sys.exit(f"lock_runtime: {', '.join(only)} would add {name}=={version} to {variant}/{arch}")
         best = None
         # The file comes from the index the name resolved from.
         for fn, url, sha in files_for(index if norm(name) == "torch" else PYPI, name):
@@ -178,6 +200,8 @@ def resolve(variant: str, arch: str) -> list[dict]:
             sys.exit(f"lock_runtime: no wheel for {name}=={version} on {arch}")
         pins.append({"name": norm(name), "version": version, "file": best[1], "url": best[2], "sha256": best[3]})
         print(f"  {variant}/{arch}: {best[1]}", file=sys.stderr)
+    if only and (gone := {p["name"] for p in old} - {p["name"] for p in pins}):
+        sys.exit(f"lock_runtime: with {', '.join(only)}, {variant}/{arch} has no {', '.join(sorted(gone))}")
     return pins
 
 
@@ -235,6 +259,8 @@ def add_sizes(lock: dict) -> None:
     files = [b for b in lock["python"].values() if isinstance(b, dict)]
     files += [w for v in lock["variants"].values() for ws in v["wheels"].values() for w in ws]
     for f in files:
+        if "size" in f:
+            continue  # kept from the previous lock
         req = urllib.request.Request(f["url"], method="HEAD", headers={"User-Agent": "reflop-lock/1"})
         with urllib.request.urlopen(req, timeout=60) as r:
             f["size"] = int(r.headers["Content-Length"])
@@ -261,14 +287,21 @@ def review(old: dict, new: dict) -> None:
             print(f"  {'/'.join(key)}: {was} -> {now}", file=sys.stderr)
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--only", nargs="+", default=[], metavar="REQ", help="move these packages and nothing else")
+    only = ap.parse_args(argv).only
     old = json.loads(OUT.read_text()) if OUT.exists() else {}
-    lock = {"format": 1, "python": python_build(), "variants": {}}
+    pinned = {w["name"] for v in old.get("variants", {}).values() for ws in v["wheels"].values() for w in ws}
+    if missing := sorted({req_name(r) for r in only} - pinned):
+        sys.exit(f"lock_runtime: --only takes packages of the lock; not in it: {', '.join(missing)}")
+    lock = {"format": 1, "python": old["python"] if only else python_build(), "variants": {}}
     for v, (req, _index, cuda, drv, ccmin, ccmax) in VARIANTS.items():
         lock["variants"][v] = {
             "torch": req.split("==")[1], "cuda": cuda, "min_driver": drv,
             "min_cc": ccmin, "max_cc": ccmax,
-            "wheels": {arch: resolve(v, arch) for arch in ARCHES},
+            "wheels": {arch: resolve(v, arch, only, old["variants"][v]["wheels"][arch] if only else ())
+                       for arch in ARCHES},
         }
     add_sizes(lock)
     review(old, lock)

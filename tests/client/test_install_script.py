@@ -63,8 +63,8 @@ def test_where_the_client_goes(tmp_path, venv_python):
     # REFLOP_PYTHON wins over uv: a venv's Python gets the client in its venv,
     assert target(tmp_path, uv=True, REFLOP_PYTHON=venv_python) == f"venv {venv_python}"
     # and a Python that is not a venv's makes the private venv, never a uv tool.
-    base = subprocess.run([venv_python, "-c", "import sys; print(sys._base_executable)"], capture_output=True,
-                          text=True, check=True).stdout.strip()
+    # (Not sys._base_executable: on Python 3.10 that is the outer venv's when a venv made this one.)
+    base = f"{sys.base_prefix}/bin/python{sys.version_info[0]}.{sys.version_info[1]}"
     assert target(tmp_path, uv=True, REFLOP_PYTHON=base) == f"private {base}"
 
 

@@ -356,18 +356,26 @@ def test_old_servers_are_told(owner, monkeypatch):
         reflop.resume(owner / "run", {"loader": Loader()})
 
 
-def test_encoding_round_trip(tmp_path):
-    """Every storable type comes back as itself, with nothing pickled."""
+@pytest.mark.parametrize("old_safetensors", [False, True])
+def test_encoding_round_trip(tmp_path, monkeypatch, old_safetensors):
+    """Every storable type comes back as itself, with nothing pickled. safetensors before 0.6.2 stores no unsigned
+    or complex tensor, and NumPy's random state has one: no resume file could be written with it (GH#368)."""
     from reflop.checkpoints import Cut
+
+    if old_safetensors:
+        monkeypatch.setattr(R, "_writable", lambda dtype: str(dtype) not in R._NEWER_DTYPES)
 
     state = {
         "od": OrderedDict([("a", 1), (2, 2.5)]), "list": [None, True, "s", b"\x00\xff"],
         "tuple": (1, (2, 3)), "t": torch.arange(6, dtype=torch.int16).reshape(2, 3),
         "g": torch.ones(2, requires_grad=True), "np": np.arange(4, dtype=np.float32), "nps": np.int64(7),
         "big": 2 ** 70, "rng": random.getstate(), "nprng": np.random.get_state(),
+        "c": torch.tensor([[1 + 2j], [3 - 4j]]).conj().requires_grad_(), "u64": np.uint64([[2 ** 64 - 1, 0]]),
+        "none": np.zeros((0, 3), np.uint16), "dot": np.array(5, np.uint32),
     }
     cut = Cut({"x": (None, state)}, None)
     meta, tensors = R.encode_cut(cut)
+    assert old_safetensors <= all(str(t.dtype) not in R._NEWER_DTYPES for t in tensors.values())
     from safetensors.torch import save_file
 
     p = tmp_path / "c.safetensors"
@@ -380,8 +388,50 @@ def test_encoding_round_trip(tmp_path):
     assert back["g"].requires_grad
     assert np.array_equal(back["np"], state["np"]) and back["np"].dtype == np.float32
     assert back["nps"] == 7 and isinstance(back["nps"], np.int64) and back["big"] == 2 ** 70
+    assert torch.equal(back["c"], state["c"]) and back["c"].dtype == torch.complex64 and back["c"].requires_grad
+    for k in ("u64", "none", "dot"):
+        assert np.array_equal(back[k], state[k]) and (back[k].dtype, back[k].shape) == (state[k].dtype, state[k].shape)
+    assert np.array_equal(back["nprng"][1], state["nprng"][1]) and back["nprng"][1].dtype == np.uint32
     random.setstate(back["rng"])
     np.random.set_state(back["nprng"])
+
+
+@pytest.mark.parametrize("change", [
+    {"dt": "torch.float32"}, {"dt": None}, {"s": [3]}, {"s": [-2]}, {"s": "2"}, {"s": [True, 2]}, {"bytes": None},
+    {"bytes": {"N": "gone"}}, {"bytes": {"N": "f"}}, {"bytes": {}},
+])
+def test_a_wrong_bytes_entry_is_refused(change):
+    tensors = {"t0": torch.arange(8, dtype=torch.uint8), "f": torch.zeros(8)}
+    entry = {"bytes": {"N": "t0"}, "dt": "torch.uint32", "s": [2]}
+    assert R._Decoder(dict(tensors), None).dec(entry, None, "x").tolist() == [0x03020100, 0x07060504]
+    with pytest.raises(reflop.ReflopError, match="resume file"):
+        R._Decoder(dict(tensors), None).dec({**entry, **change}, None, "x")
+
+
+def test_an_older_reflop_leaves_the_checkpoint_of_a_bytes_entry(owner, monkeypatch):
+    # It cannot read the entry, so it has to stop at the manifest, before it takes the checkpoint over.
+    run = owner / "run"
+    monkeypatch.setattr(R, "_writable", lambda dtype: str(dtype) not in R._NEWER_DTYPES)
+    dev = reflop.device(local="cpu", checkpoint=True)
+    m, opt, loader = build(dev, 0)
+    reflop.resume(run, {"model": m, "optimizer": opt, "loader": loader})
+    train(dev, m, opt, loader, 2)
+    take_checkpoint()
+    crash()
+    before = (run / R.MANIFEST).read_bytes()
+    assert json.loads(before)["version"] == R.BYTES_VERSION
+
+    dev = reflop.device(local="cpu", checkpoint=True)
+    m, opt, loader = build(dev, 9)
+    with monkeypatch.context() as old:
+        old.setattr(R, "BYTES_VERSION", R.VERSION)        # what an older reflop knows
+        with pytest.raises(reflop.ReflopError, match="another version"):
+            reflop.resume(run, {"model": m, "optimizer": opt, "loader": loader})
+    assert (run / R.MANIFEST).read_bytes() == before
+    monkeypatch.setattr(R, "_writable", lambda dtype: True)
+    assert reflop.resume(run, {"model": m, "optimizer": opt, "loader": loader}) == {"step": 2}
+    # The cut is still there, so the mark stays with a newer safetensors.
+    assert json.loads((run / R.MANIFEST).read_text())["version"] == R.BYTES_VERSION
 
 
 def test_the_server_is_recorded_as_json(owner, monkeypatch):
@@ -398,6 +448,10 @@ def test_the_server_is_recorded_as_json(owner, monkeypatch):
     R.write_manifest(str(owner), server, b"\xaa" * 16, ["b", "a"])
     m = json.loads((owner / R.MANIFEST).read_text())
     assert m["server"] == server and m["objects"] == ["a", "b"]
+    monkeypatch.setattr(R, "_writable", lambda dtype: True)
+    (owner / R.MANIFEST).unlink()
+    R.write_manifest(str(owner), server, b"\xaa" * 16, ["a"])
+    assert json.loads((owner / R.MANIFEST).read_text())["version"] == 1    # older releases read it
 
 
 def test_a_run_moves_to_another_owner_through_the_guest(owner, monkeypatch):
@@ -448,6 +502,21 @@ def test_a_run_moves_to_another_owner_through_the_guest(owner, monkeypatch):
     train(dev, m2, opt2, loader2, 3)
     for k, v in params(m2).items():
         assert torch.equal(v, on_a[k]), k
+
+
+def test_fetch_saves_a_conjugate_as_its_values(tmp_path):
+    """safetensors writes a tensor's memory, which for t.conj() holds the values before the conjugation."""
+    from safetensors.torch import load_file
+
+    if not R._writable(torch.complex64):
+        pytest.skip("this safetensors writes no complex tensors")
+    t = torch.tensor([1 + 2j, 3 - 4j])
+    p = str(tmp_path / "x.safetensors")
+    reflop.fetch({"conj": t.conj(), "neg": t.conj().imag}, p)
+    back = load_file(p)
+    assert back["conj"].tolist() == [1 - 2j, 3 + 4j] and back["neg"].tolist() == [-2.0, 4.0]
+    reflop.fetch(t.conj(), p)
+    assert load_file(p)["tensor"].tolist() == [1 - 2j, 3 + 4j]
 
 
 def test_fetch_walks_nested_containers(owner):

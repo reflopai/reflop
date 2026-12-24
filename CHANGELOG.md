@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Upgrade notes
+
+- Owners: the pinned runtime has a new id because one package moved, `filelock`
+  4.2.10 to 4.3.3. Run `reflopd runtime install`, then restart. It downloads only
+  that package (0.2 MB) if the download cache is still there, and the whole
+  runtime again after a `reflopd runtime prune`. The advisories fixed in 4.3.0 are in
+  code the worker never runs
+  ([#368](https://github.com/reflopai/reflop/issues/368)).
+- Guests: the client no longer installs beside `protobuf` 5.29.0 to 5.29.5, 6.30 or
+  6.31.0. A crafted message can crash their pure-Python parser.
+
 ### Security
 
 - The graphs a session registers are bounded by host RAM, not only by count. A
@@ -38,6 +49,14 @@
   show on GitHub again instead of disappearing as HTML tags, and
   `live.sanitize` also removes the paths of temporary directories
   ([#402](https://github.com/reflopai/reflop/issues/402)).
+- `reflop.resume` works with `safetensors` 0.4 to 0.5, which the client accepts.
+  They store no unsigned or complex tensors, and NumPy's random state has one, so
+  no resume file could be written. It also restores a conjugated tensor with its
+  values and a 0-d NumPy array with its shape. An older reflop refuses a directory
+  written with such a `safetensors` and leaves its checkpoint alone
+  ([#368](https://github.com/reflopai/reflop/issues/368)).
+- `reflop.fetch(obj, path)` wrote a conjugated tensor (`t.conj()`) with the values
+  from before the conjugation.
 
 ### Tests
 
