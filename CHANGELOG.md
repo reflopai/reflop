@@ -52,7 +52,8 @@
 - `reflop.resume` works with `safetensors` 0.4 to 0.5, which the client accepts.
   They store no unsigned or complex tensors, and NumPy's random state has one, so
   no resume file could be written. It also restores a conjugated tensor with its
-  values and a 0-d NumPy array with its shape
+  values and a 0-d NumPy array with its shape. An older reflop refuses a directory
+  written with such a `safetensors` and leaves its checkpoint alone
   ([#368](https://github.com/reflopai/reflop/issues/368)).
 - `reflop.fetch(obj, path)` wrote a conjugated tensor (`t.conj()`) with the values
   from before the conjugation.

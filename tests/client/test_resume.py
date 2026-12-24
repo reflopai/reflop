@@ -408,6 +408,32 @@ def test_a_wrong_bytes_entry_is_refused(change):
         R._Decoder(dict(tensors), None).dec({**entry, **change}, None, "x")
 
 
+def test_an_older_reflop_leaves_the_checkpoint_of_a_bytes_entry(owner, monkeypatch):
+    # It cannot read the entry, so it has to stop at the manifest, before it takes the checkpoint over.
+    run = owner / "run"
+    monkeypatch.setattr(R, "_writable", lambda dtype: str(dtype) not in R._NEWER_DTYPES)
+    dev = reflop.device(local="cpu", checkpoint=True)
+    m, opt, loader = build(dev, 0)
+    reflop.resume(run, {"model": m, "optimizer": opt, "loader": loader})
+    train(dev, m, opt, loader, 2)
+    take_checkpoint()
+    crash()
+    before = (run / R.MANIFEST).read_bytes()
+    assert json.loads(before)["version"] == R.BYTES_VERSION
+
+    dev = reflop.device(local="cpu", checkpoint=True)
+    m, opt, loader = build(dev, 9)
+    with monkeypatch.context() as old:
+        old.setattr(R, "BYTES_VERSION", R.VERSION)        # what an older reflop knows
+        with pytest.raises(reflop.ReflopError, match="another version"):
+            reflop.resume(run, {"model": m, "optimizer": opt, "loader": loader})
+    assert (run / R.MANIFEST).read_bytes() == before
+    monkeypatch.setattr(R, "_writable", lambda dtype: True)
+    assert reflop.resume(run, {"model": m, "optimizer": opt, "loader": loader}) == {"step": 2}
+    # The cut is still there, so the mark stays with a newer safetensors.
+    assert json.loads((run / R.MANIFEST).read_text())["version"] == R.BYTES_VERSION
+
+
 def test_the_server_is_recorded_as_json(owner, monkeypatch):
     """Regression: reflopd's identity id is bytes; the manifest could not be
     written, and the next run started over without a word."""
@@ -422,6 +448,10 @@ def test_the_server_is_recorded_as_json(owner, monkeypatch):
     R.write_manifest(str(owner), server, b"\xaa" * 16, ["b", "a"])
     m = json.loads((owner / R.MANIFEST).read_text())
     assert m["server"] == server and m["objects"] == ["a", "b"]
+    monkeypatch.setattr(R, "_writable", lambda dtype: True)
+    (owner / R.MANIFEST).unlink()
+    R.write_manifest(str(owner), server, b"\xaa" * 16, ["a"])
+    assert json.loads((owner / R.MANIFEST).read_text())["version"] == 1    # older releases read it
 
 
 def test_a_run_moves_to_another_owner_through_the_guest(owner, monkeypatch):

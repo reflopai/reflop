@@ -41,6 +41,9 @@ from .errors import ReflopError, ReflopRemoteError, sanitize
 
 MANIFEST = "reflop-resume.json"
 VERSION = 1
+# The manifest of a directory whose cuts may hold "bytes" entries. A reflop that cannot read those reads the manifest
+# before it takes the checkpoint over, and stops there.
+BYTES_VERSION = 2
 _META_KEY = "reflop"
 _DTYPES = {str(d): d for d in (torch.float64, torch.float32, torch.float16, torch.bfloat16, torch.complex64,
                                torch.complex128, torch.int64, torch.int32, torch.int16, torch.int8, torch.uint8,
@@ -325,8 +328,19 @@ def _fsync_dir(d: str) -> None:
         os.close(fd)
 
 
+def _manifest_version(path: str) -> int:
+    """The version for the manifest in path. Once it is BYTES_VERSION it stays that: an earlier cut may need it."""
+    try:
+        with open(os.path.join(path, MANIFEST), "rb") as f:
+            if json.loads(f.read(1 << 20))["version"] == BYTES_VERSION:
+                return BYTES_VERSION
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        pass
+    return VERSION if all(map(_writable, _NEWER_DTYPES.values())) else BYTES_VERSION
+
+
 def write_manifest(path: str, server: dict, session_id: bytes, names) -> None:
-    m = {"version": VERSION, "server": server, "session": bytes(session_id).hex(), "objects": sorted(names),
+    m = {"version": _manifest_version(path), "server": server, "session": bytes(session_id).hex(), "objects": sorted(names),
          "written_unix": int(time.time())}
     _atomic_write(os.path.join(path, MANIFEST), json.dumps(m, indent=1).encode())
     _fsync_dir(path)
@@ -507,7 +521,7 @@ def _take_over(sess, path, man, server, objs, rng):
         with open(man, "rb") as f:
             m = json.loads(f.read(1 << 20))
         old = bytes.fromhex(m["session"])
-        if m.get("version") != VERSION or len(old) != 16:
+        if m.get("version") not in (VERSION, BYTES_VERSION) or len(old) != 16:
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         raise ReflopError(f"{man} is not a reflop resume file (written by another version?)") from None
