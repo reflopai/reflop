@@ -24,7 +24,9 @@ objects by their state_dict() names, and loads their Guest-side state.
 from __future__ import annotations
 
 import base64
+import functools
 import json
+import math
 import os
 import queue
 import sys
@@ -43,6 +45,8 @@ _META_KEY = "reflop"
 _DTYPES = {str(d): d for d in (torch.float64, torch.float32, torch.float16, torch.bfloat16, torch.complex64,
                                torch.complex128, torch.int64, torch.int32, torch.int16, torch.int8, torch.uint8,
                                torch.bool)}
+# Dtypes safetensors before 0.6.2 cannot write; NumPy's own random state holds a uint32 array.
+_NEWER_DTYPES = {str(d): d for d in (torch.uint16, torch.uint32, torch.uint64, torch.complex64, torch.complex128)}
 _crashed = False  # an uncaught exception (Ctrl-C included) reached the top: keep the checkpoint at exit
 _hooked = False
 
@@ -68,6 +72,19 @@ def _shape(x) -> list[int]:
     return [int(n) for n in x]
 
 
+@functools.cache
+def _writable(dtype: torch.dtype) -> bool:
+    """Whether the installed safetensors can store a dtype."""
+    if str(dtype) not in _NEWER_DTYPES:
+        return True
+    from safetensors.torch import load, save
+
+    try:
+        return load(save({"x": torch.ones(1, dtype=dtype)}))["x"].dtype == dtype
+    except Exception:  # noqa: BLE001 - a KeyError, or safetensors' own error type
+        return False
+
+
 class _Encoder:
     """A state tree to JSON plus a dict of tensors for safetensors."""
 
@@ -75,10 +92,17 @@ class _Encoder:
         self.handles = handles  # id(reflop tensor) -> its storage's handle at the cut (None: never on the server)
         self.tensors: dict[str, torch.Tensor] = {}
 
-    def _put(self, t: torch.Tensor) -> str:
+    def _put(self, kind: str, t: torch.Tensor, **more) -> dict:
+        """Store t and return its entry. A dtype safetensors cannot write goes as bytes, under a key of its own that
+        an older reflop refuses to read rather than take for the values."""
         k = f"t{len(self.tensors)}"
-        self.tensors[k] = t.detach().to("cpu").contiguous()
-        return k
+        t = t.detach().to("cpu").resolve_conj().resolve_neg().contiguous()  # a file has no conjugate or negative bit
+        entry = {kind: k, **more}
+        if not _writable(t.dtype):
+            entry = {"bytes": entry, "dt": str(t.dtype), "s": _shape(t.shape)}
+            t = t.reshape(-1).view(torch.uint8)
+        self.tensors[k] = t
+        return entry
 
     def enc(self, x, where: str):
         import numpy as np
@@ -93,11 +117,11 @@ class _Encoder:
                 return {"R": h.hex() if h else None, "dt": str(x.dtype), "bs": _shape(base.shape),
                         "bst": _shape(base.stride()), "s": _shape(x.shape), "st": _shape(x.stride()),
                         "o": int(x.storage_offset())}
-            return {"T": self._put(x), "dev": str(x.device), "g": bool(x.requires_grad)}
+            return self._put("T", x, dev=str(x.device), g=bool(x.requires_grad))
         if isinstance(x, np.ndarray):
             if x.dtype == object:
                 raise Unstorable(f"{where}: a numpy array of Python objects")
-            return {"N": self._put(torch.from_numpy(np.ascontiguousarray(x)))}
+            return self._put("N", torch.from_numpy(np.ascontiguousarray(x).reshape(x.shape)))  # it makes 0-d 1-d
         if isinstance(x, np.generic):
             if not isinstance(x, (np.bool_, np.integer, np.floating)):
                 raise Unstorable(f"{where}: a {type(x).__name__}")
@@ -159,6 +183,17 @@ class _Decoder:
             raise ReflopError("resume file: a tensor is missing")
         return self.tensors[k]
 
+    def _from_bytes(self, x: dict, where: str) -> dict:
+        """The entry inside a "bytes" entry, with its tensor put back to its dtype and shape."""
+        entry, dt, shape = x["bytes"], _NEWER_DTYPES.get(str(x.get("dt"))), x.get("s")
+        k = entry.get("T", entry.get("N")) if isinstance(entry, dict) else None
+        t = self._tensor(k)
+        if dt is None or not isinstance(shape, list) or not all(type(n) is int and n >= 0 for n in shape) \
+                or t.dtype != torch.uint8 or t.dim() != 1 or t.numel() != math.prod(shape) * dt.itemsize:
+            raise ReflopError(f"resume file: bad entry at {where}")
+        self.tensors[k + "'"] = t.clone().view(dt).reshape(shape)
+        return {**entry, ("T" if "T" in entry else "N"): k + "'"}
+
     def dec(self, x, cur, where: str):
         import numpy as np
 
@@ -179,6 +214,8 @@ class _Decoder:
             return dt.type(x["v"])
         if "b" in x:
             return base64.b64decode(x["b"], validate=True)
+        if "bytes" in x:
+            x = self._from_bytes(x, where)
         if "T" in x:
             t = self._tensor(x["T"]).clone()
             dev = str(x.get("dev", "cpu"))

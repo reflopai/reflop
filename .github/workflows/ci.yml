@@ -83,16 +83,21 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      # The other packages are at the client's floors too, on its oldest Python.
       - name: environment (CPU PyTorch 2.10)
         run: |
-          uv venv --python 3.12 .venv
+          uv venv --python 3.10 .venv
           uv pip install --python .venv/bin/python --index-url https://download.pytorch.org/whl/cpu \
             --extra-index-url https://pypi.org/simple --index-strategy unsafe-best-match \
-            torch==2.10.0 torchvision==0.25.0 protobuf pytest hypothesis pyyaml cryptography safetensors
+            torch==2.10.0 torchvision==0.25.0 protobuf==5.29.6 cryptography==42.0.0 safetensors==0.4.0 \
+            numpy==1.24.0 pytest hypothesis pyyaml setuptools
       - name: the floor matches pyproject
         run: |
           floor=$(sed -n 's/^ *"torch>=\([0-9.]*\)",$/\1/p' client/python/pyproject.toml)
           test "$floor" = 2.10 || { echo "pyproject declares torch>=$floor; update this job"; exit 1; }
+          for dep in 'protobuf>=5.29.6,' 'cryptography>=42"' 'safetensors>=0.4"' 'numpy>=1.24"' 'requires-python = ">=3.10"'; do
+            grep -qF "$dep" client/python/pyproject.toml || { echo "pyproject no longer has $dep; update this job"; exit 1; }
+          done
       - name: client tests
         run: REFLOP_TEST_DEVICE=cpu .venv/bin/python -m pytest -q tests/client tests/conformance tests/e2e tests/security/corpus/test_client_protection.py
 

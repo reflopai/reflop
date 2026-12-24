@@ -42,7 +42,8 @@ where your training code runs, so `import reflop` works there. It needs Python
 3.10 or newer and PyTorch 2.10 or newer; a CPU-only PyTorch is enough. With an
 older PyTorch, `reflop.device()` raises an error that names the version it
 needs, and `reflop doctor` reports it. The client also accepts older releases
-of `protobuf` (5.29 or newer, below 8) and `cryptography` (42 or newer), so that
+of `protobuf` (5.29.6 or newer, below 8, except 6.30 and 6.31.0) and
+`cryptography` (42 or newer), so that
 it fits into existing environments; some of those have published security
 advisories. If your project pins one, raise the pin and install the project
 again, so that the new version is checked against your other packages. With uv:

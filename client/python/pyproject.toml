@@ -28,7 +28,8 @@ classifiers = [
 ]
 dependencies = [
   "torch>=2.10",
-  "protobuf>=5.29,<8",
+  # Without the releases whose pure-Python parser a crafted message can crash (GHSA-8qvm-5x2c-j2w7).
+  "protobuf>=5.29.6,!=6.30.*,!=6.31.0,<8",
   "cryptography>=42",
   "safetensors>=0.4",
   "numpy>=1.24",

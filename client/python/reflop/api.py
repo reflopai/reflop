@@ -224,7 +224,7 @@ def fetch(obj, path: str | None = None):
         if path:
             from safetensors.torch import save_file
 
-            save_file({"tensor": out.contiguous()}, path)
+            save_file({"tensor": _plain(out)}, path)
         return out
     if isinstance(obj, dict):
         if path:
@@ -237,10 +237,15 @@ def fetch(obj, path: str | None = None):
         if path:
             from safetensors.torch import save_file
 
-            tensors = {k: v.contiguous() for k, v in out.items() if isinstance(v, torch.Tensor)}
+            tensors = {k: _plain(v) for k, v in out.items() if isinstance(v, torch.Tensor)}
             save_file(_dedupe(tensors), path)
         return out
     raise TypeError("reflop.fetch takes a tensor or a dict of tensors")
+
+
+def _plain(t: torch.Tensor) -> torch.Tensor:
+    """t as safetensors writes it: contiguous, with a lazy conjugate or negative applied (a file has no bit for them)."""
+    return t.resolve_conj().resolve_neg().contiguous()
 
 
 def _dedupe(tensors: dict) -> dict:
