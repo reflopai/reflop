@@ -39,9 +39,9 @@
   a bool one, a complex result into a float. It cast the result without a word, so
   the program went on with wrong values. No `reflopd` update is needed
   ([#421](https://github.com/reflopai/reflop/issues/421)).
-- `torch.sum`, `nansum`, `prod`, `cumsum` and `cumprod` with an `out=` of another type
-  compute in that type, as in native PyTorch. They computed in the input's type
-  and cast the result, which could round differently.
+- `torch.sum`, `nansum`, `mean`, `prod`, `cumsum` and `cumprod` with an `out=` of
+  another type compute in that type, as in native PyTorch. They computed in the
+  input's type and cast the result, which could round differently.
 
 ### Tests
 

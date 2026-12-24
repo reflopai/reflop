@@ -1679,6 +1679,7 @@ def _run_locally(sess, func, args, kwargs, keep_local=False):
 # given, as native does: a float sum with an integer out adds integers.
 _OUT_DTYPE = {"aten.sum.IntList_out", "aten.sum.out", "aten.nansum.out", "aten.prod.int_out", "aten.prod.out",
               "aten.cumsum.out", "aten.cumprod.out"}
+_OUT_DTYPE_MEAN = {"aten.mean.out", "aten.mean.dtype_out"}  # the same, but not from or in an integer type
 
 # out= operators that native lets write a result into a narrower type.
 _CASTS_ANY = {
@@ -1742,8 +1743,11 @@ def _mutating(sess, func, args, kwargs):
             fill = {"dtype": out_t.dtype, "layout": torch.strided, "device": out_t.device, "pin_memory": None,
                     "memory_format": None}
             fvals = fvals + [fill[a.name] for a in fschema[len(fvals):]]
-        elif out_pos and name in _OUT_DTYPE and fvals[-1] is None:
-            fvals[-1] = vals[out_pos[0]].dtype
+        elif out_pos and fvals[-1] is None:
+            dt = vals[out_pos[0]].dtype
+            if name in _OUT_DTYPE or name in _OUT_DTYPE_MEAN and all(
+                    d.is_floating_point or d.is_complex for d in (dt, vals[0].dtype)):
+                fvals[-1] = dt
     targets = [vals[i] for i in mutated]
     # Run the functional op (records, decomposes, or falls back as usual).
     fargs, fkwargs = _rebind(ffunc, fvals)
@@ -1756,6 +1760,12 @@ def _mutating(sess, func, args, kwargs):
         return None if schema.returns == [] else (targets[0] if len(targets) == 1 else tuple(targets))
     result = dispatch(sess, ffunc, fargs, fkwargs)
     results = _flat_tensors(result)
+    if name == "aten.pow.Scalar_out" and vals[0] == 1:
+        func = None  # native fills any type with ones
+    elif len(targets) > 1:  # refuse before the first of several outputs is written
+        for t, r in zip(targets, results):
+            if r.dtype != t.dtype:
+                _check_cast(func, r.dtype, t.dtype)
     for t, r in zip(targets, results):
         _assign(sess, t, r, func)
     if not schema.returns:

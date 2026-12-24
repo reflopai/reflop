@@ -58,6 +58,9 @@ ACCEPTED = {
     "bernoulli out=": (LONG, lambda x, y: torch.bernoulli(y, out=x), torch.ones(2)),
     "sum out=": (torch.tensor(0), lambda x, y: torch.sum(y, 0, out=x), WIDE.float() + FLOAT),
     "prod out=": (torch.tensor(0), lambda x, y: torch.prod(y, 0, out=x), FLOAT),
+    "mean out= of a complex": (torch.tensor(0.0), lambda x, y: torch.mean(y, 0, out=x), CPLX),
+    "mean out= in double": (torch.tensor(0.0, dtype=torch.float64), lambda x, y: torch.mean(y, 0, out=x), FLOAT / 3),
+    "pow of one": (LONG, lambda x, y: torch.pow(1.0, y, out=x), FLOAT),
     "nansum out=": (torch.tensor(0.0, dtype=torch.float64), lambda x, y: torch.nansum(y, 0, out=x), FLOAT / 3),
     "cumsum out=": (LONG, lambda x, y: torch.cumsum(y, 0, out=x), FLOAT),
     "cumprod out=": (LONG, lambda x, y: torch.cumprod(y, 0, out=x), FLOAT),
@@ -101,3 +104,11 @@ def test_refused_inside_a_captured_step(dev):
 
     with pytest.raises(RuntimeError, match="result type Float can't be cast to the desired output type Long"):
         step(LONG.clone().to(dev))
+
+
+def test_no_output_is_written_when_one_is_refused(dev):
+    for move in (lambda t: t, lambda t: t.to(dev)):
+        mantissa, exponent = move(torch.tensor([9.0, 9.0])), move(BOOL.clone())
+        with pytest.raises(RuntimeError):
+            torch.frexp(move(FLOAT), out=(mantissa, exponent))
+        assert mantissa.tolist() == [9, 9] and exponent.tolist() == BOOL.tolist()
