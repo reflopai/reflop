@@ -128,6 +128,69 @@ def test_resize_tables_are_charged(case):
     assert charged <= 3 * held + 4 * NOISE + 16 * x.numel() * x.element_size(), (held, charged)
 
 
+# (input, weight, stride, padding, dilation, transposed, groups, dtype): float32
+# goes to oneDNN, the others mostly to PyTorch's own kernels, which unfold the
+# input (49 copies of it for a 7x7 kernel).
+CONVS = [
+    ([2, 64, 512, 256], [64, 64, 3, 3], 1, 1, 1, False, 1, torch.float32),
+    ([2, 64, 512, 256], [8, 64, 3, 3], 2, 1, 1, False, 1, torch.float32),
+    ([1, 1, 1024, 1024], [1, 1, 3, 3], 1, 1, 1, False, 1, torch.float32),
+    ([2, 32, 512, 256], [32, 1, 3, 3], 1, 1, 1, False, 32, torch.float32),
+    ([1, 16, 512, 512], [16, 4, 7, 7], 1, 3, 1, False, 4, torch.float32),
+    ([1, 16, 256, 256], [16, 16, 5, 5], 1, 0, 2, False, 1, torch.float32),
+    ([1, 16, 256, 512], [16, 16, 4, 4], 2, 0, 1, True, 1, torch.float32),
+    ([1, 2048, 8, 8], [1024, 2048, 3, 3], 1, 1, 1, False, 1, torch.float32),
+    ([2, 64, 512, 256], [64, 64, 3, 3], 1, 1, 1, False, 1, torch.bfloat16),
+    ([2, 16, 128, 128], [16, 16, 7, 7], 1, 3, 1, False, 1, torch.float64),
+    ([1, 16, 256, 256], [16, 16, 5, 5], 1, 2, 1, False, 1, torch.float16),
+    ([2, 16, 128, 128], [16, 16, 5, 5], 1, 0, 2, False, 1, torch.float64),
+    ([2, 16, 128, 128], [16, 16, 5, 5], 2, 0, 1, True, 1, torch.float64),
+    ([2, 16, 1 << 16], [16, 16, 9], 1, 4, 1, False, 1, torch.float64),
+    ([1, 8, 40, 40, 40], [8, 8, 3, 3, 3], 1, 1, 1, False, 1, torch.float64),
+    ([1, 16, 40, 40, 40], [16, 2, 3, 3, 3], 1, 1, 1, False, 8, torch.float64),
+]
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/clear_refs"), reason="needs /proc/self/clear_refs (not in gVisor)")
+@pytest.mark.parametrize("mask", [None, [True, False, False], [False, True, False]],
+                         ids=["forward", "grad_input", "grad_weight"])
+@pytest.mark.parametrize("case", CONVS, ids=lambda c: "-".join(str(x).replace("torch.", "").replace(" ", "") for x in c))
+def test_convolution_buffers_are_charged(case, mask, monkeypatch):
+    shape, wshape, stride, padding, dilation, transposed, groups, dt = case
+    n = len(shape) - 2
+    rest = [[stride] * n, [padding] * n, [dilation] * n, transposed, [0] * n, groups]
+    x, w = torch.empty(shape, dtype=dt, device="meta"), torch.empty(wshape, dtype=dt, device="meta")
+    y = torch.ops.aten.convolution.default(x, w, None, *rest)
+    weight = torch.ones(wshape, dtype=dt)
+    tiny = torch.ones([1, shape[1]] + [dilation * (k - 1) + 1 for k in wshape[2:]], dtype=dt)
+    small = torch.ones([1, *wshape[:2]] + [1] * n, dtype=dt)[0]  # the same kernel, without the large weight
+    light = weight if weight.numel() < 1 << 20 else small
+    if mask is None:
+        op, ins, outs, args = "aten.convolution.default", [x, w, None], [y], [None] * 3 + rest
+
+        def fn(t, wt=weight):
+            return torch.ops.aten.convolution.default(t, wt, None, *rest)
+
+        held = _held(fn, lambda: fn(tiny, light), shape, dt)
+    else:
+        op, ins = "aten.convolution_backward.default", [y, x, w, None]
+        outs, args = [x if mask[0] else None, w if mask[1] else None, None], [None] * 4 + [*rest, mask]
+        big = torch.ones(shape, dtype=dt)
+        tiny_grad = torch.ones(torch.ops.aten.convolution.default(tiny.to("meta"), light.to("meta"), None, *rest).shape, dtype=dt)
+
+        def fn(g, inp=big, wt=weight):
+            return torch.ops.aten.convolution_backward.default(g, inp, wt, None, *rest, mask)
+
+        held = _held(fn, lambda: fn(tiny_grad, tiny, light), tuple(y.shape), dt)
+    monkeypatch.setattr(torch, "get_num_threads", lambda: 1)  # as in the fork
+    node = SimpleNamespace(op=SimpleNamespace(name=op), args=args)
+    result = sum(t.numel() * t.element_size() for t in outs if t is not None)
+    charged = cost.WORKSPACE[op](node, ins, outs, "cpu") + result
+    assert held <= charged + NOISE, f"holds {held >> 20} MiB, charged {charged >> 20} MiB"
+    # oneDNN's choice of kernel depends on the CPU, so the charge covers more.
+    assert charged <= 16 * held + 4 * NOISE, f"holds {held >> 20} MiB, charged {charged >> 20} MiB"
+
+
 def _peak(call: Call) -> tuple:
     sess = make_session("cpu")
     outs, err = infer_outputs(sess, call)
@@ -136,6 +199,14 @@ def _peak(call: Call) -> tuple:
     r = register(sess, graph_of(sess, inputs, nodes, outs))
     assert r.WhichOneof("body") == "graph_registered", r
     return r.graph_registered.peak_memory_bytes, r.graph_registered.flops
+
+
+def test_an_unfolded_convolution_is_refused_by_its_size():
+    # 1 MiB of float64 and a 63x63 kernel: the window of every position is
+    # 3969 times the input.
+    x, w = torch.zeros(1, 1, 256, 512, dtype=torch.float64), torch.zeros(1, 1, 63, 63, dtype=torch.float64)
+    peak, _ = _peak(Call("aten.convolution.default", [x, w, None, [1, 1], [31, 31], [1, 1], False, [0, 0], 1]))
+    assert peak >= 3969 << 20, peak
 
 
 def test_an_empty_batch_is_charged_its_tables():

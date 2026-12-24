@@ -85,7 +85,7 @@ ALLOWED = {
         Generator OutOfMemoryError Size Tensor __version__ _amp_foreach_non_finite_check_and_unscale_
         _amp_update_scale_ _debug_has_internal_overlap _foreach_copy_ _fused_adagrad_ _fused_adam_ _fused_adamw_
         _fused_sgd_ _ops.OpOverload addmm aminmax arange are_deterministic_algorithms_enabled
-        autograd.DeviceType.CUDA backends.cudnn.allow_tf32 backends.cudnn.benchmark backends.cudnn.version
+        autograd.DeviceType.CUDA backends.cpu.get_cpu_capability backends.cudnn.allow_tf32 backends.cudnn.benchmark backends.cudnn.version
         bfloat16 bincount bool broadcast_shapes cat channels_last channels_last_3d complex128 complex32
         complex64 contiguous_format count_nonzero default_generator default_generator.manual_seed device dtype
         empty empty_like empty_strided enable_grad equal finfo float16 float32 float64 float8_e4m3fn
@@ -103,7 +103,7 @@ ALLOWED = {
         _cuda_setCublasLtWorkspaceSize _cuda_setCublasWorkspaceSize _cuda_setMemoryMetadata
         _cuda_set_cudnn_benchmark_limit _cuda_tunableop_clear_all _cuda_tunableop_pop_dynamic_dims_mask
         _cuda_tunableop_push_dynamic_dims_mask _cudnn_set_conv_benchmark_empty_cache _nccl_version
-        _nccl_version_suffix _storage_Use_Count""",
+        _nccl_version_suffix _select_conv_backend _storage_Use_Count""",
     "torch._prims_common": "suggest_memory_format",
     "torch.backends.cuda": """
         SDPAParams can_use_efficient_attention can_use_flash_attention is_flash_attention_available

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Security
+
+- The FLOP quota charged most attention backwards for the wrong tensor. With few
+  queries and many keys, a backward counted as almost nothing and passed any
+  quota. The quota is off by default, and `execute_wall_ms` was not affected
+  (ADR-206).
+- The device-memory quota counts what convolutions hold on a CPU session beyond
+  their output. A float64 convolution with a 7x7 kernel took 49 times its input,
+  uncounted. A CPU graph close to its quota can now be refused where it ran
+  before (ADR-206).
+
 ### Documentation
 
 - The Guest guide shows how to redo the steps after `reflop.recover()` when the

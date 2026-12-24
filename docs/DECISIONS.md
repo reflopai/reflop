@@ -11003,3 +11003,48 @@ function's return values would change.
 call too: the Python client has sent the same message since 0.8.0. Tests:
 `TestClearGuardLiftsTheFence`, `clib/tests/guard.cpp` (run by
 `make -C clib check`, now also in CI against a real `reflopd`).
+
+## ADR-206: V5 counts the buffers of CPU convolutions and the keys of an attention backward
+
+**Context.** Two of V5's estimates were too low, so a Guest could pass a quota
+the Owner had set.
+
+- Attention backwards take `grad_out` before the query. The FLOP rule read the
+  first two tensors as query and key, so it charged target x target. A backward
+  with one query and 4,096 keys was charged 512 FLOPs for about 2.6 million.
+  Only `reflop.sdpa_backward` was right.
+- Convolutions on the CPU were charged nothing beyond their output. oneDNN keeps
+  reordered copies, which came to twice the estimate at most in ordinary shapes.
+  PyTorch's own kernels, used for float64 and, on many CPUs, for float16 and
+  bfloat16, unfold the input: a copy of the whole window for every position, 49
+  times the input for a 7x7 kernel.
+
+**Decision.**
+
+- Every attention op is charged by query length x key length, with the value's
+  width counted on its own. A backward costs 2.5 forwards, `reflop.sdpa_backward`
+  still 3. `cummax` and `cummin` are charged 3 per element instead of 1.
+- V5 asks PyTorch which backend a CPU convolution takes
+  (`torch._C._select_conv_backend`, on tensors of one element expanded to the
+  shapes) and charges what that kernel was measured to hold. For oneDNN: input,
+  weight and output with channels rounded up to 16, with a second copy of the
+  input for gradients. For the others: the unfolded input, for one sample or the
+  whole batch as the kernel does it, and float32 sums for half precision.
+- oneDNN also unfolds, one sample per thread, for shapes its block kernels do not
+  take: many groups, large kernels, some dilations, or an old CPU. Which ones
+  depends on the CPU, so the rule reads `torch.backends.cpu.get_cpu_capability`.
+- Both functions only answer a question, so they join `ALLOWED` in
+  `check_worker.py` (ADR-199).
+
+**Alternatives.** Always charge the unfolded input: 9 times the input for the 3x3
+convolutions everyone uses. Copy oneDNN's selection code: it changes with each
+release. Run one convolution at registration and measure it: V5 answers before
+anything is allocated.
+
+**Consequences.** The rule is an estimate. On about 1,300 random shapes, on three
+instruction sets and with 1 or 8 threads, 4 used more than their charge plus
+8 MiB. It errs high: ordinary float32 convolutions are charged up to about twice
+what they hold beyond the output, and shapes with one to three channels more. A
+CPU graph near a device-memory quota can be refused where it ran. FLOPs in
+`reflopd usage` rise for attention backwards on the CPU. CUDA memory estimates
+do not change. Tests: `test_host_temporaries.py`, `test_flop_estimate.py`.
