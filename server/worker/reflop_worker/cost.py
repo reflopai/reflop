@@ -1233,7 +1233,8 @@ def _conv_workspace(backward):
             # are both asked for: malloc can keep the first one's.
             held = (2 + bool(half) + all(node.args[10][:2])) * src + dst + 2 * wc
         else:
-            held = (2 if transposed else 1) * src + dst + wc
+            # A CPU with float16 kernels held up to 0.7 of a second dst (CI).
+            held = (2 if transposed else 1) * src + (2 if half else 1) * dst + wc
         if (backward or transposed or half or groups > 1) and not _conv_blocked(kernel, dilation, a, b, groups, half):
             # A half-precision gradient unfolds all groups at once. oneDNN
             # gives this up for a kernel without buffers past 32 times the

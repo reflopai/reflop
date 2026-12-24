@@ -11049,7 +11049,9 @@ anything is allocated.
 
 **Consequences.** The rule is an estimate. On 4,904 random shapes with one
 thread, half of them with a malloc that gives nothing back, 7 used more than
-their charge plus 6 MiB, by 20 MiB at most. It errs high: an ordinary float32
+their charge plus 6 MiB, by 20 MiB at most. That was one CPU (Zen 5); which
+kernel runs differs most for float16 and bfloat16, and CI's machines corrected
+the rule for those three times. It errs high: an ordinary float32
 convolution is charged two to three times what it holds beyond its output, and
 one with few channels more, since oneDNN rounds them up to 16 only sometimes. A
 CPU graph near a device-memory quota can be refused where it ran. FLOPs in

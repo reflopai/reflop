@@ -203,7 +203,10 @@ def test_convolution_buffers_are_charged(case, mask):
         torch.set_num_threads(threads)
     assert held <= charged + NOISE, f"holds {held >> 20} MiB, charged {charged >> 20} MiB"
     # oneDNN's choice of kernel depends on the CPU, so the charge covers more.
-    assert charged <= 16 * held + 4 * NOISE, f"holds {held >> 20} MiB, charged {charged >> 20} MiB"
+    # No upper bound for the half types: some CPUs have kernels for them that
+    # take no buffers, and PyTorch does not say which it will use.
+    if dt.itemsize > 2:
+        assert charged <= 16 * held + 4 * NOISE, f"holds {held >> 20} MiB, charged {charged >> 20} MiB"
 
 
 def _peak(call: Call) -> tuple:
