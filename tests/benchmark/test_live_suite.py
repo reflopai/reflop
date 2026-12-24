@@ -174,6 +174,7 @@ BODY = "AAAAC3NzaC1lZDI1NTE5AAAAIPa9pkafn3eMFakeFakeFake"
     ("File \"/tmp/build kim/my proj/x.py\"", "proj", "\"/tmp/<tmp>/x.py\""),
     ("{\"detail\": \"in \\\"/tmp/a kim/b c/x.py\\\"\"}", "kim", "\\\"/tmp/<tmp>/x.py\\\""),
     ("/tmp/build kim/x.py", "kim", "/tmp/<tmp>/x.py"),
+    ("/tmp/kim/x.py differs from expected/y.py", "kim", "/tmp/<tmp>/x.py differs from expected/y.py"),
     ("ran /tmp/build Kim/x.py twice", "Kim", "/tmp/<tmp>/x.py twice"),
 ])
 def test_each_form_is_replaced_and_found(live, tmp_path, text, private, keep):
@@ -250,6 +251,8 @@ def test_sanitize_text_escapes_its_placeholders_outside_code(live, tmp_path):
     ("- a `b\n- <ip> ` c", "- a `b\n- \\<ip> ` c"),                                  # a span ends with its item
     ("> ~~~\n> <ip>\n> ~~~\n> <ip>\n\n<ip>", "> ~~~\n> <ip>\n> ~~~\n> \\<ip>\n\n\\<ip>"),
     ("- > ```\n  > <ip>\n\n  <ip>", "- > ```\n  > <ip>\n\n  \\<ip>"),
+    ("a `b\n| <ip>\nc`", "a `b\n| <ip>\nc`"),                                        # a pipe alone makes no table
+    ("| a ` |\n|---|\n| <ip> |\n| ` |", "| a ` |\n|---|\n| \\<ip> |\n| ` |"),
     ("one `span <ip>\nof two` lines, <ip>", "one `span <ip>\nof two` lines, \\<ip>"),
 ])
 def test_code_blocks_are_left_alone(live, text, shown):

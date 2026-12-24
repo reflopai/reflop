@@ -15,6 +15,7 @@ FENCE = re.compile(r"(`{3,}(?=[^`\n]*$)|~{3,})", re.M)
 HEADING = re.compile(r"#{1,6}(?:\s|\Z)|(?:\*[ \t]*){3,}$|(?:_[ \t]*){3,}$|(?:-[ \t]*){3,}$", re.M)      # or a rule
 UNDERLINE = re.compile(r"(?:=+|-+)[ \t]*$", re.M)            # makes the paragraph above it a heading
 LIST_ITEM = re.compile(r"(?:[-+*]|(\d{1,9})[.)])(?:( +)(?=\S)|(?=\s*\Z))")
+TABLE = re.compile(r"[ \t]*(?=[^\n]*\|)[-|:]+(?:[ \t]+[-|:]+)*[ \t]*$", re.M)          # the line below the header of a table
 QUOTE = re.compile(r"[^>\n]*> ?")
 # What can start a tag, a comment or an autolink, with the backslashes before it.
 TAG = re.compile(r"(\\*)<(?=[A-Za-z/!?])")
@@ -32,6 +33,7 @@ def blocks(text: str) -> tuple[list[tuple[bool, str]], bool]:
     items: list[int] = []                                 # the column where the text of each open list item starts
     fence, para, bare = None, False, False                # in a fence, below a line of a paragraph, below an empty item
     lazy = False                                          # that paragraph is in a block quote above
+    table = False                                         # in a table: a span ends with its row
     new = True                                            # the next line of text starts a piece: spans end with a block
     lines = lines_of(text)[::-1]
     while lines:
@@ -40,7 +42,7 @@ def blocks(text: str) -> tuple[list[tuple[bool, str]], bool]:
         at, code = len(flat) - len(flat.lstrip(" ")), False
         base = items[-1] if items else 0
         if not line.strip():
-            code, para = fence is not None, False
+            code, para, table = fence is not None, False, False
             if bare:
                 items.pop()
             bare = False
@@ -60,7 +62,8 @@ def blocks(text: str) -> tuple[list[tuple[bool, str]], bool]:
                 para = False
             para = para and not (lazy and starts)
             lazy = lazy and para
-            new = new or starts or not para or flat[at] == "|"
+            table = table and not starts or bool(lines and TABLE.match(lines[-1]))
+            new = new or starts or not para or table
             while True:
                 base = items[-1] if items else 0
                 if at >= base + 4:                        # deeper lines of a paragraph are part of it
