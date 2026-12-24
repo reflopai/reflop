@@ -1698,6 +1698,11 @@ _TYPE_NAMES = {
 }
 
 
+# out= operators that draw random numbers, where PyTorch has no tag for it.
+_DRAWS = frozenset({"aten.multinomial.out", "aten.normal.Tensor_float_out", "aten.normal.float_Tensor_out",
+                    "aten.normal.Tensor_Tensor_out"})
+
+
 def _check_cast(func, result: torch.dtype, target: torch.dtype) -> None:
     """Refuse, as native does, to write an in-place or out= operator's result
     into a type of a lower category: i += 1.5 on an integer tensor (GH#421).
@@ -1744,10 +1749,15 @@ def _mutating(sess, func, args, kwargs):
                     "memory_format": None}
             fvals = fvals + [fill[a.name] for a in fschema[len(fvals):]]
         elif out_pos and fvals[-1] is None:
-            dt = vals[out_pos[0]].dtype
             if name in _OUT_DTYPE or name in _OUT_DTYPE_MEAN and all(
-                    d.is_floating_point or d.is_complex for d in (dt, vals[0].dtype)):
-                fvals[-1] = dt
+                    v.dtype.is_floating_point or v.dtype.is_complex for v in (vals[out_pos[0]], vals[0])):
+                fvals[-1] = vals[out_pos[0]].dtype
+        if len(out_pos) == 1 and (name in _DRAWS or torch.Tag.nondeterministic_seeded in func.tags):
+            # Refuse before the draw is recorded: it would still run, and move
+            # the generator on.
+            src = next((v for v in fvals if isinstance(v, torch.Tensor)), None)
+            if src is not None:
+                _check_cast(func, torch.int64 if name == "aten.multinomial.out" else src.dtype, vals[out_pos[0]].dtype)
     targets = [vals[i] for i in mutated]
     # Run the functional op (records, decomposes, or falls back as usual).
     fargs, fkwargs = _rebind(ffunc, fvals)

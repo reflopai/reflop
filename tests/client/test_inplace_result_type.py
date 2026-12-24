@@ -112,3 +112,25 @@ def test_no_output_is_written_when_one_is_refused(dev):
         with pytest.raises(RuntimeError):
             torch.frexp(move(FLOAT), out=(mantissa, exponent))
         assert mantissa.tolist() == [9, 9] and exponent.tolist() == BOOL.tolist()
+
+
+@pytest.mark.parametrize("draw, dtype", [
+    (lambda p, out: torch.multinomial(p, 2, out=out), torch.bool),
+    (lambda p, out: torch.normal(p, 1.0, out=out), torch.int64),
+    (lambda p, out: torch.normal(0.0, p, out=out), torch.int64),
+    (lambda p, out: torch.normal(p, p, out=out), torch.int64),
+], ids=["multinomial", "normal mean", "normal std", "normal both"])
+def test_a_refused_draw_leaves_the_generator_alone(dev, draw, dtype):
+    p = torch.ones(2, 4, device=dev)
+    torch.manual_seed(5)
+    want = torch.rand(3, device=dev).cpu()
+    torch.manual_seed(5)
+    with pytest.raises(RuntimeError, match="can't be cast to the desired output type"):
+        draw(p, torch.empty(2, 2, dtype=dtype, device=dev))
+    assert torch.equal(torch.rand(3, device=dev).cpu(), want)
+
+
+def test_a_list_of_outputs(dev):
+    y = torch.empty((), device=dev)
+    torch.ops.aten._foreach_norm.Scalar_out([torch.tensor([3.0, 4.0], device=dev)], out=[y])
+    assert y.item() == 5
