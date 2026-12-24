@@ -2148,6 +2148,8 @@ def _shift(sess, func, args, kwargs):
     if dt == torch.bool or dt.is_floating_point or dt.is_complex:
         # Here, as native does, and not when the trace is sent.
         raise NotImplementedError(f"{func._schema.name[6:]} is not implemented for {dt}")
+    if x.dtype == torch.bool and func._schema.is_mutable:
+        raise RuntimeError(f"result type {dt} can't be cast to the desired output type {x.dtype}")
     return dispatch(sess, _SHIFTS[_op_name(func)], (x, by), {})
 
 

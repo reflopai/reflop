@@ -51,6 +51,15 @@ def test_in_place_writes_through_a_view(dev):
     assert x.tolist() == [0, 4, 8, 3, 4, 5]
 
 
+@pytest.mark.parametrize("f", [operator.ilshift, operator.irshift], ids=["ilshift", "irshift"])
+@pytest.mark.parametrize("b", [1, I64])
+def test_an_integer_result_is_not_written_into_a_bool(dev, f, b):
+    for x in (BOOL.clone(), BOOL.to(dev)):
+        with pytest.raises(RuntimeError, match="can't be cast to the desired output type"):
+            f(x, b.to(x.device) if isinstance(b, torch.Tensor) else b)
+        assert x.tolist() == BOOL.tolist()
+
+
 @pytest.mark.parametrize("a,b", [(BOOL, BOOL), (BOOL, True), (I64.float(), I64), (I64, I64.float()), (I64, 1.5)])
 def test_refused_at_the_call(dev, a, b):
     with pytest.raises(NotImplementedError):

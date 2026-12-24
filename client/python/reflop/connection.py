@@ -807,8 +807,9 @@ class LocalConnection(Connection):
         p = subprocess.run([sys.executable, "-I", "-c", _BASELINE, str(self.worker.device), *sys.path],
                            input=env.native_baseline.SerializeToString(), capture_output=True)
         if p.returncode:
-            why = p.stderr.decode(errors="replace").strip().splitlines() or [f"exit status {p.returncode}"]
-            return self._error(env, cpb.ERROR_INTERNAL, f"the native baseline failed: {why[-1][:300]}")
+            why = (p.stderr.decode(errors="replace").strip().splitlines() or [f"exit status {p.returncode}"])[-1]
+            code = cpb.ERROR_OUT_OF_MEMORY if why.startswith("torch.OutOfMemoryError") else cpb.ERROR_INTERNAL
+            return self._error(env, code, f"the native baseline failed: {why[:300]}")
         self._deliver(cpb.Envelope(request_id=env.request_id, end=True,
                                    native_baseline_result=cpb.NativeBaselineResult.FromString(p.stdout)))
 

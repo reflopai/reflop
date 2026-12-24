@@ -84,8 +84,9 @@ def test_native_baseline_of_an_in_process_cuda_session(devname, monkeypatch):
     if devname != "cuda":
         pytest.skip("needs CUDA")
     import reflop
-    from reflop import speedtest
-    from reflop.errors import ReflopRemoteError
+    import torch
+    from reflop import connection, speedtest
+    from reflop.errors import OutOfMemoryError, ReflopRemoteError
 
     # What `reflop run` sets: its torch.cuda must not reach the baseline.
     monkeypatch.setenv("PYTHONPATH", str(ROOT / "client/python/reflop/_shim"))
@@ -96,6 +97,13 @@ def test_native_baseline_of_an_in_process_cuda_session(devname, monkeypatch):
         assert native["ms_per_step"] > 0 and len(native["ms_reps"]) == speedtest.testzoo.REPEATS and note == ""
         with pytest.raises(ReflopRemoteError, match="batch 7"):
             speedtest._native(dev, "mlp", 7)
+        # A failure in the other process keeps its kind.
+        fail = "import torch; raise {}('no room')"
+        for error, kind in (("torch.OutOfMemoryError", OutOfMemoryError), ("ValueError", ReflopRemoteError)):
+            monkeypatch.setattr(connection, "_BASELINE", fail.format(error))
+            with pytest.raises(kind, match="no room") as e:
+                speedtest._native(dev, "mlp", 8)
+            assert isinstance(e.value, torch.OutOfMemoryError) == (kind is OutOfMemoryError)
     finally:
         reflop.close()
 
