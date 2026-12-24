@@ -2,7 +2,6 @@
 """reflop.save/load, automatic checkpoints and reflop.recover (ADR-028,
 ADR-029), through the client API and the in-process worker."""
 
-import collections
 import gc
 import random
 import time
@@ -621,9 +620,9 @@ def test_guest_objects_and_rngs_rewind_to_the_recovered_checkpoint(owner_interva
 def _guide_replay_stream():
     """The Guest guide's ReplayStream, as printed there."""
     guide = (Path(__file__).parents[2] / "docs" / "GUEST_GUIDE.md").read_text(encoding="utf-8")
-    code = guide[guide.index("class ReplayStream:"):]
-    ns = {"collections": collections, "time": time}
-    exec(code[:code.index("\nloader = ")], ns)  # noqa: S102 - our own document
+    code = guide[:guide.index("\nloader = ReplayStream(")]
+    ns = {}
+    exec(code[code.rindex("```python\n") + len("```python\n"):], ns)  # noqa: S102 - our own document
     return ns["ReplayStream"]
 
 
@@ -646,7 +645,7 @@ def test_the_guides_replay_stream_redoes_a_stream_read_once(owner_interval):
         m, train, _, _ = model_on(dev)
         loader = replay_stream(stream())
         reflop.checkpoint_state({"model": m, "optimizer": train.opt, "loader": loader})
-        step = redone = 0
+        step = done = 0
         while step < 10:
             if step == 4 and not sess.checkpoints.saved:
                 take_checkpoint(sess)
@@ -656,22 +655,22 @@ def test_the_guides_replay_stream_redoes_a_stream_read_once(owner_interval):
             try:
                 x, y = next(loader)
                 train(x.to(dev), y.to(dev))
+                step += 1
+                reflop.checkpoint_tag({"step": step})  # before the boundary: it can take a checkpoint
                 reflop.step_boundary()
                 reflop.synchronize()
-                step += 1
-                reflop.checkpoint_tag({"step": step})
+                done += 1
             except reflop.SessionLostError:
-                back = reflop.recover()["step"]
-                redone += step - back
-                step = back
+                step = reflop.recover()["step"]
         out = {k: v.detach().cpu().clone() for k, v in m.state_dict().items()}
         reflop.close()
-        return out, len(reads), redone
+        return out, len(reads), done
 
-    straight, reads, _ = run([])
+    straight, reads, done = run([])
+    assert reads == done == 10
     # The second crash comes while the kept batches are being replayed.
-    recovered, reads_after, redone = run([8, 6])
-    assert reads == reads_after == 10 and redone == 6
+    recovered, reads, done = run([8, 6])
+    assert reads == 10 and done == 16  # steps 5 to 8 and then 5 and 6 ran again
     for k, v in straight.items():
         assert torch.equal(recovered[k], v), k
 

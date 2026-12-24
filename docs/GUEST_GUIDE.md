@@ -1605,6 +1605,9 @@ go back to an earlier batch. A stream (a socket, a queue, a sensor) cannot.
 Keep its recent batches on your machine:
 
 ```python
+import collections
+import time
+
 class ReplayStream:
     """A stream that can go back to a recent batch."""
 
@@ -1655,6 +1658,9 @@ kept batches first and then reads the stream again.
   starts with an empty log and raises the same error.
 - The stream must not depend on what your program computes. An environment that
   answers your model's actions is not taken back to the checkpoint.
+- If the stream draws random numbers in your process, give it its own generator.
+  `recover()` takes `torch`'s, Python's and numpy's global ones back, but the kept
+  batches do not draw again, so your steps would get other numbers than before.
 
 #### Going back while the session runs
 
