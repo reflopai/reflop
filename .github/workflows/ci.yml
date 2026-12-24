@@ -146,6 +146,8 @@ jobs:
           REFLOP_E2E=1 REFLOP_TEST_DEVICE=cpu .venv/bin/python -m pytest -q -rs tests/e2e | tee "$RUNNER_TEMP/e2e.txt"
           # A server case that skips tests nothing: fail rather than pass quietly.
           ! grep -n "needs a running reflopd" "$RUNNER_TEMP/e2e.txt"
+      - name: libreflop against reflopd (examples, reflop_clear_guard)
+        run: make -C clib check
       - name: reflopd log
         if: always()
         run: cat "$RUNNER_TEMP/reflopd.log" || true

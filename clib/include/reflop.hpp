@@ -143,6 +143,9 @@ class Session {
 
   void free(reflop_handle h) { check(reflop_free(s_, h)); }
 
+  // Go on after a failed reflop.guard.default (reflop_clear_guard).
+  void clear_guard() { check(reflop_clear_guard(s_)); }
+
   reflop_graph_id compile(const Graph &g) {
     reflop_graph_id id{};
     check(reflop_register(s_, g.raw(), &id));

@@ -509,4 +509,17 @@ func reflop_execute(s C.reflop_session, id C.reflop_graph_id, inputs *C.reflop_h
 	return ok()
 }
 
+//export reflop_clear_guard
+func reflop_clear_guard(s C.reflop_session) (rc C.int) {
+	defer guard(&rc)
+	c, found := sess(s)
+	if !found {
+		return fail(errBad("session"))
+	}
+	if err := c.clearGuard(); err != nil {
+		return fail(err)
+	}
+	return ok()
+}
+
 func main() {}

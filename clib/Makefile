@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # libreflop: the reFLOP C/C++ API.
 #   make            build build/libreflop.so and the examples
-#   make check      run the examples against your default paired server
+#   make check      run the examples and tests/guard.cpp against your default paired server
 #   make test       API tests that need no server
 ROOT := ..
 BUILD := build
@@ -39,6 +39,9 @@ $(BUILD)/test_threads: tests/threads.c $(BUILD)/libreflop.so
 $(BUILD)/test_api: tests/api.cpp include/reflop.hpp $(BUILD)/libreflop.so
 	$(CXX) $(CXXFLAGS) -o $@ $< $(LDFLAGS)
 
+$(BUILD)/test_guard: tests/guard.cpp include/reflop.hpp $(BUILD)/libreflop.so
+	$(CXX) $(CXXFLAGS) -o $@ $< $(LDFLAGS)
+
 # Links a stub reflop_fetch instead of libreflop.
 $(BUILD)/test_hpp_fetch: tests/hpp_fetch.cpp include/reflop.hpp
 	@mkdir -p $(BUILD)
@@ -50,9 +53,10 @@ test: $(BUILD)/test_lasterror $(BUILD)/test_threads $(BUILD)/test_api $(BUILD)/t
 	$(BUILD)/test_api
 	$(BUILD)/test_hpp_fetch
 
-check: all
+check: all $(BUILD)/test_guard
 	$(BUILD)/matmul
 	$(BUILD)/mlp_forward
+	$(BUILD)/test_guard
 
 clean:
 	rm -rf $(BUILD)

@@ -16,8 +16,8 @@
  * thread to run requests in parallel. Handshake, reflop_free and
  * reflop_close give up when the server does not answer in time (60 s;
  * opening the session 300 s), and the session is unusable afterwards.
- * Uploads, fetches, registration and execution have no time limit;
- * reflop_close from another thread ends them.
+ * Uploads, fetches, registration, execution and reflop_clear_guard have no
+ * time limit; reflop_close from another thread ends them.
  *
  * An error inside libreflop itself is returned like any other ("internal
  * error in libreflop: ..."); it never ends your program. If it happened
@@ -110,6 +110,14 @@ int reflop_register(reflop_session s, reflop_graph g, reflop_graph_id *out);
 /* Bind one handle per graph input; every output is stored in a new handle. */
 int reflop_execute(reflop_session s, reflop_graph_id id, const reflop_handle *inputs, int n_inputs,
                    reflop_handle *outputs, int n_outputs);
+
+/* After a reflop.guard.default in an executed graph failed
+ * ([ERROR_GUARD_FAILED]), the session refuses to execute and to fetch
+ * ([ERROR_GUARD_FENCED]) until this call. The failed graph changed no tensor
+ * and made none, so the session goes on with the tensors it had. The call
+ * waits its turn like any other, and lifts the refusal for every thread that
+ * uses the session. Without a failed guard it does nothing. */
+int reflop_clear_guard(reflop_session s);
 
 #ifdef __cplusplus
 }

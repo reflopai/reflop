@@ -276,6 +276,20 @@ func (c *conn) execute(graphHash []byte, inputs [][]byte, nOut int) ([][16]byte,
 	return out, nil
 }
 
+// clearGuard lifts the fence a failed reflop.guard put up (ADR-124). It has no
+// time limit, like the executes on both sides of it: a timeout would close the
+// session, whose tensors this call is there to keep.
+func (c *conn) clearGuard() error {
+	r, err := c.call(&pb.Envelope{Body: &pb.Envelope_ClearGuardFence{ClearGuardFence: &pb.ClearGuardFence{}}})
+	if err != nil {
+		return err
+	}
+	if r.GetGuardFenceCleared() == nil {
+		return c.reject(errReply)
+	}
+	return nil
+}
+
 // free frees a handle on the server and forgets its dtype and shape.
 func (c *conn) free(h []byte) error {
 	return c.exchange(controlTimeout, func(id uint64) error {

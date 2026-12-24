@@ -10973,3 +10973,33 @@ Verified on an RTX 5070 with driver 595.71.05. Tests:
 `TestExtraSocketsAcceptsOnlyTheDriversListener`,
 `TestExtraSocketsAcceptsOneDriverListener`, `TestDriverListenerAsLinuxPrintsIt`,
 `TestForgedRowDoesNotExcuseATCPSocket`.
+
+## ADR-205: libreflop lifts the guard fence with an explicit call
+
+**Context.** After a failed `reflop.guard` a session answers every execute and
+fetch with ERROR_GUARD_FENCED until its client sends `ClearGuardFence` (ADR-124).
+The Python client does that itself when it falls back to eager execution.
+libreflop had no way to send it, so one failed guard cost the session and every
+tensor in it (GH#395).
+
+**Decision.** `reflop_clear_guard(session)`, in C++ `Session::clear_guard()`.
+
+- The caller asks for it. libreflop cannot do it on its own: a program that sent
+  more work before it saw the failure would then run that work on tensors the
+  failed graph never made.
+- It waits its turn behind the calls before it, and it lifts the fence for every
+  thread that uses the session, because the fence belongs to the session.
+- Without a failed guard it does nothing.
+- It has no time limit, like execute. A timeout closes the session, and keeping
+  the session's tensors is what the call is for. `reflop_close` from another thread
+  still ends the wait.
+
+**Alternatives.** Clear the fence inside the next `reflop_execute`: it hides the
+failure from the other threads. Give the guard's error its own return code as
+well: useful, but the code in the message already tells it apart, and the
+function's return values would change.
+
+**Consequences.** No protocol or server change. An older `reflopd` answers the
+call too: the Python client has sent the same message since 0.8.0. Tests:
+`TestClearGuardLiftsTheFence`, `clib/tests/guard.cpp` (run by
+`make -C clib check`, now also in CI against a real `reflopd`).
