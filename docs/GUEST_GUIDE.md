@@ -2075,6 +2075,11 @@ An in-process session (`local=`) sets these switches for each of its
 requests and puts yours back afterwards, so it does not change the
 numerics of the rest of your program.
 
+Under `reflop run`, an in-process CUDA session puts PyTorch's own `torch.cuda`
+functions back while it answers a request. Another thread that calls
+`torch.cuda` at that moment reaches your own GPU, not the session.
+`torch.profiler` with CUDA activity needs a real `reflopd`.
+
 An in-process session runs the server's checks on your own PyTorch. Those
 checks follow the PyTorch that Owners run (2.15), so with a newer one on
 your machine it refuses a few calls that native PyTorch accepts, as an

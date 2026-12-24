@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import secrets
+import sys
 import threading
 import weakref
 from functools import wraps
@@ -27,6 +28,74 @@ _state_lock = threading.RLock()
 _pending_seed: int | None = None
 _ready_session: weakref.ReferenceType[session.Session] | None = None
 _logical_device: torch.device
+
+# What install() replaced in torch's modules and classes, and PyTorch's own
+# values: [(a module's namespace or a class, {name: value, or _ABSENT})].
+_natives: list[tuple[dict | type, dict]] = []
+_ABSENT = object()
+_native_lock = threading.Lock()
+_native_depth = 0
+_shimmed: list[tuple[dict | type, dict]] = []
+
+
+def _namespaces() -> list[dict | type]:
+    """Where an in-process worker finds PyTorch's CUDA functions: modules, and
+    the class it uses that install() changes instead of replacing."""
+    return [*(vars(m) for n, m in list(sys.modules.items())
+              if n in ("torch", "torch._C", "torch.backends.cuda", "torch.backends.cudnn")
+              or n.startswith(("torch.cuda", "torch.accelerator"))),
+            torch.cuda.streams.ExternalStream]
+
+
+def _names(ns: dict | type):
+    return vars(ns) if isinstance(ns, type) else ns
+
+
+def _put(values: list[tuple[dict | type, dict]]) -> list[tuple[dict | type, dict]]:
+    """Write values into their namespaces and return what they replaced."""
+    old = []
+    for ns, new in values:
+        had = _names(ns)
+        old.append((ns, {k: had.get(k, _ABSENT) for k in new}))
+        for k, v in new.items():
+            if isinstance(ns, type):
+                if v is not _ABSENT:
+                    setattr(ns, k, v)
+                elif k in had:
+                    delattr(ns, k)
+            elif v is not _ABSENT:
+                ns[k] = v
+            else:
+                ns.pop(k, None)
+    return old
+
+
+class native:
+    """PyTorch's own functions in place of the shim's, for the time an
+    in-process worker runs (GH#422).
+
+    A worker calls torch.cuda.empty_cache() and the like for a request. With
+    the shim's in their place it would send a request of its own, to the
+    session that waits for it. PyTorch's functions call each other through
+    their modules, so the modules are changed, for every thread: as with the
+    numerics switches (LocalConnection._worker_turn), another thread that
+    calls torch.cuda during a request reaches this machine's GPU."""
+
+    def __enter__(self):
+        global _native_depth, _shimmed
+        with _native_lock:
+            if _native_depth == 0:
+                _shimmed = _put(_natives)
+            _native_depth += 1
+
+    def __exit__(self, *exc):
+        global _native_depth, _natives, _shimmed
+        with _native_lock:
+            _native_depth -= 1
+            if _native_depth == 0:
+                # Kept as they are now: PyTorch's CUDA init adds to its module.
+                _natives, _shimmed = _put(_shimmed), []
+        return False
 
 
 def _session0() -> session.Session | None:
@@ -493,6 +562,7 @@ def install() -> None:
     from .device import register
 
     register()
+    before = [(ns, dict(_names(ns))) for ns in _namespaces()]
     enable_cuda_generators(_target_session)
     _logical_device = torch.device(BACKEND, 0)
     torch.Tensor.cuda = _tensor_cuda
@@ -539,5 +609,11 @@ def install() -> None:
     from ._shim_profiler import install as install_profiler
 
     install_profiler(_target_session, _open_session)
+    # register() has replaced this one already, with one that asks the session.
+    _natives.append((vars(torch), {"Generator": torch._C.Generator}))
+    for ns, had in before:
+        changed = {k: had.get(k, _ABSENT) for k, v in _names(ns).items() if had.get(k, _ABSENT) is not v}
+        if changed:
+            _natives.append((ns, changed))
     _install_thread_mode()
     _installed = True
