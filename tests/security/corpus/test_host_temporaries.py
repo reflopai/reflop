@@ -149,12 +149,18 @@ CONVS = [
     ([1, 8, 40, 40, 40], [8, 8, 3, 3, 3], 1, 1, 1, False, 1, torch.float64),
     ([1, 16, 40, 40, 40], [16, 2, 3, 3, 3], 1, 1, 1, False, 8, torch.float64),
     ([2, 16, 256, 256], [16, 4, 5, 5], 1, 2, 1, False, 4, torch.float64),
+    ([2, 4, 512, 512], [32, 4, 3, 3], 1, 1, 1, False, 1, torch.float16),
+    ([2, 1, 512, 512], [48, 1, 1, 1], 1, 0, 1, False, 1, torch.float16),
+    ([2, 32, 256, 256], [32, 1, 3, 3], 1, 1, 1, False, 32, torch.float16),
+    ([2, 4, 512, 512], [32, 4, 3, 3], 1, 2, 2, False, 1, torch.float16),
+    ([2, 4, 256, 256], [4, 32, 2, 2], 2, 0, 1, True, 1, torch.float16),
 ]
 
 
 @pytest.mark.skipif(not os.path.exists("/proc/self/clear_refs"), reason="needs /proc/self/clear_refs (not in gVisor)")
-@pytest.mark.parametrize("mask", [None, [True, False, False], [False, True, False], [False, False, True]],
-                         ids=["forward", "grad_input", "grad_weight", "grad_bias"])
+@pytest.mark.parametrize("mask", [None, [True, False, False], [False, True, False], [False, False, True],
+                                  [True, True, True]],
+                         ids=["forward", "grad_input", "grad_weight", "grad_bias", "grads"])
 @pytest.mark.parametrize("case", CONVS, ids=lambda c: "-".join(str(x).replace("torch.", "").replace(" ", "") for x in c))
 def test_convolution_buffers_are_charged(case, mask):
     shape, wshape, stride, padding, dilation, transposed, groups, dt = case

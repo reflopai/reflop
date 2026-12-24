@@ -1207,6 +1207,10 @@ def _conv_workspace(backward):
                 held = sample * batch + many * (half * sample or min(sample, 32 << 20))
             else:
                 held = sample * batch
+            if backward and node.args[10][2] and "Dilated" not in name:
+                # The bias's gradient sums y, in float32 for a half type,
+                # while the windows are still held.
+                held += half * _bytes(y)
             if groups > 1 and name != "Slow3d":
                 # Each group runs alone on copies of its slices; the results
                 # are then joined.
