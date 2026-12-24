@@ -2,10 +2,12 @@
 """reflop.save/load, automatic checkpoints and reflop.recover (ADR-028,
 ADR-029), through the client API and the in-process worker."""
 
+import collections
 import gc
 import random
 import time
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -614,6 +616,80 @@ def test_guest_objects_and_rngs_rewind_to_the_recovered_checkpoint(owner_interva
         assert all(torch.equal(v.cpu(), at_cut[4][k]) for k, v in bn.state_dict().items())
         loader.next()
         loader.seen.append("c")
+
+
+def _guide_replay_stream():
+    """The Guest guide's ReplayStream, as printed there."""
+    guide = (Path(__file__).parents[2] / "docs" / "GUEST_GUIDE.md").read_text(encoding="utf-8")
+    code = guide[guide.index("class ReplayStream:"):]
+    ns = {"collections": collections, "time": time}
+    exec(code[:code.index("\nloader = ")], ns)  # noqa: S102 - our own document
+    return ns["ReplayStream"]
+
+
+def test_the_guides_replay_stream_redoes_a_stream_read_once(owner_interval):
+    owner_interval(600)
+    replay_stream = _guide_replay_stream()
+
+    def run(crashes):
+        reads = []
+
+        def stream():  # each batch exists once
+            g = torch.Generator().manual_seed(7)
+            while True:
+                reads.append(1)
+                yield torch.randn(32, 8, generator=g), torch.randint(0, 3, (32,), generator=g)
+
+        dev = reflop.device(local="cpu", checkpoint=True)
+        reflop.seed(3)
+        sess = S.current()
+        m, train, _, _ = model_on(dev)
+        loader = replay_stream(stream())
+        reflop.checkpoint_state({"model": m, "optimizer": train.opt, "loader": loader})
+        step = redone = 0
+        while step < 10:
+            if step == 4 and not sess.checkpoints.saved:
+                take_checkpoint(sess)
+            if crashes and step == crashes[0]:
+                crashes.pop(0)
+                sess.conn.kill_worker()
+            try:
+                x, y = next(loader)
+                train(x.to(dev), y.to(dev))
+                reflop.step_boundary()
+                reflop.synchronize()
+                step += 1
+                reflop.checkpoint_tag({"step": step})
+            except reflop.SessionLostError:
+                back = reflop.recover()["step"]
+                redone += step - back
+                step = back
+        out = {k: v.detach().cpu().clone() for k, v in m.state_dict().items()}
+        reflop.close()
+        return out, len(reads), redone
+
+    straight, reads, _ = run([])
+    # The second crash comes while the kept batches are being replayed.
+    recovered, reads_after, redone = run([8, 6])
+    assert reads == reads_after == 10 and redone == 6
+    for k, v in straight.items():
+        assert torch.equal(recovered[k], v), k
+
+
+def test_the_guides_replay_stream_drops_old_batches_and_says_so(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    loader = _guide_replay_stream()(range(100), keep_s=10)
+    for i in range(20):
+        assert next(loader) == i
+        now[0] += 1
+    kept = 20 - len(loader.log)
+    loader.load_state_dict({"pos": kept})
+    now[0] += 1000  # a long stop: the batches still to be replayed stay
+    assert [next(loader) for _ in range(25)] == list(range(kept, kept + 25))
+    for pos in (0, 1000):
+        with pytest.raises(RuntimeError, match="no longer kept"):
+            loader.load_state_dict({"pos": pos})
 
 
 def test_rng_rewind_can_be_turned_off(owner_interval):

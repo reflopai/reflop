@@ -1598,6 +1598,64 @@ A session the Owner ended on purpose (`reflopd kill`, revoke, unpair) cannot
 be recovered: that deletes its checkpoint. Closing the session yourself does
 too.
 
+#### Input you can read only once
+
+The steps after the checkpoint have to run again, so `loader` must be able to
+go back to an earlier batch. A stream (a socket, a queue, a sensor) cannot.
+Keep its recent batches on your machine:
+
+```python
+class ReplayStream:
+    """A stream that can go back to a recent batch."""
+
+    def __init__(self, stream, keep_s=15 * 60):
+        self.stream, self.keep_s = iter(stream), keep_s
+        self.log = collections.deque()   # [batch, when it was last returned]
+        self.first = self.pos = 0        # numbers of the batch in log[0] and of the next one
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        now = time.monotonic()
+        if self.pos == self.first + len(self.log):
+            self.log.append([next(self.stream), now])
+        entry = self.log[self.pos - self.first]
+        entry[1] = now
+        self.pos += 1
+        while self.first < self.pos - 1 and now - self.log[0][1] > self.keep_s:
+            self.log.popleft()
+            self.first += 1
+        return entry[0]
+
+    def state_dict(self):
+        return {"pos": self.pos}         # the batches stay out of the checkpoint's copy
+
+    def load_state_dict(self, state):
+        if not self.first <= state["pos"] <= self.first + len(self.log):
+            raise RuntimeError(f"batch {state['pos']} is no longer kept")
+        self.pos = state["pos"]
+
+loader = ReplayStream(stream)
+reflop.checkpoint_state({"model": model, "optimizer": opt, "loader": loader})
+```
+
+The loop above works unchanged: after `recover()`, `next(loader)` returns the
+kept batches first and then reads the stream again.
+
+- `keep_s` must cover the Owner's disk interval plus two checkpoint intervals:
+  12 minutes with the defaults. If the server comes back to an older checkpoint,
+  because newer ones were skipped, `recover()` raises the `RuntimeError` above
+  instead of leaving batches out.
+- The batches stay in your machine's RAM. 128 images of 3x224x224 are 19 MB as
+  `uint8` and 77 MB as `float32`, so at 10 steps per second 15 minutes take
+  173 GB or 694 GB. This is for small batches or slow streams.
+- Do not change a batch in place; the kept one would change too.
+- It works in the same process only. A new process (`reflop.resume()`, below)
+  starts with an empty log and raises the same error.
+- The stream must not depend on what your program computes. An environment that
+  answers your model's actions is not taken back to the checkpoint.
+
 #### Going back while the session runs
 
 `reflop.recover()` also works on a session that is still running. It ends
