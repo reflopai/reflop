@@ -24,6 +24,17 @@
   batches on your machine. reFLOP itself will not replay them
   ([#98](https://github.com/reflopai/reflop/issues/98)).
 
+### Fixed
+
+- `x << y` and `x >> y` work between a bool tensor and an integer, as in native
+  PyTorch. `x <<= y` and `x >>= y` work; they were refused for every type. No
+  `reflopd` update is needed
+  ([#417](https://github.com/reflopai/reflop/issues/417)).
+- An in-process CUDA session (`reflop.device(local="cuda")`) can measure the native
+  baseline that `reflop test` compares with. It runs in a process of its own,
+  because PyTorch cannot run a CUDA backward where the reFLOP device is registered
+  ([#418](https://github.com/reflopai/reflop/issues/418)).
+
 ### Tests
 
 - 0.9.7 was checked on rented T4, L4, A100 and H100 GPUs: no reFLOP bug found. The

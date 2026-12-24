@@ -78,6 +78,50 @@ def test_one_workload_end_to_end(local):
     assert "mlp: native baseline" in err.getvalue() and "\r" not in err.getvalue()
 
 
+def test_native_baseline_of_an_in_process_cuda_session(devname, monkeypatch):
+    """This process cannot run a CUDA backward once the reflop device is
+    registered, so another one measures the baseline (GH#418)."""
+    if devname != "cuda":
+        pytest.skip("needs CUDA")
+    import reflop
+    import torch
+    from reflop import connection, speedtest
+    from reflop.errors import OutOfMemoryError, ReflopRemoteError
+
+    # What `reflop run` sets: its torch.cuda must not reach the baseline.
+    monkeypatch.setenv("PYTHONPATH", str(ROOT / "client/python/reflop/_shim"))
+    reflop.close()
+    try:
+        dev = reflop.device(local="cuda", numerics={"tf32_cudnn": False, "cudnn_benchmark": True})
+        x = torch.ones(1 << 26, device=dev)
+        x.sum().item()
+        del x
+        reflop.synchronize()  # sends the release
+        native, note = speedtest._native(dev, "mlp", 8)
+        assert torch.cuda.memory_reserved() < 1 << 28, "the session keeps its cache from the other process"
+        assert native["ms_per_step"] > 0 and len(native["ms_reps"]) == speedtest.testzoo.REPEATS and note == ""
+        with pytest.raises(ReflopRemoteError, match="batch 7"):
+            speedtest._native(dev, "mlp", 7)
+        # The other process has this session's numerics, and an error there keeps its kind.
+        measure = """
+import torch
+from reflop_worker import nativebench
+def fail(*_):
+    assert not torch.backends.cudnn.allow_tf32 and torch.backends.cudnn.benchmark
+    raise torch.OutOfMemoryError
+nativebench._measure = fail
+worker.handle("""
+        assert connection._BASELINE.count("\nworker.handle(") == 1
+        monkeypatch.setattr(connection, "_BASELINE", connection._BASELINE.replace("\nworker.handle(", measure))
+        with pytest.raises(OutOfMemoryError):
+            speedtest._native(dev, "mlp", 8)
+        monkeypatch.setattr(connection, "_BASELINE", "raise SystemExit('no worker')")
+        with pytest.raises(ReflopRemoteError, match="the native baseline failed: no worker"):
+            speedtest._native(dev, "mlp", 8)
+    finally:
+        reflop.close()
+
+
 def test_guarded_workload_replays_under_gcapture(local, monkeypatch):
     """The padded GPT reads `mask.all()` on the host in its step: `reflop test` runs it under reflop.gcapture,
     whose replays check that read as a guard (GH#194)."""
