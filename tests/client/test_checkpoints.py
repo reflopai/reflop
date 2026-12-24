@@ -51,7 +51,7 @@ def take_checkpoint(sess):
     n = ck.saved
     ck.start -= 10_000  # due now (tests do not wait an interval)
     ck.last_ok = None
-    ck.last_try = 0.0
+    ck.last_try = float("-inf")  # 0.0 is a recent try on a machine that just booted
     reflop.step_boundary()
     reflop.synchronize()
     t0 = time.time()
@@ -189,7 +189,7 @@ def _try_checkpoint(sess):
     ck = sess.checkpoints
     ck.start -= 10_000
     ck.last_ok = None
-    ck.last_try = 0.0
+    ck.last_try = float("-inf")  # 0.0 is a recent try on a machine that just booted
     reflop.step_boundary()
     reflop.synchronize()
     t0 = time.time()
