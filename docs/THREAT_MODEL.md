@@ -161,7 +161,8 @@ event and the current PR head before it applies the CodeRabbit review label.
   fingerprint prevents relaying a signature to another server.
 - Pairing: an HMAC with the invite's one-time secret over the same binding,
   plus a signature by the new key. An invite is consumed by its first use,
-  successful or not.
+  successful or not. That is saved to disk before the request is checked; if it
+  cannot be saved, the attempt is refused unchecked.
 - An invite code for TLS is a bearer secret: whoever redeems it first becomes
   that Guest. It is valid until it is used or expires (24 hours by default). An
   SSH invite holds no secret, is valid for 365 days, and is of use only with

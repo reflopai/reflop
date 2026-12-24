@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -106,6 +107,64 @@ func TestInviteFailuresConsumeAndExpire(t *testing.T) {
 	}
 	if _, err := s.CreateInvite("../etc", time.Hour); err == nil {
 		t.Fatal("bad name accepted")
+	}
+}
+
+// An attempt is judged only once the invite's used mark is on disk. If the
+// mark cannot be saved, every attempt gets the same error, whatever is wrong
+// with it, and nobody is paired.
+func TestAnAttemptIsNotJudgedUntilTheInviteIsUsedUp(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes to a read-only directory")
+	}
+	dir := t.TempDir()
+	s, _ := Open(dir)
+	nonce, fp := make([]byte, 32), make([]byte, 32)
+	_, known, _ := ed25519.GenerateKey(rand.Reader)
+	if _, err := s.AddKey("alice", known.Public().(ed25519.PublicKey), "tls", ""); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := s.CreateInvite("bob", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	good := pairReq(t, inv, priv, nonce, fp)
+	wrongMAC := pairReq(t, inv, priv, nonce, fp)
+	wrongMAC.Mac[0] ^= 1
+	wrongGPU := pairReq(t, inv, priv, nonce, fp)
+	wrongGPU.GpuUuid = "GPU-0"
+	weakKey := pairReq(t, inv, priv, nonce, fp)
+	weakKey.PublicKey = make([]byte, ed25519.PublicKeySize)
+
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	for name, req := range map[string]*pb.Pair{"good": good, "wrong MAC": wrongMAC, "wrong GPU": wrongGPU,
+		"weak key": weakKey, "registered key": pairReq(t, inv, known, nonce, fp)} {
+		id, err := s.Redeem(req, nonce, fp)
+		if id != nil || !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), `marking the invite for "bob" as used`) {
+			t.Errorf("%s: got %v, %v", name, id, err)
+		}
+	}
+
+	// Once the disk works again, the first attempt uses the invite up.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Redeem(wrongMAC, nonce, fp); !errors.Is(err, ErrInvite) {
+		t.Fatalf("wrong MAC: %v", err)
+	}
+	again, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := again.Redeem(good, nonce, fp); !errors.Is(err, ErrInvite) {
+		t.Fatalf("a used invite pairs after a restart: %v", err)
+	}
+	if ids, _ := again.All(); len(ids) != 1 {
+		t.Fatalf("identities: %+v", ids)
 	}
 }
 

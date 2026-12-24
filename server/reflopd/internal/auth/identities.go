@@ -320,7 +320,9 @@ func inviteErr(format string, args ...any) error {
 
 // Redeem verifies a Pair request and registers the key. The invite is
 // consumed on the first attempt that names it, successful or not, so a
-// guessed or stolen invite id cannot be brute-forced.
+// guessed or stolen invite id cannot be brute-forced. That mark is on disk
+// before anything in the request is checked: if it cannot be saved, the
+// attempt is refused and tells nothing about the secret.
 func (s *Store) Redeem(req *pb.Pair, nonce, serverFP []byte) (*Identity, error) {
 	if len(req.InviteId) != 16 || len(req.PublicKey) != ed25519.PublicKeySize || len(req.Mac) != 32 || len(req.Signature) != ed25519.SignatureSize {
 		return nil, inviteErr("malformed pair request")
@@ -350,23 +352,22 @@ func (s *Store) Redeem(req *pb.Pair, nonce, serverFP []byte) (*Identity, error) 
 			inv.Expires.UTC().Format(time.RFC3339), now.Sub(inv.Expires).Round(time.Second))
 	}
 	inv.Used = true
+	if err := s.saveLocked(); err != nil {
+		return nil, fmt.Errorf("marking the invite for %q as used: %w", inv.Name, err)
+	}
 	if smallOrder(req.PublicKey) { // after the invite is used up, as for any failed attempt
-		_ = s.saveLocked()
 		return nil, inviteErr("unusable public key for the invite for %q; the invite is now used up", inv.Name)
 	}
 	msg := PairMessage(nonce, serverFP, req.InviteId, req.PublicKey)
 	mac := hmac.New(sha256.New, inv.Secret)
 	mac.Write(msg)
 	if !hmac.Equal(mac.Sum(nil), req.Mac) || !ed25519.Verify(req.PublicKey, msg, req.Signature) {
-		_ = s.saveLocked()
 		return nil, inviteErr("wrong secret or signature for the invite for %q; the invite is now used up", inv.Name)
 	}
 	if req.GpuUuid != inv.GPUUUID {
-		_ = s.saveLocked()
 		return nil, inviteErr("GPU scope does not match the invite for %q", inv.Name)
 	}
 	if owner := s.byKeyLocked(req.PublicKey); owner != nil {
-		_ = s.saveLocked()
 		return nil, &KeyRegisteredError{Name: owner.Name}
 	}
 	id := s.byNameLocked(inv.Name)
