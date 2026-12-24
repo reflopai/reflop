@@ -14,7 +14,7 @@ never trigger, choose or modify this.
 
 --only takes requirements (a name, or a name with a version). Every other pin
 and the CPython build stay as they are, to the byte, and the run fails if a
-named package does not fit beside them.
+named package does not fit beside them, or adds or drops another one.
 
 Supply chain (ADR-110). Each name resolves from one index only: torch from
 its PyTorch index, which is marked explicit so nothing else is read from
@@ -200,6 +200,8 @@ def resolve(variant: str, arch: str, only: list[str] = (), old: list[dict] = ())
             sys.exit(f"lock_runtime: no wheel for {name}=={version} on {arch}")
         pins.append({"name": norm(name), "version": version, "file": best[1], "url": best[2], "sha256": best[3]})
         print(f"  {variant}/{arch}: {best[1]}", file=sys.stderr)
+    if only and (gone := {p["name"] for p in old} - {p["name"] for p in pins}):
+        sys.exit(f"lock_runtime: with {', '.join(only)}, {variant}/{arch} has no {', '.join(sorted(gone))}")
     return pins
 
 
