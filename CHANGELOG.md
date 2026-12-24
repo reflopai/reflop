@@ -37,6 +37,9 @@
   PyTorch. `x <<= y` and `x >>= y` work; they were refused for every type. No
   `reflopd` update is needed
   ([#417](https://github.com/reflopai/reflop/issues/417)).
+- The device-memory quota no longer counts too much for resizing a uint8 image with
+  fewer than four channels on an x86 CPU without AVX2 (up to four times the memory
+  used). A graph that fits could be refused (ADR-206).
 - An in-process CUDA session (`reflop.device(local="cuda")`) can measure the native
   baseline that `reflop test` compares with. It runs in a process of its own,
   because PyTorch cannot run a CUDA backward where the reFLOP device is registered

@@ -11041,6 +11041,9 @@ the Owner had set.
   depends on the CPU, so the rule reads `torch.backends.cpu.get_cpu_capability`.
 - Both functions only answer a question, so they join `ALLOWED` in
   `check_worker.py` (ADR-199).
+- The resize rule (ADR-199) charges a uint8 image four channels only where the
+  kernel unpacks to four: with AVX2 and on ARM. Without AVX2, one channel was
+  charged four times what it takes.
 
 **Alternatives.** Always charge the unfolded input: 9 times the input for the 3x3
 convolutions everyone uses. Copy oneDNN's selection code: it changes with each
