@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Security
+
+- A failed pairing attempt uses up its invite even if `reflopd` cannot write to its
+  disk at that moment. The write error was ignored, so the invite could be tried
+  again later. Pairing still needed the invite's secret. `reflopd` now saves
+  the mark before it checks the request, and refuses the attempt if it cannot.
+
 ### Documentation
 
 - The Guest guide shows how to redo the steps after `reflop.recover()` when the
