@@ -68,6 +68,11 @@ class Resources:
         """Upper bound for running these resources `seconds` long, egress included."""
         return round(SAFETY * (self.hourly() * seconds / 3600 + self.egress_gib * EGRESS_PER_GIB), 4)
 
+    def seconds_for(self, amount: float) -> int:
+        """The longest run whose worst case is at most `amount`."""
+        left = (amount - 0.001) / SAFETY - self.egress_gib * EGRESS_PER_GIB  # worst_case rounds
+        return max(0, int(left / self.hourly() * 3600))
+
 
 def image_build_bound(minutes: float = 30, cpu: float = 4, mem_gib: float = 16) -> float:
     """Worst case for building the image once (Modal bills builds as Function time)."""

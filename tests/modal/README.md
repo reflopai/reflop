@@ -44,6 +44,11 @@ and sequence fuzzers on CUDA, the second half of `make test-cuda`) and
 `--pytest-args 'tests/security/corpus/test_x.py -k y'` runs those paths and
 options instead of a set.
 
+`--pytest-parts 4 --cpu 8` runs the selection as parallel processes
+(`remote/pytest_split.py`), then the files that measure GPU memory or time one
+at a time. The tests are the same (the counts are compared), for fewer GPU
+minutes. It has no effect with `--pytest-args`.
+
 `--fuzz-seeds 101,102` runs the fuzzers with other seeds than CI's
 (`REFLOP_FUZZ_SEED`); each seed is a fresh set of random graphs.
 
@@ -116,6 +121,8 @@ lag. Later runs are still reserved at their worst case.
   driver's listener (`unix seqpacket, listening, path @cuda-uvmfd-5-119` on a
   T4, 2026-12-14), which the check now accepts. The `lifecycle` stage saves `worker_fds.txt` with the workers'
   open files and namespaces.
+- gVisor has no `/proc/self/clear_refs`, so the tests that measure a CPU
+  kernel's memory (`test_host_temporaries.py`) are skipped on Modal.
 - gVisor shows cgroup v1 with no controllers, so reflopd falls back to
   `RLIMIT_NPROC` and memory polling, and `/proc/meminfo` reports host memory,
   not the Sandbox limit.

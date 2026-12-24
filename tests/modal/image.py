@@ -78,18 +78,15 @@ def filled(out: Path, fill) -> Path:
 
 
 def source_tree(version: str, commit: str | None = None) -> Path:
-    """The files the in-container tests need, from the tag or from `commit` (--source), extracted to a cache dir."""
+    """The whole source tree of the tag or of `commit` (--source), extracted to a cache dir. Tests read files from
+    all over the repository (Go sources, documentation), and one missing file stops pytest at collection."""
     rev, key = (commit, commit[:12]) if commit else (f"v{version}", f"v{version}")
 
     def fill(out: Path) -> None:
-        archive = subprocess.run(
-            ["git", "-C", str(REPO), "archive", rev, "--", "client", "server/worker", "tests",
-             "opset", "proto", "codegen", "spikes", "install.sh", "server/reflopd/internal/selfupdate/testdata",
-             "server/reflopd/internal/suspend/helper.py"],
-            check=True, capture_output=True).stdout
+        archive = subprocess.run(["git", "-C", str(REPO), "archive", rev], check=True, capture_output=True).stdout
         subprocess.run(["tar", "-x", "-C", str(out)], input=archive, check=True)
 
-    return filled(cache_dir() / f"src-{key}", fill)
+    return filled(cache_dir() / f"tree-{key}", fill)
 
 
 def build_source(version: str, commit: str) -> tuple[Path, Path]:

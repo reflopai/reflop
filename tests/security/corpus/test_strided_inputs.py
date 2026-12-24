@@ -40,7 +40,8 @@ LAYOUT_DEPENDENT = {
 # index repeats indices, and which write wins is a race. Their expand views
 # are not compared; the slice view, whose other elements are out-of-range
 # garbage, still catches a kernel that reads past the view.
-RACY_WITH_REPEATS = {"aten.max_unpool2d.default", "aten.max_unpool3d.default"}
+RACY_WITH_REPEATS = {"aten.max_unpool2d.default", "aten.max_unpool3d.default",
+                     "aten.adaptive_max_pool3d_backward.default"}
 
 
 def _garbage(t):

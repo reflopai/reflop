@@ -225,15 +225,19 @@ def test_grid_sampler_at_2_31_matches_native(sess, dt, dims, shape, mode, align)
         return
     # On CUDA the reference is PyTorch's CUDA kernel with the two
     # coordinates that reach 2^31 moved to 1e10, as far outside and safe
-    # for it: the clamp changes no value, so the results are the same bits.
+    # for it: the clamp changes no value, so the results are the same bits,
+    # except the input's gradient: the kernel adds the points' shares with
+    # atomics, and on an L4 and an A100 the clamped grid changes their order,
+    # so a bfloat16 sum rounds differently.
     safe = grid.clone()
     x = safe[..., :2, 0]  # in float16 they are already inf, which the kernel handles
     x[torch.isfinite(x)] = min(1e10, torch.finfo(dt).max)
     d = sess.device
     want = getattr(A, fwd.split(".")[1]).default(inp.to(d), safe.to(d), mode, 0, align)
     bwant = getattr(A, bwd.split(".")[1]).default(go.to(d), inp.to(d), safe.to(d), mode, 0, align, [True, True])
-    for g, w in zip(got + bgot, [want, *bwant], strict=True):
-        torch.testing.assert_close(g, w.cpu(), equal_nan=True, atol=0, rtol=0)
+    for k, (g, w) in enumerate(zip(got + bgot, [want, *bwant], strict=True)):
+        tol = 2 * torch.finfo(dt).eps if k == 1 else 0
+        torch.testing.assert_close(g, w.cpu(), equal_nan=True, atol=tol, rtol=tol)
     ok_after(sess)
 
 

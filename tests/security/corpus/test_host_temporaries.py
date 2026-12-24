@@ -13,7 +13,6 @@ import gc
 import os
 import select
 import signal
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -112,7 +111,7 @@ def _call(name, dt, backward, b, src, dst, align):
 CASES = list(_cases())
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+@pytest.mark.skipif(not os.path.exists("/proc/self/clear_refs"), reason="needs /proc/self/clear_refs (not in gVisor)")
 @pytest.mark.parametrize("case", CASES, ids=lambda c: "-".join(str(x).replace("torch.", "").replace(" ", "") for x in c))
 def test_resize_tables_are_charged(case):
     shape, rest, op = _call(*case)

@@ -333,8 +333,8 @@ def _mm_shaped(sess, m, k):
 
 
 def _tuning_memory(case: str) -> int:
-    """MiB the device lost while the worker ran one GEMM, beyond what V5
-    charged for its program: untuned; tuned with a 512 MiB rotating buffer;
+    """MiB the device lost (the allocator took, in the small cases) while the
+    worker ran one GEMM, beyond what V5 charged for its program: untuned; tuned with a 512 MiB rotating buffer;
     tuned with the numerical check and no buffer. The result is 64 MiB, the
     operands 1 MiB each (the inline limit)."""
     import threading
@@ -375,6 +375,9 @@ def _tuning_memory(case: str) -> int:
         reg = _mm_shaped(sess, m, k)
     torch.cuda.synchronize()
     torch.cuda.empty_cache()
+    small = case in ("tiny", "cdist_small")
+    torch.cuda.reset_peak_memory_stats()
+    held = torch.cuda.memory_reserved()
     free0 = torch.cuda.mem_get_info()[0]
     low, stop = [free0], threading.Event()
 
@@ -397,7 +400,9 @@ def _tuning_memory(case: str) -> int:
         stop.set()
         th.join()
     assert bool(torch.cuda.tunable.get_results()) == (case != "untuned")
-    used = free0 - low[0]
+    # The small cases check the allocator's blocks alone: the kernels cuBLASLt
+    # loads for its candidates take up to 66 MiB more on an A100 and an H100.
+    used = torch.cuda.max_memory_reserved() - held if small else free0 - low[0]
     if case == "cdist_small":  # how far above the use V5's charge is, too
         print("over", max(0, reg.peak_memory_bytes - used) >> 20)
     return max(0, used - reg.peak_memory_bytes) >> 20
@@ -406,6 +411,9 @@ def _tuning_memory(case: str) -> int:
 @cuda
 def test_v5_charges_the_rotating_buffer_while_tuning():
     sess = _session(("tuning",))
+    # The worker's workspace size: without CUBLAS_WORKSPACE_CONFIG, which
+    # reflopd sets, PyTorch's default is smaller before sm_90.
+    _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=cpb.TuningSettings(cublas_workspace_bytes=cost.GEMM_WORKSPACE)))
     reg = _mm(sess, 32)
     base = reg.peak_memory_bytes
     _ok(_rt(sess, op=S.OP_SET_TUNING, tuning=cpb.TuningSettings(tunableop_enabled=True,
@@ -453,14 +461,13 @@ def test_tuning_allocates_little_beyond_v5():
         assert extra[case] - extra["untuned"] < 64, f"tuning used {extra} MiB beyond V5's count"
     # A tiny GEMM's copies are mostly the allocator's 512-byte blocks: 128 MiB
     # for a 1 MiB buffer, which V5 charged as 1 MiB before (ADR-189).
-    assert extra["tiny"] - extra["untuned"] < 8, f"tuning used {extra} MiB beyond V5's count"
+    assert extra["tiny"] < 8, f"tuning used {extra} MiB beyond V5's count"
     # The same inside an op: cdist's inner GEMM of 312, 84 and 728 bytes
     # makes about 56,000 sets of 2 KiB from a 60 MiB buffer, while V5 saw
     # only the op's inflated sizes (found in #388's review).
-    assert extra["cdist_small"] - extra["untuned"] < 8, f"tuning used {extra} MiB beyond V5's count"
+    assert extra["cdist_small"] < 8, f"tuning used {extra} MiB beyond V5's count"
     # ...and not far above it: the floor is that GEMM's own size, not the op's
-    # smallest tensor (#388's review). Measured: 0 (the use includes the
-    # cuBLAS handle, 36 MiB, which V5 does not count).
+    # smallest tensor (#388's review). Measured: 29 MiB.
     assert over < 64, f"V5 charged {over} MiB more than the cdist used"
 
 

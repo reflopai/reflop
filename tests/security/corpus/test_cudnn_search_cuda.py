@@ -235,7 +235,9 @@ def test_the_search_leaves_the_gpu_s_memory_alone():
         assert p.returncode == 0, p.stdout + p.stderr
         peak[which] = int(p.stdout.split()[-1])
     # 81 MiB of tensors: 2 x 81 + 512, and the inputs bound before.
-    assert peak["bounded"] < 850 and peak["free"] > 1500, peak
+    assert peak["bounded"] < 850, peak
+    if peak["free"] <= 1500:  # measured on an RTX 5070; a T4 (80 MiB) and an L4 (384 MiB) have nothing to bound
+        pytest.skip(f"cuDNN's search takes little on this GPU: {peak} MiB")
 
 
 if __name__ == "__main__":

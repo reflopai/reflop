@@ -128,8 +128,9 @@ def test_v5_counts_kernel_temporaries(sess, case):
     assert err is None, err
     inputs, nodes = encode(sess, call)
     v5, peak = _execute(sess, graph_of(sess, inputs, nodes, outs), inputs)
-    # 4 KiB: the allocator rounds each block up to 512 bytes.
-    assert peak <= v5 + 4096, f"{case}: the execute took {peak / 2**20:.1f} MiB, V5 counted {v5 / 2**20:.1f} MiB"
+    # The allocator rounds each block up to 512 bytes, and a reduction's own
+    # few KiB depend on the GPU: 2 KiB on an RTX 5070, 5 KiB on an H100.
+    assert peak <= v5 + 16384, f"{case}: the execute took {peak / 2**20:.1f} MiB, V5 counted {v5 / 2**20:.1f} MiB"
 
 
 def test_unused_output_is_freed_before_the_next_kernel(sess):
