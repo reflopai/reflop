@@ -675,20 +675,45 @@ def test_the_guides_replay_stream_redoes_a_stream_read_once(owner_interval):
         assert torch.equal(recovered[k], v), k
 
 
-def test_the_guides_replay_stream_drops_old_batches_and_says_so(monkeypatch):
+def test_the_guides_replay_stream_keeps_what_a_recovery_can_need(monkeypatch):
     now = [0.0]
     monkeypatch.setattr(time, "monotonic", lambda: now[0])
-    loader = _guide_replay_stream()(range(100), keep_s=10)
-    for i in range(20):
-        assert next(loader) == i
-        now[0] += 1
-    kept = 20 - len(loader.log)
-    loader.load_state_dict({"pos": kept})
-    now[0] += 1000  # a long stop: the batches still to be replayed stay
-    assert [next(loader) for _ in range(25)] == list(range(kept, kept + 25))
-    for pos in (0, 1000):
-        with pytest.raises(RuntimeError, match="no longer kept"):
-            loader.load_state_dict({"pos": pos})
+
+    def stream():
+        for i in range(200):
+            if i == 105:
+                now[0] += 1000  # the source is quiet for long
+            yield i
+
+    loader = _guide_replay_stream()(stream(), keep_s=10)
+    cuts = []  # (time, state): one checkpoint every 3 batches, one batch per second
+
+    def read(n):
+        for _ in range(n):
+            if loader.pos % 3 == 0:
+                cuts.append((now[0], loader.state_dict()))
+            assert next(loader) == loader.pos - 1
+            now[0] += 1
+
+    read(100)
+    assert len(loader.log) < 20  # old batches go
+    with pytest.raises(RuntimeError, match="no longer kept"):
+        loader.load_state_dict(cuts[0][1])
+    with pytest.raises(RuntimeError, match="no longer kept"):
+        loader.load_state_dict({"pos": 1000})  # another process's position
+    # The newest checkpoint before the quiet time still works after it, and twice.
+    last = {"pos": 102}
+    read(7)
+    for _ in range(2):
+        loader.load_state_dict(last)
+        read(5)
+    # So does every checkpoint of the last keep_s and the newest one before them.
+    read(40)
+    recent = [state for at, state in cuts if now[0] - at <= 10]
+    older = [state for at, state in cuts if now[0] - at > 10][-1]
+    for state in (*reversed(recent), older):
+        loader.load_state_dict(state)
+        assert next(loader) == state["pos"]
 
 
 def test_rng_rewind_can_be_turned_off(owner_interval):

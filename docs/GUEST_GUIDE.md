@@ -1613,31 +1613,36 @@ class ReplayStream:
 
     def __init__(self, stream, keep_s=15 * 60):
         self.stream, self.keep_s = iter(stream), keep_s
-        self.log = collections.deque()   # [batch, when it was last returned]
-        self.first = self.pos = 0        # numbers of the batch in log[0] and of the next one
+        self.log = collections.deque()    # the kept batches
+        self.first = self.pos = 0         # numbers of the batch in log[0] and of the next one
+        self.cuts = collections.deque()   # (time, pos) at each checkpoint
 
     def __iter__(self):
         return self
 
     def __next__(self):
-        now = time.monotonic()
         if self.pos == self.first + len(self.log):
-            self.log.append([next(self.stream), now])
-        entry = self.log[self.pos - self.first]
-        entry[1] = now
+            self.log.append(next(self.stream))
+        batch = self.log[self.pos - self.first]
         self.pos += 1
-        while self.first < self.pos - 1 and now - self.log[0][1] > self.keep_s:
+        return batch
+
+    def state_dict(self):                 # reFLOP calls this at each checkpoint
+        now = time.monotonic()
+        self.cuts.append((now, self.pos))
+        while len(self.cuts) > 1 and now - self.cuts[1][0] > self.keep_s:
+            self.cuts.popleft()
+        while self.first < self.cuts[0][1]:   # no recovery goes back this far
             self.log.popleft()
             self.first += 1
-        return entry[0]
-
-    def state_dict(self):
-        return {"pos": self.pos}         # the batches stay out of the checkpoint's copy
+        return {"pos": self.pos}          # the batches stay out of the checkpoint's copy
 
     def load_state_dict(self, state):
         if not self.first <= state["pos"] <= self.first + len(self.log):
             raise RuntimeError(f"batch {state['pos']} is no longer kept")
         self.pos = state["pos"]
+        while self.cuts and self.cuts[-1][1] > self.pos:   # those steps run again
+            self.cuts.pop()
 
 loader = ReplayStream(stream)
 reflop.checkpoint_state({"model": model, "optimizer": opt, "loader": loader})
@@ -1650,7 +1655,8 @@ kept batches first and then reads the stream again.
   12 minutes with the defaults. If the server comes back to an older checkpoint,
   because newer ones were skipped, `recover()` raises the `RuntimeError` above
   instead of leaving batches out.
-- The batches stay in your machine's RAM. 128 images of 3x224x224 are 19 MB as
+- The batches stay in your machine's RAM and are dropped only at a checkpoint. If
+  the Owner turns checkpoints off during the run, they pile up. 128 images of 3x224x224 are 19 MB as
   `uint8` and 77 MB as `float32`, so at 10 steps per second 15 minutes take
   173 GB or 694 GB. This is for small batches or slow streams.
 - Do not change a batch in place; the kept one would change too.
