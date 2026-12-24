@@ -27,23 +27,27 @@ def test_native_gives_back_what_install_replaced(tmp_path):
 import torch, reflop
 from reflop import shim
 
-spaces = lambda: [torch, torch._C, torch.cuda, torch.cuda.memory, torch.cuda.random, torch.cuda.streams,
-                  torch.cuda.graphs, torch.accelerator]
-names = [(m, n) for m in spaces() for n in vars(m) if not n.startswith("__")]
-own = {(m.__name__, n): getattr(m, n) for m, n in names}
-new = torch.cuda.streams.ExternalStream.__new__
-own["torch", "Generator"] = torch._C.Generator  # reFLOP's own even without the shim
+spaces = [torch, torch._C, torch.cuda, torch.cuda.memory, torch.cuda.random, torch.cuda.streams,
+          torch.cuda.graphs, torch.accelerator]
+
+def values():
+    return {(m.__name__, n): v for m in spaces for n, v in vars(m).items() if not n.startswith("__")}
 
 def check(want):
-    for m, n in names:
-        assert vars(m)[n] is want[m.__name__, n], (m.__name__, n)
+    have = values()
+    # A CPU-only build has no torch._C._cuda_*: there they go away again.
+    assert have.keys() == want.keys(), have.keys() ^ want.keys()
+    assert not [k for k in want if have[k] is not want[k]]
 
+own = values()
+new = torch.cuda.streams.ExternalStream.__new__
+own["torch", "Generator"] = torch._C.Generator  # reFLOP's own even without the shim
 with shim.native():  # before install(): nothing to give back
     pass
 shim.install()
-shimmed = {(m.__name__, n): getattr(m, n) for m, n in names}
+shimmed = values()
 for k in [("torch.cuda", "synchronize"), ("torch._C", "_cuda_emptyCache"), ("torch", "Generator")]:
-    assert shimmed[k] is not own[k], k
+    assert shimmed[k] is not own.get(k), k
 for _ in range(2):
     with shim.native():
         check(own)
