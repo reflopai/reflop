@@ -169,6 +169,12 @@ BODY = "AAAAC3NzaC1lZDI1NTE5AAAAIPa9pkafn3eMFakeFakeFake"
     ("see /tmp/kim-notes.txt, please", "kim", "/tmp/<tmp>, please"),
     ("/private/var/tmp/kim/x.py", "kim", "/private/var/tmp/<tmp>/x.py"),
     ("File \"/var/folders/ab/cd12ef/T/kim/x.py\"", "cd12", "\"/var/folders/<tmp>/x.py\""),
+    ("/tmp//build-kim/x.py", "kim", "/tmp//<tmp>/x.py"),
+    ("File \"/tmp/build kim/my proj/x.py\", line 3", "kim", "\"/tmp/<tmp>/x.py\", line 3"),
+    ("File \"/tmp/build kim/my proj/x.py\"", "proj", "\"/tmp/<tmp>/x.py\""),
+    ("{\"detail\": \"in \\\"/tmp/a kim/b c/x.py\\\"\"}", "kim", "\\\"/tmp/<tmp>/x.py\\\""),
+    ("/tmp/build kim/x.py", "kim", "/tmp/<tmp>/x.py"),
+    ("ran /tmp/build Kim/x.py twice", "Kim", "/tmp/<tmp>/x.py twice"),
 ])
 def test_each_form_is_replaced_and_found(live, tmp_path, text, private, keep):
     f = tmp_path / "note.md"
@@ -225,6 +231,22 @@ def test_sanitize_text_escapes_its_placeholders_outside_code(live, tmp_path):
     assert live.sanitize.check([out]) == 0
     assert live.sanitize.main(["text", str(out), str(out), *args]) == 0
     assert out.read_text() == want                        # a second pass changes nothing
+
+
+@pytest.mark.parametrize("text, shown", [
+    ("~~~text\n~~~`\n<ip>\n~~~\n<ip>", "~~~text\n~~~`\n<ip>\n~~~\n\\<ip>"),       # a closing fence is of one kind
+    ("```<a>``` is code\n\n<ip>", "```<a>``` is code\n\n\\<ip>"),                   # a span, not a fence
+    ("````\n```\n<ip>\n`````\n<ip>", "````\n```\n<ip>\n`````\n\\<ip>"),
+    ("```\n<ip>", "```\n<ip>"),                                                    # open to the end
+    ("    <ip>\n\n    <ip>\n\n<ip>", "    <ip>\n\n    <ip>\n\n\\<ip>"),
+    ("text\n    <ip>", "text\n    \\<ip>"),                                       # the paragraph goes on
+    ("- item\n\n    <ip> `<ip>`\n\ntext\n\n    <ip>", "- item\n\n    \\<ip> `<ip>`\n\ntext\n\n    <ip>"),
+    ("1. item\n\n    ```\n    <ip>\n    ```\n    <ip>", "1. item\n\n    ```\n    <ip>\n    ```\n    \\<ip>"),
+    ("one `span <ip>\nof two` lines, <ip>", "one `span <ip>\nof two` lines, \\<ip>"),
+])
+def test_code_blocks_are_left_alone(live, text, shown):
+    assert live.sanitize.scrub_markdown(text, []) == shown
+    assert live.sanitize.scrub_markdown(shown, []) == shown
 
 
 @pytest.mark.parametrize("name", sorted(str(p.relative_to(BENCH / "report")) for p in (BENCH / "report").rglob("*.md")))

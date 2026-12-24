@@ -43,10 +43,14 @@ ROOT_HOME = re.compile(r"(?<![\w/.~-])/root(?=/|\b)")
 TILDE_HOME = re.compile(r"(?<![\w/~.])~(?!reflop/)[a-z_][a-z0-9_-]*(?=/)")
 RUN_USER = re.compile(r"(/run/user/)\d+")
 # A path in a temporary directory, macOS's own included. Its names can hold a user or a project ("/tmp/build-1000/
-# -home-kim-proj/x.py"), so only the last one stays, and that only below another directory.
-TMP_NAME = r"(?:<[a-z]+>|[^/\s'\"`:;,)\]|\\<>])+"
-TMP = re.compile(r"(?<![\w.~-])(?<!<user>)((?:/private)?(?:(?:/var)?/tmp|/var/folders)/)(?!<tmp>(?![\w.<-]))"
-                 rf"({TMP_NAME}(?:/+{TMP_NAME})*)")
+# -home-kim-proj/x.py"), so only the last one stays, and that only below another directory. A name can hold spaces: in
+# quotes, or as a whole string, the path ends where they do; elsewhere the rule is the one of HOMES.
+TMP_DIR = r"((?:/+private)?(?:(?:/+var)?/+tmp|/+var/+folders)/+)(?!<tmp>(?![\w.<-]))"
+TMP_WORD = r"(?:<[a-z]+>|[^/\s'\"`:;,)\]|\\<>])+"
+TMP_QUOTED = re.compile(rf"(?:(?<=['\"`])|\A){TMP_DIR}({TMP_WORD}(?: {TMP_WORD})*(?:/+{TMP_WORD}(?: {TMP_WORD})*)*)"
+                        r"(?=/*\\*['\"`]|/*\Z)")
+TMP_NAME = rf"{TMP_WORD}(?:(?: [A-Z][\w.-]*){{1,2}}(?=/))?"
+TMP = re.compile(rf"(?<![\w.~/-])(?<!<user>){TMP_DIR}({TMP_NAME}(?:/+{TMP_NAME})*)")
 # A whole UUID, or one cut short (`reflopd status` and some messages print a prefix): 8 hex digits are enough.
 GPU_UUID = re.compile(r"(?i)(?<![A-Za-z0-9])(gpu|mig)-[0-9a-f]{8}(?:-[0-9a-f]{1,12}){0,4}")
 UUID = re.compile(r"(?i)(?<![A-Za-z0-9])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![A-Za-z0-9])")
@@ -162,7 +166,9 @@ def patterns(text: str) -> str:
     text = ROOT_HOME.sub("/<root>", text)
     text = HOMES.sub(lambda m: m.group(1) + "<user>", text)
     text = TILDE_HOME.sub("~<user>", text)
-    text = TMP.sub(lambda m: m.group(1) + "<tmp>" + (m.group(2)[m.group(2).rindex("/"):] if "/" in m.group(2) else ""), text)
+    for rx in (TMP_QUOTED, TMP):
+        text = rx.sub(lambda m: m.group(1) + "<tmp>" + "".join(m.group(2).rpartition("/")[1:] if "/" in m.group(2) else ()),
+                      text)
     return RUN_USER.sub(lambda m: m.group(1) + "<uid>", text)
 
 
