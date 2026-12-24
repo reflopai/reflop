@@ -1402,6 +1402,8 @@ Wherever an operation runs, writes behave as in PyTorch:
   (`x.add_(1)`, `torch.add(a, b, out=x)`) updates that tensor and returns it.
   Run locally, the operation computes on your CPU and the result is sent back
   into `x`.
+  A result that cannot be cast to `x`'s type raises, as in PyTorch
+  (`x += 1.5` on an integer tensor).
 - A view of a reFLOP tensor (`x[2:4]`, `x.view(...)`, `x.t()`) stays a view of
   it, also under `"local"`, so writing through the view updates `x`, and
   reading the view fetches only the viewed part. Operations on the view return
