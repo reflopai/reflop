@@ -205,6 +205,26 @@ def _peak(call: Call) -> tuple:
     return r.graph_registered.peak_memory_bytes, r.graph_registered.flops
 
 
+@pytest.mark.skipif(not os.path.exists("/proc/self/clear_refs"), reason="needs /proc/self/clear_refs (not in gVisor)")
+@pytest.mark.parametrize("dims", [1, 2, 3])
+@pytest.mark.parametrize("backward", [False, True])
+def test_asking_for_the_backend_allocates_nothing(dims, backward):
+    """Asked about a 1-D convolution, PyTorch copies the input whole: the
+    estimate took the memory it is there to refuse."""
+    x = torch.empty([1, 1] + [1] * (dims - 1) + [1 << 26], dtype=torch.float64, device="meta")
+    w = torch.empty([1, 1] + [1] * (dims - 1) + [3], dtype=torch.float64, device="meta")
+    rest = [[1] * dims, [0] * dims, [1] * dims, False, [0] * dims, 1]
+    y = torch.ops.aten.convolution.default(x, w, None, *rest)
+    args = [None] * 4 + [*rest, [True, True, False]] if backward else [None] * 3 + rest
+    ins, outs = ([y, x, w, None], [x, w, None]) if backward else ([x, w, None], [y])
+    ws = cost.WORKSPACE["aten.convolution_backward.default" if backward else "aten.convolution.default"]
+
+    def estimate(_=None):
+        assert ws(SimpleNamespace(args=args), ins, outs, "cpu") > 2 * 8 << 26
+
+    assert _held(estimate, lambda: None, (1,), torch.float32) <= NOISE
+
+
 def test_an_unfolded_convolution_is_refused_by_its_size():
     # 1 MiB of float64 and a 63x63 kernel: the window of every position is
     # 3969 times the input.

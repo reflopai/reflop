@@ -1171,9 +1171,14 @@ def _conv_workspace(backward):
         n, el = w.dim() - 2, x.element_size()
         stride, padding, dilation, output_padding = (
             list(a) * n if len(a) == 1 else list(a) for a in (stride, padding, dilation, output_padding))
-        one = torch.empty(1, dtype=x.dtype)
-        name = torch._C._select_conv_backend(one.expand(x.shape), one.expand(w.shape), None, stride, padding, dilation,
-                                             transposed, output_padding, groups, None).name
+        # One element expanded to the shapes. A 1-D convolution is asked for as
+        # the 2-D one it becomes: PyTorch would copy its input whole here,
+        # before V5 has compared anything with the quota.
+        one, flat = torch.empty(1, dtype=x.dtype), [1] * (n == 1)
+        name = torch._C._select_conv_backend(
+            one.expand([*x.shape[:2], *flat, *x.shape[2:]]), one.expand([*w.shape[:2], *flat, *w.shape[2:]]), None,
+            flat + stride, [0] * len(flat) + padding, flat + dilation, transposed, [0] * len(flat) + output_padding,
+            groups, None).name
         kernel = list(w.shape[2:])
         batch, threads, at = x.shape[0], torch.get_num_threads(), x if transposed else y
         # One sample's windows, of the channels of one group.
