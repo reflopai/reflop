@@ -130,6 +130,17 @@ def test_resize_tables_are_charged(case):
     assert charged <= 3 * held + 4 * NOISE + 16 * x.numel() * x.element_size(), (held, charged)
 
 
+@pytest.mark.skipif(not os.path.exists("/proc/self/clear_refs"), reason="needs /proc/self/clear_refs (not in gVisor)")
+def test_resize_tables_are_charged_on_an_older_cpu():
+    """The uint8 kernel for a CPU without AVX2 takes a quarter of the memory
+    for one channel. PyTorch picks its kernels once, so a process of its own."""
+    env = dict(os.environ, ATEN_CPU_CAPABILITY="default", PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
+    p = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", __file__,
+                        "-k", "test_resize_tables_are_charged and uint8 and 2d and not nearest and not older"],
+                       env=env, capture_output=True, text=True, timeout=600)
+    assert p.returncode == 0, p.stdout[-4000:] + p.stderr[-2000:]
+
+
 # (input, weight, stride, padding, dilation, transposed, groups, dtype): float32
 # goes to oneDNN, the others mostly to PyTorch's own kernels, which unfold the
 # input (49 copies of it for a 7x7 kernel).

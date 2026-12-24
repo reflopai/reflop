@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import functools
 import math
+import platform
 
 import torch
 
@@ -1100,8 +1101,11 @@ def _resize_workspace(node, ins, outs, device_type) -> int:
     tables = 40 * sum(m for _, m in axes)
     n, c = x.shape[:2]
     if x.dtype == torch.uint8:
-        # Weights in float64 and in int16; pixels unpacked to four channels.
-        between = n * max(c, 4) * (math.prod(src) + src[0] * dst[1] + math.prod(dst))
+        # Weights in float64 and in int16. The kernels for AVX2 and for ARM
+        # unpack the pixels to four channels, the one for an older x86 CPU
+        # works on the channels there are.
+        packed = torch.backends.cpu.get_cpu_capability() != "DEFAULT" or platform.machine() not in ("x86_64", "AMD64")
+        between = n * (max(c, 4) if packed else c) * (math.prod(src) + src[0] * dst[1] + math.prod(dst))
         return 10 * weights + tables + between + _SLACK
     between = n * c * src[0] * dst[1] * size if len(axes) > 1 else 0
     return size * weights + tables + between + _SLACK
