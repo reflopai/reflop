@@ -801,6 +801,7 @@ class LocalConnection(Connection):
         import torch
 
         torch.cuda.synchronize(self.worker.device)  # the session's earlier work is not part of the time
+        torch.cuda.empty_cache()  # the other process can use what this one only keeps
         init = self._init.SerializeToString()
         # -I: nothing in the environment may put reFLOP's torch.cuda shim there.
         p = subprocess.run([sys.executable, "-I", "-c", _BASELINE, str(len(init)), *sys.path],

@@ -84,6 +84,7 @@ def test_native_baseline_of_an_in_process_cuda_session(devname, monkeypatch):
     if devname != "cuda":
         pytest.skip("needs CUDA")
     import reflop
+    import torch
     from reflop import connection, speedtest
     from reflop.errors import OutOfMemoryError, ReflopRemoteError
 
@@ -92,7 +93,12 @@ def test_native_baseline_of_an_in_process_cuda_session(devname, monkeypatch):
     reflop.close()
     try:
         dev = reflop.device(local="cuda", numerics={"tf32_cudnn": False, "cudnn_benchmark": True})
+        x = torch.ones(1 << 26, device=dev)
+        x.sum().item()
+        del x
+        reflop.synchronize()  # sends the release
         native, note = speedtest._native(dev, "mlp", 8)
+        assert torch.cuda.memory_reserved() < 1 << 28, "the session keeps its cache from the other process"
         assert native["ms_per_step"] > 0 and len(native["ms_reps"]) == speedtest.testzoo.REPEATS and note == ""
         with pytest.raises(ReflopRemoteError, match="batch 7"):
             speedtest._native(dev, "mlp", 7)
