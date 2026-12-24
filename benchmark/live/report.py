@@ -15,6 +15,8 @@ import json
 import statistics
 from pathlib import Path
 
+from .markdown import plain
+
 STATUSES = ("pass", "fail", "xfail", "skip")
 
 
@@ -74,11 +76,11 @@ def num(v) -> str:
 
 
 def cell(v) -> str:
-    return num(v).replace("|", "\\|").replace("\n", " ⏎ ")
+    return plain(num(v).replace("\n", " ⏎ ")).replace("|", "\\|")
 
 
 def table(header: list[str], rows: list[list]) -> str:
-    out = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+    out = ["| " + " | ".join(map(cell, header)) + " |", "|" + "---|" * len(header)]
     out += ["| " + " | ".join(cell(x) for x in r) + " |" for r in rows]
     return "\n".join(out)
 
@@ -155,7 +157,7 @@ def totals(new: Run, old: Run | None) -> str:
     rows.append(["TOTAL"] + [tn[k] for k in STATUSES] + [bad(n), new.run.get("seconds")]
                 + ([to[k] for k in STATUSES] + [bad(o), old.run.get("seconds")] if old else []))
     out = table(hdr, rows)
-    desc = [f"- `{name}`: {first_line(d.get('description', ''), 160)}" for name, d in sorted(new.suites.items())]
+    desc = [f"- `{name}`: {plain(first_line(d.get('description', ''), 160))}" for name, d in sorted(new.suites.items())]
     return out + "\n\nSuite descriptions (from each suite's docstring):\n\n" + "\n".join(desc)
 
 
@@ -170,7 +172,7 @@ def failures(new: Run, old: Run | None) -> str:
         out.append(f"### F{i}: `{k}`\n")
         o = old.cases.get(k) if old else None
         out.append(f"- NEW: fail in {c.get('seconds')} s. OLD: "
-                   + (f"{o['status']}: {first_line(o.get('detail'), 240)!r}" if o else "absent"))
+                   + (f"{o['status']}: {plain(repr(first_line(o.get('detail'), 240)))}" if o else "absent"))
         out.append("- Detail:\n\n```text\n" + (c.get("detail") or "")[:2000] + "\n```")
         if c.get("traceback"):
             tb = c["traceback"].strip().splitlines()[-14:]
