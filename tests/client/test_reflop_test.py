@@ -78,6 +78,28 @@ def test_one_workload_end_to_end(local):
     assert "mlp: native baseline" in err.getvalue() and "\r" not in err.getvalue()
 
 
+def test_native_baseline_of_an_in_process_cuda_session(devname, monkeypatch):
+    """This process cannot run a CUDA backward once the reflop device is
+    registered, so another one measures the baseline (GH#418)."""
+    if devname != "cuda":
+        pytest.skip("needs CUDA")
+    import reflop
+    from reflop import speedtest
+    from reflop.errors import ReflopRemoteError
+
+    # What `reflop run` sets: its torch.cuda must not reach the baseline.
+    monkeypatch.setenv("PYTHONPATH", str(ROOT / "client/python/reflop/_shim"))
+    reflop.close()
+    try:
+        dev = reflop.device(local="cuda")
+        native, note = speedtest._native(dev, "mlp", 8)
+        assert native["ms_per_step"] > 0 and len(native["ms_reps"]) == speedtest.testzoo.REPEATS and note == ""
+        with pytest.raises(ReflopRemoteError, match="batch 7"):
+            speedtest._native(dev, "mlp", 7)
+    finally:
+        reflop.close()
+
+
 def test_guarded_workload_replays_under_gcapture(local, monkeypatch):
     """The padded GPT reads `mask.all()` on the host in its step: `reflop test` runs it under reflop.gcapture,
     whose replays check that read as a guard (GH#194)."""

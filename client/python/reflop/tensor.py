@@ -2127,8 +2127,33 @@ def _ctc_loss_backward_tensor(sess, func, args, kwargs):
                      blank, zero_infinity), {})
 
 
+# What x << y, x >> y and their in-place forms run instead: the same kernels,
+# but the shift operators' meta kernels refuse a bool operand that these take
+# (GH#417), and the in-place ones have no functional form under their own name.
+_SHIFTS = {
+    "aten.__lshift__.Tensor": aten.bitwise_left_shift.Tensor,
+    "aten.__lshift__.Scalar": aten.bitwise_left_shift.Tensor_Scalar,
+    "aten.__rshift__.Tensor": aten.bitwise_right_shift.Tensor,
+    "aten.__rshift__.Scalar": aten.bitwise_right_shift.Tensor_Scalar,
+    "aten.__ilshift__.Tensor": aten.bitwise_left_shift_.Tensor,
+    "aten.__ilshift__.Scalar": aten.bitwise_left_shift_.Tensor_Scalar,
+    "aten.__irshift__.Tensor": aten.bitwise_right_shift_.Tensor,
+    "aten.__irshift__.Scalar": aten.bitwise_right_shift_.Tensor_Scalar,
+}
+
+
+def _shift(sess, func, args, kwargs):
+    x, by = normalize(func, args, kwargs)
+    dt = torch.result_type(x, by)
+    if dt == torch.bool or dt.is_floating_point or dt.is_complex:
+        # Here, as native does, and not when the trace is sent.
+        raise NotImplementedError(f"{func._schema.name[6:]} is not implemented for {dt}")
+    return dispatch(sess, _SHIFTS[_op_name(func)], (x, by), {})
+
+
 _SPECIALS = {
     **{name: _batch_norm_special for name in _BATCH_NORM},
+    **{name: _shift for name in _SHIFTS},
     "aten._batch_norm_with_update.default": _batch_norm_with_update,
     "aten._ctc_loss.Tensor": _ctc_loss_tensor,
     "aten._ctc_loss_backward.Tensor": _ctc_loss_backward_tensor,

@@ -554,6 +554,19 @@ def _drop_tuning_file(load) -> None:
         pass
 
 
+# What LocalConnection._native_baseline runs: the device and sys.path are the
+# arguments, the request comes on stdin and the result goes to stdout.
+_BASELINE = """
+import sys
+sys.path[:] = sys.argv[2:]
+import torch
+from reflop_worker import nativebench
+from reflop_worker._pb import compute_pb2 as cpb
+req = cpb.NativeBaseline.FromString(sys.stdin.buffer.read())
+sys.stdout.buffer.write(nativebench.run(torch.device(sys.argv[1]), req).SerializeToString())
+"""
+
+
 class LocalConnection(Connection):
     """Runs the reflop worker's request handling in-process.
 
@@ -770,7 +783,34 @@ class LocalConnection(Connection):
                 return self._worker_turn(lambda: self._write(env, which))
             if which in ("restore", "recover_session"):
                 return self._worker_turn(lambda: self._read(env, which))
+            if which == "native_baseline" and self.worker.device.type == "cuda":
+                return self._native_baseline(env)
             self._worker_turn(lambda: self.worker.handle(env, self._deliver))
+
+    def _native_baseline(self, env) -> None:
+        """Measure plain PyTorch on CUDA in a process of its own: with the
+        reflop device registered, PyTorch's autograd cannot run a CUDA
+        backward in this one (GH#418, GH#55)."""
+        import subprocess
+        import sys
+
+        import torch
+        from reflop_worker import nativebench
+        from reflop_worker.errors import ReflopError as WorkerError
+
+        try:
+            nativebench.check(env.native_baseline)
+        except WorkerError as e:
+            return self._error(env, e.code, e.message)
+        torch.cuda.synchronize(self.worker.device)  # the session's earlier work is not part of the time
+        # -I: nothing in the environment may put reFLOP's torch.cuda shim there.
+        p = subprocess.run([sys.executable, "-I", "-c", _BASELINE, str(self.worker.device), *sys.path],
+                           input=env.native_baseline.SerializeToString(), capture_output=True)
+        if p.returncode:
+            why = p.stderr.decode(errors="replace").strip().splitlines() or [f"exit status {p.returncode}"]
+            return self._error(env, cpb.ERROR_INTERNAL, f"the native baseline failed: {why[-1][:300]}")
+        self._deliver(cpb.Envelope(request_id=env.request_id, end=True,
+                                   native_baseline_result=cpb.NativeBaselineResult.FromString(p.stdout)))
 
     def _error(self, env, code, msg) -> None:
         self._deliver(cpb.Envelope(request_id=env.request_id, end=True, error=cpb.Error(code=code, message=msg)))
