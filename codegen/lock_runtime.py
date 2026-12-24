@@ -176,7 +176,7 @@ def resolve(variant: str, arch: str, only: list[str] = (), old: list[dict] = ())
             ["uv", "pip", "compile", "-q", str(pyproject), "--python-version", PY_MINOR,
              "--python-platform", f"{arch}-manylinux_2_28", "--default-index", PYPI, "--no-header", "--no-annotate",
              "-c", str(constraints)],
-            check=True, capture_output=True, text=True).stdout
+            check=True, stdout=subprocess.PIPE, text=True).stdout
     pins = []
     for line in out.splitlines():
         line = line.strip()
