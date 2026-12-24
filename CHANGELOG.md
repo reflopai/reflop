@@ -34,6 +34,13 @@
   baseline that `reflop test` compares with. It runs in a process of its own,
   because PyTorch cannot run a CUDA backward where the reFLOP device is registered
   ([#418](https://github.com/reflopai/reflop/issues/418)).
+- An in-process CUDA session works with the `torch.cuda` shim of `reflop run` in the
+  same process. `torch.cuda.empty_cache()`, setting the RNG state, resetting peak
+  statistics, timed events and `torch.profiler` never returned, and a session opened
+  after the shim was installed failed. The worker now runs with PyTorch's own
+  functions. Profiling CUDA there raises, because PyTorch records one profile per
+  process. A real `reflopd` was not affected
+  ([#422](https://github.com/reflopai/reflop/issues/422)).
 
 ### Tests
 

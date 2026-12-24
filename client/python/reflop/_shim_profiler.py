@@ -211,11 +211,19 @@ def _remote_for(target_session, open_session, explicit: bool):
         sess = target_session()
         if CAPABILITY not in sess.caps.capabilities:
             raise ReflopError(f"torch.profiler with CUDA activity needs reflopd {VERSION} or newer on the Owner")
+        if _in_process_cuda(sess):
+            # PyTorch records one profile per process: a second one crashes it (GH#422).
+            raise ReflopError("torch.profiler with CUDA activity needs a reflopd Owner: an in-process CUDA session "
+                              "shares this process's profiler")
         return sess
     sess = open_session()
-    if sess is None or CAPABILITY not in sess.caps.capabilities:
+    if sess is None or CAPABILITY not in sess.caps.capabilities or _in_process_cuda(sess):
         return None
     return sess
+
+
+def _in_process_cuda(sess) -> bool:
+    return getattr(sess.conn, "_on_cuda", False)  # LocalConnection
 
 
 def install(target_session, open_session=None) -> None:

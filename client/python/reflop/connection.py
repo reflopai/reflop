@@ -609,11 +609,13 @@ class LocalConnection(Connection):
         # for tests that read a results file in another process.
         init.tuning_key = _local_tuning_key()
         self._init = init
+        self._on_cuda = init.device.kind == gpb.DEVICE_CUDA
         self.effective_seed = seed
         self._Session = Session
         self.worker = self._new_worker()
         self.gdevice = init.device
-        self.ready = self._worker_turn(lambda: self.worker.ready(wpb.SandboxReport()))
+        with _as_worker_process():
+            self.ready = self._worker_turn(lambda: self.worker.ready(wpb.SandboxReport()))
         self.numerics = self.ready.numerics
         self._wlock = threading.Lock()
         self.session_id = os.urandom(16)
@@ -650,7 +652,22 @@ class LocalConnection(Connection):
         new_session()."""
         self._dead = True
 
+    def _own_torch(self):
+        """PyTorch's own torch.cuda while CUDA worker code runs, where the
+        shim of `reflop run` has replaced it (shim.native, GH#422)."""
+        import contextlib
+
+        return sys.modules["reflop.shim"].native() if self._shim_installed() else contextlib.nullcontext()
+
+    def _shim_installed(self) -> bool:
+        shim = sys.modules.get("reflop.shim")
+        return self._on_cuda and shim is not None and shim._installed
+
     def _new_worker(self):
+        with _as_worker_process(), self._own_torch():
+            return self._start_worker()
+
+    def _start_worker(self):
         from . import _numerics
         from . import session as _s
 
@@ -689,13 +706,14 @@ class LocalConnection(Connection):
         later in-process sessions (BUGS.md #18)."""
         from . import _numerics
 
-        caller = _numerics.snapshot()
-        _numerics.restore(self._worker_numerics)
-        try:
-            return f()
-        finally:
-            self._worker_numerics = _numerics.snapshot()
-            _numerics.restore(caller)
+        with self._own_torch():
+            caller = _numerics.snapshot()
+            _numerics.restore(self._worker_numerics)
+            try:
+                return f()
+            finally:
+                self._worker_numerics = _numerics.snapshot()
+                _numerics.restore(caller)
 
     def new_session(self) -> None:
         with self._wlock:
@@ -800,8 +818,9 @@ class LocalConnection(Connection):
 
         import torch
 
-        torch.cuda.synchronize(self.worker.device)  # the session's earlier work is not part of the time
-        torch.cuda.empty_cache()  # the other process can use what this one only keeps
+        with self._own_torch():
+            torch.cuda.synchronize(self.worker.device)  # the session's earlier work is not part of the time
+            torch.cuda.empty_cache()  # the other process can use what this one only keeps
         init = self._init.SerializeToString()
         # -I: nothing in the environment may put reFLOP's torch.cuda shim there.
         p = subprocess.run([sys.executable, "-I", "-c", _BASELINE, str(len(init)), *sys.path],
@@ -873,6 +892,9 @@ class LocalConnection(Connection):
 
         try:
             self.worker.snapshot_write(msg, fd, cut, done, lambda gate: gate.wait())
+            if self._shim_installed() and self.worker.writer.thread is not None:
+                # Its thread uses torch.cuda, which is the shim's again after this request.
+                self.worker.writer.thread.join()
         except Exception as e:  # noqa: BLE001 - as the worker's main loop
             from reflop_worker.errors import ReflopError as WorkerError
 
