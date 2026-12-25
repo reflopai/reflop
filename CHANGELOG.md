@@ -24,6 +24,20 @@
   batches on your machine. reFLOP itself will not replay them
   ([#98](https://github.com/reflopai/reflop/issues/98)).
 
+- The benchmarks were run again on 0.9.8 (one RTX 5070 machine): the README charts
+  (training by model, Qwen2.5 LoRA, the projection for larger models),
+  `benchmark/per-latency`, `benchmark/llm-lora`, `benchmark/overhead-breakdown`,
+  `benchmark/upload-overlap` and `benchmark/client-ab`, with the figures in
+  GUEST_GUIDE and OWNER_GUIDE. Speed is the same as in 0.9.0 or slightly better:
+  eager steps are about 2% faster side by side, which takes back what 0.9.0 had
+  lost against 0.8.2.
+  "Other GPUs" (Modal, 0.8.1) was not rerun.
+- The live suite ran on 0.9.8 with Guest and Owner on one machine, published as
+  `benchmark/report/2026-12-25-0.9.8-local`: 1092 pass, 1 failure, 137 documented
+  failures and 3 skips. The failure is not new in 0.9.8: after an error that surfaces
+  late, the next unrelated computation fails with `UNKNOWN_HANDLE`
+  ([#427](https://github.com/reflopai/reflop/issues/427)).
+
 ### Fixed
 
 - An in-process CUDA session works with the `torch.cuda` shim of `reflop run` in the

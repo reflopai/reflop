@@ -42,13 +42,18 @@ INVITE = re.compile(r"\b(reflop1-[a-z0-9]+)\b")
 
 # ----------------------------------------------------------------------------- machine facts
 
-def runtime_dir() -> Path:
-    """The installed reflopd runtime (the newest one marked ready)."""
+def runtime_dirs() -> list[Path]:
+    """The installed reflopd runtimes marked ready, oldest first."""
     root = LIVE_HOME / "runtime"
     ready = sorted((p for p in root.iterdir() if (p / "READY.json").exists()), key=lambda p: p.stat().st_mtime)
     if not ready:
         raise SystemExit(f"no ready reflopd runtime under {root}; run `reflopd up` once first")
-    return ready[-1]
+    return ready
+
+
+def runtime_dir() -> Path:
+    """The newest ready runtime: the one this checkout's reflopd pins."""
+    return runtime_dirs()[-1]
 
 
 def runtime_python() -> Path:
@@ -192,8 +197,9 @@ class Daemon:
             raise RuntimeError("refusing to use the live reflopd home")
         (self.home / "runtime").mkdir(parents=True)
         self.client.mkdir()
-        rt = runtime_dir()
-        subprocess.run(["cp", "-al", str(rt), str(self.home / "runtime" / rt.name)], check=True)
+        # All of them: an older release's reflopd (../client-ab) pins an older runtime, and would download it.
+        for rt in runtime_dirs():
+            subprocess.run(["cp", "-al", str(rt), str(self.home / "runtime" / rt.name)], check=True)
         env = dict(os.environ, REFLOP_HOME=str(self.home))
         self.proc = subprocess.Popen([str(REFLOPD), "up", "--foreground", "--no-service", "--listen",
                                       f"127.0.0.1:{self.port}"], stdout=open(self.log, "w"),

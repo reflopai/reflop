@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """A/B of the Guest client between two releases, on eager training steps.
 
-    benchmark/.venv/bin/python benchmark/client-ab/ab.py --old 0.8.2 --new 0.9.0          # 12 rounds, ~15 min
-    benchmark/.venv/bin/python benchmark/client-ab/ab.py --old 0.8.2 --new 0.9.0 --rounds 2 --workloads gpt,lstm
+    benchmark/.venv/bin/python benchmark/client-ab/ab.py --old 0.9.0 --new 0.9.8          # 12 rounds, ~15 min
+    benchmark/.venv/bin/python benchmark/client-ab/ab.py --old 0.9.0 --new 0.9.8 --rounds 2 --workloads gpt,lstm
 
 Three variants run every round, in a new random order each round: the old client, the new client, and the new
 client again as a control (its spread is the noise of the method). Every variant runs ../per-latency/guest.py with
-the same Python, PyTorch and benchmark code; only the `reflop` package differs, installed from PyPI with
-`--no-deps` into cache/client-ab/reflop-<version>/ and put first on PYTHONPATH.
+the same Python, PyTorch and benchmark code; only the `reflop` package differs. It is put
+first on PYTHONPATH from cache/client-ab/reflop-<version>/, installed there from PyPI with `--no-deps` unless the
+directory exists (a release not on PyPI yet: install it there from the checkout, see README.md).
 
 Each client talks to a throwaway reflopd of its own release (lab.Daemon): an older client may refuse a newer
 reflopd's messages (0.8.2 refuses fields added to DeviceInfo in 0.8.6). The new release's reflopd is this
@@ -62,7 +63,11 @@ def old_reflopd(version: str) -> Path:
         archive = subprocess.run(["git", "-C", str(REPO), "archive", f"v{version}"], check=True, capture_output=True)
         subprocess.run(["tar", "-x", "-C", str(part)], input=archive.stdout, check=True)
         part.rename(src)
-    flags = f"-s -w -X github.com/reflopai/reflop/server/reflopd/internal/buildinfo.Version=v{version}"
+    # Without a commit of its own, Go stamps this checkout's: the source is extracted inside it.
+    commit = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--short=12", f"v{version}^{{commit}}"], check=True,
+                            capture_output=True, text=True).stdout.strip()
+    info = "github.com/reflopai/reflop/server/reflopd/internal/buildinfo"
+    flags = f"-s -w -X {info}.Version=v{version} -X {info}.Commit={commit}"
     subprocess.run(["go", "build", "-trimpath", "-ldflags", flags, "-o", str(out), "./server/reflopd/cmd/reflopd"],
                    cwd=src, check=True, env={**__import__("os").environ, "CGO_ENABLED": "0"})
     return out

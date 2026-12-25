@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The README's tables and the graphs in graphs/ from a client A/B run (ab.py).
 
-    benchmark/.venv/bin/python benchmark/client-ab/report.py benchmark/client-ab/data/<date>
+    benchmark/.venv/bin/python benchmark/client-ab/report.py benchmark/client-ab/data/<date>/<old>-<new>
 
 prints the tables (Markdown) and writes graphs/step_time_change.png and graphs/guest_cpu_change.png.
 --no-graphs prints the tables only.
@@ -115,6 +115,8 @@ def graph(meta, vals, order, m, path: Path, note: str) -> None:
             elif key == "change":
                 ax.text(min(med, q(xs, .25)) - 0.4, y + dy, f"{med:+.1f}%", va="center", ha="right", fontsize=9,
                         color=INK)
+    lo, hi = ax.get_xlim()
+    ax.set_xlim(lo - 0.07 * (hi - lo), hi + 0.07 * (hi - lo))  # room for the numbers beside the bars
     ax.axvline(0, color=AXIS, lw=0.9)
     ax.grid(axis="x", color=GRID, lw=0.9, zorder=0)
     ax.set_axisbelow(True)
@@ -139,7 +141,7 @@ def graph(meta, vals, order, m, path: Path, note: str) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("run", type=Path, help="a directory with results.jsonl and run.json (results/ or data/<date>)")
+    p.add_argument("run", type=Path, help="a directory with results.jsonl and run.json (results/<time> or data/<date>/<old>-<new>)")
     p.add_argument("--graphs", type=Path, default=HERE / "graphs")
     p.add_argument("--no-graphs", action="store_true")
     p.add_argument("--note", default="", help="a line under the Guest CPU graph's title, about this run")

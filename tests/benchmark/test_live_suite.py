@@ -38,7 +38,7 @@ REPORTS = [
      ("| TOTAL | 698 | 0 | 14 | 22 | 0 nonzero | 3616 | 684 | 0 | 14 | 20 | 0 nonzero | 3183 |",
       "| capture | resident | 33 | +24.0% | -55.2% | +137.0% | 38.36 | 56.88 | 1.192 | 0.5626 | +104.9% | -0.3% |",
       "| bfloat16 | 8192 | 68.35 | 68.21 | 53.34 | 61.02 | 69.37 | 69.33 | 78.04 | 1 |")),
-    # One machine over loopback (these three), each compared with no earlier run.
+    # One machine over loopback (the rest), each compared with no earlier run.
     ("2026-12-11-0.8.0-local", "2026-12-11_16-00-11", None,
      ("| TOTAL | 716 | 1 | 14 | 3 | 1 nonzero | 2235 |",
       "| capture | resident | 33 |  |  |  | 93.41 |  | 0.1512 |  |  |  |",
@@ -51,6 +51,10 @@ REPORTS = [
      ("| TOTAL | 1093 | 0 | 137 | 3 | 0 nonzero | 2238 |",
       "| capture | resident | 33 |  |  |  | 93.18 |  | 0.1334 |  |  |  |",
       "| bfloat16 | 8192 | 66.9 |  | 65.41 |  | 67.95 |  | 97.77 | 1 |")),
+    ("2026-12-25-0.9.8-local", "2026-12-25_07-45-06", None,
+     ("| TOTAL | 1092 | 1 | 137 | 3 | 1 nonzero | 2207 |",
+      "| capture | resident | 33 |  |  |  | 93.04 |  | 0.142 |  |  |  |",
+      "| bfloat16 | 8192 | 68.24 |  | 66.33 |  | 68.68 |  | 97.2 | 1 |")),
 ]
 
 

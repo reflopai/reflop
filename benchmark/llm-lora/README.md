@@ -78,18 +78,64 @@ uploads them once per link before it trains: `--no-upload-probe` skips it); roun
 `../per-latency/plot.py`. A row from a run at another batch than `--batch` (default 4) says its batch:
 
 ```sh
-benchmark/.venv/bin/python benchmark/llm-lora/plot.py benchmark/llm-lora/data/2026-12-18/batch2 --batch 2
+benchmark/.venv/bin/python benchmark/llm-lora/plot.py benchmark/llm-lora/data/2026-12-25/batch2 --batch 2
 ```
 
 ## Results
 
-2026-12-18, RTX 5070 (12 GB), reFLOP 0.9.0 (the PyPI client and `reflopd` built from the release commit
-`a9d7690`), transformers 5.27.0, peft 0.22.0, torch 2.15.0+cu132. `--modes eager,gcapture --packed-check`:
+2026-12-25, RTX 5070 (12 GB), reFLOP 0.9.8 (client and `reflopd` built from `f680f68`, `main` just before the
+release), transformers 5.27.0, peft 0.22.0, torch 2.15.0+cu132. `--modes eager,gcapture --packed-check`:
 transformers' packed-sequence check is kept, so this is transformers as it is. Every model at batch 2 × 512 tokens
-(earlier runs used batch 4, and batch 2 only for Qwen2.5-3B), loss read every step, median of 3 × 10 steps
-(`data/2026-12-18/batch2/`). Load average about 1 throughout.
+(runs before 0.9.0 used batch 4, and batch 2 only for Qwen2.5-3B), loss read every step, median of 3 × 10 steps
+(`data/2026-12-25/batch2/`). Load average about 1 at the start.
 
 Share of native speed kept (native ms / reFLOP ms) at 1 Gbit/s, the README's chart:
+
+| model | native ms/step | mode | 0 ms | 5 ms | 10 ms | 20 ms | 50 ms | 100 ms |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| Qwen2.5-3B LoRA | 534 | gcapture | 101% | 100% | 99% | 98% | 92% | 85% |
+| | | eager | 41% | 41% | 40% | 40% | 38% | 35% |
+| Qwen2.5-1.5B LoRA | 292 | gcapture | 100% | 99% | 97% | 93% | 85% | 74% |
+| | | eager | 33% | 32% | 32% | 31% | 29% | 27% |
+| Qwen2.5-0.5B LoRA | 118 | gcapture | 93% | 90% | 86% | 80% | 66% | 52% |
+| | | eager | 18% | 18% | 18% | 17% | 16% | 14% |
+| Qwen2.5-0.5B full | 121 | gcapture | 86% | 83% | 80% | 75% | 63% | 50% |
+| | | eager | 34% | 33% | 32% | 30% | 26% | 22% |
+
+The same at 10 Gbit/s, within 1 point of 1 Gbit/s everywhere:
+
+| model | native ms/step | mode | 0 ms | 5 ms | 10 ms | 20 ms | 50 ms | 100 ms |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| Qwen2.5-3B LoRA | 534 | gcapture | 102% | 101% | 100% | 98% | 93% | 85% |
+| | | eager | 41% | 40% | 40% | 40% | 38% | 35% |
+| Qwen2.5-1.5B LoRA | 292 | gcapture | 100% | 98% | 97% | 93% | 85% | 74% |
+| | | eager | 33% | 32% | 32% | 31% | 29% | 27% |
+| Qwen2.5-0.5B LoRA | 118 | gcapture | 93% | 90% | 86% | 80% | 66% | 52% |
+| | | eager | 19% | 18% | 18% | 17% | 16% | 14% |
+| Qwen2.5-0.5B full | 121 | gcapture | 86% | 83% | 80% | 75% | 63% | 50% |
+| | | eager | 34% | 33% | 32% | 30% | 26% | 22% |
+
+- With the check kept, `reflop.trace_syncs` counts 2.0 round trips per step (the check and the loss read). Eager
+  waits for both: 100 ms adds about 200 ms to a step (0.5B LoRA: 636 → 836 ms). gcapture adds about 100 ms, one
+  round trip (3B: 527 → 628 ms): the check is a guard the server verifies during the replay, and the loss read
+  waits for the replay's result, which it had to anyway (ADR-124).
+- **reFLOP's own cost per step is nearly gone with gcapture.** reFLOP − native at 0 ms is 9 ms for 0.5B LoRA,
+  none for 1.5B and −7 ms for 3B, which runs as fast as native (101 %). What is left at a longer round trip is
+  the round trip itself.
+- **Against 0.9.0** (2026-12-18, same settings, 0 ms, 1 Gbit/s): every step is 2-6 % faster. gcapture 3B LoRA
+  542 → 527 ms, 1.5B 300 → 292, 0.5B 131 → 126 and 0.5B full 144 → 141; eager 1362 → 1306, 924 → 887, 673 → 636 and
+  375 → 360 ms. Native moved by about the same (3B 545 → 534 ms, 1.5B 298 → 292, 0.5B 120 → 118), so the gcapture
+  shares moved by 1 point at most.
+- A larger model keeps more of native speed: its step is longer next to the round trip. Qwen2.5-3B keeps 85 % at
+  100 ms.
+- Eager mode is bound by the client recording each operation (0.64 s per 0.5B LoRA step against 0.12 s native).
+- The link rate changes nothing per step (8 KiB of token ids). It sets how long the weights take to upload: at
+  1 Gbit/s they go at the line rate (0.99 GB in 7.9 s, 3.09 GB in 25.3 s, 6.17 GB in 50.4 s), and at 10 Gbit/s too
+  (0.8 s, 2.5 s and 5.0 s; ADR-121).
+- GPU memory, peak per process (nvidia-smi): reFLOP is within −0.1 to +0.4 GB of native (0.5B LoRA: native
+  3.7 GB, eager 3.6, gcapture 4.1; 1.5B: 6.1, 6.0, 6.1; 3B: 9.3, 9.2, 9.3; 0.5B full: 7.0, 6.9, 7.2).
+
+The 0.9.0 run of 2026-12-18 (`data/2026-12-18/batch2/`, the same settings) had, at 1 Gbit/s:
 
 | model | native ms/step | mode | 0 ms | 5 ms | 10 ms | 20 ms | 50 ms | 100 ms |
 |---|---:|---|---:|---:|---:|---:|---:|---:|
@@ -102,41 +148,9 @@ Share of native speed kept (native ms / reFLOP ms) at 1 Gbit/s, the README's cha
 | Qwen2.5-0.5B full | 124 | gcapture | 86% | 83% | 80% | 76% | 64% | 51% |
 | | | eager | 33% | 32% | 31% | 29% | 26% | 21% |
 
-The same at 10 Gbit/s, within 1 point of 1 Gbit/s everywhere:
-
-| model | native ms/step | mode | 0 ms | 5 ms | 10 ms | 20 ms | 50 ms | 100 ms |
-|---|---:|---|---:|---:|---:|---:|---:|---:|
-| Qwen2.5-3B LoRA | 545 | gcapture | 101% | 100% | 99% | 97% | 92% | 85% |
-| | | eager | 40% | 40% | 39% | 38% | 37% | 34% |
-| Qwen2.5-1.5B LoRA | 298 | gcapture | 99% | 98% | 96% | 93% | 85% | 75% |
-| | | eager | 32% | 32% | 31% | 31% | 29% | 26% |
-| Qwen2.5-0.5B LoRA | 120 | gcapture | 92% | 89% | 86% | 80% | 66% | 52% |
-| | | eager | 18% | 18% | 17% | 17% | 16% | 14% |
-| Qwen2.5-0.5B full | 124 | gcapture | 86% | 83% | 81% | 76% | 64% | 51% |
-| | | eager | 33% | 32% | 31% | 30% | 26% | 21% |
-
-- With the check kept, `reflop.trace_syncs` counts 2.0 round trips per step (the check and the loss read). Eager
-  waits for both: 100 ms adds about 200 ms to a step (0.5B LoRA: 673 → 870 ms). gcapture adds about 100 ms, one
-  round trip (3B: 542 → 641 ms): the check is a guard the server verifies during the replay, and the loss read
-  waits for the replay's result, which it had to anyway (ADR-124).
-- **reFLOP's own cost per step is nearly gone with gcapture.** reFLOP − native at 0 ms is 10 ms for 0.5B LoRA,
-  2 ms for 1.5B and −3 ms for 3B, which runs as fast as native (101 %). What is left at a longer round trip is
-  the round trip itself.
-- **Against 0.8.2 at the same batch** (2026-12-13, 0 ms, 1 Gbit/s): Qwen2.5-3B LoRA with gcapture 658 → 542 ms
-  per step (87 → 101 % of native), full fine-tuning of 0.5B 186 → 144 ms with gcapture and 455 → 375 ms eager;
-  3B eager is unchanged (1346 → 1362 ms). Native moved by about 5 % or less (3B 576 → 545 ms, 0.5B full 130 → 124 ms).
-  The gain is GH#254 (0.8.3, ADR-136): attention with grouped-query heads (`enable_gqa=True`, which Qwen2.5 uses)
-  runs on the server's fused attention op instead of PyTorch's math decomposition, and the worker frees outputs
-  nobody reads, such as dropout masks under activation checkpointing. The 0.8.2 run was built just before it.
-- A larger model keeps more of native speed: its step is longer next to the round trip. Qwen2.5-3B keeps 85 % at
-  100 ms.
-- Eager mode is bound by the client recording each operation (0.67 s per 0.5B LoRA step against 0.12 s native).
-- The link rate changes nothing per step (8 KiB of token ids). It sets how long the weights take to upload: at
-  1 Gbit/s they go at the line rate (0.99 GB in 7.9 s, 3.09 GB in 25.3 s, 6.17 GB in 50.4 s), at 10 Gbit/s close
-  to it (1.0 s, 2.6 s and 5.1 s; ADR-121).
-- GPU memory, peak per process (nvidia-smi): reFLOP is within −0.1 to +0.4 GB of native (0.5B LoRA: native
-  3.7 GB, eager 3.6, gcapture 4.1; 1.5B: 6.1, 6.0, 6.1; 3B: 9.3, 9.2, 9.3; 0.5B full: 7.0, 7.2, 7.2). Under 0.8.2,
-  3B LoRA at batch 2 took 10.0 GB eager and 10.3 GB with gcapture, about 1 GB over native (GH#254 again).
+From 0.8.2 to 0.9.0, at the same batch, Qwen2.5-3B LoRA with gcapture went from 658 to 542 ms per step and took about
+1 GB less GPU memory: attention with grouped-query heads (`enable_gqa=True`, which Qwen2.5 uses) runs on the
+server's fused attention op since 0.8.3 (GH#254, ADR-136), and the worker frees outputs nobody reads.
 
 The 0.8.2 run of 2026-12-13 (`data/2026-12-13/`, batch 4, Qwen2.5-3B at batch 2) had, at 1 Gbit/s:
 
@@ -178,8 +192,8 @@ check skipped on both sides, batch 4, 1 Gbit/s:
 
 `projection.py` draws the README's third chart (`docs/images/benchmark-projection-{light,dark}.png`). It is not a
 measurement: it extrapolates the runs above with kept = N / (N + O + RTT), where N, the native step, grows with
-the parameters (199 ms per billion on the RTX 5070 at batch 2, from Qwen2.5-1.5B) and O, reFLOP's own cost, with
-the layers (0.43 ms per layer, from the 0.5B gcapture run; 1.5B and 3B cost less). With each model's measured
+the parameters (195 ms per billion on the RTX 5070 at batch 2, from Qwen2.5-1.5B) and O, reFLOP's own cost, with
+the layers (0.35 ms per layer, from the 0.5B gcapture run; 1.5B and 3B cost less). With each model's measured
 native time it gives 52% (0.5B, measured 52%), 73% (1.5B, measured 74%) and 83% (3B, measured 85%) at 100 ms, so
 it errs low. The chart then takes N half as long (larger models run on faster GPUs, and reFLOP's cost does not
 shrink with the GPU) and O 25% higher, rounds down, and runs from 5B, the first size not measured, to 50B. It

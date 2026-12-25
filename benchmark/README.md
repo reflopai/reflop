@@ -80,8 +80,18 @@ E2E_LOCAL=1 E2E_OWNER_HOME=$E/home REFLOP_CLIENT_HOME=$E/client REFLOP_NO_KEYCHA
 
 Local mode runs this checkout's `bin/reflopd` for Owner commands (`E2E_OWNER_BIN` overrides). A daemon started
 this way is not in a systemd scope, so the a12 cases that crash a worker through its cgroup skip. Local mode
-never looks in the live `reflopd.service` cgroup; set `E2E_OWNER_CGROUP` to the throwaway daemon's delegated
-cgroup to run those cases.
+never looks in the live `reflopd.service` cgroup. To run those cases, start the daemon as the
+installed service does, `reflopd serve` in a delegated unit with `REFLOP_SCOPED=1`, and set `E2E_OWNER_CGROUP` to the
+unit's cgroup:
+
+```sh
+touch $E/home/runtime/.<id>.inuse         # serve cannot create it once it has sandboxed itself
+systemd-run --user --unit=reflopd-e2e --collect -p Delegate=yes --setenv=REFLOP_SCOPED=1 \
+  --setenv=REFLOP_HOME=$E/home $PWD/bin/reflopd serve --listen 127.0.0.1:7471
+REFLOP_HOME=$E/home bin/reflopd invite --name guest        # then pair as above
+export E2E_OWNER_CGROUP=/sys/fs/cgroup$(systemctl --user show -p ControlGroup --value reflopd-e2e)
+systemctl --user stop reflopd-e2e         # when the suite is done
+```
 
 Before the first `reflop` command, local mode checks that the Guest side can only reach the throwaway daemon:
 `REFLOP_CLIENT_HOME` must be set and must not be the default client home, and every pairing in it must pin the
