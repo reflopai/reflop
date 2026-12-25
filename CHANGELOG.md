@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.9.8 (2026-12-25)
+
+### Upgrade notes
+
+- Owners: update `reflopd` for the quota and pairing fixes below. The pinned runtime is
+  the one from 0.9.7, so nothing else is downloaded.
+- Guests: update the client for the fixes to in-place and `out=` operators and to
+  shifts. A program that relied on the silent cast now gets PyTorch's error.
+- 0.9.7 and 0.9.8 clients and Owners work together.
 
 ### Security
 
