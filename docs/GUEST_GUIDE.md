@@ -947,7 +947,7 @@ Measured on reFLOP 0.9.8 (RTX 5070, batch 32, loss read every 20 steps):
   launch each (ADR-117).
 - **Some captured steps beat native PyTorch on the server.** A step replayed as
   a [CUDA graph](#cuda-graphs-on-the-server) launches its kernels for less
-  than eager PyTorch does (MLP, LoRA, the autoencoder).
+  than eager PyTorch does (MLP and LoRA).
 - **reflopd, TLS and the sandbox add at most 0.02 ms per captured step and
   up to 0.10 ms per eager one**, mostly within the noise of the measurement.
 

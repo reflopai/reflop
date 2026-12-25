@@ -32,7 +32,7 @@
   "new-control": "0.9.8"
  },
  "reflopd": {
-  "0.8.2": "reflopd v0.8.2 (b7c26fe3691d) linux/amd64",
+  "0.8.2": "reflopd v0.8.2 (08ce9a66dcb6, built from the tag) linux/amd64",
   "0.9.8": "reflopd v0.9.8 (f680f68cb343) linux/amd64"
  },
  "finished": "2026-12-25T09:04:46+0900"

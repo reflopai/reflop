@@ -39,3 +39,25 @@ def test_daemon_links_every_ready_runtime(tmp_path, monkeypatch):
         daemon.__enter__()
     lab.remove_home(daemon.root)
     assert linked == [daemon.home / "runtime" / "old", daemon.home / "runtime" / "new"]
+
+
+def test_old_reflopd_is_stamped_with_its_tags_commit(tmp_path, monkeypatch):
+    # The tag's source is built inside this checkout, whose commit Go stamped into it: a 0.9.0 reflopd named a
+    # 0.9.8 commit in the published run.json.
+    monkeypatch.syspath_prepend(str(LAB.parent))
+    spec = importlib.util.spec_from_file_location("reflop_bench_ab", LAB.parents[1] / "client-ab" / "ab.py")
+    ab = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ab)
+    (tmp_path / "src-v1.2.3").mkdir()
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        return SimpleNamespace(stdout="0123456789ab\n")
+
+    monkeypatch.setattr(ab, "CACHE", tmp_path)
+    monkeypatch.setattr(ab, "subprocess", SimpleNamespace(run=run))
+    ab.old_reflopd("1.2.3")
+    rev_parse, build = calls
+    assert rev_parse[-1] == "v1.2.3^{commit}"
+    assert "buildinfo.Version=v1.2.3 " in build[4] and build[4].endswith("buildinfo.Commit=0123456789ab")

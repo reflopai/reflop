@@ -13,7 +13,7 @@ steps with two releases of the client, side by side.
 make build && ./benchmark/setup.sh            # bin/reflopd must be built from the newer release
 benchmark/.venv/bin/python benchmark/client-ab/ab.py --old 0.9.0 --new 0.9.8                 # 12 rounds, ~15 min
 benchmark/.venv/bin/python benchmark/client-ab/ab.py --old 0.9.0 --new 0.9.8 --rounds 2 --workloads gpt,lstm
-benchmark/.venv/bin/python benchmark/client-ab/report.py benchmark/client-ab/data/<run>    # README tables, graphs/
+benchmark/.venv/bin/python benchmark/client-ab/report.py benchmark/client-ab/data/<date>/<old>-<new>    # README tables, graphs/
                                                      # --note "..." adds a line about the run to the Guest CPU graph
 ```
 
@@ -21,7 +21,8 @@ Same requirements and safety rules as `../per-latency` (an installed reflopd run
 and client homes; `lab.py` is shared). `ab.py` installs each client from PyPI with `--no-deps` into
 `cache/client-ab/reflop-<version>/` and builds the older reflopd from its release tag (needs Go). Output goes to
 `results/<time>/` (gitignored): `results.jsonl` (one row per workload, variant and round), `run.json` and `log.txt`.
-Publish a run by copying `results.jsonl` and `run.json` to `data/<date>/`. To test a
+Publish a run by copying `results.jsonl` and `run.json` to
+`data/<date>/<old>-<new>/`. To test a
 release that is not on PyPI yet, install the client from the checkout first:
 `uv pip install --python benchmark/.venv/bin/python --target benchmark/cache/client-ab/reflop-<version> --no-deps ./client/python`.
 
@@ -128,14 +129,15 @@ Median over workloads: 0.8.2 → 0.9.8 +0.2 %, control −0.2 %. Guest CPU: +0.5
 - **The slowdown of 0.9.0 is gone.** In the run of 2026-12-18, 0.9.0 was 1.9 % slower than 0.8.2 (control +0.7 %):
   LSTM +6.2 %, GRU +3.4 %, CNN +2.9 %. 0.9.8 is level with 0.8.2 (+0.2 %, control −0.2 %). Only LoRA MLP (+2.0 %) and
   MLP (+3.0 %) are slower in 18-19 of 24 pairs, by 0.02-0.07 ms per step.
-- **The change is in the Guest.** Its CPU per step fell by 2.5 %. 0.9.1 removed the two costs that the
-  earlier run of this study led to, and stopped doing session work on attribute reads (ADR-175; see `CHANGELOG.md`). reflopd's CPU fell by a quarter to two thirds on
-  every workload (ResNet-18 0.38 → 0.13 ms, GPT 0.26 → 0.12), but an eager step does not wait for reflopd. The worker's
-  CPU rose by 0.05 ms per step or less.
+- **The change is in the Guest.** Its CPU per step fell by 2.5 %. 0.9.1 removed the two
+  costs that the earlier run of this study led to, and stopped doing session work on attribute reads (ADR-175; see
+  `CHANGELOG.md`). reflopd's CPU fell by a quarter to two thirds on every workload (ResNet-18 0.38 → 0.13 ms, GPT
+  0.26 → 0.12), but an eager step does not wait for reflopd. The worker's CPU rose by 0.05 ms per step or less.
 - **Do not read the LSTM row of the Guest CPU table (−30 %) as a speedup.** It is most likely one garbage collection:
   all workloads run in one Guest process, and under 0.9.0 a full collection of the earlier sessions' objects falls
-  inside the LSTM case (measured separately in the earlier run: 79 ms, or 0.8-0.9 ms per step). The large rows of the
-  0.8.2 run (Guest CPU of U-Net −9 %, GPT −6 %) may have the same cause; that was not measured. The step time is a
+  inside the LSTM case (measured separately in the earlier run: 79 ms, or 0.8-0.9 ms per step). GPT's row
+  (−6 %, with the same step time) and the large rows of the 0.8.2 run (Guest CPU of U-Net −9 %, GPT −6 %) may have the
+  same cause; that was not measured. The step time is a
   median window, which leaves such a collection out.
 
 The run of 2026-12-18 (0.8.2 against 0.9.0) is in [`data/2026-12-18/`](data/2026-12-18/).

@@ -255,8 +255,8 @@ this run on the long steps and 2-24 % faster on the short ones (MLP 0.23 → 0.1
   PyTorch's. The captured loss in ms is the same as under 0.9.0 to within 0.07 ms for every workload (GPT
   0.37 → 0.42, ResNet-18 0.41 → 0.38, U-Net 0.60 → 0.59).
 - **Ignore how the captured CNN's loss is split.** The worker-only rung took 0.66 ms in 4 of 5 rounds and 0.45 ms in
-  the fifth, while the full path took 0.46 ms in every round. So most rounds of that rung did not
-  replay the CUDA graph, which the real path did; why was not measured. Its "model run" and Guest buckets (+0.22 and
+  the fifth, while the full path took 0.46 ms in every round. Most likely those rounds did not
+  replay the CUDA graph, as the full path did; this was not measured. Its "model run" and Guest buckets (+0.22 and
   −0.21 ms) cancel out. Its loss, 0.28 ms, is the round trip.
 - **The worker's own CPU time stays hidden behind the GPU.** Every captured workload pays nothing for validation,
   the executor or decoding.
@@ -268,9 +268,9 @@ this run on the long steps and 2-24 % faster on the short ones (MLP 0.23 → 0.1
   GRU) and 2.56 ms (BiLSTM) per step against 0.33-1.19 ms native: cuDNN's fused RNN kernel is banned (ADR-051),
   and reFLOP's sequence op runs the fused cell kernel per timestep instead. That is 70-81 % of their captured
   loss. The worker's Python overhead is entirely hidden behind those kernels.
-- **Some steps run faster in the worker than natively** (the hatched bars). MLP, LoRA and the autoencoder: the
+- **Some steps run faster in the worker than natively** (the hatched bars). MLP and LoRA: the
   worker replays the step as a CUDA graph, which launches its kernels for less CPU time than eager PyTorch.
-  ResNet-18 is 0.16 ms slower than native (0.9.0: 0.11), with about the same GPU busy time (3.37 against 3.33 ms)
+  The autoencoder is level, within noise. ResNet-18 is 0.16 ms slower than native (0.9.0: 0.11), with about the same GPU busy time (3.37 against 3.33 ms)
   but more CPU time calling each operation.
 - **reflopd, TLS and the sandbox are small.** −0.03 to +0.02 ms per step for captured steps and −0.02 to +0.10 ms
   for eager ones, within noise for most workloads. reflopd's own CPU is 0.02-0.13 ms per step, against 0.04-0.36

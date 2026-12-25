@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The README's tables and the graphs in graphs/ from a client A/B run (ab.py).
 
-    benchmark/.venv/bin/python benchmark/client-ab/report.py benchmark/client-ab/data/<date>
+    benchmark/.venv/bin/python benchmark/client-ab/report.py benchmark/client-ab/data/<date>/<old>-<new>
 
 prints the tables (Markdown) and writes graphs/step_time_change.png and graphs/guest_cpu_change.png.
 --no-graphs prints the tables only.
@@ -141,7 +141,7 @@ def graph(meta, vals, order, m, path: Path, note: str) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("run", type=Path, help="a directory with results.jsonl and run.json (results/ or data/<date>)")
+    p.add_argument("run", type=Path, help="a directory with results.jsonl and run.json (results/<time> or data/<date>/<old>-<new>)")
     p.add_argument("--graphs", type=Path, default=HERE / "graphs")
     p.add_argument("--no-graphs", action="store_true")
     p.add_argument("--note", default="", help="a line under the Guest CPU graph's title, about this run")

@@ -100,7 +100,7 @@ reflopd both built from `f680f68` (`main` just before the 0.9.8 release, with th
 `cu132` (PyTorch 2.15.0). Every point, loopback included, went through the delay proxy with the link capped at
 1 Gbit/s (`--mbit 1000 --bdp-window`), then again at 10 Gbit/s (`--mbit 10000`, [below](#at-10-gbits)).
 11 workloads × 2 modes × 3 read patterns × 12 round trips = 792 cases per run, no errors and no other process on
-the GPU. The measured round trips were 0.06, 5.20, 11.22, 21.05, … 101.20 ms. The tables are in
+the GPU. The measured round trips were 0.05, 5.36, 11.17, 21.15, … 101.21 ms (medians). The tables are in
 [`data/2026-12-25/1gbit/summary.md`](data/2026-12-25/1gbit/summary.md) (every pattern) and `summary.csv` (with
 ms/step, the measured RTT and the CPU per step of each process), the 10 Gbit/s run in
 [`data/2026-12-25/10gbit/`](data/2026-12-25/10gbit/); graphs in [`graphs/`](graphs/), drawn by `plot.py` from the
@@ -209,8 +209,8 @@ The loss-read-every-100-steps tables are in `data/2026-12-25/1gbit/summary.md`.
 ### At 10 Gbit/s
 
 The same sweep with the link capped at 10 Gbit/s (`--mbit 10000`), in
-[`data/2026-12-25/10gbit/`](data/2026-12-25/10gbit/): 792 cases, no errors, measured round trips 0.06, 5.73,
-10.99, 21.21, … 101.27 ms. reFLOP's step times are the same as at 1 Gbit/s. Across the 792 cases the median
+[`data/2026-12-25/10gbit/`](data/2026-12-25/10gbit/): 792 cases, no errors, measured round trips 0.05, 5.26,
+11.09, 21.20, … 101.22 ms. reFLOP's step times are the same as at 1 Gbit/s. Across the 792 cases the median
 difference is 0.0 %; 675 cases are within 2 % and 774 within 5 %. The data stays on the GPU, so little crosses the
 link per step, and a faster link changes nothing. The largest differences are short steps on loopback (captured
 MLP with a read every step 0.35 → 0.32 ms), where a few hundredths of a millisecond are a large share.
@@ -291,7 +291,8 @@ The loss-read-every-100-steps tables are in `data/2026-12-25/10gbit/summary.md`.
 Same machine, PyTorch build, method and settings as the 2026-12-18 run of 0.9.0, both at 1 Gbit/s through the
 proxy. Compare milliseconds, not retained %, since the native baseline moved too.
 
-- **reFLOP's own steps are the same or slightly faster.** Captured, on loopback, read every 20 steps: GPT
+- **reFLOP's own captured steps are the same, and its eager steps slightly faster.** Captured steps moved by about
+  3 % either way, except the MLP (+8 %, 0.009 ms). Captured, on loopback, read every 20 steps: GPT
   5.36 → 5.31 ms, ResNet-18 3.57 → 3.53, U-Net 4.46 → 4.40, BiLSTM 2.41 → 2.38, LSTM 1.40 → 1.36, GRU 1.40 → 1.41,
   attention 0.94 → 0.91, CNN 0.478 → 0.490, LoRA MLP 0.239 → 0.246, autoencoder 0.247 → 0.250, MLP 0.127 → 0.136.
   Eager, same pattern: 0-11 % faster on every workload (GPT 13.3 → 12.6 ms, ResNet-18 12.2 → 11.6, U-Net
@@ -305,7 +306,7 @@ proxy. Compare milliseconds, not retained %, since the native baseline moved too
 - **The README's chart moves with it.** GPT, ResNet-18 and U-Net stay within 2 points of the 0.9.0 chart. The CNN
   (60 → 69 % at 5 ms) and MLP (51 → 56 %) rose because native was slower in this run, and attention fell
   (78 → 75 %) because it was faster. The time reFLOP adds over native per captured step at 20 ms is the same to
-  0.07 ms for every workload.
+  0.08 ms for every workload (GPT moved most, 1.11 → 1.18 ms).
 
 ## Other GPUs
 

@@ -122,7 +122,7 @@ The same at 10 Gbit/s, within 1 point of 1 Gbit/s everywhere:
 - **reFLOP's own cost per step is nearly gone with gcapture.** reFLOP − native at 0 ms is 9 ms for 0.5B LoRA,
   none for 1.5B and −7 ms for 3B, which runs as fast as native (101 %). What is left at a longer round trip is
   the round trip itself.
-- **Against 0.9.0** (2026-12-18, same settings, 0 ms, 1 Gbit/s): every step is 1-6 % faster. gcapture 3B LoRA
+- **Against 0.9.0** (2026-12-18, same settings, 0 ms, 1 Gbit/s): every step is 2-6 % faster. gcapture 3B LoRA
   542 → 527 ms, 1.5B 300 → 292, 0.5B 131 → 126 and 0.5B full 144 → 141; eager 1362 → 1306, 924 → 887, 673 → 636 and
   375 → 360 ms. Native moved by about the same (3B 545 → 534 ms, 1.5B 298 → 292, 0.5B 120 → 118), so the gcapture
   shares moved by 1 point at most.
