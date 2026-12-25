@@ -37,13 +37,13 @@ longer of the two, 0% when it takes their sum.
 
 ## Results
 
-2026-12-18, RTX 5070, reFLOP 0.9.0, 100 Mbit/s, 5 ms round trip, 20 steps:
+2026-12-25, RTX 5070, reFLOP 0.9.8, 100 Mbit/s, 5 ms round trip, 20 steps:
 
 | batch KiB | compute only | upload only | both | overlap | read every step | next upload before the read |
 |---:|---:|---:|---:|---:|---:|---:|
-| 256 | 20.1 | 21.7 | 22.8 | 94% | 46.7 | 27.4 |
-| 1024 | 79.8 | 84.8 | 88.7 | 95% | 167.6 | 91.5 |
-| 8192 | 666.8 | 673.3 | 707.2 | 95% | 1343.3 | 684.2 |
+| 256 | 19.7 | 21.7 | 22.7 | 95% | 46.5 | 27.3 |
+| 1024 | 77.9 | 84.8 | 88.6 | 95% | 166.1 | 91.3 |
+| 8192 | 651.1 | 673.2 | 705.6 | 95% | 1328.6 | 683.7 |
 
 ms per step. Uploads already overlap the server's work, also when a batch (8 MiB) is larger than what the link
 buffers, so reFLOP needs no prefetch of its own. Reading a value every step serializes the two (upload + compute +

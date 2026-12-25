@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """A/B of the Guest client between two releases, on eager training steps.
 
-    benchmark/.venv/bin/python benchmark/client-ab/ab.py --old 0.8.2 --new 0.9.0          # 12 rounds, ~15 min
-    benchmark/.venv/bin/python benchmark/client-ab/ab.py --old 0.8.2 --new 0.9.0 --rounds 2 --workloads gpt,lstm
+    benchmark/.venv/bin/python benchmark/client-ab/ab.py --old 0.9.0 --new 0.9.8          # 12 rounds, ~15 min
+    benchmark/.venv/bin/python benchmark/client-ab/ab.py --old 0.9.0 --new 0.9.8 --rounds 2 --workloads gpt,lstm
 
 Three variants run every round, in a new random order each round: the old client, the new client, and the new
 client again as a control (its spread is the noise of the method). Every variant runs ../per-latency/guest.py with

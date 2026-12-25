@@ -1,0 +1,39 @@
+{
+ "started": "2026-12-25T08:36:59+0900",
+ "machine": {
+  "cpus": 32,
+  "gpu": "NVIDIA GeForce RTX 5070",
+  "driver": "595.71.05",
+  "gpu_memory": "12227 MiB",
+  "cpu": "AMD Ryzen 9 9950X 16-Core Processor",
+  "commit": "f680f68",
+  "dirty": false,
+  "reflopd": "v0.9.8",
+  "runtime": "cu132-x86_64-9430170198ab",
+  "loadavg": [
+   0.68359375,
+   0.27001953125,
+   0.5576171875
+  ]
+ },
+ "settings": {
+  "old": "0.9.0",
+  "new": "0.9.8",
+  "rounds": 12,
+  "workloads": "mlp,cnn,resnet18,unet,lstm,gru,bilstm,attn,gpt,lora,autoenc",
+  "batch": 32,
+  "sync_every": 20,
+  "seed": 20261225,
+  "force": false
+ },
+ "variants": {
+  "old": "0.9.0",
+  "new": "0.9.8",
+  "new-control": "0.9.8"
+ },
+ "reflopd": {
+  "0.9.0": "reflopd v0.9.0 (f680f68cb343) linux/amd64",
+  "0.9.8": "reflopd v0.9.8 (f680f68cb343) linux/amd64"
+ },
+ "finished": "2026-12-25T08:50:57+0900"
+}

@@ -115,6 +115,8 @@ def graph(meta, vals, order, m, path: Path, note: str) -> None:
             elif key == "change":
                 ax.text(min(med, q(xs, .25)) - 0.4, y + dy, f"{med:+.1f}%", va="center", ha="right", fontsize=9,
                         color=INK)
+    lo, hi = ax.get_xlim()
+    ax.set_xlim(lo - 0.07 * (hi - lo), hi + 0.07 * (hi - lo))  # room for the numbers beside the bars
     ax.axvline(0, color=AXIS, lw=0.9)
     ax.grid(axis="x", color=GRID, lw=0.9, zorder=0)
     ax.set_axisbelow(True)
