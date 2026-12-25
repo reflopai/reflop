@@ -6,6 +6,10 @@
 
 - Owners: update `reflopd` for the quota and pairing fixes below. The pinned runtime is
   the one from 0.9.7, so nothing else is downloaded.
+- Owners coming from 0.9.6 or older get that runtime as a new one: run
+  `reflopd runtime install`, then `reflopd stop && reflopd up`. Restarting only the
+  systemd user service does not start on a new runtime
+  ([#429](https://github.com/reflopai/reflop/issues/429)).
 - Guests: update the client for the fixes to in-place and `out=` operators and to
   shifts. A program that relied on the silent cast now gets PyTorch's error.
 - 0.9.7 and 0.9.8 clients and Owners work together.
