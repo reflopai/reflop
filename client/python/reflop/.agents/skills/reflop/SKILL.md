@@ -21,7 +21,8 @@ a shell there.
 - **The Owner can see the data and the model.** Before sending data that may be
   private, check that the user is allowed to give it to the Owner.
 - Ask before `reflop unpair`, `reflop data rm` and `reflop.delete_snapshot()`:
-  they remove access or data.
+  they remove access or data. `reflop.save()` replaces a snapshot of the same
+  name, so check `reflop.snapshots()` first and ask before overwriting one.
 - `reflopd` is the Owner's program. If a fix needs it, tell the user what to ask
   the Owner.
 
@@ -119,6 +120,9 @@ for batch in reflop.dataset("mydata").loader(batch_size=128, shuffle=True, seed=
     loss = step(batch["images"], batch["labels"])
 ```
 
+`loader()` drops the last partial batch, so a dataset smaller than one batch
+yields nothing. Pass `drop_last=False` to see every sample, as in evaluation.
+
 Otherwise upload the smallest dtype and convert on the device:
 `images_uint8.to(dev).float() / 255`.
 
@@ -134,8 +138,34 @@ reflop.fetch(model.state_dict(), "model.safetensors")
 torch.save(reflop.fetch(opt.state_dict()), "opt.pt")   # nested dicts: fetch, then save
 ```
 
-To load, load on the CPU, then `.to(dev)`. `reflop.save(name, state)` and
-`reflop.load(name)` keep a copy on the server without a download.
+To load, load on the CPU, then `.to(dev)`.
+
+`reflop.save("run1", model.state_dict())` and `reflop.load("run1")` keep a copy
+on the server without a download. They take only tensors on the reFLOP device,
+and `load` returns one flat dict with nested keys joined by `.`. An optimizer's
+`state_dict()` does not fit: fetch it as above.
+
+To survive a lost worker, use checkpoints. The Owner must have turned them on.
+
+```python
+dev = reflop.device(checkpoint=True)
+# after building the objects; each needs state_dict() and load_state_dict()
+reflop.checkpoint_state({"model": model, "optimizer": opt, "scheduler": sched})
+step = 0
+while step < total_steps:
+    try:
+        train_step(*get_batch(step))
+        step += 1
+        reflop.checkpoint_tag({"step": step})
+        reflop.step_boundary()              # checkpoints are taken here, once per interval
+    except reflop.SessionLostError:
+        tag = reflop.recover()              # raises if there is no checkpoint yet
+        step = tag["step"] if tag else 0
+```
+
+`recover()` rewinds the server's tensors and only the local objects given to
+`checkpoint_state`. Anything left out, such as a scheduler or a data loader's
+position, stays ahead of the model without an error.
 
 ## What does not work
 
@@ -162,8 +192,8 @@ narrow it down.
 
 | Symptom | Do |
 |---|---|
-| `reflop.OutOfMemoryError` | make the batch smaller; the session still works. Others may be using the GPU |
-| `reflop.SessionLostError` | server state is gone: restart from a saved state, or call `reflop.recover()` if the session was opened with `reflop.device(checkpoint=True)` |
+| `reflop.OutOfMemoryError` | make the batch smaller; the session still works. If an error says tensors are "lost", the failed step was updating them: `reflop.recover()` with checkpoints, else reload them |
+| `reflop.SessionLostError` | server state is gone: `reflop.recover()` if checkpoints were on (see [Save and load](#save-and-load)), else restart from a saved state |
 | `reflop.UnsupportedOperatorError` | the message names the operation; rewrite it with supported ones |
 | client and server "do not work together", or client "too old" | `reflop update`; if already current, the Owner runs `reflopd update` |
 | cannot connect, or `offline` in `reflop status` | `reflop doctor`, then ask the Owner whether `reflopd` is running and its port is open |
