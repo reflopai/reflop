@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- The `reflop` package contains an agent skill for Guests, a short guide that coding
+  agents can load: when to use `reflop run` or `reflop.device()`, how to avoid round
+  trips, capture, checkpoints, what does not work and what to do for each error. Agents
+  do not look inside installed packages, so link it into your project once:
+  `uvx library-skills --claude`, a third-party tool
+  ([#431](https://github.com/reflopai/reflop/issues/431)).
+
 ## 0.9.8 (2026-12-25)
 
 ### Upgrade notes
