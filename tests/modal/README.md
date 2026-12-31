@@ -132,3 +132,17 @@ lag. Later runs are still reserved at their worst case.
   Sandbox.
 - The Guest venv and client homes hold private keys. They live in a temp
   directory that is deleted after the run unless you pass `--keep-guest`.
+
+## Checking a Modal Function
+
+`function_check.py` starts reflopd 0.9.7 in a Modal Function on a T4 and passes
+when the self-test succeeds and the server listens. It is separate from the
+Sandbox tests above and does not use their budget ledger.
+
+```sh
+modal run tests/modal/function_check.py
+```
+
+On 2026-12-31 the Function reported Landlock ABI 11 and seccomp, so this check
+does not use `--accept-weak-isolation`. It copies the NVIDIA driver libraries
+into a directory the worker may read, because of #432.
